@@ -354,32 +354,49 @@ impl PdfCraftApp {
     /// documents the main pane has open already, which close ([`Self::close_one_view`]).
     pub fn unsplit(&mut self) {
         self.panes.split = None;
+        let mut both_left = Vec::new();
         for i in (0..self.views.len()).rev() {
             let Some((id, key, place)) = self.views.get(i).map(|v| (v.id, v.pane.key, v.pane.place)) else { continue };
             if place != Place::Second {
                 continue;
             }
-            if let Some(main) = self.views.iter().position(|v| v.id == id && v.pane.place == Place::Main) {
-                self.close_one_view(i, main);
+            if let Some(main) = self.views.iter().position(|v| v.id == id && v.pane.place == Place::Main)
+                && self.close_one_view(i, main)
+            {
+                both_left.push(key);
             }
             if let Some(v) = self.tab_with_key(key).and_then(|i| self.views.get_mut(i)) {
                 v.pane.place = Place::Main;
             }
+        }
+        for key in both_left {
+            self.settle_in_strip(key);
+        }
+    }
+
+    /// Tab `key` joined a strip that shows its document already, with the same pin and group: it goes
+    /// among the strip's pinned tabs, or next to its group.
+    fn settle_in_strip(&mut self, key: u64) {
+        let Some(index) = self.tab_with_key(key) else { return };
+        if self.views[index].pinned {
+            self.set_tab_pinned(index, true);
+        } else if let Some(group) = self.views[index].group {
+            self.add_tab_to_group(index, group);
         }
     }
 
     /// Tabs `closing` and `other` show the same document and one of them is enough: `closing`
     /// closes, or `other` when only `closing` holds typing that isn't in the document yet, which
     /// would go with it. The tab that is left then takes the closed one's place in the strip, with its
-    /// pin and group, and stays the active tab when it was. When
-    /// both hold some, both stay.
-    fn close_one_view(&mut self, closing: usize, other: usize) {
+    /// pin and group, and stays the active tab when it was. When both hold some, both stay, and this
+    /// returns true.
+    fn close_one_view(&mut self, closing: usize, other: usize) -> bool {
         if !self.has_unsaved_typing(closing) {
             self.drop_view(closing);
         } else if !self.has_unsaved_typing(other) {
             let active = self.active_key();
-            let Some(kept) = self.views.get(closing).map(|v| v.pane.key) else { return };
-            let Some(dropped) = self.views.get(other).map(|v| v.pane.key) else { return };
+            let Some(kept) = self.views.get(closing).map(|v| v.pane.key) else { return false };
+            let Some(dropped) = self.views.get(other).map(|v| v.pane.key) else { return false };
             self.views.swap(closing, other);
             // The kept view (now at `other`) takes the closed one's place in the strip, with its pin and group.
             let (pinned, group) = (self.views[closing].pinned, self.views[closing].group);
@@ -393,7 +410,10 @@ impl PdfCraftApp {
             if let Some(g) = old_group {
                 self.cleanup_empty_group(g);
             }
+        } else {
+            return true;
         }
+        false
     }
 
     /// Move tab `index` to `place` and make it active. A pane that shows its document already
@@ -408,9 +428,10 @@ impl PdfCraftApp {
         if place == Place::Second && self.panes.split.is_none() {
             self.panes.split = Some(Split::new(false));
         }
+        let mut both_left = false;
         if let Some(there) = self.views.iter().position(|v| v.id == id && v.pane.place == place && v.pane.key != key) {
             let keep = self.views.get(there).map(|v| v.pane.key);
-            self.close_one_view(index, there);
+            both_left = self.close_one_view(index, there);
             if self.tab_with_key(key).is_none() {
                 self.active = keep.and_then(|k| self.tab_with_key(k));
                 return self.active;
@@ -423,7 +444,10 @@ impl PdfCraftApp {
         }
         self.active = Some(index);
         self.combine_tab.focused = false;
-        Some(index)
+        if both_left {
+            self.settle_in_strip(key);
+        }
+        self.tab_with_key(key)
     }
 
     /// Quitting with unsaved documents: one tab per document first, so each document is asked

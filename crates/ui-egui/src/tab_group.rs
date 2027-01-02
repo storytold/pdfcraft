@@ -517,6 +517,44 @@ mod tests {
         assert_eq!(app.session.get(app.views[0].id).unwrap().name, "doc2.pdf");
     }
 
+    /// Two views of a document that both hold typing both stay when the panes become one: the second
+    /// stands with its group, or with the pinned tabs, and the tab in use stays in use.
+    #[test]
+    fn a_second_view_kept_after_split_view_stands_with_its_group_or_the_pinned_tabs() {
+        for (pinned, end_split) in [(false, true), (false, false), (true, true), (true, false)] {
+            let mut app = PdfCraftApp::for_unit_tests();
+            let ctx = egui::Context::default();
+            for name in ["doc1.pdf", "doc2.pdf"] {
+                app.open_bytes(&ctx, name, None, FIXTURE.to_vec()).unwrap();
+            }
+            if pinned {
+                app.set_tab_pinned(0, true);
+            } else {
+                let group = app.create_tab_group("Research".into(), TabGroupColor::Blue);
+                app.add_tab_to_group(0, group);
+            }
+            // The tab the pane shows gets a second view; another one would move to the second pane.
+            app.active = Some(0);
+            app.split_tab(&ctx, 0, false);
+            let second = app.views[2].pane.key;
+            assert_eq!((app.views[2].id, app.views[2].pane.place, app.active), (app.views[0].id, crate::panes::Place::Second, Some(2)));
+            for view in [0, 2] {
+                app.views[view].session.pending_edit =
+                    Some(pdfcraft_engine::Edit::AddText { page: 0, text: pdfcraft_engine::AddedText { text: "Typed".into(), ..Default::default() } });
+            }
+            let strip = [0, 2, 1].map(|i: usize| app.views[i].pane.key);
+            if end_split {
+                app.unsplit();
+            } else {
+                assert_eq!(app.move_tab_to(2, crate::panes::Place::Main), Some(1));
+            }
+            assert_eq!(app.views.iter().map(|v| v.pane.key).collect::<Vec<_>>(), strip, "pinned {pinned}, ending split view {end_split}");
+            assert!(app.views.iter().all(|v| v.pane.place == crate::panes::Place::Main));
+            assert_eq!(app.active, app.tab_with_key(second), "pinned {pinned}, ending split view {end_split}");
+            assert_eq!((app.views[1].pinned, app.views[1].group), (app.views[0].pinned, app.views[0].group));
+        }
+    }
+
     #[test]
     fn close_tab_group_action() {
         let mut app = PdfCraftApp::for_unit_tests();
