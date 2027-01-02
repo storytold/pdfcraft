@@ -9,6 +9,10 @@ docs/brand/LICENSE-brand.txt.
 
 Third-party material
 
+- Optional Windows x64 offline packages include Tesseract 5.5.5 (Apache-2.0),
+  Leptonica 1.87.0 and tessdata_fast language data (Apache-2.0). Their sources and
+  accompanying licences are listed in models/offline-ocr.txt in those packages.
+
 - edit-session 0.1.0-alpha.2, Copyright (c) 2026 PerchAnton. See vendor/edit-session/LICENSE-MIT and vendor/edit-session/LICENSE-APACHE.
 
 This product bundles third-party material under its own licenses, listed below. The per-file

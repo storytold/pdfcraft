@@ -22,6 +22,8 @@
 param(
   [ValidateSet('x64', 'x86', 'arm64')] [string] $Arch = 'x64',
   [switch] $SkipBuild,
+  # Prepared by build-offline-ocr.ps1. The installer and portable ZIP carry the same payload.
+  [string] $OfflineOcrDirectory,
   # -SkipBuild only: the existing binaries were built without CRAFT_FONTS_DIR, so they embed no
   # craft-fonts faces. Without CRAFT_FONTS_DIR this assertion is required: package.ps1 cannot
   # otherwise know whether the binaries need the fonts' OFL notices.
@@ -32,6 +34,20 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($BuildOnly -and -not $Nightly) { throw '-BuildOnly is only for secret-free nightly compilation' }
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+
+if ($OfflineOcrDirectory) {
+  if ($Arch -ne 'x64' -or $Nightly -or $SkipBuild) { throw 'Offline OCR requires a fresh Windows x64 release build.' }
+  $OfflineOcrDirectory = (Resolve-Path -LiteralPath $OfflineOcrDirectory).Path
+  $helper = Join-Path $OfflineOcrDirectory 'pdfcraft-ocr.exe'
+  $helperHash = (Get-FileHash -LiteralPath $helper).Hash.ToLowerInvariant()
+  $payload = @('pdfcraft-ocr.exe','offline-ocr.txt','tesseract.LICENCE.txt','tesseract.AUTHORS.txt','leptonica.LICENCE.txt')
+  . (Join-Path $PSScriptRoot 'offline-files.ps1')
+  foreach ($entry in Get-OfflineOcrFiles) {
+    $file = $entry.Name
+    if ((Get-FileHash -LiteralPath (Join-Path $OfflineOcrDirectory $file)).Hash -ne $entry.Hash) { throw "Invalid OCR data: $file" }
+    $payload += $file
+  }
+}
 
 if ($BuiltWithoutCraftFonts -and -not $SkipBuild) {
   throw '-BuiltWithoutCraftFonts describes an existing build made without CRAFT_FONTS_DIR; use it only with -SkipBuild.'
@@ -86,7 +102,11 @@ if (-not $SkipBuild) {
   [Environment]::SetEnvironmentVariable($flagVar, '-C target-feature=+crt-static')
   # Fail the build (rather than warn) if the icon/VERSIONINFO can't be embedded.
   $env:PDFCRAFT_REQUIRE_WINRES = '1'
-  Invoke-Native "cargo build ($Target)" { cargo build --release --locked -p pdfcraft -p pdfcraft-cli --target $Target }
+  $oldHash = $env:PDFCRAFT_OFFLINE_OCR_SHA256
+  try {
+    $env:PDFCRAFT_OFFLINE_OCR_SHA256 = if ($OfflineOcrDirectory) { $helperHash } else { $null }
+    Invoke-Native "cargo build ($Target)" { cargo build --release --locked -p pdfcraft -p pdfcraft-cli --target $Target }
+  } finally { $env:PDFCRAFT_OFFLINE_OCR_SHA256 = $oldHash }
 }
 
 $Bin = Join-Path $TargetDir "$Target\release"
@@ -125,6 +145,12 @@ Copy-Item (Join-Path $Root 'assets\app-icon\LICENSE-document.txt') $Stage
 # the MSI and the portable zip take the whole folder, so new models ship without naming them here.
 $Models = Join-Path $Stage 'models'
 New-Item -ItemType Directory -Force -Path $Models | Out-Null
+if ($OfflineOcrDirectory) {
+  foreach ($file in $payload) { Copy-Item -LiteralPath (Join-Path $OfflineOcrDirectory $file) -Destination $Models }
+  if ((Get-FileHash -LiteralPath (Join-Path $Models 'pdfcraft-ocr.exe')).Hash -ne $helperHash) {
+    throw 'The packaged OCR executable changed during the build.'
+  }
+}
 Push-Location $Root
 try { Invoke-Native 'cargo xtask models' { cargo xtask models $Models } } finally { Pop-Location }
 Remove-Item -Force (Join-Path $Models '*.part') -ErrorAction SilentlyContinue
