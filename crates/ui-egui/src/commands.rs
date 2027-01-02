@@ -554,6 +554,13 @@ impl PdfCraftApp {
             "protect.password" => self.open_protect(),
             "prepress.convert_colors" => self.open_convert_colours(ctx),
             "prepress.hairlines" => self.open_fix_hairlines(ctx),
+            "prepress.output_preview" => {
+                // The panel shows on the page, which the Organize pages grid replaces.
+                if let Some(v) = active.and_then(|i| self.views.get_mut(i)) {
+                    v.organize = false;
+                }
+                self.choose_right_panel(Some(RightPanel::OutputPreview));
+            }
             "protect.remove" => {
                 if self.apply_edit(ctx, Edit::RemoveProtection) {
                     self.notify_tr("Security will be removed when you save");
