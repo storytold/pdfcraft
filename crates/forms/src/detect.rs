@@ -336,14 +336,16 @@ fn mid(r: [f64; 4]) -> f64 {
 
 /// A label's words made into a field name: letters with their combining marks, digits and spaces,
 /// no trailing colon. A mark that isn't alphabetic (the virama of "हस्ताक्षर", a Thai tone mark, the
-/// accent of a decomposed "é") would otherwise break its word in two. Marks
-/// and joiners without a letter (what is left of an emoji sequence) are dropped.
+/// accent of a decomposed "é") would otherwise break its word in two. Variation selectors, the
+/// enclosing keycap mark, and stray marks or joiners without a leading letter or digit (what is
+/// left of an emoji sequence) are dropped.
 fn clean(label: &str) -> String {
     // Some marks are alphabetic too (the Thai vowel U+0E31).
     let visible = |c: char| c.is_alphanumeric() && !is_combining_mark(c) || matches!(c, '-' | '/');
-    let kept = |c: char| visible(c) || is_combining_mark(c) || matches!(c, '\u{200C}' | '\u{200D}');
+    let combining_mark = |c: char| is_combining_mark(c) && !matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}' | '\u{20E3}');
+    let kept = |c: char| visible(c) || combining_mark(c) || matches!(c, '\u{200C}' | '\u{200D}');
     let s: String = label.chars().map(|c| if kept(c) { c } else { ' ' }).collect();
-    let s = s.split_whitespace().filter(|word| word.chars().any(visible)).collect::<Vec<_>>().join(" ");
+    let s = s.split_whitespace().map(|word| word.trim_start_matches(|c| !visible(c))).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
     s.chars().take(40).collect::<String>().trim().to_string()
 }
 

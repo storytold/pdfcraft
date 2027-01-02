@@ -5063,6 +5063,11 @@ fn detected_names_keep_the_marks_inside_words() {
     assert_eq!(named("\u{1F469}\u{200D}\u{1F4BB}"), ["Above"], "an emoji leaves its joiner");
     assert_eq!(named("\u{301}"), ["Above"]);
     assert_eq!(named("\u{E31}"), ["Above"], "a mark that is alphabetic");
+    assert_eq!(named("☎\u{FE0F}Phone"), ["Phone"], "variation selector after a stripped symbol");
+    assert_eq!(named("1\u{FE0F}\u{20E3} Name"), ["1 Name"], "keycap emoji marks are separators");
+    assert_eq!(named("1\u{E0100} Name"), ["1 Name"], "supplemental variation selector is a separator");
+    assert_eq!(named("★\u{301}Phone"), ["Phone"], "stray combining mark after a stripped symbol");
+    assert_eq!(named("\u{1F469}\u{200D}Phone"), ["Phone"], "stray joiner after a stripped emoji");
 }
 
 #[test]
