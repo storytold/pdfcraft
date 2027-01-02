@@ -16462,6 +16462,7 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('price').userName = 'X';", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('price').submitName = 'X';", None).map(|_| ()), refused);
     assert!(!s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only(), "nothing changed");
     s.run_javascript(id, "getField('price').value = 3;", None).unwrap();
     assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["3"], "values may be filled in");
@@ -19374,4 +19375,33 @@ fn planning_unembed_fonts_on_a_signed_document_is_refused() {
     // The fixture has no font to unembed, so the edit itself stops earlier; it changes nothing.
     assert!(s.apply(id, Edit::UnembedFonts { fonts: None, keep_subset_tag: false }).is_err());
     assert!(!s.get(id).expect("open").dirty);
+}
+
+#[test]
+fn javascript_submit_name_persists_separately_from_field_name_and_tooltip() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let read = "var f = getField('price'); [f.name, f.userName, f.submitName].join('|')";
+    let change = "var f = getField('price'); f.userName = 'Unit price'; f.submitName = 'cena-€'; f.submitName";
+    let out = s.run_javascript(id, change, None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("cena-€"));
+    let saved = s.save_bytes(id).unwrap();
+    let inspect = |bytes| {
+        let doc = pdfcraft_cos::Document::open(bytes).unwrap();
+        let field = pdfcraft_forms::fields(&doc).into_iter().find(|f| f.name == "price").unwrap();
+        doc.get(field.obj).as_dict().unwrap().get(b"TM").map(|v| doc.resolve(v).as_string().unwrap().to_text())
+    };
+    assert_eq!(inspect(saved.clone()).as_deref(), Some("cena-€"));
+    s.undo(id).unwrap();
+    assert_eq!(inspect(s.save_bytes(id).unwrap()), None);
+
+    let reopened = s.open("saved.pdf", None, saved, None).unwrap();
+    assert_eq!(s.run_javascript(reopened, read, None).unwrap().result.as_deref(), Some("price|Unit price|cena-€"));
+    let too_long = s.run_javascript(reopened, "getField('price').submitName = 'x'.repeat(10000)", None).unwrap();
+    assert!(too_long.error.is_some());
+    assert_eq!(s.run_javascript(reopened, read, None).unwrap().result.as_deref(), Some("price|Unit price|cena-€"));
+    s.run_javascript(reopened, "getField('price').submitName = ''", None).unwrap();
+    assert_eq!(inspect(s.save_bytes(reopened).unwrap()), None);
+    assert_eq!(s.run_javascript(reopened, read, None).unwrap().result.as_deref(), Some("price|Unit price|"));
 }

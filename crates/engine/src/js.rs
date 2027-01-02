@@ -351,6 +351,13 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
         .and_then(|d| d.get(b"TU").map(|v| doc.resolve(v)))
         .and_then(|v| v.as_string().map(|v| v.to_text()))
         .unwrap_or_default();
+    // /TM belongs to the field, not its widgets. Bound even an indirect string before
+    // decoding it for every field that refers to it.
+    if let Some(mapping) = doc.get(f.obj).as_dict().and_then(|d| d.get(b"TM").map(|v| doc.resolve(v))) {
+        const MAX: usize = pdfcraft_js::FieldState::MAX_SUBMIT_NAME_BYTES;
+        s.submit_name =
+            mapping.as_string().filter(|v| v.bytes.len() <= 2 * MAX + 2).map(|v| v.to_text()).filter(|name| name.len() <= MAX).map(Into::into);
+    }
     s.text_size =
         f.da.split_whitespace()
             .collect::<Vec<_>>()
@@ -422,6 +429,7 @@ fn changes(
                 line_width: (a.line_width != b.line_width).then_some(a.line_width),
                 border_style: (a.border_style != b.border_style).then(|| a.border_style.clone()),
                 user_name: (a.user_name != b.user_name).then(|| a.user_name.clone()),
+                submit_name: a.submit_name.as_deref().filter(|_| a.submit_name != b.submit_name).map(str::to_owned),
                 icon: (a.icon != b.icon || (a.icon_written && b.icon_mixed)).then_some(a.icon),
                 text_color: a.text_color.as_deref().filter(|_| a.text_color != b.text_color).map(<[_]>::to_vec),
                 fill_color: a.fill_color.as_deref().filter(|_| a.fill_color != b.fill_color).map(<[_]>::to_vec),
@@ -443,6 +451,7 @@ fn changes(
                 || c.line_width.is_some()
                 || c.border_style.is_some()
                 || c.user_name.is_some()
+                || c.submit_name.is_some()
                 || c.icon.is_some()
                 || c.options.is_some()
                 || !c.actions.is_empty())
@@ -1268,6 +1277,7 @@ impl Session {
                 line_width,
                 border_style,
                 user_name,
+                submit_name,
                 icon,
                 text_color,
                 fill_color,
@@ -1284,6 +1294,7 @@ impl Session {
                 || line_width.is_some()
                 || border_style.is_some()
                 || user_name.is_some()
+                || submit_name.is_some()
                 || icon.is_some()
                 || text_color.is_some()
                 || fill_color.is_some()

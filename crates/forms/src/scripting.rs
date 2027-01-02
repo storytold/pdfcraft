@@ -57,6 +57,8 @@ pub struct FieldChange {
     pub line_width: Option<f64>,
     pub border_style: Option<String>,
     pub user_name: Option<String>,
+    /// Mapping name (/TM) for form submission. An empty string removes it.
+    pub submit_name: Option<String>,
     pub icon: Option<Option<u64>>,
     /// A combo box's or list box's new items (export value, text), from `setItems`.
     pub options: Option<Vec<(String, String)>>,
@@ -342,6 +344,15 @@ fn apply_one_change(
     }
     if ff != f.flags {
         doc.update_dict(f.obj, |d| d.set(b"Ff".to_vec(), Object::Int(ff as i64)))?;
+    }
+    if let Some(name) = &c.submit_name {
+        doc.update_dict(f.obj, |d| {
+            if name.is_empty() {
+                d.remove(b"TM");
+            } else {
+                d.set(b"TM".to_vec(), PdfString::text(name));
+            }
+        })?;
     }
     if let Some(display) = c.display {
         for w in &f.widgets {

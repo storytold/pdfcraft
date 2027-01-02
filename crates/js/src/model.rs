@@ -70,6 +70,8 @@ pub struct FieldState {
     pub line_width: f64,
     pub border_style: String,
     pub user_name: String,
+    /// The field's mapping name. Empty when absent, None for unreadable or oversized /TM.
+    pub submit_name: Option<std::sync::Arc<str>>,
     pub icon: Option<u64>,
     pub caption_mixed: bool,
     pub icon_mixed: bool,
@@ -82,6 +84,9 @@ pub struct FieldState {
 }
 
 impl FieldState {
+    /// Maximum UTF-8 bytes for a submission name, like the tooltip limit.
+    pub const MAX_SUBMIT_NAME_BYTES: usize = 4096;
+
     /// Construct a field snapshot with explicit defaults for optional appearance and interaction state.
     pub fn new(name: impl Into<String>, kind: FieldType, value: Vec<String>) -> FieldState {
         FieldState {
@@ -109,6 +114,7 @@ impl FieldState {
             line_width: 1.0,
             border_style: "solid".into(),
             user_name: String::new(),
+            submit_name: Some("".into()),
             icon: None,
             caption_mixed: false,
             icon_mixed: false,
