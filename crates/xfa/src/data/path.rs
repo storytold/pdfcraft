@@ -194,12 +194,11 @@ pub fn has_shared_bindings(tpl: &Template) -> bool {
 }
 
 /// Whether the field at `som` is bound to a data node that its copies may share (`match="global"`,
-/// or an explicit data reference), rather than to one of its own. Only the field's own
-/// [`data_path`] is used: an explicit reference is not resolved, so two fields count as sharing a
-/// node only when they have the same data path and [`shared_bind`] gives both the same reference
-/// (the copies of a global field on each page a master page lays out). Two global fields in
-/// different subforms, or fields with the same name and different references, stay separate. A
-/// field of the form's own content or of a page area; `false` for anything else.
+/// or an explicit data reference), rather than to one of its own. An explicit reference is not
+/// resolved: fields with one share a node only when they have the same data path and
+/// [`shared_bind`] gives both the same reference. A global field binds to its own node when the
+/// data has one, else to the global value of its name ([`bound_path`]), which its copies in other
+/// subforms share. A field of the form's own content or of a page area; `false` for anything else.
 pub fn binds_shared_data(tpl: &Template, som: &str) -> bool {
     shared_bind(tpl, som).is_some()
 }
@@ -207,7 +206,7 @@ pub fn binds_shared_data(tpl: &Template, som: &str) -> bool {
 /// What the field or exclusion group at `som` binds shared, as [`binds_shared_data`] finds it:
 /// `None` when it does not; else `Some(reference)`, the text of its explicit data reference
 /// (`None` for a bind that is only `match="global"`, kept as written and not resolved). Fields
-/// share a data node only when their data paths and these references are equal.
+/// with a reference share a data node only when their data paths and references are equal.
 pub fn shared_bind(tpl: &Template, som: &str) -> Option<Option<String>> {
     match value_object(tpl, som)? {
         Node::Field(f) if f.data_shared => Some(f.data_ref.clone()),

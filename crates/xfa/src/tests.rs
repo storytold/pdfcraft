@@ -318,6 +318,16 @@ fn an_embedded_sheet_number_counts_the_pages() {
     }
 }
 
+/// A list's picks beside text of their own are left as they are in the scripts' copy of the data,
+/// as the packet writer leaves them.
+#[test]
+fn a_value_for_picks_mixed_with_text_is_not_taken() {
+    let data = crate::parse_datasets("<datasets><data><form><tags>text<value>A</value></tags></form></data></datasets>").unwrap();
+    let mut changed = data.clone();
+    changed.apply(&crate::DataOp::Value { path: crate::som_to_path("form[0].tags[0]"), text: String::new() });
+    assert_eq!(changed, data);
+}
+
 /// A FormCalc script names the field `$`, and a field may have a ready script that does
 /// something else before the one that gives the sheet number: both still play the role.
 #[test]

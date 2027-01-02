@@ -1,5 +1,7 @@
 use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
-use super::path::{bound_path, choice_at, data_path, earlier_nodes, earlier_value, is_choice, own_node, som_to_path, was_written_elsewhere};
+use super::path::{
+    bound_path, choice_at, data_path, earlier_nodes, earlier_value, is_choice, is_global_node, own_node, som_to_path, was_written_elsewhere,
+};
 use super::times::{canonical_to_pattern, pattern_to_canonical, shows_data_time};
 use super::{DataNode, DataPath, Dict, Document, ObjRef, Object, Template};
 
@@ -257,28 +259,26 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| super::datasets_of(doc));
     let elsewhere = tpl.is_some_and(|t| !t.global_names.is_empty() || !t.bound_names.is_empty());
-    // The choices of check boxes one of `fields` is on in.
-    let mut chosen = std::collections::HashSet::new();
+    // The global values one of `fields` has an answer for.
+    let mut answered = std::collections::HashSet::new();
     for f in fields {
         let som = som_of(doc, f);
         let path = path_of(tpl, if elsewhere { data().as_ref() } else { None }, &som);
         if path.is_empty() {
             continue;
         }
+        let is_shared = tpl.is_some_and(|t| is_global_node(t, &path));
         let text = match &f.data {
             FieldData::Check(on) => {
                 let items = items_of(doc, f);
                 let choice = tpl.is_some_and(|t| is_choice(t, &path));
-                let held = || data().as_ref().filter(|_| choice)?.text_at(&path).filter(|t| !t.trim().is_empty());
+                let held = || data().as_ref().filter(|_| is_shared)?.value_at(&path).filter(|t| !t.trim().is_empty());
                 match held() {
-                    _ if *on && choice => {
-                        chosen.insert(path.clone());
-                        items.on
-                    }
-                    _ if *on && items.one => "1".into(),
+                    _ if *on && items.one && !choice => "1".into(),
                     _ if *on => items.on,
-                    // Another box of the choice is on: this one being off says nothing.
-                    Some(held) if !turns_on(tpl, &som, &path, &items, held) => held.to_string(),
+                    // The value is another object's, such as another box that is on: this one being
+                    // off says nothing.
+                    Some(held) if !turns_on(tpl, &som, &path, &items, &held) => continue,
                     _ => items.off,
                 }
             }
@@ -288,6 +288,9 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             },
         };
         let off_box = f.data == FieldData::Check(false);
+        if !off_box && is_shared && !text.trim().is_empty() {
+            answered.insert(path.clone());
+        }
         // A field emptied now would show what an earlier version saved again.
         if text.trim().is_empty()
             && let Some(earlier) = tpl.filter(|_| elsewhere).and_then(|t| earlier_value(t, data().as_ref()?, &som))
@@ -296,8 +299,9 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
         }
         out.push((off_box, Want { som, path, text, ensure: false }));
     }
-    // The box of a choice that is on says its value, not those that are off.
-    out.into_iter().filter(|(off_box, w)| !off_box || !chosen.contains(&w.path)).map(|(_, w)| w).collect()
+    // An empty field or a box that is off doesn't say the value another field has.
+    let is_answer = |off_box: bool, w: &Want| !off_box && !w.text.trim().is_empty();
+    out.into_iter().filter(|(off_box, w)| is_answer(*off_box, w) || !answered.contains(&w.path)).map(|(_, w)| w).collect()
 }
 
 /// The `fields` an earlier version was the last to save, and the writes that empty the nodes it wrote

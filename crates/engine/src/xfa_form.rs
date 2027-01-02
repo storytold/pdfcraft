@@ -333,10 +333,10 @@ pub(crate) fn xfa_update_earlier_data(
 pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document, opening: bool) -> Result<Vec<String>, String> {
     let tpl = pdfcraft_xfa::template_of(doc).ok();
     // Opening a file changes none of its data: what an earlier version saved elsewhere is brought
-    // up to date in a copy.
+    // up to date in a copy, or read as it is when that fails.
     let mut read = std::borrow::Cow::Borrowed(&*doc);
     if let Some(tpl) = tpl.as_ref().filter(|_| opening) {
-        xfa_update_earlier_data(read.to_mut(), tpl)?;
+        let _ = guard(|| xfa_update_earlier_data(read.to_mut(), tpl));
     }
     let takers = data_takers(&read, tpl.as_ref(), xfa_field_data(doc));
     let updates = xfa_updates_from_datasets(&read, tpl.as_ref(), &takers.editable);

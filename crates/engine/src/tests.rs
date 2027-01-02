@@ -20361,6 +20361,127 @@ fn xfa_scripts_reset_and_empty_every_global_copy() {
     }
 }
 
+/// A reset on opening that finds a multi-select list's picks at their default changes nothing: the
+/// note on what the scripts changed counts the lists that held other picks, and the field `n`.
+#[test]
+fn xfa_opening_reset_counts_only_the_picks_it_changes() {
+    let (global, own) = (r#"<bind match="global"/>"#, "");
+    for (bind, default, picks, changed) in [
+        (own, "A", "<value>A</value>", "1 field value)"),
+        (own, "A\nB", "<value>A</value><value>B</value>", "1 field value)"),
+        (own, "", "", "1 field value)"),
+        (own, "A\nB", "<value>B</value>", "3 field values)"),
+        (own, "", "<value>B</value>", "3 field values)"),
+        (global, "A\nB", "<value>A</value><value>B</value>", "1 field value)"),
+        (global, "A", "<value>B</value>", "2 field values)"),
+    ] {
+        let case = format!("{bind} {default:?} {picks}");
+        let list = format!(
+            r#"<field name="tags" w="150pt" h="50pt"><ui><choiceList open="multiSelect"/></ui>{bind}<items><text>A</text><text>B</text></items><value><text>{default}</text></value></field>"#
+        );
+        let script = r#"<event activity="initialize"><script contentType="application/x-javascript">xfa.host.resetData(); this.rawValue = "x";</script></event>"#;
+        let fields = format!(r#"{list}<subform name="more" layout="tb">{list}</subform>"#) + &earlier_field("n", "", script);
+        let data = format!("<tags>{picks}</tags>") + &if bind == own { format!("<more><tags>{picks}</tags></more>") } else { String::new() };
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&earlier_form(&fields, &data))), None).unwrap();
+        let warnings = &s.get(id).unwrap().info.warnings;
+        assert!(warnings.iter().any(|w| w.contains(&format!("on opening ({changed}"))), "{case}: {warnings:?}");
+        let picked: Vec<String> = default.lines().map(str::to_string).collect();
+        assert_eq!(xfa_shown(&s, id, &["form[0].tags[0]", "form[0].more[0].tags[0]"]), [picked.clone(), picked], "{case}");
+        let saved = xfa_saved_data(&s.save_bytes(id).unwrap());
+        assert_eq!(saved.value_at(&pdfcraft_xfa::som_to_path("form[0].tags[0]")).as_deref(), Some(default), "{case}");
+    }
+}
+
+/// A check box that is off doesn't empty the value it shares with a field that isn't shown, when a
+/// script resets or sets that field, on opening or by a click, or when another field is edited.
+#[test]
+fn xfa_off_box_keeps_the_global_value_of_a_hidden_field() {
+    let hidden = |ui: &str, default: &str| {
+        format!(
+            r#"<field name="tags" presence="hidden" w="150pt" h="50pt"><ui>{ui}</ui><bind match="global"/><items><text>A</text><text>B</text></items><value><text>{default}</text></value></field>"#
+        )
+    };
+    let list = |default: &str| hidden(r#"<choiceList open="multiSelect"/>"#, default);
+    let off_box = r#"<subform name="more" layout="tb"><field name="tags" w="20pt" h="20pt"><ui><checkButton/></ui><bind match="global"/><items><text>A</text></items></field></subform>"#;
+    let picks = "<tags><value>A</value><value>B</value></tags>";
+    for (field, data, script, expected) in [
+        (list("A\nB"), picks, "xfa.host.resetData();", "A\nB"),
+        (list("A\nB"), picks, "form.tags.rawValue = 'A\\nB';", "A\nB"),
+        (list("B"), "<tags><value>A</value></tags>", "xfa.host.resetData('form.tags');", "B"),
+        (list(""), picks, "xfa.host.resetData();", ""),
+        (hidden("<textEdit/>", ""), "<tags>A</tags>", "form.tags.rawValue = 'B';", "B"),
+        (hidden("<textEdit/>", ""), "<tags>B</tags>", "", "B"),
+    ] {
+        for activity in ["initialize", "click"] {
+            let button = format!(
+                r#"<field name="go" w="80pt" h="20pt"><ui><button/></ui><event activity="{activity}"><script contentType="application/x-javascript">{script}</script></event></field>"#
+            );
+            let fields = [&field, off_box, &earlier_field("n", "", ""), &button].map(String::from).concat();
+            let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+            let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&earlier_form(&fields, data))), None).unwrap();
+            let button = xfa_field_name(&s, id, "form[0].go[0]");
+            assert_eq!(s.run_javascript(id, "", Some(&button)).unwrap().error, None);
+            s.apply(id, Edit::SetFieldValue { name: xfa_field_name(&s, id, "form[0].n[0]"), value: FieldValue::Text("x".into()) }).unwrap();
+            let saved = xfa_saved_data(&s.save_bytes(id).unwrap()).value_at(&pdfcraft_xfa::som_to_path("form[0].tags[0]"));
+            assert_eq!(saved.as_deref(), Some(expected), "{activity} {script} {data}");
+        }
+    }
+}
+
+/// Nor does it empty the value a shown field has, when a script gives the box that value or Reset
+/// Form turns the box off and gives the field its default. An empty text field doesn't either.
+#[test]
+fn xfa_off_box_keeps_the_global_value_a_shown_field_has() {
+    let field = |ui: &str, rest: &str| {
+        format!(r#"<field name="tags" w="150pt" h="50pt"><ui>{ui}</ui><bind match="global"/><items><text>A</text></items>{rest}</field>"#)
+    };
+    let more = |inside: &str| format!(r#"<subform name="more" layout="tb">{inside}</subform>"#);
+    let (on_a, default) = (field("<checkButton/>", ""), "<value><text>B</text></value>");
+    let list = field(r#"<choiceList open="multiSelect"/>"#, "").replace("</items>", "<text>B</text></items>");
+    let set_box = Some("form.more.tags.rawValue = 'B';");
+    for (fields, data, script, som) in [
+        (list + &more(&on_a), "<tags><value>B</value></tags>", set_box, "form[0].tags[0]"),
+        (field("<textEdit/>", "") + &more(&on_a), "<tags>B</tags>", set_box, "form[0].tags[0]"),
+        (on_a + &more(&field("<textEdit/>", default)), "<tags>A</tags>", None, "form[0].more[0].tags[0]"),
+        (field("<textEdit/>", "") + &more(&field("<textEdit/>", default)), "<tags>A</tags>", None, "form[0].more[0].tags[0]"),
+    ] {
+        let click =
+            format!(r#"<event activity="click"><script contentType="application/x-javascript">{}</script></event>"#, script.unwrap_or_default());
+        let button = format!(r#"<field name="go" w="80pt" h="20pt"><ui><button/></ui>{click}</field>"#);
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&earlier_form(&(fields + &button), data))), None).unwrap();
+        if script.is_some() {
+            let button = xfa_field_name(&s, id, "form[0].go[0]");
+            assert_eq!(s.run_javascript(id, "", Some(&button)).unwrap().error, None);
+        } else {
+            s.apply(id, Edit::ResetForm { names: None }).unwrap();
+        }
+        assert_eq!(xfa_shown(&s, id, &[som]).concat(), ["B"], "{script:?} {data}");
+        let saved = s.save_bytes(id).unwrap();
+        assert_eq!(xfa_saved_data(&saved).value_at(&pdfcraft_xfa::som_to_path("form[0].tags[0]")).as_deref(), Some("B"), "{script:?} {data}");
+        let again = s.open("again.pdf", None, saved, None).unwrap();
+        assert_eq!(xfa_shown(&s, again, &[som]).concat(), ["B"], "{script:?} {data} reopened");
+    }
+}
+
+/// A script that sets or resets a global value the data can't hold (its name alone is longer than
+/// one write may add) ends, and the form opens.
+#[test]
+fn xfa_scripts_end_when_the_node_of_a_global_value_cannot_be_made() {
+    let name = "n".repeat((4 << 20) + 1);
+    for (script, shown) in [("this.rawValue = 'x';", "x"), ("xfa.host.resetData();", "D")] {
+        let field = format!(
+            r#"<field name="{name}" w="150pt" h="25pt"><ui><textEdit/></ui><bind match="global"/><value><text>D</text></value><event activity="initialize"><script contentType="application/x-javascript">{script}</script></event></field>"#
+        );
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&earlier_form(&field, ""))), None).unwrap();
+        assert!(s.take_js_output(id).errors.is_empty(), "{script}");
+        let values: Vec<String> = s.get(id).unwrap().form.iter().map(|f| f.value.concat()).collect();
+        assert_eq!(values, [shown], "{script}");
+    }
+}
+
 /// A reset of the whole form gives a global value the first default its copies have, whichever of
 /// them are hidden or have none.
 #[test]

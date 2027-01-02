@@ -211,7 +211,7 @@ impl DataNode {
                 if let Some(n) = self.ensure(path, &mut budget) {
                     // A multi-select list's picks, one `value` each (see `value_at`), told apart
                     // as the packet writer does: `value` leaves only, or a group holding none.
-                    let picks = if n.children.is_empty() { n.group } else { n.children.iter().all(|c| c.name == "value" && c.children.is_empty()) };
+                    let picks = if n.children.is_empty() { n.group } else { n.can_hold_value() };
                     if picks {
                         n.children = text
                             .split('\n')

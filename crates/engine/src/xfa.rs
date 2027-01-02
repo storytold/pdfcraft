@@ -849,10 +849,15 @@ impl<'a, 'b> Runner<'a, 'b> {
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
-        let primary = self.by_som().get(som).cloned().or_else(|| names.first().cloned());
+        let own_widget = self.by_som().get(som).cloned();
+        let has_own_widget = own_widget.is_some();
+        let primary = own_widget.or_else(|| names.first().cloned());
         let mut text = value.to_string();
         // The box of a choice the value turns on, when it isn't the one at `som`.
         let mut chosen_box: Option<String> = None;
+        // Whether an object that is no check box shows the value: the one at `som` itself, if it
+        // has no widget, or a copy.
+        let mut is_shown_as_text = !has_own_widget;
         let mut changed = false;
         for name in &names {
             let Some(info) = self.fields().get(name).cloned() else { continue };
@@ -881,6 +886,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 _ => info.value.first().map_or(value.is_empty(), |v| v == value),
             };
             let updated = FieldInfo { value: new_value.clone(), ..info };
+            is_shown_as_text |= updated.kind != K::CheckBox;
             if primary.as_deref() == Some(name.as_str()) {
                 text = data_text(&updated);
             }
@@ -895,13 +901,16 @@ impl<'a, 'b> Runner<'a, 'b> {
             changed = true;
         }
         if text.is_empty() {
-            text = chosen_box.unwrap_or_default();
+            // A check box that is off doesn't say what the others show.
+            text = chosen_box.unwrap_or_else(|| if is_shown_as_text { value.to_string() } else { String::new() });
         }
-        if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
+        // A multi-select list's picks are compared as its lines, as in `reset_data`.
+        if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
             let is_new = self.is_new_global(&path);
             self.value_op(som, path.clone(), text);
             changed = true;
-            if is_new {
+            // The copies now bound to the new node, unless it could not be made.
+            if is_new && !self.is_new_global(&path) {
                 self.by_path = None;
                 self.set_value_at(path, som, value);
             }
