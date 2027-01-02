@@ -183,12 +183,13 @@ fn parse_strategy(id: &str) -> MergeStrategy {
 }
 
 /// A page Edit should read now (see [`PdfCraftApp::scan_to_read`]).
-struct ScanToRead {
-    view: usize,
-    doc: DocId,
-    page: usize,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScanToRead {
+    pub(crate) view: usize,
+    pub(crate) doc: DocId,
+    pub(crate) page: usize,
     /// The document's edit generation when it was judged.
-    generation: u64,
+    pub(crate) generation: u64,
 }
 
 /// Files to recognize, by name, and the settings they were chosen with.
@@ -588,6 +589,23 @@ impl PdfCraftApp {
         self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
     }
 
+    /// The answer to [`Self::ask_recognize_again`]'s Recognize again: read `scan` again, its
+    /// invisible text replaced by the new words in the same undoable step. A document changed
+    /// since the question (an edit behind it may have moved the page) is judged again instead.
+    pub(crate) fn recognize_again(&mut self, ctx: &egui::Context, scan: ScanToRead) {
+        if self.session.get(scan.doc).map(|d| d.edit_generation()) != Some(scan.generation) {
+            if let Some(view) = self.views.iter_mut().find(|v| v.id == scan.doc) {
+                view.auto_ocr_tried.remove(&scan.page);
+            }
+            return;
+        }
+        let mut settings = self.ocr_draft.settings();
+        settings.skip_text_pages = true;
+        settings.native_text_only = true;
+        settings.replace_invisible_text = true;
+        self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
+    }
+
     /// Edit found a scan but no engine can read it. The page is set aside until one can (rather
     /// than judged again every frame), and the web build starts downloading the models, as
     /// Recognize Text does. After a failed download it doesn't try again by itself: Recognize
@@ -610,20 +628,23 @@ impl PdfCraftApp {
         }
     }
 
+    /// Whether Edit is on: its panel is open (the Edit tab), or Edit text & images or Add text is
+    /// picked, the same test the page view uses for editing content.
+    fn edit_is_on(&self) -> bool {
+        (self.left_open() && self.left == crate::LeftPanel::Tool("edit"))
+            || matches!(self.quick_tool, crate::QuickTool::EditText | crate::QuickTool::AddText)
+    }
+
     /// The page Edit should read now, if there is one: Edit is on outside Read mode with no dialog
     /// open, nothing else is being recognized, the document may be changed, the page in view has
     /// not been read before (nor been found no scan since the document last changed), and an image
     /// covers at least half of it. Needs no OCR models, so the rules can be tested without them;
     /// the page's own text is judged by the run itself.
     fn scan_to_read(&mut self) -> Option<ScanToRead> {
-        // Edit is on when its panel is open (the Edit tab) or Edit text & images or Add text is picked,
-        // the same test the page view uses for editing content.
-        let editing = (self.left_open() && self.left == crate::LeftPanel::Tool("edit"))
-            || matches!(self.quick_tool, crate::QuickTool::EditText | crate::QuickTool::AddText);
         // Not in Read mode (which leaves the Edit tool picked but is not editing) and not beneath a
         // dialog or prompt: nothing may change the document under those. It is tried again once
         // they are gone.
-        if !editing || self.mode == crate::Mode::Read || self.modal_open() || self.ocr_run.is_some() || self.ocr_batch_running() {
+        if !self.edit_is_on() || self.mode == crate::Mode::Read || self.modal_open() || self.ocr_run.is_some() || self.ocr_batch_running() {
             return None;
         }
         let (view, doc) = self.active_ids()?;
@@ -664,7 +685,10 @@ impl PdfCraftApp {
         } else {
             None
         };
-        let Some(job) = self.session.ocr_job(id, pages, settings.clone()) else { return };
+        let Some(mut job) = self.session.ocr_job(id, pages, settings.clone()) else { return };
+        // Edit's own reading finds, in the background, a page whose only text is an earlier
+        // recognition by another program: it asks before reading that again (`land_ocr`).
+        job.offer_replacing = automatic && !settings.replace_invisible_text;
         let generation = self.session.get(id).map_or(0, |d| d.content_generation());
         let guard = job.guard.clone();
         let editable = settings.output_mode == OutputMode::EditableText;
@@ -1021,8 +1045,8 @@ impl PdfCraftApp {
             }
             // The pages are as they were, but a save (which rewrites the file) or a change of how
             // they are shown may have happened meanwhile: the guard is taken again, so the words are
-            // kept.
-            if let Some(fresh) = self.session.ocr_guard(doc) {
+            // kept (and still replace the earlier recognition when the run was to).
+            if let Some(fresh) = self.session.renew_ocr_guard(&guard) {
                 guard = fresh;
             }
         }
@@ -1060,6 +1084,26 @@ impl PdfCraftApp {
                 return;
             }
         };
+        // A page whose only text is an earlier recognition by another program (an invisible layer
+        // over the scan, which Edit would otherwise open with its old words): ask before reading it
+        // again and putting the new words in that layer's place. The question is about "this page", so
+        // it is asked only with that page in view and Edit still on. The reader may have moved on while
+        // the page was read: then the page is judged again once Edit is on with it in view.
+        if let Some(a) = auto
+            && found.iter().any(|p| p.page == a.page && p.skipped.as_deref() == Some(pdfcraft_engine::ocr::ONLY_AN_EARLIER_RECOGNITION))
+        {
+            let in_view = self.active_ids().filter(|&(view, id)| id == doc && self.views[view].current() == a.page && self.edit_is_on());
+            if let Some((view, _)) = in_view {
+                // Asked once per page here too when another view of the document started the run.
+                self.views[view].auto_ocr_tried.insert(a.page);
+                self.ask_recognize_again(ScanToRead { view, doc, page: a.page, generation: a.generation });
+            } else {
+                for view in self.views.iter_mut().filter(|v| v.id == doc) {
+                    view.auto_ocr_tried.remove(&a.page);
+                }
+            }
+            return;
+        }
         // The dialog's "Editable text" choice is honored: the recognition is not written as an
         // invisible layer here. It opens in the OCR Verify screen, whose Accept produces the
         // editable document (a NEW file) the choice promises.
@@ -1083,8 +1127,13 @@ impl PdfCraftApp {
                 }
                 // Edit's own step is marked, by its identity in the history (a run that found
                 // nothing wrote no step). Marks of steps no document holds any more are let go.
+                // Recognize again isn't marked: the user asked for it, and its Undo brings the
+                // earlier layer back, a text Recognize Text passes over.
                 let step = self.session.get(doc).and_then(|d| d.undo_step()).filter(|s| Some(*s) != step_before);
-                if automatic && let Some(step) = step {
+                if automatic
+                    && !guard.replaces_invisible_text()
+                    && let Some(step) = step
+                {
                     let session = &self.session;
                     let held = |s: pdfcraft_engine::HistoryStep| self.views.iter().any(|v| session.get(v.id).is_some_and(|d| d.holds_step(s)));
                     self.auto_ocr_steps.retain(|&s| held(s));
@@ -1452,6 +1501,12 @@ mod tests {
     /// so each run adds a word of its own), as Edit (`automatic`) or the user started it, landed on
     /// the active document.
     fn finish_made_up_ocr(app: &mut PdfCraftApp, jobs: &ManualJobs, automatic: bool, n: u16) {
+        let run = run_of(app, automatic, false);
+        finish_made_up_run(app, jobs, run, n);
+    }
+
+    /// [`finish_made_up_ocr`] for a `run` already set up.
+    fn finish_made_up_run(app: &mut PdfCraftApp, jobs: &ManualJobs, run: OcrRun, n: u16) {
         let doc = app.active_ids().unwrap().1;
         let word = pdfcraft_engine::ocr::PlacedWord {
             text: format!("scanned{n}"),
@@ -1462,9 +1517,93 @@ mod tests {
             source: "ocrs".into(),
         };
         let page = OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() };
-        app.ocr_run = Some(run_of(app, automatic, false));
+        app.ocr_run = Some(run);
         deliver(app, jobs, doc, Ok(vec![page]));
         app.poll_ocr(&egui::Context::default());
+    }
+
+    /// #9827: Undo of Recognize again says only what it undid. The earlier layer is back then, so
+    /// Recognize Text would pass the page over.
+    #[test]
+    fn undoing_recognize_again_says_only_what_it_undid() {
+        let ctx = egui::Context::default();
+        let (mut app, jobs) = app_on_manual_jobs();
+        app.set_option(&ctx, "language", "en").unwrap();
+        let id = app.active_ids().unwrap().1;
+        let settings = OcrSettings { replace_invisible_text: true, ..Default::default() };
+        let guard = app.session.ocr_job(id, &[0], settings).unwrap().guard;
+        let run = OcrRun { guard, ..run_of(&app, true, false) };
+        finish_made_up_run(&mut app, &jobs, run, 0);
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
+        assert_eq!(said(&mut app, &ctx, true), "Undid Recognize text");
+    }
+
+    /// #9828: the question about an earlier recognition says "this page", so it is asked only while
+    /// that page is in view and Edit is on. If the reader has moved on when the result arrives,
+    /// nothing is asked, and the page is judged again once Edit is on with it in view. In Read mode,
+    /// which leaves the Edit tool picked, and beneath a dialog it isn't asked before they end.
+    #[test]
+    fn the_question_about_an_earlier_recognition_is_asked_only_over_its_page() {
+        let ctx = egui::Context::default();
+        let (mut app, jobs) = app_on_manual_jobs();
+        let doc = app.active_ids().unwrap().1;
+        app.session.apply(doc, Edit::InsertBlankPage { at: 1, width: 595.0, height: 842.0 }).unwrap();
+        let info = app.session.get(doc).unwrap().info.clone();
+        app.views[0].document_changed(&ctx, &info);
+        let earlier = || {
+            let skipped = Some(pdfcraft_engine::ocr::ONLY_AN_EARLIER_RECOGNITION.to_string());
+            vec![OcrPage { page: 0, words: Vec::new(), already_on_page: 0, skipped, notes: Vec::new() }]
+        };
+        // Edit reads page 1 and finds only an earlier recognition; `meanwhile` happens before the
+        // result arrives. Whether the question is asked.
+        let asked = |app: &mut PdfCraftApp, meanwhile: &dyn Fn(&mut PdfCraftApp)| {
+            assert_eq!(found(app), Some(0), "page 1 is to be read");
+            let started = app.active_ids().unwrap().0;
+            app.views[started].auto_ocr_tried.insert(0);
+            app.ocr_run = Some(run_of(app, true, false));
+            meanwhile(app);
+            deliver(app, &jobs, doc, Ok(earlier()));
+            app.poll_ocr(&ctx);
+            assert!(app.ocr_run.is_none(), "the run is over");
+            let asked = app.prompts.recognize_again.take().is_some();
+            close_dialogs(app);
+            asked
+        };
+
+        assert!(!asked(&mut app, &|app| app.views[0].go_to_page(1)), "not asked over page 2");
+        assert_eq!(app.views[0].current(), 1);
+        app.views[0].go_to_page(0);
+        assert!(!asked(&mut app, &|app| app.quick_tool = QuickTool::Select), "not asked once Edit is off");
+        app.quick_tool = QuickTool::EditText;
+        // The page is in view again: asked, and only once.
+        assert!(asked(&mut app, &|_| ()), "asked over page 1");
+        assert_eq!(found(&mut app), None, "asked once");
+
+        // In a split view, the view in front counts: asked there when it shows the page, and once.
+        app.views[0].auto_ocr_tried.clear();
+        assert!(asked(&mut app, &|app| app.toggle_split(&ctx)), "asked in the second view");
+        assert_eq!((app.active, found(&mut app)), (Some(1), None), "asked once there");
+
+        // Read mode, or a dialog, comes up before the result: it waits, and the question with it.
+        for read_mode in [true, false] {
+            let (mut app, jobs) = app_on_manual_jobs();
+            let doc = app.active_ids().unwrap().1;
+            app.views[0].auto_ocr_tried.insert(0);
+            app.ocr_run = Some(run_of(&app, true, false));
+            if read_mode {
+                app.mode = Mode::Read;
+            } else {
+                crate::js_dialogs::open_console(&mut app);
+            }
+            deliver(&app, &jobs, doc, Ok(earlier()));
+            app.poll_ocr(&ctx);
+            assert!(app.edit_is_on(), "Edit is still picked");
+            assert!(app.ocr_run.is_some() && app.prompts.recognize_again.is_none(), "not asked yet (Read mode: {read_mode})");
+            app.mode = Mode::Edit;
+            close_dialogs(&mut app);
+            app.poll_ocr(&ctx);
+            assert!(app.ocr_run.is_none() && app.prompts.recognize_again.is_some(), "asked once it is over (Read mode: {read_mode})");
+        }
     }
 
     /// #6655: Edit's recognition is still known once the history is full and its oldest steps are

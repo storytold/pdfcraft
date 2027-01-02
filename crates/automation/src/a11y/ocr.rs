@@ -44,6 +44,7 @@ impl Automation {
             ("skip_text_pages", &mut settings.skip_text_pages),
             ("skip_text_files", &mut settings.skip_text_files),
             ("force_ocr", &mut settings.force_ocr),
+            ("replace_invisible_text", &mut settings.replace_invisible_text),
         ] {
             if let Some(on) = a.opt_bool(key)? {
                 *flag = on;
@@ -215,6 +216,10 @@ impl Automation {
         if a.get("region").is_some() {
             if pages.len() != 1 {
                 return Err(ToolError::InvalidArgs("region reads one page: name it in pages".into()));
+            }
+            // Replacing takes the earlier recognition off the whole page, not only the region.
+            if settings.replace_invisible_text {
+                return Err(ToolError::InvalidArgs("replace_invisible_text replaces a whole page's earlier recognition: leave region out".into()));
             }
             settings.region = self.ocr_region(a, id, pages[0], &settings)?;
         }
