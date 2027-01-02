@@ -57,7 +57,11 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     } else {
         app.pane_front(place).and_then(|i| app.views.get(i)).map(|v| StripTab::View(v.pane.key))
     };
-    let strip_label = if place == Place::Main { tl!("Documents") } else { tl!("Split view documents") }.to_string();
+    let strip_label = match place {
+        Place::Main | Place::Detached(_) => tl!("Documents"),
+        Place::Second => tl!("Split view documents"),
+    }
+    .to_string();
     let source = keyed(&entries, |entry: &StripEntry| entry.key.clone()).with_text(|entry: &StripEntry| Cow::Borrowed(entry.label.as_str()));
     let item_count = entries.len();
     let entries_ref = &entries;
@@ -69,13 +73,17 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
             .can_close(move |key: &StripTab| entries_ref.iter().any(|entry| &entry.key == key && entry.closable))
             .reorder(ReorderRule::new())
             .drag_preview(RowPreview::None)
-            .can_drag(|key: &StripTab| matches!(key, StripTab::View(_)))
-            .accepts(move |drag: &ListDrag<StripTab>, _, insert| {
-                if has_combine && insert >= item_count {
-                    return false;
-                }
-                drag.keys.iter().all(|k| matches!(k, StripTab::View(_)))
-            });
+            .can_drag(|key: &StripTab| matches!(key, StripTab::View(_)));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            strip = strip.tear_off();
+        }
+        strip = strip.accepts(move |drag: &ListDrag<StripTab>, _, insert| {
+            if has_combine && insert >= item_count {
+                return false;
+            }
+            drag.keys.iter().all(|k| matches!(k, StripTab::View(_)))
+        });
         if let Some(selected) = selected.clone() {
             strip = strip.shown(selected);
         }
@@ -326,13 +334,14 @@ fn paint_group_overlays(app: &PdfCraftApp, ui: &egui::Ui, tab_rects: &[(StripTab
     group_rects
 }
 
-fn select_strip_tab(app: &mut PdfCraftApp, tab: StripTab) {
+fn select_strip_tab(app: &mut PdfCraftApp, place: Place, tab: StripTab) {
     match tab {
         StripTab::Group(gid) => app.toggle_group_collapsed(gid),
         StripTab::View(k) => {
-            if let Some(i) = app.tab_with_key(k) {
-                app.active = Some(i);
-                app.combine_tab.focused = false;
+            if let Some(index) = app.tab_with_key(k)
+                && app.place_of(index) == Some(place)
+            {
+                app.activate_tab_key(k);
             }
         }
         StripTab::Combine => {
@@ -347,7 +356,7 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
         match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 for key in keys {
-                    select_strip_tab(app, key);
+                    select_strip_tab(app, place, key);
                 }
             }
             // Double-clicking a saved document's tab renames its file, as in Finder and File Explorer.
@@ -401,7 +410,7 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
     }
 
     if let Some(picked) = output.picked {
-        select_strip_tab(app, picked);
+        select_strip_tab(app, place, picked);
     }
 
     for closed in output.closed {
@@ -409,6 +418,21 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
             StripTab::View(key) => app.tab_action(ui.ctx(), Action::Close(key)),
             StripTab::Combine => app.close_combine_tab(ui.ctx()),
             StripTab::Group(_) => {}
+        }
+    }
+
+    if let Some(torn) = output.torn_off {
+        let keys: Vec<u64> = torn
+            .keys
+            .into_iter()
+            .filter_map(|key| match key {
+                StripTab::View(key) => Some(key),
+                StripTab::Group(_) | StripTab::Combine => None,
+            })
+            .collect();
+        if let StripTab::View(grabbed) = torn.grabbed {
+            let position = ui.ctx().input(|input| input.viewport().outer_rect.map(|outer| outer.min + torn.pointer.to_vec2()));
+            app.detach_tabs(&keys, grabbed, position);
         }
     }
 
@@ -535,6 +559,10 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
         if MenuItem::new(tl!("Duplicate tab").to_string()).show(ui).ran {
             chosen = Some(Action::Duplicate(tab));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if MenuItem::new(tl!("Move tab to new window").to_string()).show(ui).ran {
+            chosen = Some(Action::Detach(tab));
+        }
 
         Divider::horizontal().show(ui);
 
@@ -551,11 +579,13 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
             chosen = Some(Action::Reopen);
         }
         Divider::horizontal().show(ui);
-        if MenuItem::new(tl!("Split right").to_string()).show(ui).ran {
-            chosen = Some(Action::Split { tab, down: false });
-        }
-        if MenuItem::new(tl!("Split down").to_string()).show(ui).ran {
-            chosen = Some(Action::Split { tab, down: true });
+        if !matches!(place, Place::Detached(_)) {
+            if MenuItem::new(tl!("Split right").to_string()).show(ui).ran {
+                chosen = Some(Action::Split { tab, down: false });
+            }
+            if MenuItem::new(tl!("Split down").to_string()).show(ui).ran {
+                chosen = Some(Action::Split { tab, down: true });
+            }
         }
         Divider::horizontal().show(ui);
         if MenuItem::new(reveal_label.clone()).enabled(CAN_REVEAL && path.is_some()).show(ui).ran

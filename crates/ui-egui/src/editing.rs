@@ -760,8 +760,13 @@ impl PdfCraftApp {
     fn apply_other_pane_edit(&mut self, ctx: &egui::Context, i: usize) -> (bool, Option<u64>, Option<u64>) {
         use crate::panes::Place;
         let Some(place) = self.views.get(i).map(|v| v.place()) else { return (true, None, None) };
-        let other = if place == Place::Main { Place::Second } else { Place::Main };
-        let Some((k, key, id)) = self.panes.split.and_then(|_| self.pane_front(other)).filter(|&k| k != i).and_then(|k| {
+        let (other, needs_split) = match place {
+            Place::Main => (Place::Second, true),
+            Place::Second => (Place::Main, true),
+            Place::Detached(_) => (self.panes.main_focus, false),
+        };
+        let other_front = if needs_split && self.panes.split.is_none() { None } else { self.pane_front(other) };
+        let Some((k, key, id)) = other_front.filter(|&k| k != i).and_then(|k| {
             self.views.get(k).filter(|v| v.session.pending_edit.is_some() || v.session.forms.scroll_commit.is_some()).map(|v| (k, v.view_key(), v.id))
         }) else {
             return (true, None, None);
@@ -1459,7 +1464,11 @@ impl PdfCraftApp {
     /// reopened. This marks the tabs; it applies nothing.
     pub(crate) fn settle_typing_quietly(&mut self, i: usize) {
         use crate::panes::Place;
-        let other = self.views.get(i).map(|v| if v.place() == Place::Main { Place::Second } else { Place::Main });
+        let other = self.views.get(i).and_then(|view| match view.place() {
+            Place::Main => Some(Place::Second),
+            Place::Second => Some(Place::Main),
+            Place::Detached(_) => None,
+        });
         let other = other.and_then(|p| self.panes.split.and_then(|_| self.pane_front(p)));
         for k in std::iter::once(i).chain(other.filter(|&k| k != i)) {
             if let Some(view) = self.views.get_mut(k)

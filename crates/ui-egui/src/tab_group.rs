@@ -201,7 +201,7 @@ impl PdfCraftApp {
         let mut dirty = Vec::new();
         for key in keys {
             let Some(i) = self.tab_with_key(key) else { continue };
-            if self.hold_close_for_ocr_review(i) {
+            if self.hold_close_for_ocr_review(ctx, i) {
                 continue;
             }
             if self.asks_before_closing(i)
