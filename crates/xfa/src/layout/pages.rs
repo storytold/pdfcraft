@@ -179,12 +179,18 @@ impl Layouter<'_> {
             // and line spacing stay unchanged and links and underlines follow the glyphs. The
             // span remembers the lift so a page break still falls where the unshifted text
             // would have broken, and the shift is not cancelled on the next page.
+            let unshifted = s.baseline;
             s.baseline -= baseline_shift;
             s.lift = baseline_shift;
             if s.face.underline {
                 let w = s.face.width(&s.text);
                 let y = s.baseline + s.face.size * UNDERLINE_DROP;
+                let at = self.item_count();
                 self.push(Item::Line { from: (s.x, y), to: (s.x + w, y), width: (s.face.size * 0.06).max(0.3), color: s.face.color, dashed: false })?;
+                // Even when the span is blank and draws no text, the underline stays with its line.
+                if baseline_shift != 0.0 && self.item_count() > at {
+                    self.shifted_lines.push((at, (unshifted - s.face.size * 0.8, unshifted + s.face.size * 0.2)));
+                }
             }
             if !s.text.trim().is_empty() {
                 self.push(Item::Text(s))?;

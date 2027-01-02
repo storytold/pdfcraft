@@ -71,6 +71,7 @@ impl Layouter<'_> {
         if self.leaves.last().is_some_and(|leaf| leaf.0 == start) {
             self.leaves.pop();
         }
+        self.shifted_lines.retain(|l| l.0 < start);
     }
 
     /// Draw `node` at `rect`, shown where it and what it is inside say ([`Common::views`]): an

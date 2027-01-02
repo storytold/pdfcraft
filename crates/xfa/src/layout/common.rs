@@ -301,26 +301,6 @@ pub(super) fn solid_extent(item: &Item) -> Option<(f64, f64)> {
     }
 }
 
-/// The extent of `text` when `line` is its underline and the template shifted its baseline: the
-/// line is then kept with the text by a page break, as it would be unshifted, not cut off by the
-/// shift. `None` for any other pair.
-pub(super) fn shifted_underline_extent(line: &Item, text: &Item) -> Option<(f64, f64)> {
-    fn bare(item: &Item) -> &Item {
-        match item {
-            Item::Only { item, .. } => bare(item),
-            other => other,
-        }
-    }
-    match (bare(line), bare(text)) {
-        (Item::Line { from, .. }, Item::Text(s))
-            if s.lift != 0.0 && (from.1 - (s.baseline + s.face.size * super::items::UNDERLINE_DROP)).abs() < 0.01 && (from.0 - s.x).abs() < 0.01 =>
-        {
-            solid_extent(text)
-        }
-        _ => None,
-    }
-}
-
 /// `item` as the part above `cut` and the part below: solid items go whole to the side their
 /// top is on, fills and lines crossing the cut are cut in two.
 pub(super) fn divide(item: Item, cut: f64) -> (Option<Item>, Option<Item>) {

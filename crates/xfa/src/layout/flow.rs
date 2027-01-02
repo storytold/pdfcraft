@@ -1,6 +1,4 @@
-use super::common::{
-    WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, shifted_underline_extent, solid_extent, split_line, split_widget, widget_box,
-};
+use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
 use super::{
     Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_ITEMS, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
@@ -40,6 +38,7 @@ impl Layouter<'_> {
         let undo =
             (splits && y + h > rect.bottom() + 0.01).then(|| (self.fields, self.names.clone(), self.taken.clone(), self.items, self.text_bytes));
         self.leaves.clear();
+        self.shifted_lines.clear();
         self.field_border = None;
         self.draw_node(node, Rect::new(x, y, w, h), ctx, depth, sib)?;
         let border_items = self.field_border.take();
@@ -57,6 +56,7 @@ impl Layouter<'_> {
             .fold(y + h, f64::max);
         if y + h <= rect.bottom() + 0.01 && drawn <= page_h + 0.01 {
             self.leaves.clear();
+            self.shifted_lines.clear();
             self.place(h);
             return Ok(());
         }
@@ -73,6 +73,7 @@ impl Layouter<'_> {
                 self.items = items;
                 self.text_bytes = text_bytes;
                 self.leaves.clear();
+                self.shifted_lines.clear();
                 return self.place_block(node, x, (w, h), ctx, depth, sib, false);
             }
             return self.split_block(first, y, drawn, flows_on);
@@ -90,6 +91,13 @@ impl Layouter<'_> {
                     // Drawn again round each piece, and counted then: not twice.
                     let removed = p.items.drain(start..end).count();
                     self.items = self.items.saturating_sub(removed);
+                    // The underlines after the removed items move up with them.
+                    self.shifted_lines.retain(|l| !(start..end).contains(&l.0));
+                    for l in &mut self.shifted_lines {
+                        if l.0 >= end {
+                            l.0 -= removed;
+                        }
+                    }
                 }
                 f.common.border.as_ref()
             }
@@ -156,11 +164,12 @@ impl Layouter<'_> {
             }
         }
         // The underline of text the template shifted goes with that text, on the side of the
-        // break its unshifted place is.
-        let tails: Vec<Option<(f64, f64)>> = items.windows(2).map(|w| if let [a, b] = w { shifted_underline_extent(a, b) } else { None }).collect();
-        for (slot, tail) in extents.iter_mut().zip(tails) {
-            if slot.is_none() {
-                *slot = tail;
+        // break its unshifted place is (unless it is in a leaf kept whole).
+        for (at, extent) in std::mem::take(&mut self.shifted_lines) {
+            if let Some(slot) = at.checked_sub(first).and_then(|i| extents.get_mut(i))
+                && slot.is_none()
+            {
+                *slot = Some(extent);
             }
         }
         // The empty field being split: its widget is no solid item, so the break may go through it.

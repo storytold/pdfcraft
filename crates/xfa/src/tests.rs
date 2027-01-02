@@ -253,6 +253,33 @@ fn template_baseline_shift_survives_a_page_break() {
     }
 }
 
+/// An underlined blank of text the template lowered draws no text, only its line, yet a page
+/// break keeps the line with the words of its row, as it would be unshifted.
+#[test]
+fn a_shifted_underlined_blank_stays_on_the_page_of_its_line() {
+    let rows: String = (0..30).map(|i| format!(r#"<p style="margin:0">w{i:02}<span style="text-decoration:underline">   </span></p>"#)).collect();
+    let xdp = format!(
+        r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="36pt" y="36pt" w="200pt" h="100pt"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <draw name="long" w="100pt"><font typeface="Courier" size="10pt" baselineShift="-0.125in"/><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">{rows}</body></exData></value></draw>
+</subform>
+</template></xdp:xdp>"##
+    );
+    let form = layout_xml(&xdp).unwrap();
+    assert!(form.pages.len() > 1, "the text runs over into another content area");
+    for page in &form.pages {
+        let mut bases: Vec<f64> = page.items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s.baseline) } else { None }).collect();
+        let mut lines: Vec<f64> = page.items.iter().filter_map(|i| if let Item::Line { from, .. } = i { Some(from.1) } else { None }).collect();
+        bases.sort_by(f64::total_cmp);
+        lines.sort_by(f64::total_cmp);
+        assert_eq!(bases.len(), lines.len(), "each row's underline is on its row's page");
+        for (base, line) in bases.iter().zip(&lines) {
+            assert!((line - base - 1.0).abs() < 1e-6, "the underline {line} sits under the baseline {base}");
+        }
+    }
+}
+
 /// A growing non-interactive field is measured in the face its text is drawn in: condensed,
 /// its text takes fewer lines and the field grows only to hold them.
 #[test]
