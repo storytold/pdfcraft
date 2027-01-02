@@ -1,7 +1,8 @@
 //! Add alternate text: the document's figures one by one, their alternate text, and marking a
 //! figure as decorative (its content becomes an artifact and its tag goes away).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 use pdfcraft_content::Matrix;
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, PdfString, Stream};
@@ -1050,9 +1051,9 @@ enum FormArtifact {
 }
 
 /// The stream `form` (which an MCR's `/Stm` names) with its marked content `ids` made artifacts,
-/// without changing the document. Its named property lists are its own `/Resources`, or the
-/// page's when it has none.
-fn artifact_form(doc: &Document, form: ObjRef, page: Option<&Dict>, ids: &HashSet<i64>, require_all: bool, spent: &mut usize) -> FormArtifact {
+/// without changing the document. Its named property lists are those of its own `/Resources`, or
+/// of `inherited` when it has none.
+fn artifact_form(doc: &Document, form: ObjRef, inherited: Option<&Dict>, ids: &HashSet<i64>, require_all: bool, spent: &mut usize) -> FormArtifact {
     let target = doc.get(form);
     let Object::Stream(s) = &*target else { return FormArtifact::NotFound };
     let mut budget = DecodeBudget::page();
@@ -1067,7 +1068,7 @@ fn artifact_form(doc: &Document, form: ObjRef, page: Option<&Dict>, ids: &HashSe
     }
     let props = match s.dict.get(b"Resources") {
         Some(_) => sub_dict(doc, &sub_dict(doc, &s.dict, b"Resources"), b"Properties"),
-        None => page.map(|p| page_properties(doc, p)).unwrap_or_default(),
+        None => inherited.map(|res| sub_dict(doc, res, b"Properties")).unwrap_or_default(),
     };
     let pieces = pdfcraft_content::Pieces::join(&[data.as_slice()]);
     let mut found = HashSet::new();
@@ -1094,6 +1095,43 @@ fn artifact_form(doc: &Document, form: ObjRef, page: Option<&Dict>, ids: &HashSe
     FormArtifact::Ready(Stream::flate(dict, &new), key)
 }
 
+/// The resources each form without `/Resources` takes on `page`: those of the content drawing it.
+/// Forms are followed level by level, so one drawn in several places takes those nearest the page,
+/// within the page's decode and form allowance.
+fn inherited_resources(doc: &Document, page: &Dict) -> HashMap<ObjRef, Rc<Dict>> {
+    let mut budget = DecodeBudget::page();
+    let content = page_content_within(doc, page, &mut budget);
+    let mut queue = VecDeque::from([(content, Rc::new(sub_dict(doc, page, b"Resources")))]);
+    let (mut seen, mut inherited) = (HashSet::new(), HashMap::new());
+    while let Some((content, res)) = queue.pop_front() {
+        let xobjects = sub_dict(doc, &res, b"XObject");
+        for op in pdfcraft_content::parse(&content).ops.iter().filter(|op| op.is("Do")) {
+            let Some(r) = op.name(0).and_then(|n| xobjects.get(n)).and_then(Object::as_ref) else { continue };
+            if !seen.insert(r) {
+                continue;
+            }
+            let target = doc.get(r);
+            let Object::Stream(s) = &*target else { continue };
+            if s.dict.name(b"Subtype") != Some(b"Form") {
+                continue;
+            }
+            if !budget.enter_form() {
+                return inherited;
+            }
+            let form_res = if s.dict.contains(b"Resources") {
+                Rc::new(sub_dict(doc, &s.dict, b"Resources"))
+            } else {
+                inherited.insert(r, Rc::clone(&res));
+                Rc::clone(&res)
+            };
+            if let Ok((data, _)) = budget.decode_with_damage(doc, s, usize::MAX) {
+                queue.push_back((data, form_res));
+            }
+        }
+    }
+    inherited
+}
+
 /// Plan the artifact rewrite of every form holding some of a tag's content. Nothing changes.
 fn plan_forms(
     doc: &Document,
@@ -1103,9 +1141,17 @@ fn plan_forms(
     spent: &mut usize,
 ) -> Result<Vec<(ObjRef, Stream, Option<i64>)>, FormArtifact> {
     let mut ready = Vec::with_capacity(forms.len());
+    // Each page is walked once, and only for a form that has no resources of its own.
+    let mut walked: HashMap<ObjRef, HashMap<ObjRef, Rc<Dict>>> = HashMap::new();
     for (form, pg, ids) in forms {
-        let page = pg.and_then(|r| pages.iter().find(|p| p.obj == r)).map(|p| &p.dict);
-        match artifact_form(doc, *form, page, ids, require_all, spent) {
+        let bare = matches!(&*doc.get(*form), Object::Stream(s) if !s.dict.contains(b"Resources"));
+        let page = pg.filter(|_| bare).and_then(|r| pages.iter().find(|p| p.obj == r));
+        let inherited = page.map(|p| {
+            let drawn = walked.entry(p.obj).or_insert_with(|| inherited_resources(doc, &p.dict));
+            // A form the walk doesn't reach is looked up in the page's resources.
+            drawn.get(form).cloned().unwrap_or_else(|| Rc::new(sub_dict(doc, &p.dict, b"Resources")))
+        });
+        match artifact_form(doc, *form, inherited.as_deref(), ids, require_all, spent) {
             FormArtifact::Ready(stream, key) => ready.push((*form, stream, key)),
             FormArtifact::NotFound if !require_all => {}
             other => return Err(other),
