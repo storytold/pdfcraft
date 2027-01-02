@@ -295,6 +295,8 @@ impl Session {
         let highlight = self.field_highlight;
         let xfa_time_scale = self.xfa_time_scale.unwrap_or(1);
         let xfa_answers = self.xfa_answers.take().unwrap_or_default();
+        #[cfg(not(target_arch = "wasm32"))]
+        let opening_deadline = self.opening_deadline;
         let doc = self.doc_mut(id)?;
         // A script of an XFA click run on a worker ran away: the form's scripts go off, whether
         // or not the click was kept.
@@ -349,6 +351,10 @@ impl Session {
             runner.doc.zoom = doc.js_zoom;
             runner.doc.page = doc.js_page;
             runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(deadline) = opening_deadline {
+                runner.limit_callbacks(deadline.saturating_duration_since(std::time::Instant::now()));
+            }
             cx.js = Some(runner);
         }
         cx.renamed_fields.clear();
@@ -745,7 +751,7 @@ impl Session {
     /// Unsaved when the working graph is not the last opened or saved file. Undo back to that
     /// file is clean; undo past a later save is not, because the restored snapshot's own base
     /// is an earlier revision.
-    pub(super) fn sync_dirty(doc: &mut Document) {
+    pub(crate) fn sync_dirty(doc: &mut Document) {
         doc.dirty = doc.editor.as_ref().is_some_and(|e| e.unsaved_file || e.cos.is_modified() || !Arc::ptr_eq(e.cos.bytes(), &e.saved));
     }
 
@@ -965,7 +971,7 @@ impl Session {
 
     /// After a refresh failed: draw the display bytes it left (the original, once released),
     /// so the page still shows a document.
-    pub(super) fn show_released(doc: &mut Document) {
+    pub(crate) fn show_released(doc: &mut Document) {
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
     }
 

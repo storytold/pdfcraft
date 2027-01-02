@@ -108,6 +108,12 @@ pub trait Scripts {
     ) -> Option<ScriptResult> {
         None
     }
+
+    /// A value a script set on another field that the field does not take (`why`), such as text
+    /// longer than its `/MaxLen`: the field keeps its value, and this says so (on the console).
+    fn refused(&mut self, why: &str) {
+        let _ = why;
+    }
 }
 
 /// No script engine (or JavaScript turned off): scripts change nothing.
@@ -288,7 +294,10 @@ fn mk_owners_for(doc: &Document, all: &[Field], changes: &[FieldChange]) -> std:
     mk_owners
 }
 
-/// Apply one script change `c` against `all` (the fields read before the batch).
+/// Apply one script change `c` against `all` (the fields read before the batch). With
+/// `refuse_invalid`, a value the field does not take ([`FormError::Invalid`] from writing it, which
+/// writes nothing) is refused: `scripts` is told why and the rest of `c` still applies. Without it,
+/// that error is returned, for a caller that handles each change's refusal itself.
 fn apply_one_change(
     doc: &mut Document,
     all: &[Field],
@@ -296,6 +305,7 @@ fn apply_one_change(
     c: &FieldChange,
     except: (&str, Option<ObjRef>),
     scripts: &mut dyn Scripts,
+    refuse_invalid: bool,
 ) -> Result<(), FormError> {
     let (except_name, except_object) = except;
     let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else {
@@ -326,9 +336,16 @@ fn apply_one_change(
             _ => None,
         };
         if let Some(value) = value {
-            write_changed_value(doc, f, c, &value)?;
-            if c.formatted {
-                crate::redraw_calculated_value(doc, f, v, scripts)?;
+            // `write_value` refuses a value before writing anything, so a refused one leaves the
+            // field as it was (and there is no new value to redraw).
+            match write_changed_value(doc, f, c, &value) {
+                Ok(()) => {
+                    if c.formatted {
+                        crate::redraw_calculated_value(doc, f, v, scripts)?;
+                    }
+                }
+                Err(FormError::Invalid(why)) if refuse_invalid => scripts.refused(&why),
+                Err(e) => return Err(e),
             }
         }
     }
@@ -472,7 +489,10 @@ fn mark_touched(all: &[Field], touched_objs: &mut HashSet<ObjRef>, touched_names
 
 /// Apply script changes to other fields (values written without re-running their scripts;
 /// read-only, required and visibility as flags; button captions). `except` is the event's own
-/// field, whose value the event sets.
+/// field, whose value the event sets. A value the field does not take (text longer than its
+/// `/MaxLen`, ISO 32000-2 §12.7.5.3 Table 232, or an option it doesn't have) is refused as typing
+/// it is: the field keeps its value, `scripts` is told why, and the script's other changes still
+/// apply.
 pub(crate) fn apply_changes(
     doc: &mut Document,
     changes: &[FieldChange],
@@ -496,7 +516,7 @@ pub(crate) fn apply_changes(
 
     for c in changes {
         refresh_if_touched(doc, &mut all, &mut touched_objs, &mut touched_names, c);
-        apply_one_change(doc, &all, &mk_owners, c, (except, except_object), scripts)?;
+        apply_one_change(doc, &all, &mk_owners, c, (except, except_object), scripts, true)?;
         mark_touched(&all, &mut touched_objs, &mut touched_names, c);
     }
     Ok(())
@@ -562,7 +582,7 @@ pub fn apply_script_changes_each(
             for color in [&c.text_color, &c.fill_color, &c.stroke_color].into_iter().flatten() {
                 js_color(color)?;
             }
-            apply_one_change(doc, &all, &mk_owners, c, ("", None), scripts)
+            apply_one_change(doc, &all, &mk_owners, c, ("", None), scripts, false)
         })();
         mark_touched(&all, &mut touched_objs, &mut touched_names, c);
         value_changed |= c.value.is_some() && res.is_ok();

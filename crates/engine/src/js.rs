@@ -204,6 +204,37 @@ impl JsOutput {
         }
     }
 
+    /// Notes on the console, and drops, what scripts that ran unasked as the document opened
+    /// asked for that a person should choose: opening a link, submitting the form, printing,
+    /// saving, opening an attached file or another document, adding or showing a page from a
+    /// template, or showing a panel (and a reset left here: the opening applies the document
+    /// scripts' own). Turning a page, zooming, moving the focus and turning field highlighting on
+    /// or off stay; a beep is dropped without a note.
+    fn drop_unasked_requests(&mut self) {
+        let mut notes = Vec::new();
+        self.requests.retain(|r| {
+            let what = match r {
+                // Dropped without a note, as a script run unasked before saving or printing.
+                Request::Beep => return false,
+                Request::GoToPage(_) | Request::Highlight(_) | Request::Zoom(_) | Request::Focus(_) | Request::FocusField { .. } => {
+                    return true;
+                }
+                Request::LaunchUrl(u) => format!("open {u}"),
+                Request::Submit(u) => format!("submit the form to {u}"),
+                Request::Print => "print".into(),
+                Request::SaveAs => "save the document as a new file".into(),
+                Request::OpenAttachment { name, .. } => format!("open the attached file {name}"),
+                Request::OpenDoc(path) => format!("open the document {path}"),
+                Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } => "add or show a page from a template".into(),
+                Request::ShowPanel(_) => "show a side panel".into(),
+                Request::Reset(_) => "reset fields".into(),
+            };
+            notes.push(format!("A document script asked to {what} as the document opened; only a button may do that"));
+            false
+        });
+        self.say(notes);
+    }
+
     /// Adds what other scripts produced, telling a document script's error once.
     pub fn append(&mut self, other: JsOutput) {
         self.alert(other.alerts);
@@ -471,6 +502,10 @@ pub struct JsRunner {
     pub(crate) callbacks_touched_realm: bool,
     #[cfg(not(target_arch = "wasm32"))]
     callback_started: Option<std::time::Instant>,
+    /// How long this runner's callbacks may run together, from the first one: 10 s for an edit,
+    /// [`OPENING_TIME`] as the document opens.
+    #[cfg(not(target_arch = "wasm32"))]
+    callback_budget: std::time::Duration,
     /// Source/order cache for this edit only; each callback still snapshots current field values.
     calculations: Option<Vec<(usize, String)>>,
     // Cache at most 4,096 field identities in the current edit. Entries only survive value-only
@@ -603,6 +638,8 @@ impl JsRunner {
             callbacks_touched_realm: false,
             #[cfg(not(target_arch = "wasm32"))]
             callback_started: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            callback_budget: EDIT_CALLBACK_TIME,
             runtime: Default::default(),
             calculations: None,
             snapshot_fields: Default::default(),
@@ -610,11 +647,49 @@ impl JsRunner {
         }
     }
 
+    /// Run `job` in the document's realm within the time this runner's callbacks have left.
+    fn dispatch(&mut self, job: pdfcraft_js::session::Job) -> Outcome {
+        #[cfg(not(target_arch = "wasm32"))]
+        let remaining = self.callback_time_left();
+        let o = match self.runtime.lock() {
+            #[cfg(not(target_arch = "wasm32"))]
+            Ok(mut runtime) if !remaining.is_zero() => runtime.run_with_limit(job, &[], remaining),
+            #[cfg(not(target_arch = "wasm32"))]
+            Ok(_) => Outcome {
+                execution_refused: true,
+                realm_untouched: true,
+                error: Some("form script callbacks exceeded their shared execution budget".into()),
+                ..Default::default()
+            },
+            #[cfg(target_arch = "wasm32")]
+            Ok(mut runtime) => runtime.run(job, &[]),
+            Err(_) => Outcome { execution_refused: true, error: Some("document script runtime is unavailable".into()), ..Default::default() },
+        };
+        self.callbacks_touched_realm |= !o.realm_untouched;
+        o
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn callback_time_left(&mut self) -> std::time::Duration {
-        std::time::Duration::from_secs(10).saturating_sub(self.callback_started.get_or_insert_with(std::time::Instant::now).elapsed())
+        self.callback_budget.saturating_sub(self.callback_started.get_or_insert_with(std::time::Instant::now).elapsed())
+    }
+
+    /// Hold this runner's callbacks, from now, to `budget` together.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn limit_callbacks(&mut self, budget: std::time::Duration) {
+        self.callback_budget = budget;
+        self.callback_started = Some(std::time::Instant::now());
     }
 }
+
+/// How long the field scripts one edit runs may take together.
+#[cfg(not(target_arch = "wasm32"))]
+const EDIT_CALLBACK_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Longest the document scripts, and the calculations a value they set starts, may run together
+/// as a document opens. Real forms' document scripts define functions and set a few fields, in
+/// milliseconds; a script past this is stopped and nothing it did applies.
+const OPENING_TIME: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Index calculation sources by PDF object identity, retaining their matching snapshot positions.
 pub(crate) fn calculation_scripts(cos: &pdfcraft_cos::Document, fields: &[Field]) -> Vec<(usize, String)> {
@@ -690,29 +765,10 @@ impl Scripts for JsRunner {
             calculations,
             timer: None,
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        let remaining = self.callback_time_left();
-        let o = match self.runtime.lock() {
-            #[cfg(not(target_arch = "wasm32"))]
-            Ok(mut runtime) if !remaining.is_zero() => runtime.run_with_limit(job, &[], remaining),
-            #[cfg(not(target_arch = "wasm32"))]
-            Ok(_) => Outcome {
-                execution_refused: true,
-                realm_untouched: true,
-                error: Some("form script callbacks exceeded their shared execution budget".into()),
-                ..Default::default()
-            },
-            #[cfg(target_arch = "wasm32")]
-            Ok(mut runtime) => runtime.run(job, &[]),
-            Err(_) => Outcome { execution_refused: true, error: Some("document script runtime is unavailable".into()), ..Default::default() },
-        };
-        self.callbacks_touched_realm |= !o.realm_untouched;
+        let o = self.dispatch(job);
         self.output.absorb(&o);
         if o.execution_refused || o.reset_limit_exceeded || o.calculation_limit_exceeded {
             self.refused = Some(o.error.clone().unwrap_or_else(|| "form script exceeded its execution budget".into()));
-        }
-        if o.error.is_some() || o.reset_limit_exceeded || o.calculation_limit_exceeded {
-            // As in Acrobat, a failing script leaves the value alone (the error goes to the console).
             return unchanged();
         }
         // The edit's later scripts read the field highlight this one set.
@@ -732,6 +788,11 @@ impl Scripts for JsRunner {
             *change != FieldChange { name: change.name.clone(), object: change.object, value: change.value.clone(), ..Default::default() }
         }) {
             self.invalidate_field_snapshots();
+        }
+        if o.error.is_some() {
+            // As in Acrobat, a failing script leaves the value alone (the error goes to the
+            // console); what it wrote to other fields before it failed stays written.
+            return ScriptResult { rc: true, value: value.to_string(), value_set: false, changes, message: None };
         }
         ScriptResult {
             rc: o.rc,
@@ -797,6 +858,11 @@ impl Scripts for JsRunner {
             return None;
         }
         Some(ScriptResult { rc: o.rc, value: o.value.clone(), value_set: o.value_set, changes: Vec::new(), message: None })
+    }
+
+    /// On the console, as a script error: the field kept its value.
+    fn refused(&mut self, why: &str) {
+        self.output.errors.push(format!("A script set a value the field does not take, so the field keeps its own: {why}"));
     }
 }
 
@@ -865,6 +931,27 @@ impl DocumentScriptEvent {
             Self::WillSave => pdfcraft_forms::DocumentTrigger::WillSave,
             Self::WillPrint => pdfcraft_forms::DocumentTrigger::WillPrint,
         }
+    }
+}
+
+/// Whether a script job runs as the document opens, and as what.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    /// Not as the document opens.
+    No,
+    /// The catalog's `/OpenAction`: its changes are one undoable edit, as any action's.
+    OpenAction,
+    /// The document-level scripts (ISO 32000-2 §12.6.4.17), run unasked from a file that may be
+    /// hostile: they have [`OPENING_TIME`] together with the calculations their changes start
+    /// (past it, or past their work limits, nothing they did applies), their requests go back
+    /// for the caller to note, and on a signed document their field changes don't apply.
+    DocumentScripts,
+}
+
+impl Opening {
+    /// How a catalog action for `event` runs.
+    fn action(event: DocumentScriptEvent) -> Self {
+        if event == DocumentScriptEvent::CatalogOpen { Self::OpenAction } else { Self::No }
     }
 }
 
@@ -1040,7 +1127,7 @@ impl Session {
         // Each action of a /Next chain runs on its own, as Acrobat runs them: one that fails
         // doesn't stop the next.
         for script in scripts {
-            let o = match self.run_javascript_job(id, &script, (Some(name), target_id), &[], Some(event), false) {
+            let o = match self.run_javascript_job(id, &script, (Some(name), target_id), &[], Some(event), Opening::No) {
                 Ok(o) => o,
                 Err(e) => {
                     out.errors.push(e.to_string());
@@ -1125,41 +1212,136 @@ impl Session {
         target_id: Option<u64>,
         answers: &[Option<String>],
     ) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (target, target_id), answers, None, false)
+        self.run_javascript_job(id, script, (target, target_id), answers, None, Opening::No)
     }
 
+    /// Run document `id`'s document-level scripts as it opens, in its retained realm, which then
+    /// holds what they defined for its later scripts (they don't run again). See
+    /// [`Opening::DocumentScripts`] for what they may take and do.
     pub(crate) fn run_opening_javascript(&mut self, id: DocId) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, "", (None, None), &[], None, true)
+        self.run_javascript_job(id, "", (None, None), &[], None, Opening::DocumentScripts)
     }
 
-    /// Opening document `id`: its document-level scripts run once, then the catalog
-    /// `/OpenAction`'s JavaScript, in the document's retained realm (#269). Not on an XFA form
-    /// (its own opening scripts run instead) or with JavaScript off. What they showed or asked
-    /// for waits in [`Session::take_js_output`].
+    /// Opening document `id`: its document-level scripts run once (ISO 32000-2 §12.6.4.17: "When
+    /// the document is opened, all of the actions in this name tree shall be executed"), then the
+    /// catalog `/OpenAction`'s JavaScript, in the document's retained realm (#269). With
+    /// JavaScript off nothing runs. An XFA form whose layout is active runs its own opening
+    /// scripts instead; an XFA form shown from its AcroForm fields (a static form) runs its
+    /// document-level scripts too, as some hide their "your viewer may not be compatible" field
+    /// that way, but not its open actions. What the document scripts change in the form is one
+    /// more revision, not an edit ([`Session::keep_opening_revision`]). What the scripts showed
+    /// or asked for waits in [`Session::take_js_output`].
     pub(crate) fn run_open_scripts(&mut self, id: DocId) {
         if self.js_off {
             return;
         }
-        let Some(doc) = self.get(id).filter(|d| d.info.xfa.is_none()) else { return };
-        let has_document_scripts = !doc.document_scripts().is_empty();
-        let opens =
-            doc.editor.as_ref().map(|e| pdfcraft_forms::document_action_scripts(&e.cos, pdfcraft_forms::DocumentTrigger::Open)).unwrap_or_default();
+        let Some(doc) = self.get(id) else { return };
+        let xfa = doc.info.xfa.is_some();
+        let laid_out = xfa && doc.editor.as_ref().is_none_or(|e| pdfcraft_xfa::existing_layout(&e.cos).is_some());
+        let has_document_scripts = !laid_out && !doc.document_scripts().is_empty();
+        let opens = match doc.editor.as_ref() {
+            Some(e) if !xfa => pdfcraft_forms::document_action_scripts(&e.cos, pdfcraft_forms::DocumentTrigger::Open),
+            _ => Vec::new(),
+        };
         if !has_document_scripts && opens.is_empty() {
             return;
         }
         let mut out = JsOutput::default();
-        if has_document_scripts && opens.is_empty() {
+        let mut stopped = false;
+        if has_document_scripts {
+            // They run before the open action, which then finds the realm set up and doesn't run
+            // them again.
+            let before = (std::sync::Arc::clone(&doc.form), doc.editor.as_ref().and_then(|e| e.undo.last()).map(|s| s.5));
             match self.run_opening_javascript(id) {
-                Ok(o) => out.absorb(&o),
-                Err(e) => out.errors.push(e.to_string()),
+                Ok(mut o) => {
+                    stopped = o.execution_refused;
+                    // Not through `absorb`'s filter, which words what it drops as a field script's.
+                    let mut asked = JsOutput { requests: std::mem::take(&mut o.requests), ..JsOutput::default() };
+                    out.absorb(&o);
+                    asked.drop_unasked_requests();
+                    out.append(asked);
+                    if let Err(e) = self.keep_opening_revision(id, before) {
+                        stopped = true;
+                        out.errors.push(format!("The document's scripts could not be applied: {e}"));
+                    }
+                }
+                Err(e) => {
+                    stopped = true;
+                    out.errors.push(e.to_string());
+                }
             }
         }
-        // The first open action initializes the realm with the document scripts too.
-        out.append(self.run_actions(id, DocumentScriptEvent::CatalogOpen, &opens));
+        // Document scripts stopped past their time or work, or whose changes could not apply,
+        // end the opening's scripts: an open action would set them up again in a fresh realm.
+        if !stopped {
+            out.append(self.run_actions(id, DocumentScriptEvent::CatalogOpen, &opens));
+        }
         unasked_requests(&mut out.requests);
         if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
             doc.js_output.append(out);
         }
+    }
+
+    /// Keep what the document scripts that just ran as document `id` opened changed in the form
+    /// as one more revision rather than an edit, as an XFA form's opening scripts are: nothing to
+    /// save, nothing to undo, and the document is not marked edited; Save As and printing carry
+    /// it, and a warning names the fields. `before` is the form and the last undo step from
+    /// before they ran: nothing happens when they added no step (they changed nothing, or the
+    /// document is signed, whose signatures would then cover a revision fewer than it has).
+    fn keep_opening_revision(
+        &mut self,
+        id: DocId,
+        (form, last_step): (std::sync::Arc<Vec<Field>>, Option<crate::history::HistoryStep>),
+    ) -> Result<(), EditError> {
+        let mod_date = self.now().map(pdfcraft_cos::pdf_date);
+        let doc = self.doc_mut(id)?;
+        let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
+        if editor.undo.last().map(|s| s.5) == last_step {
+            return Ok(());
+        }
+        let opts = pdfcraft_cos::SaveOptions { mod_date, ..pdfcraft_cos::SaveOptions::default() };
+        let bytes = std::sync::Arc::new(pdfcraft_cos::write_incremental(&editor.cos, &opts).map_err(|e| EditError::Write(e.to_string()))?);
+        // Password fields' values are not written to the file (#3943): the open document keeps them.
+        let typed = pdfcraft_forms::password_values(&editor.cos);
+        let mut reopened =
+            pdfcraft_cos::Document::open_with_password(bytes.clone(), editor.keys.reopen.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
+        pdfcraft_forms::restore_password_values(&mut reopened, &typed).map_err(|e| EditError::Reopen(e.to_string()))?;
+        for line in editor.cos.repair_log() {
+            if !reopened.repair_log().contains(line) {
+                reopened.note_repair(line.clone());
+            }
+        }
+        // The step the changes were applied as goes: opening is not an edit. Only the saved base
+        // moves; `file`, the file on disk that a save replaces, stays.
+        editor.undo.pop();
+        editor.redo.clear();
+        editor.cos = reopened;
+        editor.saved = bytes;
+        Self::sync_dirty(doc);
+        doc.generation += 1;
+        let earlier = doc.info.warnings.clone();
+        Self::refresh(doc).inspect_err(|_| Self::show_released(doc))?;
+        // The file is inspected afresh: keep what earlier steps of opening said.
+        let kept: Vec<String> = earlier.into_iter().filter(|w| !doc.info.warnings.contains(w)).collect();
+        doc.info.warnings.splice(0..0, kept);
+        let old: std::collections::HashMap<_, _> = form.iter().map(|f| (f.obj, f)).collect();
+        let names: Vec<&str> = doc.form.iter().filter(|f| old.get(&f.obj).is_none_or(|o| *o != *f)).map(|f| f.name.as_str()).collect();
+        if names.is_empty() {
+            return Ok(());
+        }
+        let shown = names.iter().take(5).copied().collect::<Vec<_>>().join(", ");
+        let more = if names.len() > 5 { format!(" and {} more", names.len() - 5) } else { String::new() };
+        let warning = format!(
+            "This document's scripts changed {} form field{} on opening ({shown}{more}); saving keeps those changes",
+            names.len(),
+            if names.len() == 1 { "" } else { "s" }
+        );
+        // An XFA form's notes survive the document being inspected again after edits.
+        if doc.info.xfa.is_some() {
+            crate::xfa_form::note_warnings(&mut doc.xfa_warnings, std::slice::from_ref(&warning));
+        }
+        doc.info.warnings.push(warning);
+        Ok(())
     }
 
     /// Run the catalog's JavaScript actions for document event `event` (`/AA /WS` before a save,
@@ -1180,7 +1362,7 @@ impl Session {
     fn run_actions(&mut self, id: DocId, event: DocumentScriptEvent, scripts: &[String]) -> JsOutput {
         let mut out = JsOutput::default();
         for script in scripts {
-            match self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), event == DocumentScriptEvent::CatalogOpen) {
+            match self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), Opening::action(event)) {
                 Ok(o) => out.absorb(&o),
                 Err(e) => out.errors.push(format!("{} script: {e}", event.name())),
             }
@@ -1191,7 +1373,7 @@ impl Session {
 
     /// Run an explicitly dispatched PDF document action in the document's retained runtime.
     pub fn run_document_script_event(&mut self, id: DocId, event: DocumentScriptEvent, script: &str) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), false)
+        self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), Opening::No)
     }
 
     /// Route generated XFA clicks to the XFA engine, or run a synchronous AcroForm job and apply its outcome.
@@ -1202,8 +1384,9 @@ impl Session {
         (target, target_id): (Option<&str>, Option<u64>),
         answers: &[Option<String>],
         event_name: Option<&'static str>,
-        opening: bool,
+        opening_kind: Opening,
     ) -> Result<Outcome, EditError> {
+        let opening = opening_kind != Opening::No;
         if self.js_off {
             return Err(EditError::Invalid("JavaScript is turned off (Preferences → JavaScript)".into()));
         }
@@ -1235,18 +1418,47 @@ impl Session {
         };
         let calculations = calculation_scripts(&cos, &fields);
         let runtime = doc.js_runtime.clone();
-        let o = runtime.lock().map_err(|_| EditError::Invalid("document script runtime is unavailable".into()))?.run(
-            pdfcraft_js::session::Job {
-                script: script.into(),
-                event,
-                doc: runner.doc,
-                fields: states.clone(),
-                doc_scripts: runner.doc_scripts,
-                calculations,
-                timer: None,
-            },
-            answers,
-        );
+        let signed = doc.is_signed();
+        let job = pdfcraft_js::session::Job {
+            script: script.into(),
+            event,
+            doc: runner.doc,
+            fields: states.clone(),
+            doc_scripts: runner.doc_scripts,
+            calculations,
+            timer: None,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = std::time::Instant::now();
+        let mut o = {
+            let mut runtime = runtime.lock().map_err(|_| EditError::Invalid("document script runtime is unavailable".into()))?;
+            match opening_kind {
+                #[cfg(not(target_arch = "wasm32"))]
+                Opening::DocumentScripts => runtime.run_with_limit(job, answers, OPENING_TIME),
+                _ => runtime.run(job, answers),
+            }
+        };
+        // Requests of the document scripts as the document opens go back to the caller, which
+        // notes what they may not do (`JsOutput::drop_unasked_requests`), all but the resets,
+        // which apply, and the field highlight the calculations they start read.
+        let mut asked = Vec::new();
+        if opening_kind == Opening::DocumentScripts {
+            if o.execution_refused || o.calculation_limit_exceeded || o.reset_limit_exceeded {
+                let why = o.error.take().unwrap_or_else(|| "they exceeded their execution budget".into());
+                o.error = Some(format!(
+                    "The document's scripts were stopped as the document opened (they have {:.0} s and bounded work), so nothing they did applies: {why}",
+                    OPENING_TIME.as_secs_f64()
+                ));
+            }
+            (o.requests, asked) = std::mem::take(&mut o.requests).into_iter().partition(|r| matches!(r, Request::Reset(_) | Request::Highlight(_)));
+            // A signed document is left as it was signed: its signatures would cover a revision
+            // fewer than it then has.
+            if signed {
+                o.changed.clear();
+                o.formatted.clear();
+                o.requests.retain(|r| !matches!(r, Request::Reset(_)));
+            }
+        }
         let discard = o.execution_refused && !o.realm_untouched;
         // Console input is the user's, not the document's: only filling a field in is allowed
         // without modify permission; any other change to a field (its flags, look, geometry,
@@ -1300,12 +1512,25 @@ impl Session {
         let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(properties) {
             Err(EditError::NotPermitted("changes to the document"))
         } else {
-            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
+            // The calculations the document scripts' changes start share the opening's time.
+            #[cfg(not(target_arch = "wasm32"))]
+            if opening_kind == Opening::DocumentScripts {
+                self.opening_deadline = started.checked_add(OPENING_TIME);
+            }
+            let applied = self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.opening_deadline = None;
+            }
+            applied
         };
         if discard || result.is_err() {
             self.invalidate_javascript(id);
         }
-        result
+        result.map(|mut o| {
+            o.requests.extend(asked);
+            o
+        })
     }
 
     /// Convert the worker snapshot delta and reset requests into permission-checked atomic document edits.

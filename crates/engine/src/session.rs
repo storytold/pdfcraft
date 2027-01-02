@@ -60,4 +60,8 @@ pub struct Session {
     /// The answers the next XFA event takes for its message boxes, set by the caller running it
     /// (`js_run`'s answers, an app's button click) and taken by that event's edit.
     pub(crate) xfa_answers: Option<crate::xfa::XfaAnswers>,
+    /// While the changes of the document scripts that run as a document opens apply: when the
+    /// opening's time ends, which the calculations those changes start share.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) opening_deadline: Option<std::time::Instant>,
 }
