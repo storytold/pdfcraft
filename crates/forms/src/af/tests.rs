@@ -337,6 +337,33 @@ fn numbers_format_like_acrobat() {
     assert_eq!(keystroke(&Format::None, "Name", " \t"), Ok(" \t".into()));
 }
 
+/// In a field that writes a decimal comma, a comma before three digits is the decimal comma too,
+/// as in any other number typed there; grouped numbers and the stored form still read as before.
+#[test]
+fn a_decimal_comma_field_reads_three_typed_decimals() {
+    let typed = |sep, text: &str| keystroke(&Format::Number { decimals: 3, sep, neg: 0, currency: String::new(), prepend: true }, "Rate", text);
+    for sep in [2, 3] {
+        for (text, stored) in [
+            ("0,125", "0.125"),
+            ("-1,250", "-1.25"),
+            ("(1,250)", "-1.25"),
+            ("1\u{202f}234,567 €", "1234.567"),
+            ("1250,5", "1250.5"),
+            ("1.234,567", "1234.567"),
+            ("1,234,567", "1234567"),
+            ("1,234.5", "1234.5"),
+            ("0.125", "0.125"),
+        ] {
+            assert_eq!(typed(sep, text), Ok(stored.into()), "separator style {sep}, {text:?}");
+        }
+        assert_eq!(keystroke(&Format::Percent { decimals: 1, sep }, "Rate", "0,055"), Ok("0.055".into()));
+    }
+    // Where the comma groups thousands, it still does.
+    for sep in [0, 1, 4] {
+        assert_eq!(typed(sep, "1,250"), Ok("1250".into()), "separator style {sep}");
+    }
+}
+
 #[test]
 fn xfa_time_fields_keep_unrecognized_text_visible() {
     for fmt in ["h:MM tt", "HH:MM:ss"] {

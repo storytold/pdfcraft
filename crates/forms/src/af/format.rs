@@ -41,6 +41,13 @@ pub fn make_number(s: &str) -> Option<f64> {
     v.is_finite().then_some(if neg { -v } else { v })
 }
 
+/// [`make_number`] for text typed into a field of separator style `sep` (see [`number_text`]). In
+/// the styles that write a decimal comma, a single comma with no dot is that decimal comma, also
+/// before three digits: "0,125" is an eighth there, not 125.
+fn typed_number(s: &str, sep: u8) -> Option<f64> {
+    if matches!(sep, 2 | 3) && !s.contains('.') && s.matches(',').count() == 1 { make_number(&s.replace(',', ".")) } else { make_number(s) }
+}
+
 /// A number as JavaScript prints it (integers without a fraction).
 pub fn js_number(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{v}") }
@@ -688,11 +695,11 @@ pub fn keystroke(f: &Format, field: &str, value: &str) -> Result<String, String>
     }
     match f {
         Format::None => Ok(value.to_string()),
-        Format::Number { .. } => make_number(value).map(js_number).ok_or_else(bad),
-        Format::Percent { .. } => {
+        Format::Number { sep, .. } => typed_number(value, *sep).map(js_number).ok_or_else(bad),
+        Format::Percent { sep, .. } => {
             // Typed "12.5%" or "12.5" both mean 0.125 once stored? Acrobat stores the number
             // as typed and shows it ×100: keep the typed number.
-            make_number(value).map(js_number).ok_or_else(bad)
+            typed_number(value, *sep).map(js_number).ok_or_else(bad)
         }
         Format::Date(fmt) | Format::Time(fmt) => parse_date(value, fmt)
             .map(|_| value.trim().to_string())

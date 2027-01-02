@@ -2593,6 +2593,33 @@ fn formats_validation_and_calculations_run_like_acrobat() {
     assert_eq!(field(&fields(&doc), "Price").actions.format, Format::None);
 }
 
+/// "0,125" typed into a field that writes a decimal comma is stored, checked, shown and calculated
+/// with as an eighth, not as 125.
+#[test]
+fn a_typed_decimal_comma_before_three_digits_reaches_the_total() {
+    use crate::author::FieldProps;
+    use af::{Calculate, Format, Validate};
+    let mut doc = one_page();
+    let text = NewField::Text { multiline: false };
+    for (name, y) in [("Price", 700.0), ("Rate", 660.0), ("Total", 620.0)] {
+        add_field(&mut doc, 0, [50.0, y, 250.0, y + 20.0], &text, Some(name)).unwrap();
+    }
+    let rate = FieldProps {
+        format: Some(Format::Number { decimals: 3, sep: 3, neg: 0, currency: String::new(), prepend: true }),
+        validate: Some(Validate::Range { min: Some(0.0), max: Some(1.0) }),
+        ..FieldProps::default()
+    };
+    set_props(&mut doc, "Rate", &rate).unwrap();
+    let total = FieldProps { calculate: Some(Calculate::Notation("Price * Rate".into())), ..FieldProps::default() };
+    set_props(&mut doc, "Total", &total).unwrap();
+    set_value(&mut doc, "Price", &FieldValue::Text("200".into())).unwrap();
+    set_value(&mut doc, "Rate", &FieldValue::Text("0,125".into())).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, "Rate").value, ["0.125"]);
+    assert!(ap(&doc, &field(&all, "Rate").widgets[0]).contains("(0,125) Tj"));
+    assert_eq!(field(&all, "Total").value, ["25"]);
+}
+
 /// A Calculate script that spells the notation's markers in a string, not in a comment, is kept
 /// as a script and runs: the form used to calculate the string's notation instead.
 #[test]
