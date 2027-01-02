@@ -172,23 +172,36 @@ const MAX_CHAIN: usize = 1000;
 /// How many actions follow `action` through `/Next` (a dictionary or an array of them, each with
 /// its own `/Next`), counting each object once.
 fn chained(doc: &Document, action: &Object) -> usize {
+    // By object number, once a reference resolves: a damaged file's object may be reached under
+    // two generations. A reference that resolves to nothing (another generation of a live slot)
+    // is not recorded, so it can't hide the valid reference to the same number.
     let mut seen = std::collections::HashSet::new();
-    if let Object::Ref(r) = action {
-        seen.insert(*r);
+    if let Object::Ref(r) = action
+        && !matches!(*doc.resolve(action), Object::Null)
+    {
+        seen.insert(r.num);
     }
     let mut stack: Vec<Object> = doc.resolve(action).as_dict().and_then(|d| d.get(b"Next").cloned()).into_iter().collect();
     let mut count = 0;
+    // Every object looked at, arrays and their members included, counts against the walk.
+    let mut visits = 0;
     while let Some(o) = stack.pop() {
-        if count >= MAX_CHAIN {
+        visits += 1;
+        // `visits` already counts this object: the walk stops past MAX_CHAIN of them, so the
+        // MAX_CHAIN-th is still read.
+        if count >= MAX_CHAIN || visits > MAX_CHAIN {
             break;
         }
+        let resolved = doc.resolve(&o);
         if let Object::Ref(r) = &o
-            && !seen.insert(*r)
+            && (matches!(*resolved, Object::Null) || !seen.insert(r.num))
         {
             continue;
         }
-        match &*doc.resolve(&o) {
-            Object::Array(items) => stack.extend(items.iter().cloned()),
+        match &*resolved {
+            // Only the room left is queued, and from the end: the stack pops the last item first,
+            // so these are the items the whole array would have had visited.
+            Object::Array(items) => stack.extend(items[items.len().saturating_sub(MAX_CHAIN.saturating_sub(visits))..].iter().cloned()),
             Object::Dict(d) => {
                 count += 1;
                 stack.extend(d.get(b"Next").cloned());
@@ -355,6 +368,81 @@ pub fn set_field_actions(doc: &mut Document, name: &str, actions: &[(Trigger, Fi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pdfcraft_cos::ObjRef;
+
+    /// An action whose `/Next` array lists itself under other generation numbers is walked
+    /// once, within [`MAX_CHAIN`] objects in all.
+    #[test]
+    fn a_cyclic_next_array_is_walked_once() {
+        let mut doc = Document::new_empty();
+        let array = doc.add(Object::Array(Vec::new()));
+        let mut action = Dict::new();
+        action.set(b"S".to_vec(), Object::name("JavaScript"));
+        action.set(b"Next".to_vec(), Object::Ref(array));
+        let action = doc.add(Object::Dict(action));
+        let aliases: Vec<Object> = (0..5_000u16).map(|g| Object::Ref(ObjRef::new(array.num, g))).chain([Object::Ref(action)]).collect();
+        doc.set(array, Object::Array(aliases));
+        let started = std::time::Instant::now();
+        assert!(chained(&doc, &Object::Ref(action)) <= MAX_CHAIN);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    /// A `/Next` chain of exactly MAX_CHAIN actions counts all of them.
+    #[test]
+    fn a_chain_of_max_chain_actions_counts_every_one() {
+        let mut doc = Document::new_empty();
+        let mut next: Option<Object> = None;
+        for _ in 0..MAX_CHAIN {
+            let mut a = Dict::new();
+            a.set(b"S".to_vec(), Object::name("JavaScript"));
+            if let Some(n) = next.take() {
+                a.set(b"Next".to_vec(), n);
+            }
+            next = Some(Object::Ref(doc.add(Object::Dict(a))));
+        }
+        let mut first = Dict::new();
+        first.set(b"S".to_vec(), Object::name("JavaScript"));
+        first.set(b"Next".to_vec(), next.unwrap());
+        let first = doc.add(Object::Dict(first));
+        assert_eq!(chained(&doc, &Object::Ref(first)), MAX_CHAIN);
+    }
+
+    /// A reference under a generation the object doesn't have resolves to nothing; it doesn't
+    /// hide the valid reference to the same object after it.
+    #[test]
+    fn a_reference_of_another_generation_does_not_hide_the_valid_one() {
+        let mut doc = Document::new_empty();
+        let mut next = Dict::new();
+        next.set(b"S".to_vec(), Object::name("JavaScript"));
+        let next = doc.add(Object::Dict(next));
+        let mut first = Dict::new();
+        first.set(b"S".to_vec(), Object::name("JavaScript"));
+        // The stack pops the last item first: the stale reference is looked at first.
+        first.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(next), Object::Ref(ObjRef::new(next.num, next.generation + 1))]));
+        let first = doc.add(Object::Dict(first));
+        assert_eq!(chained(&doc, &Object::Ref(first)), 1);
+    }
+
+    /// A `/Next` array longer than the walk has room for keeps the items the walk visits first
+    /// (the last ones): repeats at its head don't crowd out the distinct actions at its tail.
+    #[test]
+    fn a_long_next_array_keeps_the_items_visited_first() {
+        let mut doc = Document::new_empty();
+        let action = |doc: &mut Document| {
+            let mut a = Dict::new();
+            a.set(b"S".to_vec(), Object::name("JavaScript"));
+            Object::Ref(doc.add(Object::Dict(a)))
+        };
+        let repeated = action(&mut doc);
+        let distinct: Vec<Object> = (0..MAX_CHAIN).map(|_| action(&mut doc)).collect();
+        let items: Vec<Object> = std::iter::repeat_n(repeated, MAX_CHAIN).chain(distinct).collect();
+        let array = doc.add(Object::Array(items));
+        let mut first = Dict::new();
+        first.set(b"S".to_vec(), Object::name("JavaScript"));
+        first.set(b"Next".to_vec(), Object::Ref(array));
+        let first = doc.add(Object::Dict(first));
+        assert!(chained(&doc, &Object::Ref(first)) > MAX_CHAIN / 2);
+    }
 
     #[test]
     fn reset_and_hide_actions_resolve_hierarchical_widget_and_indirect_field_targets() {
