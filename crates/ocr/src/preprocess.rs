@@ -1,6 +1,7 @@
 //! Preprocessing: a pure function between the page raster and recognition, in fixed order —
-//! (a) DPI normalization, then the four opt-in steps (b) orientation, (c) deskew, (d) denoise,
-//! (e) binarization. Normalization exists for those steps (their windows and thresholds are
+//! (a) orientation, (b) DPI normalization, (c) deskew, (d) denoise, (e) binarization. All but
+//! (b) are opt-in, and denoise takes single specks off right after (a), at the scan's own
+//! resolution. Normalization exists for those steps (their windows and thresholds are
 //! calibrated for 300 dpi), so it runs only when at least one of them is on: with every step
 //! off the raster is handed to the engines exactly as it was rendered. (Enlarging a render
 //! on its own changes what the models read: a 72 dpi scan of "due: €250" read as "ue: ?250"
@@ -15,6 +16,7 @@
 //! a blank page, or a score without a clear margin is a no-op, never a guess.
 
 use crate::{MAX_PIXELS, MAX_SIDE, OcrError, OcrImage};
+use std::ops::Range;
 
 /// The four opt-in steps. All off by default: a scan is passed through as rendered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,9 +25,13 @@ pub struct PreprocessOptions {
     pub auto_rotate: bool,
     /// Straighten skewed text lines.
     pub deskew: bool,
-    /// 3×3 median filter (salt-and-pepper noise).
+    /// Remove scan noise: a 3×3 median filter on a noisy page; on a page with a few specks all over,
+    /// those of up to 2×2 pixels, with the median too where they are hard to tell from the parts of
+    /// letters; and on a clean one isolated pixels only, at 300 dpi or more (under that, a full stop
+    /// can be a single pixel, and stays).
     pub denoise: bool,
-    /// Sauvola binarization (window 8, k 0.34).
+    /// Sauvola binarization (window 8, k 0.34); a page already in black and white, blended
+    /// edges included, is left alone.
     pub binarize: bool,
 }
 
@@ -55,24 +61,59 @@ pub struct Preprocessed {
 pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions) -> Result<Preprocessed, OcrError> {
     let mut current = image;
     let mut inverse = InverseTransform::identity();
-    // (a) DPI normalization: for the steps below, a scan under 300 dpi is enlarged by 300/src so
-    // they see letter-sized strokes. With every step off nothing is resampled. A broken dpi
-    // (zero, negative, NaN) is left alone.
+    // A broken dpi (zero, negative, NaN) counts as 300.
     let mut dpi = if source_dpi.is_finite() && source_dpi >= 1.0 { source_dpi } else { 300.0 };
-    if options.any() && dpi < 300.0 {
-        let scale = f64::from(300.0 / dpi);
-        current = resize_bilinear(&current, scale)?;
-        inverse = compose(&inverse, &InverseTransform::scale(1.0 / scale));
+    // 300 dpi worked out in f32 from the page's size can come out as 299.99997.
+    if (dpi - 300.0).abs() < 0.01 {
         dpi = 300.0;
     }
-    // (b) Orientation: turn 90/180/270 scans upright (opt-in, skipped for small images).
+    // What the page needs is judged on the pixels as scanned: enlarging turns the hard edges of
+    // a black-and-white page grey and smooths noise.
+    let binarize = options.binarize && !is_bilevel(&grayscale(&current), current.width as usize, current.height as usize);
+    let options = PreprocessOptions { binarize, ..*options };
+    // How much a scan under 300 dpi is enlarged for the steps that need letter-sized strokes.
+    let scale = f64::from(300.0 / dpi);
+    // (a) Orientation: turn 90/180/270 scans upright (opt-in, skipped for small images). It comes
+    // before the specks go: a decimal point is told from dust by the strokes beside and below it.
     if options.auto_rotate {
         let (w, h) = (current.width, current.height);
-        let turns = detect_orientation(&current);
+        let turns = if dpi < 300.0 { detect_orientation(&resize_bilinear(&current, scale)?) } else { detect_orientation(&current) };
         if turns != 0 {
             current = rotate_quarter_turns(&current, turns);
             inverse = compose(&inverse, &inverse_quarter_turns(turns, w, h));
         }
+    }
+    let (w, h) = (current.width as usize, current.height as usize);
+    let gray = if options.denoise { grayscale(&current) } else { Vec::new() };
+    let noisy = options.denoise && is_noisy(&gray, w, h);
+    let dust = if options.denoise && !noisy { find_dust(&gray, w, h) } else { None };
+    let mut median = noisy;
+    if options.denoise && !noisy {
+        current = match dust {
+            // At 300 dpi ordinary type is larger than dust, and dense dust would spoil the letters more
+            // than taking the end pixels of thin strokes does.
+            Some(kind) if kind == Dust::Dense || (kind == Dust::Fine && dpi >= 300.0) => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1)),
+            Some(Dust::Coarse) if dpi >= 300.0 => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1) || in_small_group(&gray, w, h, x, y, 2)),
+            // Under 300 dpi decimal points, dots and broken strokes are as small as dust.
+            // The marks of 8 point type are a single pixel at 150 dpi and more at 200.
+            Some(Dust::Fine) => median3(&current, |x, y| is_fine_dust(&gray, w, h, x, y, dpi < 175.0)),
+            // The specks clear of the type go, and the median smooths what is left.
+            Some(_) => {
+                median = true;
+                median3(&current, |x, y| stands_clear(&gray, w, h, x, y))
+            }
+            None if dpi >= 300.0 => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 0)),
+            // Under 300 dpi a lone pixel can be a decimal point or the dot of an "i", so it stays.
+            None => current,
+        };
+    }
+    drop(gray);
+    // (b) DPI normalization: for the steps below, a scan under 300 dpi is enlarged by 300/src so
+    // they see letter-sized strokes. With every step off nothing is resampled.
+    if options.any() && dpi < 300.0 {
+        current = resize_bilinear(&current, scale)?;
+        inverse = compose(&inverse, &InverseTransform::scale(1.0 / scale));
+        dpi = 300.0;
     }
     // (c) Deskew: straighten skewed lines (opt-in; no-op under 64 px, blank, or without a
     // clear margin or below 0.1°).
@@ -83,12 +124,13 @@ pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions)
         current = straightened;
         inverse = compose(&inverse, &back);
     }
-    // (d) Denoise: 3×3 median with edge clamping (opt-in; dimensions never change).
-    if options.denoise {
-        current = median3(&current);
+    // (d) Denoise: 3×3 median with edge clamping (opt-in; dimensions never change). Any other
+    // page only lost its specks, above: a median erases strokes one pixel wide.
+    if median {
+        current = median3(&current, |_, _| true);
     }
     // (e) Binarize: Sauvola (window 8, k 0.34) via an integral image (opt-in); dark ink stays
-    // dark and paper stays light.
+    // dark and paper stays light. A no-op on a page that is already black and white.
     if options.binarize {
         current = sauvola(&current);
     }
@@ -437,13 +479,254 @@ fn deskew_rotate(image: &OcrImage, angle_deg: f64) -> (OcrImage, InverseTransfor
     (OcrImage::new(w, h, out).unwrap_or_else(|_| image.clone()), back)
 }
 
-/// 3×3 median filter on each colour channel, edges clamped (border pixels replicate);
-/// dimensions and alpha are unchanged.
-fn median3(image: &OcrImage) -> OcrImage {
+/// Whether a page is already black and white: nearly every pixel is near black or near white
+/// (within an eighth of the range) or lies on the edge between the two, touching both. Rendering
+/// a 1-bit scan blends such edges. The other greys, a pale stroke for instance, may be at most
+/// one for every 20 black pixels (blended hairlines); counting them against the ink and not the
+/// page keeps wide margins from hiding them. In the last row and column a render blends ink with
+/// the white outside the page, so there touching black is enough.
+fn is_bilevel(gray: &[u8], w: usize, h: usize) -> bool {
+    let (mut black, mut stray) = (0usize, 0usize);
+    for (y, row) in gray.chunks_exact(w.max(1)).enumerate() {
+        for (x, &g) in row.iter().enumerate() {
+            if g < 32 {
+                black += 1;
+            } else if g < 224 {
+                let last = x + 1 == w || y + 1 == h;
+                let near = |ink: bool| neighbours(gray, w, h, x, y).any(|v| if ink { v < 32 } else { v >= 224 });
+                stray += usize::from(!(near(true) && (last || near(false))));
+            }
+        }
+    }
+    stray * 20 <= black
+}
+
+/// The pixels around `x`, `y`: eight, fewer at the edges of the page.
+fn neighbours(gray: &[u8], w: usize, h: usize, x: usize, y: usize) -> impl Iterator<Item = u8> {
+    (y.saturating_sub(1)..(y + 2).min(h))
+        .flat_map(move |ny| (x.saturating_sub(1)..(x + 2).min(w)).map(move |nx| (nx, ny)))
+        .filter(move |&at| at != (x, y))
+        .filter_map(move |(nx, ny)| gray.get(ny * w + nx).copied())
+}
+
+/// Whether a page is noisy all over, with grain or with salt and pepper.
+///
+/// Grain: at least half of the horizontally adjacent pixels differ by more than 8 levels. Most
+/// of a page is flat paper, so the median difference measures the grain and not the text;
+/// Gaussian noise of standard deviation σ gives about 0.95 σ, and grain under 8 levels is too
+/// faint next to ink to be worth the thin strokes a median costs.
+///
+/// Salt and pepper leaves most neighbours equal, so it is measured by its specks: at least 3
+/// pixels in 100 isolated, or, where the noise is dense enough for specks to touch, 7 in 100 with
+/// at most one neighbour like them. Black pixels scattered over 5% to 30% of a page exceed that;
+/// small type at a low resolution stays under both.
+fn is_noisy(gray: &[u8], w: usize, h: usize) -> bool {
+    let (mut rough, mut pairs) = (0usize, 0usize);
+    for row in gray.chunks_exact(w.max(1)) {
+        pairs += row.len() - 1;
+        rough += row.iter().zip(row.iter().skip(1)).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+    }
+    if pairs > 0 && rough * 2 >= pairs {
+        return true;
+    }
+    let specks = |alike: usize| (0..h).map(|y| (0..w).filter(|&x| is_speck(gray, w, h, x, y, alike)).count()).sum::<usize>();
+    specks(0) * 100 >= gray.len() * 3 || specks(1) * 100 >= gray.len() * 7
+}
+
+/// Specks spread all over a page, by what tells them from the parts of its letters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dust {
+    /// Nearly all of one or two pixels.
+    Fine,
+    /// The same, with one on 50 pixels or more: so close that many touch and pass for strokes.
+    Dense,
+    /// Many of three or four pixels too, which take the dots of small letters with them.
+    Coarse,
+    /// Some larger than 2×2 pixels, or the type itself has parts as small as the specks.
+    Mixed,
+}
+
+/// The specks of a page that has too few for [`is_noisy`] but has them all over, as a scan has dust.
+/// A speck is a group of dark pixels that fits in 3×3 ([`in_small_group`]).
+///
+/// Counting them is not enough: small type full of decimal points has more of them than a lightly
+/// speckled page. But points stay with the type, and dust also falls on the bare paper. So the page
+/// is cut into squares of 32 pixels, those with more strokes than specks are left out, and half of
+/// the others must hold specks; on a clean page few do. Fewer than 8 such squares, a small crop for
+/// instance, prove nothing. Nor does a single speck in a square beside one with strokes, which can be
+/// a decimal point, nor do the dots of dotted lines and screens ([`in_line`]): a square counts when
+/// at least one speck in six is not one.
+fn find_dust(gray: &[u8], w: usize, h: usize) -> Option<Dust> {
+    const SIDE: usize = 32;
+    let small: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| in_small_group(gray, w, h, x, y, 3))).collect();
+    let is_small = |x: usize, y: usize| x < w && small.get(y * w + x) == Some(&true);
+    // Each speck is counted once, at its first pixel: the pixels before it are not in it.
+    let is_first = |x: usize, y: usize| {
+        let before = |x: Option<usize>, y: Option<usize>| x.zip(y).is_some_and(|(x, y)| is_small(x, y));
+        let (left, up) = (x.checked_sub(1), y.checked_sub(1));
+        is_small(x, y) && !(before(left, Some(y)) || before(left, up) || before(Some(x), up) || before(Some(x + 1), up))
+    };
+    let first: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| is_first(x, y)).collect();
+    // How far to look for the next dot of a line. The denser the specks, the sooner some lie in line
+    // by chance, so the reach shrinks with them; it still spans the gaps of a screen that dense.
+    let count = first.iter().filter(|&&f| f).count();
+    let reach = (0.3 * first.len() as f64 / count.max(1) as f64).min(32.0) as isize;
+    let (across, down) = (w.div_ceil(SIDE), h.div_ceil(SIDE));
+    // Each square: whether it has more strokes than specks, its pixels of paper and its specks.
+    let squares: Vec<_> = (0..across * down)
+        .map(|i| {
+            let (left, top) = (i % across * SIDE, i / across * SIDE);
+            let pixels = || (top..(top + SIDE).min(h)).flat_map(move |y| (left..(left + SIDE).min(w)).map(move |x| (x, y)));
+            let grey = |(x, y): (usize, usize)| gray.get(y * w + x).copied().unwrap_or(255);
+            let paper = pixels().map(grey).max().unwrap_or(255);
+            let ink = pixels().filter(|&at| paper - grey(at) >= 64).count();
+            let in_specks = pixels().filter(|&(x, y)| is_small(x, y)).count();
+            let specks: Vec<(usize, usize)> = pixels().filter(|&(x, y)| first.get(y * w + x) == Some(&true)).collect();
+            (in_specks * 2 < ink, pixels().count() - ink, specks)
+        })
+        .collect();
+    let strokes: Vec<u8> = squares.iter().map(|square| u8::from(square.0)).collect();
+    let (mut bare, mut speckled) = (0usize, 0usize);
+    for (i, (_, _, specks)) in squares.iter().enumerate().filter(|(_, square)| !square.0) {
+        if specks.len() == 1 && neighbours(&strokes, across, down, i % across, i / across).any(|s| s == 1) {
+            continue;
+        }
+        bare += 1;
+        let enough = specks.len().div_ceil(6);
+        let dust = specks.iter().filter(|&&(x, y)| !in_line(&first, w, reach, x, y)).take(enough).count();
+        speckled += usize::from(enough > 0 && dust == enough);
+    }
+    if speckled < 8 || speckled * 2 < bare {
+        return None;
+    }
+    // Specks and paper of the squares with strokes, or of the others.
+    let sum = |with_strokes: bool| {
+        let some = squares.iter().filter(|square| square.0 == with_strokes);
+        some.fold((0usize, 0usize), |(specks, paper), square| (specks + square.2.len(), paper + square.1))
+    };
+    let ((among_type, type_paper), (on_paper, bare_paper)) = (sum(true), sum(false));
+    // Dust falls evenly, so where the paper between letters holds more, the letters have parts as small.
+    let broken_type = among_type as f64 * bare_paper as f64 > on_paper as f64 * type_paper as f64;
+    // Single pixels scattered over a page seldom touch three together; one speck in ten that large
+    // is dust of that size.
+    let area = |x: usize, y: usize| {
+        let around = (y..y + 2).flat_map(|ny| (x.saturating_sub(1)..x + 2).map(move |nx| (nx, ny)));
+        around.filter(|&(nx, ny)| is_small(nx, ny)).count()
+    };
+    let on_bare = || squares.iter().filter(|square| !square.0).flat_map(|square| square.2.iter().copied());
+    let fits = |x: usize, y: usize| in_small_group(gray, w, h, x, y, 2);
+    let many = |specks: usize| specks * 10 >= on_paper;
+    Some(if broken_type || many(on_bare().filter(|&(x, y)| !fits(x, y)).count()) {
+        Dust::Mixed
+    } else if many(on_bare().filter(|&(x, y)| area(x, y) >= 3).count()) {
+        Dust::Coarse
+    } else if count * 50 >= gray.len() {
+        Dust::Dense
+    } else {
+        Dust::Fine
+    })
+}
+
+/// Whether the pixel at `x`, `y` belongs to a speck of up to 2×2 pixels with no stroke near: five
+/// pixels to each side, where the digits around a decimal point would be, three above, and five below,
+/// where the stem of an "i" would be. Other specks nearby don't count.
+fn stands_clear(gray: &[u8], w: usize, h: usize, x: usize, y: usize) -> bool {
+    in_small_group(gray, w, h, x, y, 2) && !has_stroke(gray, w, (x, y), x.saturating_sub(5)..(x + 6).min(w), y.saturating_sub(3)..(y + 6).min(h))
+}
+
+/// Whether the pixel at `x`, `y` is fine dust: in a speck of two pixels that stands clear, or a single
+/// pixel, but not where a decimal point would be: with strokes within five pixels to its left and
+/// right, and none reaching below it. With `tiny` marks, which can be a single pixel each, a stroke on
+/// one side is enough, for a full stop, and so is a mark that stays right below, for a colon.
+fn is_fine_dust(gray: &[u8], w: usize, h: usize, x: usize, y: usize, tiny: bool) -> bool {
+    let needed = if tiny { 1 } else { 2 };
+    let goes = |x: usize, y: usize| {
+        if !in_small_group(gray, w, h, x, y, 1) {
+            return is_speck(gray, w, h, x, y, 1) && stands_clear(gray, w, h, x, y);
+        }
+        let beside = |columns: Range<usize>| usize::from(has_stroke(gray, w, (x, y), columns, y.saturating_sub(5)..y + 1));
+        let sides = beside(x.saturating_sub(5)..x) + beside(x + 1..(x + 6).min(w));
+        sides < needed || has_stroke(gray, w, (x, y), x.saturating_sub(5)..(x + 6).min(w), y + 1..(y + 5).min(h))
+    };
+    let stays = |x: usize, y: usize| in_small_group(gray, w, h, x, y, 2) && !goes(x, y);
+    let above_a_mark = || (y + 3..y + 9).any(|ny| (x.saturating_sub(1)..(x + 2).min(w)).any(|nx| stays(nx, ny)));
+    goes(x, y) && !(tiny && in_small_group(gray, w, h, x, y, 1) && above_a_mark())
+}
+
+/// Whether a pixel in these columns and rows belongs to a stroke: about as dark as the speck at `at`,
+/// or darker, and in no speck of up to 2×2 pixels.
+fn has_stroke(gray: &[u8], w: usize, at: (usize, usize), columns: Range<usize>, mut rows: Range<usize>) -> bool {
+    let h = gray.len() / w.max(1);
+    let Some(&g) = gray.get(at.1 * w + at.0) else { return false };
+    let is_stroke = |x: usize, y: usize| gray.get(y * w + x).is_some_and(|v| v.saturating_sub(g) < 64) && !in_small_group(gray, w, h, x, y, 2);
+    rows.any(|y| columns.clone().any(|x| is_stroke(x, y)))
+}
+
+/// Whether the pixel at `x`, `y` is dark and belongs to a group of pixels that fits in a square of
+/// `side` pixels: around one of the squares that hold it, everything is lighter than it by a quarter
+/// of the range.
+fn in_small_group(gray: &[u8], w: usize, h: usize, x: usize, y: usize, side: isize) -> bool {
+    let Some(&g) = gray.get(y * w + x) else { return false };
+    if g >= 192 {
+        return false; // nothing is that much lighter
+    }
+    // Outside the page counts as paper.
+    let lighter = |dx: isize, dy: isize| match (x.checked_add_signed(dx), y.checked_add_signed(dy)) {
+        (Some(nx), Some(ny)) if nx < w && ny < h => gray.get(ny * w + nx).is_none_or(|v| v.saturating_sub(g) >= 64),
+        _ => true,
+    };
+    // `left` and `top` are the square's first column and row, from the pixel's.
+    (1 - side..=0).any(|top| {
+        (1 - side..=0).any(|left| {
+            let inside = |dx: isize, dy: isize| (left..left + side).contains(&dx) && (top..top + side).contains(&dy);
+            (top - 1..=top + side).all(|dy| (left - 1..=left + side).all(|dx| inside(dx, dy) || lighter(dx, dy)))
+        })
+    })
+}
+
+/// Whether the speck whose first pixel is at `x`, `y` is a dot of a dotted line or a screen: another lies
+/// within `reach` pixels, and one more just as far on the opposite side, give or take a pixel, since
+/// the dots of a slanted or curved line are not evenly spaced.
+fn in_line(first: &[bool], w: usize, reach: isize, x: usize, y: usize) -> bool {
+    let at = |dx: isize, dy: isize| match (x.checked_add_signed(dx), y.checked_add_signed(dy)) {
+        (Some(nx), Some(ny)) => nx < w && first.get(ny * w + nx) == Some(&true),
+        _ => false,
+    };
+    let offsets = (-reach..=reach).flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)));
+    offsets
+        .filter(|&offset| offset != (0, 0))
+        .any(|(dx, dy)| at(dx, dy) && [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(ex, ey)| at(ex - dx, ey - dy)))
+}
+
+/// Whether the pixel at `x`, `y` is a speck: darker than its neighbours, or lighter than them, by
+/// a quarter of the range, all but `alike` of them (none or one). A pixel of a stroke has neighbours
+/// like it.
+fn is_speck(gray: &[u8], w: usize, h: usize, x: usize, y: usize, alike: usize) -> bool {
+    let Some(&g) = gray.get(y * w + x) else { return false };
+    // Flat paper, most of a page: like both the pixel before it and the one after, it is no speck.
+    let like = |i: usize| gray.get(i).is_some_and(|v| v.abs_diff(g) < 64);
+    if x > 0 && x + 1 < w && like(y * w + x - 1) && like(y * w + x + 1) {
+        return false;
+    }
+    let (mut around, mut lighter, mut darker) = (0usize, 0usize, 0usize);
+    for v in neighbours(gray, w, h, x, y) {
+        around += 1;
+        lighter += usize::from(v.saturating_sub(g) >= 64);
+        darker += usize::from(g.saturating_sub(v) >= 64);
+    }
+    lighter.max(darker) + alike >= around
+}
+
+/// 3×3 median filter on each colour channel of the pixels `at` selects, edges clamped (border
+/// pixels replicate); dimensions and alpha are unchanged.
+fn median3(image: &OcrImage, at: impl Fn(usize, usize) -> bool) -> OcrImage {
     let (w, h) = (image.width as usize, image.height as usize);
     let mut out = image.rgba.clone();
     for (i, dst) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (i % w, i / w);
+        if !at(x, y) {
+            continue;
+        }
         let mut rgba = [255u8; 3];
         for (ch, v) in rgba.iter_mut().enumerate() {
             let mut window = [0u8; 9];
@@ -461,11 +744,14 @@ fn median3(image: &OcrImage) -> OcrImage {
     OcrImage::new(image.width, image.height, out).unwrap_or_else(|_| image.clone())
 }
 
-/// The Sauvola ink mask: local thresholding with the documented window — 8 pixels wide, the
-/// 8 pixels from −4 to +3 (the end is exclusive, so `x0..x1` is exactly `x−4..=x+3`), k 0.34 —
-/// through an integral image. A pixel is ink when its grey is at or under the local
-/// threshold.
-fn sauvola_mask(image: &OcrImage) -> Vec<bool> {
+/// The Sauvola ink masks, `(ink, faint)`: local thresholding with the documented window — 8
+/// pixels wide, the 8 pixels from −4 to +3 (the end is exclusive, so `x0..x1` is exactly
+/// `x−4..=x+3`), k 0.34 — through an integral image. A pixel is ink when its grey is at or
+/// under the local threshold. It is faint when it is no lighter than its window's mean: next to
+/// ink that holds for the rest of the stroke and never for flat paper, whose window the ink
+/// darkens. "No lighter" and not "darker", because in the middle of a stroke as wide as the
+/// window every pixel equals the mean.
+fn sauvola_masks(image: &OcrImage) -> (Vec<bool>, Vec<bool>) {
     let (w, h) = (image.width as usize, image.height as usize);
     let gray = grayscale(image);
     // Integral sums and square sums, (w+1)×(h+1), so any window sum is four lookups.
@@ -488,8 +774,9 @@ fn sauvola_mask(image: &OcrImage) -> Vec<bool> {
     let (k, r) = (0.34f64, 128.0f64);
     let half = 4usize;
     let mut ink = vec![false; w * h];
-    for (y, row) in ink.chunks_exact_mut(w).enumerate() {
-        for (x, dst) in row.iter_mut().enumerate() {
+    let mut faint = vec![false; w * h];
+    for (y, (row, faint_row)) in ink.chunks_exact_mut(w).zip(faint.chunks_exact_mut(w)).enumerate() {
+        for (x, (dst, faint_dst)) in row.iter_mut().zip(faint_row).enumerate() {
             let (x0, y0) = (x.saturating_sub(half), y.saturating_sub(half));
             // Exclusive end: the window covers −4..=+3, 8 pixels on a side (an end of
             // `x + half + 1` would make it 9 and disagree with the documented window).
@@ -498,21 +785,24 @@ fn sauvola_mask(image: &OcrImage) -> Vec<bool> {
             let sum = rect_sum(&sums, stride, x0, y0, x1, y1);
             let sq = rect_sum(&squares, stride, x0, y0, x1, y1);
             let mean = sum / n;
-            let var = (sq / n - mean * mean).max(0.0);
-            let threshold = mean * (1.0 + k * (var.sqrt() / r - 1.0));
-            *dst = matches!(gray.get(y * w + x), Some(&g) if f64::from(g) <= threshold);
+            let deviation = (sq / n - mean * mean).max(0.0).sqrt();
+            let threshold = mean * (1.0 + k * (deviation / r - 1.0));
+            let g = gray.get(y * w + x).copied().map_or(255.0, f64::from);
+            *dst = g <= threshold;
+            *faint_dst = g <= mean;
         }
     }
-    ink
+    (ink, faint)
 }
 
-/// Sauvola binarization through [`sauvola_mask`], followed by a one-pixel dilation of the ink:
-/// ink goes to black, paper to white, alpha preserved.
+/// Sauvola binarization through [`sauvola_masks`], followed by a one-pixel growth of the ink
+/// into faint pixels: ink goes to black, paper to white, alpha preserved.
 fn sauvola(image: &OcrImage) -> OcrImage {
     let (w, h) = (image.width as usize, image.height as usize);
-    // One dilation keeps anti-aliased strokes whole: a thresholded edge pixel that flaked off
-    // rejoins its stroke (slightly bold beats broken, for reading).
-    let ink = dilate1(&sauvola_mask(image), w, h);
+    // The growth keeps faint strokes whole: a pixel the threshold dropped rejoins its stroke.
+    // Growing into paper as well would close the gaps between letters and words.
+    let (ink, faint) = sauvola_masks(image);
+    let ink = grow1(&ink, &faint, w, h);
     let mut out = image.rgba.clone();
     for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let v = if ink.get(i).copied().unwrap_or(false) { 0u8 } else { 255u8 };
@@ -523,8 +813,9 @@ fn sauvola(image: &OcrImage) -> OcrImage {
     OcrImage::new(image.width, image.height, out).unwrap_or_else(|_| image.clone())
 }
 
-/// Grow the ink mask by one pixel (8-neighbourhood, edges clamped by the bounds checks).
-fn dilate1(ink: &[bool], w: usize, h: usize) -> Vec<bool> {
+/// Grow the ink mask by one pixel into the pixels of `into` (8-neighbourhood, edges clamped by
+/// the bounds checks).
+fn grow1(ink: &[bool], into: &[bool], w: usize, h: usize) -> Vec<bool> {
     let mut out = ink.to_vec();
     for y in 0..h {
         for x in 0..w {
@@ -537,7 +828,8 @@ fn dilate1(ink: &[bool], w: usize, h: usize) -> Vec<bool> {
                     if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
                         continue;
                     }
-                    if let Some(o) = out.get_mut(ny as usize * w + nx as usize) {
+                    let n = ny as usize * w + nx as usize;
+                    if let (Some(o), Some(true)) = (out.get_mut(n), into.get(n)) {
                         *o = true;
                     }
                 }
@@ -906,7 +1198,562 @@ mod tests {
         assert!(unchanged.iter().all(|v| v.is_nan()), "{unchanged:?}");
     }
 
-    /// The one-pixel dilation is load-bearing, pinned with a fixture that fragments without
+    fn gray_at(img: &mut OcrImage, x: u32, y: u32, v: u8) {
+        let o = ((y * img.width + x) * 4) as usize;
+        if let Some(p) = img.rgba.get_mut(o..o + 3) {
+            p.copy_from_slice(&[v, v, v]);
+        }
+    }
+
+    /// On a clean page denoising takes the isolated specks and leaves strokes one pixel wide
+    /// (the crossbar of an "e" on a 1-bit scan), which a median over the whole page erases.
+    #[test]
+    fn denoise_keeps_thin_strokes_on_a_clean_page() {
+        let mut src = white(64, 64);
+        fill(&mut src, 10, 20, 30, 1);
+        let bar = src.clone();
+        fill(&mut src, 50, 50, 1, 1);
+        let p = preprocess(src, 300.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(p.image.rgba == bar.rgba, "the speck is gone and the bar is whole");
+    }
+
+    /// Under 300 dpi a full stop can be a single pixel: denoising must not turn "2.5" into "25".
+    #[test]
+    fn denoise_keeps_a_one_pixel_decimal_point_on_a_low_dpi_scan() {
+        let mut src = white(30, 30);
+        fill(&mut src, 8, 8, 2, 12); // a digit's stem
+        fill(&mut src, 13, 19, 1, 1); // the point after it
+        let p = preprocess(src, 100.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert_eq!(p.image.width, 90);
+        assert!(p.image.byte(40.0, 58.0, 0) < 128, "the point is still dark");
+    }
+
+    /// Points in a small crop, away from their digits, do not make a speckled page either.
+    #[test]
+    fn denoise_keeps_a_one_pixel_point_in_a_small_low_dpi_crop() {
+        let mut src = white(96, 32);
+        fill(&mut src, 20, 8, 2, 12);
+        fill(&mut src, 40, 19, 1, 1);
+        fill(&mut src, 80, 19, 1, 1);
+        let p = preprocess(src, 100.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!([121.0, 241.0].iter().all(|&x| p.image.byte(x, 58.0, 0) < 128), "the points are still dark");
+    }
+
+    /// Nor is a column of digits with their points in the squares next to them.
+    #[test]
+    fn denoise_keeps_a_column_of_points_beside_their_digits() {
+        for (side, dpi) in [(1, 100.0f32), (2, 150.0), (2, 300.0)] {
+            let mut src = white(64, 320);
+            for i in 0..10u32 {
+                fill(&mut src, 20, 8 + 32 * i, 2, 12);
+                fill(&mut src, 38 + i * 5 % 9, 15 + 32 * i + i * 7 % 11, side, side);
+            }
+            let p = preprocess(src.clone(), dpi, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            assert!(p.image.rgba == resize_bilinear(&src, f64::from(300.0 / dpi)).unwrap().rgba, "side: {side}, dpi: {dpi}");
+        }
+    }
+
+    /// A few points far from any stroke do not make a clean page under 300 dpi a speckled one.
+    #[test]
+    fn denoise_keeps_a_few_scattered_points_on_a_low_dpi_scan() {
+        let mut src = white(200, 240);
+        let points = || (0..12u32).map(|i| (10 + i * 53 % 180, 15 + i * 18));
+        for (x, y) in points() {
+            fill(&mut src, x, y, 1, 1);
+        }
+        let p = preprocess(src, 100.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(points().all(|(x, y)| p.image.byte(f64::from(x * 3 + 1), f64::from(y * 3 + 1), 0) < 128));
+    }
+
+    /// A clean table ruled all over in dotted lines, straight or on a slant, the dots close or far
+    /// apart, is only enlarged.
+    #[test]
+    fn denoise_leaves_a_table_in_dotted_lines_alone_on_a_low_dpi_scan() {
+        for (gap, slant, side) in [(4, 0, 1), (4, 1, 1), (12, 0, 1), (12, 1, 1), (12, 1, 2)] {
+            let mut src = white(320, 400);
+            for along in (0..300u32).step_by(gap) {
+                for across in (20..380u32).step_by(20) {
+                    fill(&mut src, 10 + along, across + slant * along / 20, side, side);
+                }
+            }
+            for y in (28..380).step_by(60) {
+                for x in (30..90).step_by(6) {
+                    fill(&mut src, x, y, 1, 8); // letters
+                    fill(&mut src, x, y + 4, 3, 1);
+                }
+            }
+            let p = preprocess(src.clone(), 100.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            assert!(p.image.rgba == resize_bilinear(&src, 3.0).unwrap().rgba, "gap: {gap}, slant: {slant}, side: {side}");
+        }
+    }
+
+    /// Nor does the same kind of table scanned askew count as speckled, rows and columns both turned:
+    /// rounding to whole pixels moves its dots a little out of line.
+    #[test]
+    fn denoise_leaves_a_dotted_table_scanned_askew_alone() {
+        let mut src = white(340, 420);
+        let mut dot = |x: u32, y: u32| fill(&mut src, 30 + x - y / 37, 10 + y + x / 37, 1, 1);
+        for along in (0..380u32).step_by(11) {
+            (0..380).step_by(20).filter(|_| along < 300).for_each(|y| dot(along, y));
+            (0..300).step_by(60).for_each(|x| dot(x, along));
+        }
+        let p = preprocess(src.clone(), 100.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(p.image.rgba == resize_bilinear(&src, 3.0).unwrap().rgba);
+    }
+
+    /// A black-and-white scan under 300 dpi with a few specks all over loses them, touching ones
+    /// included, and keeps a stroke one pixel wide but for the pixel at each end. A point of 2×2
+    /// pixels stays, since none of the specks is that large.
+    #[test]
+    fn denoise_clears_a_lightly_speckled_low_dpi_scan() {
+        for per_mille in [3, 10] {
+            let mut src = white(200, 240);
+            fill(&mut src, 20, 10, 160, 1);
+            fill(&mut src, 100, 14, 2, 2);
+            let mut seed = 7u64;
+            for y in 20..240 {
+                for x in 0..200 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    if (seed >> 33) % 1000 < per_mille {
+                        fill(&mut src, x, y, 1, 1);
+                    }
+                }
+            }
+            // Dark pixels under the stroke.
+            let dark = |img: &OcrImage, top: u32| grayscale(img).iter().skip((img.width * top) as usize).filter(|&&g| g < 128).count();
+            let p = preprocess(src.clone(), 200.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            assert!(dark(&p.image, 30) * 10 < dark(&src, 20), "{per_mille}: {} from {}", dark(&p.image, 30), dark(&src, 20));
+            // The stroke is 30..270 once enlarged.
+            assert!((32..268).all(|x| p.image.byte(f64::from(x), 15.0, 0) < 128), "{per_mille}: the stroke is unbroken");
+            assert!(p.image.byte(151.0, 22.0, 0) < 128, "{per_mille}: the point is still dark");
+        }
+    }
+
+    /// Dust of one to four pixels goes too, on a page at 300 dpi as under it.
+    #[test]
+    fn denoise_clears_dust_of_one_to_four_pixels() {
+        for dpi in [200.0, 300.0] {
+            let mut src = white(600, 600);
+            let mut seed = 7u64;
+            for _ in 0..1000 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let at = (seed >> 33) as u32;
+                fill(&mut src, at % 599, at / 599 % 599, 1 + (seed >> 62) as u32 % 2, 1 + (seed >> 63) as u32);
+            }
+            let dark = |img: &OcrImage| grayscale(img).iter().filter(|&&g| g < 128).count();
+            let p = preprocess(src.clone(), dpi, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            assert!(dark(&p.image) * 10 < dark(&src), "{dpi} dpi: {} from {}", dark(&p.image), dark(&src));
+        }
+    }
+
+    /// Under 300 dpi the dots of ordinary type are as small as dust of up to 2×2 pixels, and finer dust
+    /// is like the parts of broken letters, or of any at 100 dpi: they stay, and the dust away from them
+    /// goes.
+    #[test]
+    fn denoise_keeps_the_small_parts_of_letters_on_a_dusty_low_dpi_scan() {
+        // The dust's largest side, one letter in how many has a dot, and how much 300 dpi enlarges.
+        for (side, every, scale) in [(2u32, 4usize, 2u32), (1, 1, 2), (1, 4, 3)] {
+            let mut src = white(600, 600);
+            let letters = || (0..20u32).flat_map(|row| (0..40u32).map(move |i| (20 + i * 7, 20 + row * 14)));
+            for (x, y) in letters() {
+                fill(&mut src, x, y + 4, 1, 5);
+            }
+            for (x, y) in letters().step_by(every) {
+                fill(&mut src, x, y, 2, side);
+            }
+            let mut seed = 7u64;
+            for _ in 0..700 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let at = (seed >> 33) as u32;
+                fill(&mut src, at % 599, 300 + at / 599 % 299, 1 + (seed >> 62) as u32 % side, 1 + (seed >> 63) as u32 % side);
+            }
+            let dark = |img: &OcrImage, top: u32| grayscale(img).iter().skip((img.width * top) as usize).filter(|&&g| g < 128).count();
+            let p = preprocess(src.clone(), 300.0 / scale as f32, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            let kept = letters().step_by(every).all(|(x, y)| p.image.byte(f64::from(x * scale + 1), f64::from(y * scale + 1), 0) < 128);
+            assert!(kept, "side {side}, scale {scale}: the dots are still dark");
+            let (before, after) = (dark(&src, 320) * (scale * scale) as usize, dark(&p.image, 320 * scale));
+            assert!(after * 10 < before, "side {side}, scale {scale}: {after} from {before}");
+        }
+    }
+
+    /// A page of numbers, each a pair of stems with a point of `side` pixels a side between them, `apart`
+    /// pixels from both, and dust as large as the points below them. Returns the points too.
+    fn dusty_numbers(side: u32, apart: u32) -> (OcrImage, Vec<(u32, u32)>) {
+        let mut src = white(600, 600);
+        let mut points = Vec::new();
+        for i in 0..400u32 {
+            let (x, y) = (20 + i % 20 * 28, 20 + i / 20 * 14);
+            fill(&mut src, x, y, 2, 10);
+            fill(&mut src, x + side + 2 * apart, y, 2, 10);
+            fill(&mut src, x + 1 + apart, y + 10 - side, side, side);
+            points.push((x + 1 + apart, y + 10 - side));
+        }
+        let mut seed = 7u64;
+        for _ in 0..700 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let at = (seed >> 33) as u32;
+            fill(&mut src, at % 599, 310 + at / 599 % 289, 1 + (seed >> 62) as u32 % side, 1 + (seed >> 63) as u32 % side);
+        }
+        (src, points)
+    }
+
+    /// A decimal point stands by itself between two digits, a few pixels from both: "23.20" must not
+    /// turn into "23 20", on a page with coarse dust or with fine dust.
+    #[test]
+    fn denoise_keeps_decimal_points_on_a_dusty_150_dpi_scan() {
+        for (side, apart) in [(2, 4), (2, 5), (1, 4), (1, 5)] {
+            let (src, points) = dusty_numbers(side, apart);
+            let p = preprocess(src, 150.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            let kept = points.iter().filter(|&&(x, y)| p.image.byte(f64::from(x * 2 + 1), f64::from(y * 2 + 1), 0) < 128).count();
+            assert_eq!(kept, points.len(), "side {side}, {apart} pixels apart");
+        }
+    }
+
+    /// Which way is up is found before the dust goes. On a sideways scan the digit after a decimal point
+    /// lies below it, where a stroke marks the point as dust.
+    #[test]
+    fn denoise_keeps_decimal_points_on_a_dusty_sideways_scan() {
+        let on = PreprocessOptions { auto_rotate: true, denoise: true, ..Default::default() };
+        for (side, apart) in [(1, 4), (1, 5), (2, 4)] {
+            let (mut src, points) = dusty_numbers(side, apart);
+            // Feet on both digits: the detector knows upright type by its heavier bottom.
+            for &(x, y) in &points {
+                let foot = y + side - 2;
+                fill(&mut src, x - apart - 7, foot, 8, 2);
+                fill(&mut src, x + side + apart, foot, 8, 2);
+            }
+            let upright = preprocess(src.clone(), 150.0, &on).unwrap();
+            assert_eq!(upright.inverse_transform.apply(2.0, 4.0), (1.0, 2.0), "an upright page is not turned");
+            let kept = |image: &OcrImage| points.iter().filter(|&&(x, y)| image.byte(f64::from(x * 2 + 1), f64::from(y * 2 + 1), 0) < 128).count();
+            assert_eq!(kept(&upright.image), points.len(), "side {side}, {apart} pixels apart");
+            for turns in 1..=3 {
+                let turned = preprocess(rotate_quarter_turns(&src, turns), 150.0, &on).unwrap();
+                assert_eq!(kept(&turned.image), points.len(), "side {side}, {apart} pixels apart, {turns} quarter turns");
+                assert!(turned.image.rgba == upright.image.rgba, "side {side}, {apart} pixels apart, {turns} quarter turns");
+            }
+        }
+    }
+
+    /// The full stops and colons of small type are single pixels at 150 dpi, with a letter on one side
+    /// only: "12:30" must not turn into "1230".
+    #[test]
+    fn denoise_keeps_full_stops_and_colons_on_a_dusty_150_dpi_scan() {
+        let mut src = white(600, 600);
+        let mut marks = Vec::new();
+        for i in (0..400u32).filter(|i| i % 4 < 3) {
+            let (x, y) = (20 + i % 20 * 28, 20 + i / 20 * 14);
+            fill(&mut src, x, y, 2, 10);
+            marks.push((x + 4, y + 9));
+            if i % 4 == 0 {
+                marks.push((x + 4, y + 4));
+            }
+        }
+        for &(x, y) in &marks {
+            fill(&mut src, x, y, 1, 1);
+        }
+        let mut seed = 7u64;
+        for _ in 0..700 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let at = (seed >> 33) as u32;
+            fill(&mut src, at % 599, 310 + at / 599 % 289, 1, 1);
+        }
+        let p = preprocess(src, 150.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(marks.iter().all(|&(x, y)| p.image.byte(f64::from(x * 2 + 1), f64::from(y * 2 + 1), 0) < 128));
+    }
+
+    /// A single pixel of dust beside a digit is too near to be taken as a speck: the median after that
+    /// wipes it out.
+    #[test]
+    fn denoise_smooths_the_specks_left_beside_strokes() {
+        let (mut src, points) = dusty_numbers(2, 5);
+        let beside = || points.iter().step_by(3).map(|&(x, y)| (x - 9, y - 4));
+        for (x, y) in beside() {
+            fill(&mut src, x, y, 1, 1);
+        }
+        let p = preprocess(src, 150.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        let dark = |x: u32, y: u32| (0..2).any(|dy| (0..2).any(|dx| p.image.byte(f64::from(x * 2 + dx), f64::from(y * 2 + dy), 0) < 128));
+        assert!(beside().all(|(x, y)| !dark(x, y)));
+    }
+
+    /// Dust with specks of up to three pixels a side is seen too, and loses its smaller specks.
+    #[test]
+    fn denoise_clears_the_small_specks_of_larger_dust() {
+        let mut src = white(640, 640);
+        let mut small = Vec::new();
+        // One speck in three squares of 32 pixels in five, out of line with the others.
+        for i in (0..400u32).filter(|i| i * 7 % 25 >= 10) {
+            let (x, y) = (i % 20 * 32 + 1 + i * i * 7 % 29, i / 20 * 32 + 1 + i * i * 11 % 28);
+            let (across, down) = (1 + i % 3, 1 + i / 3 % 3);
+            fill(&mut src, x, y, across, down);
+            if across < 3 && down < 3 {
+                small.push((x, y));
+            }
+        }
+        let p = preprocess(src, 200.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(small.iter().all(|&(x, y)| p.image.byte(((f64::from(x) + 0.5) * 1.5).floor(), ((f64::from(y) + 0.5) * 1.5).floor(), 0) == 255));
+    }
+
+    /// Specks can miss many squares of bare paper, as they do between lines of dense type, and
+    /// still be taken: here they miss 11 squares in 25.
+    #[test]
+    fn denoise_clears_specks_that_miss_some_squares_of_a_low_dpi_scan() {
+        let mut src = white(320, 320);
+        let mut seed = 7u64;
+        for square in (0..100u32).filter(|i| i * 7 % 25 >= 11) {
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let at = (seed >> 33) as u32;
+                fill(&mut src, square % 10 * 32 + 1 + at % 30, square / 10 * 32 + 1 + at / 30 % 30, 1, 1);
+            }
+        }
+        let dark = |img: &OcrImage| grayscale(img).iter().filter(|&&g| g < 128).count();
+        let p = preprocess(src.clone(), 200.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(dark(&p.image) * 10 < dark(&src), "{} from {}", dark(&p.image), dark(&src));
+    }
+
+    /// The search around each speck is bounded, so a large page full of them is cleaned like a small
+    /// one. One pixel in 100 is where that search has the most to do.
+    #[test]
+    fn denoise_clears_a_large_speckled_page() {
+        let mut src = white(1500, 1500);
+        let mut seed = 7u64;
+        for y in 0..1500 {
+            for x in 0..1500 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                if (seed >> 33).is_multiple_of(100) {
+                    fill(&mut src, x, y, 1, 1);
+                }
+            }
+        }
+        let dark = |img: &OcrImage| grayscale(img).iter().filter(|&&g| g < 128).count();
+        let p = preprocess(src.clone(), 300.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(dark(&p.image) * 10 < dark(&src), "{} from {}", dark(&p.image), dark(&src));
+    }
+
+    /// Under 100 dpi a lightly speckled page keeps the ends of strokes one pixel wide, which taking
+    /// its specks would eat. A 100 dpi scan whose page box was rounded up still loses its specks.
+    #[test]
+    fn denoise_keeps_the_ends_of_thin_strokes_on_a_speckled_72_dpi_scan() {
+        let mut src = white(200, 240);
+        for x in (20..180).step_by(10) {
+            fill(&mut src, x, 6, 1, 8);
+        }
+        let mut seed = 7u64;
+        for y in 20..240 {
+            for x in 0..200 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                if (seed >> 33) % 1000 < 3 {
+                    fill(&mut src, x, y, 1, 1);
+                }
+            }
+        }
+        let read = |dpi: f32| preprocess(src.clone(), dpi, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap().image;
+        let low = read(72.0);
+        // The middle of a source pixel once enlarged.
+        let mid = |i: u32| ((f64::from(i) + 0.5) * 300.0 / 72.0).floor();
+        assert!((20..180).step_by(10).all(|x| low.byte(mid(x), mid(6), 0) < 128 && low.byte(mid(x), mid(13), 0) < 128));
+        let dark = |img: &OcrImage, top: u32| grayscale(img).iter().skip((img.width * top) as usize).filter(|&&g| g < 128).count();
+        assert!(dark(&read(99.9), 60) * 10 < dark(&src, 20));
+    }
+
+    /// 300 dpi short by a rounding error is still 300 dpi: specks go and nothing is enlarged.
+    #[test]
+    fn denoise_takes_a_rounded_300_dpi_for_300() {
+        let mut src = white(32, 32);
+        fill(&mut src, 15, 15, 1, 1);
+        let p = preprocess(src, 299.99997, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(p.image.rgba == white(32, 32).rgba);
+    }
+
+    /// Black pixels scattered over a white page are noise, touching ones included.
+    #[test]
+    fn denoise_clears_salt_and_pepper() {
+        for percent in [10, 25] {
+            let mut src = white(64, 64);
+            let mut seed = 7u64;
+            for y in 0..64 {
+                for x in 0..64 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    if (seed >> 33) % 100 < percent {
+                        gray_at(&mut src, x, y, 0);
+                    }
+                }
+            }
+            let black = |img: &OcrImage| grayscale(img).iter().filter(|&&g| g < 128).count();
+            let p = preprocess(src.clone(), 300.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            assert!(black(&p.image) * 3 < black(&src), "{percent}%: {} from {}", black(&p.image), black(&src));
+        }
+    }
+
+    /// A page that is noisy all over is still smoothed by the median.
+    #[test]
+    fn denoise_smooths_a_noisy_grey_page() {
+        let src = noisy_page();
+        let p = preprocess(src.clone(), 300.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        // The paper above the bar.
+        let spread = |img: &OcrImage| {
+            let paper: Vec<i32> = grayscale(img).iter().take(64 * 16).map(|&g| i32::from(g)).collect();
+            paper.iter().map(|g| (g - 190).abs()).sum::<i32>()
+        };
+        assert!(spread(&p.image) * 3 < spread(&src) * 2, "{} from {}", spread(&p.image), spread(&src));
+    }
+
+    /// Grey paper (190 ± 40, from a fixed generator) with a bar of dark ink across it.
+    fn noisy_page() -> OcrImage {
+        let mut img = white(64, 64);
+        let mut seed = 7u64;
+        for y in 0..64 {
+            for x in 0..64 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let noise = ((seed >> 33) % 81) as u8;
+                let paper = if (28..34).contains(&y) { 10 } else { 150 };
+                gray_at(&mut img, x, y, paper + noise);
+            }
+        }
+        img
+    }
+
+    /// A page that is already black and white is read as scanned: binarizing neither thickens
+    /// its strokes nor enlarges it.
+    #[test]
+    fn binarize_leaves_a_bilevel_page_alone() {
+        let src = l_line();
+        let p = preprocess(src.clone(), 200.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+        assert_eq!((p.image.width, p.image.height), (src.width, src.height));
+        assert!(p.image.rgba == src.rgba);
+    }
+
+    /// A 1-bit scan drawn a hair smaller has grey edges, and is still black and white.
+    #[test]
+    fn binarize_leaves_a_bilevel_page_with_blended_edges_alone() {
+        let mut src = white(64, 64);
+        for y in 10..54 {
+            for (x, v) in [(20, 128), (21, 0), (22, 0), (23, 0), (24, 128)] {
+                gray_at(&mut src, x, y, v);
+            }
+        }
+        let p = preprocess(src.clone(), 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+        assert!(p.image.rgba == src.rgba);
+    }
+
+    /// White margins do not turn a grey stroke into a black-and-white page.
+    #[test]
+    fn binarize_inks_a_grey_stroke_whatever_the_margins() {
+        let mut src = white(300, 300);
+        for y in 150..152 {
+            for x in 100..144 {
+                gray_at(&mut src, x, y, 70);
+            }
+        }
+        let p = preprocess(src, 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+        assert!((100..144).all(|x| p.image.byte(f64::from(x), 150.0, 0) == 0));
+    }
+
+    /// A grey stroke in the last column or row, as a region crop can leave one, is inked like any
+    /// other.
+    #[test]
+    fn binarize_inks_a_grey_stroke_on_the_last_column_or_row() {
+        for down in [true, false] {
+            let at = |i: u32| if down { (63, i) } else { (i, 63) };
+            let mut src = white(64, 64);
+            for (x, y) in (10..54).map(at) {
+                gray_at(&mut src, x, y, 70);
+            }
+            let p = preprocess(src, 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+            assert!((10..54).map(at).all(|(x, y)| p.image.byte(f64::from(x), f64::from(y), 0) == 0), "down: {down}");
+        }
+    }
+
+    /// Black running off the right and bottom of the page, its last column and row blended with the
+    /// white outside, is still black and white.
+    #[test]
+    fn binarize_leaves_black_blended_with_the_outside_of_the_page_alone() {
+        let mut src = white(64, 64);
+        for y in 40..64 {
+            for x in 40..64 {
+                gray_at(&mut src, x, y, if x == 63 || y == 63 { 128 } else { 0 });
+            }
+        }
+        let p = preprocess(src.clone(), 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+        assert!(p.image.rgba == src.rgba);
+    }
+
+    /// Binarizing clean grey type keeps the gap between two strokes open.
+    #[test]
+    fn binarize_keeps_a_narrow_gap_between_strokes_open() {
+        let mut src = white(64, 64);
+        for y in 10..50 {
+            for x in (20..24).chain(26..30) {
+                gray_at(&mut src, x, y, 40);
+            }
+        }
+        let p = preprocess(src, 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+        assert_eq!([22.0, 24.0, 25.0, 27.0].map(|x| p.image.byte(x, 30.0, 0)), [0, 255, 255, 0]);
+    }
+
+    /// Black type on a dark band (pure red has a grey of 76) of a white page stays readable: the
+    /// band around the letters turns white, not black.
+    #[test]
+    fn binarize_keeps_black_type_on_a_dark_band_readable() {
+        let mut src = white(80, 80);
+        for y in 15..65 {
+            for x in 10..70 {
+                gray_at(&mut src, x, y, 76);
+            }
+        }
+        fill(&mut src, 30, 25, 4, 25);
+        let p = preprocess(src, 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+        for y in 25..50u32 {
+            let row = |x: u32| p.image.byte(f64::from(x), f64::from(y), 0);
+            assert!((30..34).all(|x| row(x) == 0), "the stem is ink at y={y}");
+            assert!((24..29).chain(35..40).all(|x| row(x) == 255), "the band beside it is white at y={y}");
+        }
+    }
+
+    /// A pale stroke on grey paper is not broken along its length, and the paper stays white.
+    #[test]
+    fn binarize_keeps_a_pale_stroke_unbroken() {
+        let mut src = white(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let stroke = (10..50).contains(&y) && (18..23).contains(&x);
+                let ink = if y % 2 == 0 { 127 } else { 133 };
+                gray_at(&mut src, x, y, if stroke { ink } else { 210 });
+            }
+        }
+        let p = preprocess(src, 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+        for y in 10..50u32 {
+            let row = |x: u32| p.image.byte(f64::from(x), f64::from(y), 0);
+            assert!((18..23).any(|x| row(x) == 0), "the stroke is broken at y={y}");
+            assert!((0..18).chain(23..64).all(|x| row(x) == 255), "the paper is inked at y={y}");
+        }
+    }
+
+    /// A stroke as wide as the window has no paper in the window of its middle pixels; they stay
+    /// ink with the rest.
+    #[test]
+    fn binarize_does_not_hollow_a_stroke_as_wide_as_the_window() {
+        let mut src = white(64, 64);
+        for y in 10..54 {
+            for x in 20..28 {
+                gray_at(&mut src, x, y, 40);
+            }
+        }
+        let p = preprocess(src, 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+        assert!((20..28).all(|x| p.image.byte(f64::from(x), 30.0, 0) == 0));
+    }
+
+    /// Denoised and binarized, a noisy grey page comes out as black ink on white paper.
+    #[test]
+    fn a_noisy_grey_page_is_cleaned() {
+        let options = PreprocessOptions { denoise: true, binarize: true, ..Default::default() };
+        let gray = grayscale(&preprocess(noisy_page(), 300.0, &options).unwrap().image);
+        let inked = |rows: std::ops::Range<usize>| gray.iter().skip(rows.start * 64).take(rows.len() * 64).filter(|&&g| g == 0).count();
+        assert!(inked(29..33) * 10 > 9 * 4 * 64, "the bar is solid");
+        assert_eq!(inked(0..26) + inked(36..64), 0, "the paper is white");
+    }
+
+    /// The one-pixel growth is load-bearing, pinned with a fixture that fragments without
     /// it: a thin anti-aliased-looking stroke on a grey scan (alternating dark and light
     /// pixels) — the raw Sauvola mask drops the light runs (the local window sits on a grey
     /// page, so the threshold falls below them), while the binarized image keeps the stroke
@@ -930,13 +1777,14 @@ mod tests {
             let v = if (x / 2) % 2 == 0 { 110 } else { 170 };
             set(&mut src, x, 32, v);
         }
-        let mask = sauvola_mask(&src);
+        let (mask, _) = sauvola_masks(&src);
         let at = |x: u32, y: u32| mask[y as usize * w as usize + x as usize];
         let dropped: Vec<u32> = (12..52).filter(|&x| !at(x, 32)).collect();
         assert!(!dropped.is_empty(), "without the dilation the stroke fragments: these stroke pixels fall under the threshold at {dropped:?}");
         let p = preprocess(src, 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
-        // With the dilation the stroke is whole: every position on it has ink within its
-        // 8-neighbourhood.
+        // With the growth the stroke is whole, and the paper beside it stays white.
+        assert!((12..52).all(|x| p.image.byte(f64::from(x), 32.0, 0) == 0), "the light runs rejoin the stroke");
+        assert!((12..52).all(|x| p.image.byte(f64::from(x), 33.0, 0) == 255), "the paper is not inked");
         for x in 12..=51u32 {
             let ink_near = (-1i32..=1).any(|dy| {
                 (-1i32..=1).any(|dx| {

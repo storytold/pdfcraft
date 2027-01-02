@@ -54,12 +54,19 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   appended under their engine's name. A merge is capped at 100 M word-pair comparisons (over
   it, the primary reading stands alone), and a failing partner degrades to the primary with a
   recorded note — a page is never skipped because a partner could not read it.
-- **Preprocessing between the raster and recognition**, a pure function in fixed order: DPI
-  normalization to 300 (only when one of the steps below is on, since they are calibrated for
+- **Preprocessing between the raster and recognition**, a pure function in fixed order:
+  orientation (opt-in; 90°/180°/270° from projection-profile banding), so that the specks of a
+  sideways scan are judged the right way up, DPI
+  normalization to 300 (only when one of the opt-in steps is on, since they are calibrated for
   it; with all of them off the raster is read exactly as rendered, and a scan at or above 300
-  is left alone), then the opt-in steps —
-  orientation (90°/180°/270° from projection-profile banding), deskew (± 5°, shear-scored,
-  below 0.1° is a no-op), denoise (3×3 median) and binarization (Sauvola, window 8, k 0.34).
+  is left alone), then the other opt-in steps: deskew (± 5°, shear-scored,
+  below 0.1° is a no-op), denoise (3×3 median on a page with grain or salt-and-pepper noise;
+  on a page with a few specks all over it those of up to 2×2 pixels, and the median again
+  where they are hard to tell from the parts of letters; on a clean one isolated
+  one-pixel specks only, and none under 300 dpi, where a decimal point can be one pixel)
+  and binarization (Sauvola, window 8, k 0.34; a page already in black and
+  white, blended edges included, is left alone, and not enlarged for it, unless many of its
+  strokes are so thin that the render left them no black pixel).
   Every geometric step composes one exact affine `InverseTransform`, and callers map every
   word box back to the original raster before placing it. The heuristics are conservative and
   panic-free: too small to judge, blank, or no clear winner is a no-op, never a guess.
