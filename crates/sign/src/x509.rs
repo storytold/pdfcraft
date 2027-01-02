@@ -1,6 +1,8 @@
 //! X.509 certificates (RFC 5280): the fields signing and validation need, signature checks
 //! along a chain, and a self-signed certificate builder for new digital IDs.
 
+use chrono::Datelike;
+
 use crate::SignError;
 use crate::der::{self, Time, Tlv, tag};
 use crate::keys::{self, DigestAlg, PrivateKey, PublicKey};
@@ -527,9 +529,21 @@ impl Certificate {
     /// file" makes. Valid from `from` for `years`; usable for signing (digital signature and
     /// non-repudiation).
     pub fn self_signed(name: &Name, key: &PrivateKey, from: Time, years: u32, serial: &[u8]) -> Result<Certificate, SignError> {
+        let start = i32::try_from(from.year)
+            .ok()
+            .and_then(|y| chrono::NaiveDate::from_ymd_opt(y, from.month, from.day))
+            .ok_or_else(|| SignError::Malformed("invalid certificate validity start date".into()))?;
+        let months = years.checked_mul(12).ok_or_else(|| SignError::Malformed("certificate validity period overflows".into()))?;
+        let end = start
+            .checked_add_months(chrono::Months::new(months))
+            .ok_or_else(|| SignError::Malformed("certificate validity end date out of range".into()))?;
+        let end_year = u32::try_from(end.year())
+            .ok()
+            .filter(|&y| y <= 9999)
+            .ok_or_else(|| SignError::Malformed("certificate validity end date out of range".into()))?;
         let alg = key.preferred_digest();
         let sig_alg = key.signature_algorithm(alg);
-        let until = Time { year: from.year + years, ..from };
+        let until = Time { year: end_year, month: end.month(), day: end.day(), ..from };
         let spki = key.public_key().spki();
         let ski = DigestAlg::Sha1.digest(&[&spki]);
         let ext = |o: &str, critical: bool, value: &[u8]| {

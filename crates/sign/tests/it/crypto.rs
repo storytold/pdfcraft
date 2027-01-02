@@ -186,6 +186,37 @@ fn new_digital_ids_are_self_signed_and_survive_a_p12_round_trip() {
 }
 
 #[test]
+fn self_signed_certificate_on_leap_day_gets_valid_expiry_date() {
+    let key = pdfcraft_sign::PrivateKey::generate_p256().unwrap();
+    let name = Name::build("Ada Lovelace", "", "", "", "");
+
+    // Leap day + 5 years lands in a non-leap year: clamps to 28 February.
+    let feb29 = Time { year: 2024, month: 2, day: 29, hour: 12, minute: 30, second: 45 };
+    let non_leap = Certificate::self_signed(&name, &key, feb29, 5, &[1]).unwrap();
+    assert_eq!(non_leap.not_before, feb29);
+    assert_eq!(non_leap.not_after, Time { year: 2029, month: 2, day: 28, hour: 12, minute: 30, second: 45 });
+    let valid_end = i32::try_from(non_leap.not_after.year)
+        .ok()
+        .and_then(|y| chrono::NaiveDate::from_ymd_opt(y, non_leap.not_after.month, non_leap.not_after.day));
+    assert!(valid_end.is_some());
+
+    // Leap day + 4 years lands in a leap year: stays 29 February.
+    let leap = Certificate::self_signed(&name, &key, feb29, 4, &[2]).unwrap();
+    assert_eq!(leap.not_after, Time { year: 2028, month: 2, day: 29, hour: 12, minute: 30, second: 45 });
+
+    // Ordinary date + 5 years keeps month and day unchanged.
+    let ordinary = Time { year: 2026, month: 6, day: 15, hour: 8, minute: 15, second: 0 };
+    let normal = Certificate::self_signed(&name, &key, ordinary, 5, &[3]).unwrap();
+    assert_eq!(normal.not_after, Time { year: 2031, month: 6, day: 15, hour: 8, minute: 15, second: 0 });
+
+    // Invalid start date or overflowing validity period returns Malformed instead of panicking.
+    let bad_from = Time { year: 2025, month: 2, day: 29, hour: 0, minute: 0, second: 0 };
+    assert!(matches!(Certificate::self_signed(&name, &key, bad_from, 5, &[4]), Err(SignError::Malformed(_))));
+    assert!(matches!(Certificate::self_signed(&name, &key, feb29, u32::MAX, &[5]), Err(SignError::Malformed(_))));
+    assert!(matches!(Certificate::self_signed(&name, &key, feb29, 8000, &[6]), Err(SignError::Malformed(_))));
+}
+
+#[test]
 fn new_digital_ids_use_the_stronger_round_count_for_the_key_and_the_mac() {
     let name = Name::build("Grace Hopper", "", "", "", "");
     let now = Time { year: 2026, month: 10, day: 14, hour: 12, minute: 0, second: 0 };
