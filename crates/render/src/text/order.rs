@@ -300,7 +300,8 @@ pub(super) fn measure_cluster_gaps(glyphs: &[&TextGlyph], sc: &mut Scratch) {
             sc.cluster_gap.push(None);
             let tolerance = MARK_ADVANCE_TOLERANCE * (g.rect[3] - g.rect[1]).max(0.1);
             let pen_moved = c.checked_add(1).and_then(|n| glyphs.get(n)).is_some_and(|n| (n.rect[0] - g.rect[2]).abs() <= tolerance);
-            if pen_moved && g.rect[2] > g.rect[0] && g.rect[2] > right {
+            // Shear can widen the box even when the quad's baseline edge has zero length.
+            if pen_moved && g.quad[0] != g.quad[1] && g.rect[2] > right {
                 right = g.rect[2];
             }
         } else {
