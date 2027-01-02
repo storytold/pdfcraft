@@ -55,6 +55,9 @@ Undo/Redo and completed Save As, without reinitializing script globals.
   `readonly` and `display` flow to the form model and saved appearances. Colour input supports
   `T`, `G`, `RGB` and `CMYK`; text cannot be transparent. The existing appearance editor writes
   its canonical RGB representation. Partial changes preserve unrelated fonts and properties.
+- `isDefaultChecked(nWidget)` reports whether the indexed check box or radio button widget
+  is selected by the field's default value, in zero-based PDF widget order. It reads the
+  same default state and exclusive or in-unison selection rules as Reset form.
 - `buttonGetIcon()` returns a host-minted object for a normal Form XObject icon. `buttonSetIcon`
   accepts only a handle minted in the same context, or null to clear it. It reuses the form and
   its resources, including transparency, instead of rasterizing a signature/background. The

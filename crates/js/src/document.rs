@@ -272,6 +272,27 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         let on = f.options.get(i).is_some_and(|o| f.value.first() == Some(&o.0));
         Ok(JsValue::from(on))
     }
+    fn is_default_checked(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        let f = read(c, name)?;
+        if !matches!(f.kind, FieldType::CheckBox | FieldType::RadioButton) {
+            return Err(error("isDefaultChecked applies to check boxes and radio buttons"));
+        }
+        let i = arg(args, 0).to_number(c)?;
+        if !i.is_finite() || i < 0.0 || i.fract() != 0.0 {
+            return Err(error("widget index must be a non-negative integer"));
+        }
+        let i = i as usize;
+        if !f.default_known {
+            return Err(error("the field's default value could not be read"));
+        }
+        let checked = match f.default_checked.as_deref() {
+            Some(widgets) => widgets.get(i).copied(),
+            // Synthetic name-only callers provide their widget states as options.
+            None if f.object_id.is_none() => f.options.get(i).map(|o| f.default.first() == Some(&o.0)),
+            None => return Err(error("the field's default button state is invalid")),
+        };
+        checked.map(JsValue::from).ok_or_else(|| error(format!("{} has no widget {i}", f.name)))
+    }
     fn check_this_box(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
         let f = read(c, name)?;
         let i = arg(args, 0).to_number(c)? as usize;
@@ -363,6 +384,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let set_items = NativeFunction::from_copy_closure_with_captures(set_items, n.clone());
     let get_item_at = NativeFunction::from_copy_closure_with_captures(get_item_at, n.clone());
     let is_box_checked = NativeFunction::from_copy_closure_with_captures(is_box_checked, n.clone());
+    let is_default_checked = NativeFunction::from_copy_closure_with_captures(is_default_checked, n.clone());
     let check_this_box = NativeFunction::from_copy_closure_with_captures(check_this_box, n.clone());
     let set_focus = NativeFunction::from_copy_closure_with_captures(set_focus, n.clone());
     let button_get_caption = NativeFunction::from_copy_closure_with_captures(button_get_caption, n.clone());
@@ -398,6 +420,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("rect"), Some(rect_get), Some(rect_set), rw)
         .function(get_item_at, js_string!("getItemAt"), 2)
         .function(is_box_checked, js_string!("isBoxChecked"), 1)
+        .function(is_default_checked, js_string!("isDefaultChecked"), 1)
         .function(check_this_box, js_string!("checkThisBox"), 2)
         .function(set_focus, js_string!("setFocus"), 0)
         .function(set_action, js_string!("setAction"), 2)
