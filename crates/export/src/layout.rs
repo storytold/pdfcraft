@@ -289,9 +289,14 @@ fn large_or_worded(runs: &[Run], body: f64) -> bool {
 /// The widest gap between a section number and its title, in the number's font sizes: a tab or two.
 const TITLE_GAP: f64 = 8.0;
 
+/// Paragraphs one page may look through for section number titles; past it a number is no section
+/// number, so a hostile page of many bold numbers stays quick.
+const TITLE_BUDGET: usize = 4_000_000;
+
 /// Whether paragraph `i` is the number of the heading beside it: "2.1.2", with the next paragraph on
-/// its line, a tab away, a worded heading.
-fn numbers_a_heading(paragraphs: &[Vec<Run>], i: usize, body: f64) -> bool {
+/// its line, a tab away, a worded heading. Each search spends the page's paragraphs from `budget`; a
+/// search the budget cannot pay for finds nothing.
+pub(crate) fn numbers_a_heading(paragraphs: &[Vec<Run>], i: usize, body: f64, budget: &mut usize) -> bool {
     let Some(number) = paragraphs.get(i).filter(|runs| para_level(runs, body) > 0) else { return false };
     let (Some(from), Some(to)) = (number.first().map(|r| r.block), number.last().map(|r| r.block)) else { return false };
     let text: String = number.iter().map(|r| r.text.as_str()).collect();
@@ -299,6 +304,8 @@ fn numbers_a_heading(paragraphs: &[Vec<Run>], i: usize, body: f64) -> bool {
     if !text.split('.').all(|part| (1..=2).contains(&part.chars().count()) && part.chars().all(char::is_numeric)) {
         return false;
     }
+    let Some(left) = budget.checked_sub(paragraphs.len()) else { return false };
+    *budget = left;
     let ([_, y0, _, y1], x1) = (from.rect, to.rect[2]);
     let on_line = |b: &Block| {
         let [left, bottom, _, top] = b.rect;
@@ -785,8 +792,9 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
         // A paragraph sits where its first run does: its other runs follow along its line and the
         // lines it wraps onto.
         let flowing = flowing_paragraphs(&p.blocks, &consumed, body);
+        let mut budget = TITLE_BUDGET;
         let heads: Vec<bool> =
-            flowing.iter().enumerate().map(|(i, runs)| large_or_worded(runs, body) || numbers_a_heading(&flowing, i, body)).collect();
+            flowing.iter().enumerate().map(|(i, runs)| large_or_worded(runs, body) || numbers_a_heading(&flowing, i, body, &mut budget)).collect();
         let mut parts: Vec<([f64; 4], f64, Item)> = flowing
             .into_iter()
             .zip(heads)

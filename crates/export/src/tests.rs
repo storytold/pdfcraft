@@ -1960,3 +1960,24 @@ fn bold_numbers_at_body_size_are_no_headings() {
     }
     assert!(heading(&export(&[("2026", 72.0)], 14.0)).is_some(), "a large number still is one");
 }
+
+/// The search for the title beside a section number is paid for from a budget: a search the budget
+/// cannot pay for finds nothing, one it exactly pays for still does (#12050).
+#[test]
+fn section_number_search_is_bounded_per_page() {
+    let (number, title) = (
+        Block { size: 10.0, bold: true, ..block("2.1", 72.0, 600.0, 92.0, 610.0) },
+        Block { size: 10.0, bold: true, ..block("Scope", 121.0, 600.0, 160.0, 610.0) },
+    );
+    fn run(block: &Block) -> crate::layout::Run<'_> {
+        crate::layout::Run { text: block.text.clone(), block }
+    }
+    let paragraphs = vec![vec![run(&number)], vec![run(&title)]];
+    let mut budget = 2;
+    assert!(crate::layout::numbers_a_heading(&paragraphs, 0, 10.0, &mut budget));
+    assert_eq!(budget, 0);
+    assert!(!crate::layout::numbers_a_heading(&paragraphs, 0, 10.0, &mut budget), "no budget left");
+    let mut short = 1;
+    assert!(!crate::layout::numbers_a_heading(&paragraphs, 0, 10.0, &mut short));
+    assert_eq!(short, 1, "a search that is not paid for spends nothing");
+}
