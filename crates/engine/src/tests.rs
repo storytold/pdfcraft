@@ -11160,6 +11160,23 @@ fn a_formcalc_calculate_result_is_cut_before_it_is_saved() {
 }
 
 #[test]
+fn reset_clears_a_neutral_xfa_answer_with_scripts_off() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <field name="answer" w="1in" h="0.3in"><ui><checkButton/></ui><items><text>Yes</text><text>No</text><text>Pending</text></items></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><answer>Pending</answer></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#;
+    let mut s = Session::new();
+    s.set_javascript(false);
+    let id = s.open("neutral.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+    s.apply(id, Edit::ResetForm { names: None }).unwrap();
+    let doc = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form.answer")), Some("No"));
+}
+
+#[test]
 fn xfa_scripts_stay_off_with_javascript_off() {
     let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template()));
     let mut s = Session::new().with_clock(|| 1_700_000_000);

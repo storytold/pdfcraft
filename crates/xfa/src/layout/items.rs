@@ -149,7 +149,7 @@ pub struct Widget {
     /// The template's default value (what a reset restores); data values are not defaults.
     pub default: Option<String>,
     pub action: Option<Action>,
-    /// Check boxes: the on and off values of the data; radio buttons: the on value.
+    /// Check boxes: on, off and optional neutral data values; radio buttons: the on value.
     pub items: Vec<String>,
     /// A text field that doesn't scroll: it takes no more text than it shows (`DoNotScroll`).
     pub no_scroll: bool,
