@@ -1,5 +1,6 @@
 # Where PdfCraft falls short of Acrobat Pro
 
+> **Last reviewed:** 2026-12-29 | **Last updated:** 2026-12-29 | **Change:** minor (gap 22: a file can be attached as an associated file of the document, with a relationship, and deleting it removes the association; everything else about `/AF` remains; estimates unchanged)
 > **Last reviewed:** 2026-11-27 | **Last updated:** 2026-11-27 | **Change:** minor (gap 3: #1756 a heading over smaller body lines is its own paragraph; estimates unchanged)
 > **Last reviewed:** 2026-11-11 | **Last updated:** 2026-11-11 | **Change:** minor (gap 8: known residual risk for the LibreOffice sidecar, sandbox tracked in #6953; estimates unchanged)
 > **Last reviewed:** 2026-10-28 | **Last updated:** 2026-10-28 | **Change:** minor (M10, #4119 partial: Enhance scanned file cleans scanned pages in place: background removal, edge shadow removal, despeckle; estimates unchanged)
@@ -413,9 +414,18 @@ update the numbers.
 
 ### 22. PDF 2.0 extras, linearization, Arlington validation
 
-- **Missing:** UTF-8 text strings, associated files (`/AF`), document parts, structure namespaces;
-  linearized save (Fast Web View); deterministic save; structural validation against the Arlington
-  model.
+- **Done:** `attachment_add` with `relationship` attaches a file that is also an associated file
+  of the document (one file specification, named by the attachment list and by the catalog's
+  `/AF`), and `attachment_delete` takes that association with the attachment and reports what
+  else still names the file. The association stays in the catalog for as long as one attachment
+  name still leads to the same file specification. Headless only; the document's PDF version is
+  not changed.
+- **Missing:** UTF-8 text strings; of associated files (`/AF`): listing and saving them,
+  owners other than the document (pages, annotations, XObjects, structure elements, marked
+  content, document parts), changing the relationship of a file already attached, the
+  EncryptedPayload relationship, and all of it in the app's Attachments panel; document parts,
+  structure namespaces; linearized save (Fast Web View); deterministic save; structural validation
+  against the Arlington model.
 - **Estimate:** 20–35 h. **Doc:** [pdf-spec-parity.md](pdf-spec-parity.md).
 
 ### 23. Local AI provider
@@ -437,6 +447,7 @@ update the numbers.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-29 | minor | Gap 22: `attachment_add` with `relationship` writes a document-level associated file (the catalog's `/AF` and the attachment list name one file specification with `/AFRelationship`), and `attachment_delete` removes the catalog's association with the attachment and reports the pages, annotations and other objects that still name the file (`organize.associated-files` partial). Listing, other owners and the interface remain. Estimates unchanged. |
 | 2026-11-27 | minor | Gap 3: a row distinctly smaller than the one above, opening rows of its own size at their own leading, starts a new paragraph, so editing a heading no longer rewrites the body under it (#1756). A title block at one even step stays one region. Estimates unchanged. |
 | 2026-11-11 | minor | Gap 8: known residual risk for the LibreOffice sidecar (Impress has no link-update setting; the soffice process isn't network-sandboxed). Sandboxing tracked in #6953. Estimates unchanged. |
 | 2026-10-26 | minor | Gap 8: the LibreOffice profile never updates Writer or Calc linked content on load; Impress has no such setting and the process's network access isn't sandboxed. Estimates unchanged. |

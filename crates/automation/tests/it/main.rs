@@ -4,6 +4,7 @@ mod action_failures;
 mod area_pdf;
 mod attachment_key;
 mod attachment_mime;
+mod attachment_relationship;
 mod automation;
 mod automation_roots;
 mod backdrop;

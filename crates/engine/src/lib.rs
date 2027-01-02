@@ -91,6 +91,7 @@ pub use signature_scan::{PhotoRect, ScanError, SignaturePhoto, Turn};
 pub use stamp_preview::{CommentLayer, StampPreview};
 pub use text_preview::{TextEditPreview, UnmarkedPages};
 
+pub use pdfcraft_organize::{AfRelationship, Attached, AttachmentOwner, AttachmentRemoval, is_media_type};
 pub use pdfcraft_organize::{
     BoxOutside, BoxSpec, FieldConflicts, MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, PageBox, ScaleMatch, ScaleMode, ScaleOrientation,
     ScaleRequest, SharedMeasures, SharedScale, SplitBy, Transition, TransitionSpec, mime_for_name, split_ranges, unmapped as outline_unmapped,
@@ -170,7 +171,7 @@ pub use comments::{SummarySort, comment_kind, comment_summary, comment_type_name
 use document::page_runs;
 pub use document::{Document, EditNotice, TextNotice, display_bytes_for, render_password_for};
 use document::{carry_verdict_marks, display_bytes, info_fields, recovered_render_password, same_pages, shown_under_redactions, undrawn_notices};
-pub use edit::{BATCH_LABELS, EDIT_LABELS, Edit};
+pub use edit::{AssociatedFile, BATCH_LABELS, EDIT_LABELS, Edit};
 pub use error::{CopyOf, EditError, SourceProblem};
 pub use fill_sign::{displayed_offset, text_box_at, typed_signature_graphic, typed_signature_shape};
 pub use history::{HistoryStep, Label};

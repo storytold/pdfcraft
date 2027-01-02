@@ -29,7 +29,7 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 | §7.6.5 | Public-key security handler | full | none | `core.open-public-key`, `protect.certificate-encryption` planned |
 | §7.6.2 | Unencrypted signature `/Contents` | yes | yes | signing encrypted documents (#753) |
 | §7.9.2 | Text strings incl. PDF 2.0 UTF-8 | full | PDFDocEncoding and UTF-16; UTF-8 none | `core.pdf20-utf8-strings` planned |
-| §7.11 | File specifications, embedded files | full | read and save attachments; no add/delete/describe | `organize.attachments-*` planned |
+| §7.11 | File specifications, embedded files | full | read and save attachments; add, delete and describe document-level ones (§7.11.3 `/F`, `/UF`, `/Desc`, `/EF`, `/AFRelationship`; §7.11.4 `/Subtype`, `/Params` `/Size` and `/ModDate`). Not written: `/Params` `/CheckSum` and `/CreationDate`, `/RF`, `/CI`, `/Thumb`, `/EP`, URL specifications | `organize.attachments-*`; `organize.associated-files` partial |
 | §7.12 | Extensions dictionary | yes | preserved | |
 | §8 | Graphics: paths, colour spaces, patterns, shadings, images, XObjects | full | **borrowed** renderer; own content parser and serializer (`crates/content`) for editing and redaction | rendering P0s partial |
 | §8.6 | ICC-based colour, output intents, colour management | full | ICC preserved; sRGB output intent for PDF/A; no colour management settings or soft proofing | `print.color-management` planned |
@@ -52,7 +52,7 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 | §14.10 | Web capture | yes | none | |
 | §14.11 | Prepress: page boxes, output intents, trapping, OPI | full | page boxes and crop; sRGB output intent | `print.*` production planned |
 | §14.12 | Document parts (DPart) | yes | none | `core.pdf20-dpart` planned |
-| §14.13 | Associated files (`/AF`) | yes | none | `core.pdf20-associated-files` planned |
+| §14.13 | Associated files (`/AF`) | yes | the document's only, written and removed, not listed: `attachment_add` with a relationship (Source, Data, Alternative, Supplement, FormData, Schema, Unspecified; not EncryptedPayload) puts one file specification in `/EmbeddedFiles` and in the catalog's `/AF`; `attachment_delete` removes that association and reports other owners; the association stays while another attachment name leads to the same file specification. No `/AF` of pages, annotations, XObjects, structure elements, marked content or document parts; a PDF 1.x file is not raised to 2.0; headless only | `organize.associated-files` partial; `core.pdf20-associated-files` planned |
 | — | Structural validation (Arlington PDF model) | yes (Preflight syntax checks) | none | `core.arlington-validation` planned |
 | — | Optional content (layers) | full | **own** toggle and default state, reset to the default state; set-OCG-state actions; no layer editing | `view.layers-panel`, `view.layers-reset` |
 | — | Redaction (`/Redact` annotations, applying) | full | **own**: removes glyphs, image pixels, vectors, XObject content, annotations, fields and tags; verifies no residue | `protect.redact-*`, `protect.redaction-verification` |

@@ -170,6 +170,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::FixHairlines { .. }
         | Edit::RenameInk { .. }
         | Edit::AddAttachment { .. }
+        | Edit::AddAssociatedFile { .. }
         | Edit::DeleteAttachment { .. }
         | Edit::ConvertColours { .. }
         | Edit::ConvertSpotsToProcess { .. }
@@ -397,6 +398,12 @@ pub(crate) struct EditCtx {
     /// What [`Edit::UnembedFonts`] did to each font, for
     /// [`Session::unembed_fonts`](crate::Session::unembed_fonts).
     pub(crate) unembedded: Option<pdfcraft_optimize::unembed::Plan>,
+    /// What [`Edit::AddAssociatedFile`] attached, for
+    /// [`Session::add_associated_file`](crate::Session::add_associated_file).
+    pub(crate) attached: Option<pdfcraft_organize::Attached>,
+    /// What [`Edit::DeleteAttachment`] removed and what still names the file, for
+    /// [`Session::delete_attachment`](crate::Session::delete_attachment).
+    pub(crate) attachment_removal: Option<pdfcraft_organize::AttachmentRemoval>,
     /// What the opening password allows (`None`: no restrictions): an import is checked against
     /// it by what it brought in ([`check_import_permission`]).
     pub(crate) permissions: Option<pdfcraft_cos::Permissions>,
@@ -457,6 +464,8 @@ impl EditCtx {
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
             unembedded: None,
+            attached: None,
+            attachment_removal: None,
             permissions: None,
         }
     }
@@ -875,7 +884,18 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::AddAttachment { name, bytes, description, mime } => {
             pdfcraft_organize::add_attachment(doc, name, bytes, description.as_deref(), mime.as_deref(), cx.date.as_deref())?;
         }
-        Edit::DeleteAttachment { key } => pdfcraft_organize::delete_attachment(doc, key)?,
+        Edit::AddAssociatedFile { name, bytes, description, mime, relationship } => {
+            let new = pdfcraft_organize::NewAttachment {
+                name,
+                bytes,
+                description: description.as_deref(),
+                mime: mime.as_deref(),
+                date: cx.date.as_deref(),
+                relationship: Some(*relationship),
+            };
+            cx.attached = Some(pdfcraft_organize::attach(doc, &new)?);
+        }
+        Edit::DeleteAttachment { key } => cx.attachment_removal = Some(pdfcraft_organize::delete_attachment(doc, key)?),
         Edit::ConvertColours { pages, settings } => {
             let mut recolour = |doc: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, t: pdfcraft_edit::ColourTarget| {
                 let target = match t {

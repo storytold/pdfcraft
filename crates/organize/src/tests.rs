@@ -4,6 +4,7 @@ use pdfcraft_cos::{Document, Object, SaveOptions, write_full, write_incremental}
 
 use super::*;
 
+mod associated_files;
 mod combine_tags;
 
 #[test]

@@ -815,18 +815,30 @@ impl Automation {
                     Some(n) => n.to_string(),
                     None => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                 };
-                let mime = pdfcraft_engine::mime_for_name(&name).map(str::to_string);
+                // A media type given wins over the one the name suggests.
+                let mime = match a.opt_str("mime")?.map(str::trim) {
+                    Some(given) if pdfcraft_engine::is_media_type(given) => Some(given.to_string()),
+                    Some(given) => return Err(ToolError::InvalidArgs(format!("mime: {given} is not a media type such as application/xml"))),
+                    None => pdfcraft_engine::mime_for_name(&name).map(str::to_string),
+                };
                 let description = a.opt_str("description")?.map(str::to_string);
-                // Only the document-level keys: an annotation attachment of the same name is not the new one.
-                let before = document_attachment_keys(self.doc(&a)?);
-                let out = self.apply(&a, Edit::AddAttachment { name, bytes, description, mime })?;
-                let key = document_attachment_keys(self.doc(&a)?).into_iter().find(|n| !before.contains(n)).unwrap_or_default();
-                json!({ "name": key, "document": out })
+                match a.opt_str("relationship")? {
+                    None => {
+                        // Only the document-level keys: an annotation attachment of the same name is not the new one.
+                        let before = document_attachment_keys(self.doc(&a)?);
+                        let out = self.apply(&a, Edit::AddAttachment { name, bytes, description, mime })?;
+                        let key = document_attachment_keys(self.doc(&a)?).into_iter().find(|n| !before.contains(n)).unwrap_or_default();
+                        json!({ "name": key, "document": out })
+                    }
+                    Some(relationship) => {
+                        let relationship =
+                            pdfcraft_engine::AfRelationship::parse(relationship).map_err(|e| ToolError::InvalidArgs(format!("relationship: {e}")))?;
+                        let file = pdfcraft_engine::AssociatedFile { name, bytes, description, mime, relationship };
+                        self.attach_associated(&a, file)?
+                    }
+                }
             }
-            "attachment_delete" => {
-                let edit = Edit::DeleteAttachment { key: a.str("name")?.into() };
-                self.apply(&a, edit)?
-            }
+            "attachment_delete" => self.attachment_delete(&a)?,
             "doc_convert_colours" => self.convert_colours(&a)?,
             "doc_convert_spots" => self.convert_spots(&a)?,
             "attachment_edit" => {

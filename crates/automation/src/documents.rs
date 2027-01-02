@@ -93,6 +93,21 @@ pub(crate) struct HeaderFooterIds {
 
 /// The key ids are hashed with: afresh each run, like doc handles, so an id tells nothing about
 /// text a document doesn't allow copying.
+/// One object that still names a removed attachment's file, for `attachment_delete`: pages are
+/// 1-based as everywhere in the tools, objects are "number generation".
+fn attachment_owner(owner: &pdfcraft_engine::AttachmentOwner) -> Value {
+    use pdfcraft_engine::AttachmentOwner as Owner;
+    let object = |r: &pdfcraft_cos::ObjRef| format!("{} {}", r.num, r.generation);
+    match owner {
+        Owner::Attachment(key) => json!({ "owner": "attachment", "name": key }),
+        Owner::Document => json!({ "owner": "document" }),
+        Owner::Page(page) => json!({ "owner": "page", "page": page + 1 }),
+        Owner::Annotation { page, object: r } => json!({ "owner": "annotation", "page": page + 1, "object": object(r) }),
+        Owner::Object(r) => json!({ "owner": "object", "object": object(r) }),
+        Owner::Trailer => json!({ "owner": "trailer" }),
+    }
+}
+
 fn id_hasher() -> std::hash::DefaultHasher {
     use std::hash::BuildHasher;
     static KEY: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
@@ -741,6 +756,60 @@ impl Automation {
         let id = self.doc(a)?.id;
         self.session.apply(id, edit).map_err(failed)?;
         self.applied(a)
+    }
+
+    /// `attachment_add` with a relationship: the file is attached and associated with the
+    /// document; the result says so, with the version the document declares, which is not changed.
+    pub(crate) fn attach_associated(&mut self, a: &Args, file: pdfcraft_engine::AssociatedFile) -> Result<Value> {
+        let id = self.doc(a)?.id;
+        let attached = self.session.add_associated_file(id, file).map_err(failed)?;
+        let out = self.applied(a)?;
+        let version = attached.pdf_version.map(|(major, minor)| format!("{major}.{minor}"));
+        let mut result = json!({
+            "name": attached.key,
+            "associated_with": "document",
+            "relationship": attached.relationship.map(pdfcraft_engine::AfRelationship::name),
+            "pdf_version": version,
+            "document": out,
+        });
+        // Associated files are PDF 2.0's (and PDF/A-3's): in an older file the entry is written
+        // and the version stays, said rather than silent.
+        if attached.pdf_version.is_none_or(|v| v < (2, 0)) {
+            let declared = version.map_or_else(|| "no readable version".to_string(), |v| format!("PDF {v}"));
+            result["note"] = json!(format!(
+                "the document declares {declared}, and its version was not changed: associated files (/AF, /AFRelationship) are defined by PDF 2.0 and used by PDF/A-3, and a reader of an older version may ignore the association; the file is still a regular attachment"
+            ));
+        }
+        Ok(result)
+    }
+
+    /// `attachment_delete`: the document's summary, and what still names the removed file (a
+    /// page, an annotation, another object), since the file then stays in the document.
+    pub(crate) fn attachment_delete(&mut self, a: &Args) -> Result<Value> {
+        let id = self.doc(a)?.id;
+        let removal = self.session.delete_attachment(id, a.str("name")?).map_err(failed)?;
+        let mut out = self.applied(a)?;
+        let said = if !removal.checked {
+            out["remaining_associations_checked"] = json!(false);
+            Some("the attachment was removed from the document's list, but what else names its file could not be worked out, so the file may still be in the document".to_string())
+        } else if removal.remaining.is_empty() {
+            None
+        } else {
+            let owners: Vec<Value> = removal.remaining.iter().map(attachment_owner).collect();
+            out["remaining_associations"] = json!(owners);
+            let named: Vec<String> = removal.remaining.iter().map(ToString::to_string).collect();
+            Some(format!(
+                "the attachment was removed from the document's list, but its file stays in the document: {} still refers to it",
+                named.join(", ")
+            ))
+        };
+        if let Some(said) = said {
+            match out.get_mut("warnings").and_then(Value::as_array_mut) {
+                Some(warnings) => warnings.push(json!(said)),
+                None => out["warnings"] = json!([said]),
+            }
+        }
+        Ok(out)
     }
 
     /// `text_prepare`: make a page's grouped text editable, with what that edit itself prepared,
