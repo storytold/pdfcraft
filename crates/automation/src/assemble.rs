@@ -564,15 +564,12 @@ impl Automation {
         let mut files = Vec::new();
         let mut used = std::collections::HashSet::new();
         for (i, (first, last, bytes)) in parts.iter().enumerate() {
-            let safe = |t: &str| t.chars().map(|c| if c.is_alphanumeric() || " -_.,()".contains(c) { c } else { '_' }).collect::<String>();
-            let mut base = match titles.iter().find(|t| t.0 + 1 == *first) {
-                Some((_, t)) => format!("{stem}-{}", safe(t)),
+            let base = match titles.iter().find(|t| t.0 + 1 == *first) {
+                Some((_, t)) => format!("{stem}-{t}"),
                 None => format!("{stem}-part{}", i + 1),
             };
-            // A file name is at most 255 bytes: keep the base to 200, cut between characters, which leaves room for ".pdf" and a -N suffix.
-            if let Some((end, _)) = base.char_indices().find(|(at, c)| at + c.len_utf8() > 200) {
-                base.truncate(end);
-            }
+            // A file name is at most 255 bytes: this keeps the base to 200, which leaves room for ".pdf" and a -N suffix.
+            let base = craft::docpath::names::safe_file_stem(&base, "pdf");
             let file = format!("{base}.pdf");
             // Equal titles (or titles that sanitize alike) get -2, -3, ... so no part overwrites another; compared case-insensitively.
             let mut unique = file;

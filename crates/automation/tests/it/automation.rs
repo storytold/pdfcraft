@@ -9082,7 +9082,7 @@ fn organizing_with_filters_bookmark_splits_and_extract_options() {
     assert_eq!(info["pages"][0]["rotation"], 0);
     // Split at top-level bookmarks: parts named after them.
     ok(&mut a, "bookmark_add", json!({ "doc": doc, "title": "Start", "page": 1 }));
-    ok(&mut a, "bookmark_add", json!({ "doc": doc, "title": "End/Part", "page": 3 }));
+    ok(&mut a, "bookmark_add", json!({ "doc": doc, "title": "End/Part: हिन्दी & ที่อยู่", "page": 3 }));
     let s = ok(&mut a, "doc_split", json!({ "doc": doc, "bookmarks": true, "out_dir": "parts" }));
     let files: Vec<String> = s["files"]
         .as_array()
@@ -9090,7 +9090,7 @@ fn organizing_with_filters_bookmark_splits_and_extract_options() {
         .iter()
         .map(|f| std::path::Path::new(f["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(files, ["a-Start.pdf", "a-End_Part.pdf"]);
+    assert_eq!(files, ["a-Start.pdf", "a-End_Part_ हिन्दी & ที่อยู่.pdf"]);
     let s = ok(&mut a, "doc_split", json!({ "doc": doc, "max_mb": 0.0001, "out_dir": "sized" }));
     assert_eq!(s["files"].as_array().unwrap().len(), 3, "tiny limit: a page per file");
     // Extract as separate files and delete them from the original.
