@@ -502,8 +502,8 @@ fn step_preview(pages: &[usize], shown: usize, forward: bool) -> Option<usize> {
     if forward { pages.iter().copied().find(|&p| p > shown) } else { pages.iter().rev().copied().find(|&p| p < shown) }
 }
 
-/// The first character of the dialog's text that applying would refuse (the standard fonts can't
-/// draw it), as the engine decides it. Pictures draw no text.
+/// The first character of the dialog's text that applying would refuse (neither the standard
+/// fonts nor the bundled Inter face can draw it), as the engine decides it. Pictures draw no text.
 fn undrawable(kind: MarkKind, d: &MarksDraft) -> Option<char> {
     match kind {
         MarkKind::HeaderFooter => d.hf.first_undrawable(),
@@ -1236,9 +1236,14 @@ fn file_layer(on_top: bool, behind: bool, sheet: impl FnOnce() -> Option<egui::T
 fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::TextureId>, file: Option<(Picture, Layer)>) -> SharedOverlay {
     let hf = d.hf.clone();
     let (bg_scale, bg_opacity) = (d.bg.scale, d.bg.opacity);
-    let (wm, fit, use_file) = (d.wm.clone(), d.fit, d.use_file);
+    let (mut wm, use_file) = (d.wm.clone(), d.use_file);
+    if d.fit {
+        wm.font_size = 0.0;
+    }
     let file_name = d.file.as_ref().map(|f| f.0.clone());
     let (page_w, page_h) = (size.0.max(1.0), size.1.max(1.0));
+    // The size OK draws the text at, measured once here.
+    let wm_size = wm.size_on((page_w, page_h)) as f32;
     Arc::new(move |cx: &ContentPainterCx<'_>, _: CanvasTransform, r: Rect| {
         let p = &cx.painter;
         let s = (f64::from(r.width()) / page_w) as f32;
@@ -1293,12 +1298,11 @@ fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::
                 if text.is_empty() {
                     return;
                 }
-                let size = if fit {
-                    (r.width().hypot(r.height()) * 0.5 / (text.len().max(1) as f32 * 0.55)).clamp(6.0, 80.0)
-                } else {
-                    (wm.font_size as f32 * s).max(5.0)
-                };
-                let galley = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(size), rgb32(wm.color).gamma_multiply(wm.opacity as f32));
+                let galley = p.layout_no_wrap(
+                    text.to_string(),
+                    egui::FontId::proportional((wm_size * s).max(5.0)),
+                    rgb32(wm.color).gamma_multiply(wm.opacity as f32),
+                );
                 let angle = -(wm.rotation as f32).to_radians();
                 let half = galley.size() / 2.0;
                 let (sn, cs) = angle.sin_cos();
@@ -1727,12 +1731,17 @@ mod tests {
     #[test]
     fn text_applying_would_refuse_is_caught_in_the_dialog() {
         let mut d = MarksDraft::default();
+        // #2013: Cyrillic and Greek are drawn in the bundled Inter face, so the dialog takes them.
         d.hf.text[5] = "Страница <<1>> из <<n>> / Page <<1>> of <<n>>".into();
-        assert_eq!(undrawable(MarkKind::HeaderFooter, &d), Some('С'), "#2013: refused before OK, not after");
+        assert_eq!(undrawable(MarkKind::HeaderFooter, &d), None);
+        d.hf.text[5] = "Страница <<1>> / 第<<1>>页".into();
+        assert_eq!(undrawable(MarkKind::HeaderFooter, &d), Some('第'), "#2013: refused before OK, not after");
         d.hf.text[5] = "Page <<1>> of <<n>> — café".into();
         assert_eq!(undrawable(MarkKind::HeaderFooter, &d), None);
         d.wm.text = "ΑΠΟΡΡΗΤΟ".into();
-        assert_eq!(undrawable(MarkKind::Watermark, &d), Some('Α'));
+        assert_eq!(undrawable(MarkKind::Watermark, &d), None);
+        d.wm.text = "ΑΠΟΡΡΗΤΟ 机密".into();
+        assert_eq!(undrawable(MarkKind::Watermark, &d), Some('机'));
         d.use_file = true;
         assert_eq!(undrawable(MarkKind::Watermark, &d), None, "a picture watermark draws no text");
         assert_eq!(undrawable(MarkKind::Background, &d), None);

@@ -1,4 +1,4 @@
-use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
+use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, is_thai, thai_message, thai_pieces};
 
 use super::{Dict, Document, EditError, Object, Rgb, added};
 
@@ -104,6 +104,7 @@ pub struct HeaderFooter {
     /// (digits, start, prefix, suffix).
     pub text: [String; 6],
     /// The standard face the text is drawn in (#3754): Helvetica (the default), Times or Courier.
+    /// A line it can't draw is drawn in the bundled Inter face instead (#2013).
     pub font: added::Family,
     pub font_size: f64,
     pub color: Rgb,
@@ -135,13 +136,14 @@ impl Default for HeaderFooter {
 }
 
 impl HeaderFooter {
-    /// The first character [`add_header_footer`] would refuse, because neither the standard
-    /// fonts nor (for Thai) the Thai face can draw it (#125). Tokens only add ASCII (Bates
-    /// prefixes and suffixes are part of the template), so checking the templates, split as
-    /// `expand`'s output is, covers every page (and a `\r` that would be drawn is refused too).
-    /// The dialog asks this too, so its preview never offers text that applying refuses (#2013).
+    /// The first character [`add_header_footer`] would refuse (#125): a line with Thai is drawn
+    /// as Add text draws it, from the Thai face beside the standard one (#2354); another line the
+    /// standard fonts can't draw is drawn in the bundled Inter face, so only a character of such a
+    /// line that Inter can't draw either is refused (#2013). The lines are the ones drawn
+    /// (`sample_lines`), and a `\r` that would be drawn is refused too. The dialog asks this too,
+    /// so its preview never offers text that applying refuses (#2013).
     pub fn first_undrawable(&self) -> Option<char> {
-        self.text.iter().flat_map(|t| t.lines()).find_map(first_undrawable_in_line)
+        self.text.iter().flat_map(|t| sample_lines(t)).find_map(|line| crate::mark_font::first_undrawable(&line))
     }
 
     /// The room the header and the footer take at the top and the bottom of a page, in points:
@@ -208,7 +210,7 @@ impl HeaderFooter {
             return Err(EditError::Invalid(format!("a header or footer box can hold at most {} KB of text", MAX_RECORDED_TEXT / 1024)));
         }
         if let Some(c) = self.first_undrawable() {
-            return Err(super::place::undrawable(c));
+            return Err(crate::mark_font::undrawable(c));
         }
         if !(self.font_size.is_finite() && self.font_size > 0.0 && self.font_size <= 200.0 && self.margins.iter().all(|m| m.is_finite() && *m >= 0.0))
         {
@@ -369,14 +371,25 @@ pub struct Watermark {
 }
 
 impl Watermark {
-    /// The first character of a text watermark [`add_watermark`] would refuse, because neither
-    /// the standard fonts nor (for Thai) the Thai face can draw it (#125). A picture watermark
-    /// draws no text.
+    /// The first character of a text watermark [`add_watermark`] would refuse (#125), as for
+    /// headers ([`HeaderFooter::first_undrawable`]): Thai from the Thai face, other lines Helvetica
+    /// can't draw from the bundled Inter face. A picture watermark draws no text.
     pub fn first_undrawable(&self) -> Option<char> {
         match self.source {
             Some(_) => None,
-            None => self.text.trim().lines().find_map(first_undrawable_in_line),
+            None => self.text.trim().lines().find_map(crate::mark_font::first_undrawable),
         }
+    }
+
+    /// The point size [`add_watermark`] draws the text at on a page shown `page` points wide and
+    /// high: `font_size`, or for 0 the one that makes the widest line half the page's diagonal.
+    /// The dialog's preview asks too, so it shows the size the saved page has.
+    pub fn size_on(&self, page: (f64, f64)) -> f64 {
+        if self.font_size > 0.0 {
+            return self.font_size;
+        }
+        let widest = self.text.trim().lines().map(|l| crate::mark_font::width(l, 1.0)).fold(0.01, f64::max);
+        ((page.0 * page.0 + page.1 * page.1).sqrt() * 0.5 / widest).clamp(6.0, 300.0)
     }
 }
 
@@ -529,6 +542,14 @@ pub fn expand(template: &str, page_number: u32, count: usize, bates: u64, cx: &C
     }
     out.push_str(rest);
     out
+}
+
+/// The lines `template` is drawn as, with sample values for its tokens. What a token adds from the
+/// page or the date is ASCII, so the lines of every page need the same faces. They are split after
+/// expanding, as when drawing: a line break inside a token (`<<Bates Number\n#6#1#PRE#>>`) goes
+/// with it, and joins what stands before the token with its prefix.
+pub(crate) fn sample_lines(template: &str) -> Vec<String> {
+    expand(template, 1, 1, 1, &Context::default()).lines().map(str::to_owned).collect()
 }
 
 /// The Bates start number in a template (`<<Bates Number#digits#start#…>>`), if any.
