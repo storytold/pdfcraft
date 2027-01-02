@@ -1,6 +1,7 @@
 use craft::behavior::{IconId, Selection};
 use craft::keymap::mnemonic::literal;
 use craft::ui::buttons::IconButton;
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{
     Bind, CollectionEvent, Entry, Gap, Outcome as _, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
     Trigger, clicked,
@@ -178,6 +179,15 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let shown = Panel::new(tl!("Add a stamp").to_string()).show(ui, |ui, _| {
         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
             Text::new(tl!("Choose a stamp, then click on the page to place it.").to_string()).shade(Shade::Faint).show(ui);
+            let mut show = app.show_builtin_stamps;
+            Checkbox::new(Bind::bound(&mut show)).label(tl!("Show built-in stamps")).show(ui);
+            if show != app.show_builtin_stamps {
+                app.set_builtin_stamps_visible(show);
+            }
+            if !show {
+                crate::stamps_ui::palette_section(app, ui);
+                return;
+            }
             let titles = [
                 (StampGroup::Dynamic, tl!("Dynamic")),
                 (StampGroup::SignHere, tl!("Sign Here")),
