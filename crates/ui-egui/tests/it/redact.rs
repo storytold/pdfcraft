@@ -8,7 +8,7 @@ use craft::host::{Picked, ScriptedFiles};
 use egui::Pos2;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_ui_egui::{PdfCraftApp, SaveTarget};
 
 fn harness() -> Harness<'static, PdfCraftApp> {
@@ -927,4 +927,28 @@ fn applying_says_the_pdfa_identification_was_written_back() {
         toast,
         "Applied 1 redaction mark. Save to remove the content from the file. The document's XMP metadata held the redacted text and was removed. Its PDF/A identification was written back on its own."
     );
+}
+
+#[test]
+fn white_out_uses_a_white_fill_without_printing_the_previous_overlay() {
+    let mut h = harness();
+    h.state_mut().redact_prefs.use_overlay = true;
+    h.state_mut().redact_prefs.overlay = "Private".into();
+    h.state_mut().redact_prefs.fill = None;
+    assert!(h.execute("redact.properties"));
+    h.run_steps(3);
+    h.get_by_label("White out").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("White out").click();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("White out").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    let prefs = &h.state().redact_prefs;
+    let pdfcraft_engine::Edit::AddAnnotation(mark) = prefs.mark(0, vec![pdfcraft_engine::rect_quad([10.0, 10.0, 50.0, 30.0])], "T") else {
+        panic!("a mark adds an annotation")
+    };
+    assert_eq!(mark.style.fill, Some([1.0; 3]));
+    assert!(matches!(mark.shape, pdfcraft_engine::Shape::Redact { overlay, .. } if overlay.is_empty()));
+    assert_eq!(prefs.overlay, "Private", "the custom label is still available if re-enabled");
 }

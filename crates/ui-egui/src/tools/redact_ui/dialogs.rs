@@ -4,7 +4,7 @@
 use craft::pages::ui::range::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope};
 use craft::theme::Srgba;
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
@@ -52,6 +52,16 @@ fn colour_row(
 
 fn props_rows(ui: &mut Ui, d: &mut RedactPrefs, recent: &RecentColours, request: &mut Option<ColorRequest>) {
     FieldGroup::new(tl!("Redacted area")).show(ui, |ui, _| {
+        // Like No fill, the preset stays selected until another fill or an overlay replaces it.
+        let was_white = d.fill == Some([1.0; 3]) && !d.use_overlay;
+        let mut white_out = was_white;
+        ToggleButton::new(tl!("White out"), Bind::bound(&mut white_out))
+            .tooltip(tl!("Use white fill without overlay text for new redactions"))
+            .show(ui);
+        if white_out && !was_white {
+            d.fill = Some([1.0; 3]);
+            d.use_overlay = false;
+        }
         let choice = colours::fill_choice(ui, d.fill, FILL_KEY, recent);
         if let Some(fill) = choice.choice {
             d.fill = fill;
