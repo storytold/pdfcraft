@@ -3896,6 +3896,31 @@ fn form_refresh_keeps_first_value_when_field_names_repeat() {
 }
 
 #[test]
+fn scripts_switch_a_combo_between_free_text_and_listed_choices() {
+    let (mut s, id) = session_with(1);
+    let combo = NewField::Combo { options: vec!["A".into(), "B".into()], editable: false };
+    s.apply(id, Edit::AddField { page: 0, rect: [20.0, 250.0, 180.0, 272.0], kind: combo, name: Some("Choice".into()) }).unwrap();
+    let script = r#"var pick = getField("Choice"), before = pick.editable;
+        pick.editable = true; pick.required = true; pick.value = "Other";
+        [before, getField("Choice").editable, pick.currentValueIndices].join("|")"#;
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("false|true|-1"));
+    let saved = s.save_bytes(id).unwrap();
+    s.undo(id).unwrap();
+    let inspect = r#"var f = getField("Choice"); [f.editable, f.required, f.valueAsString].join("|")"#;
+    assert_eq!(s.run_javascript(id, inspect, None).unwrap().result.as_deref(), Some("false|false|"));
+    let mut again = Session::new();
+    let id = again.open("choice.pdf", None, saved, None).unwrap();
+    assert_eq!(again.run_javascript(id, inspect, None).unwrap().result.as_deref(), Some("true|true|Other"));
+    let close = r#"var f = getField("Choice"); f.value = "B"; f.editable = false;"#;
+    assert_eq!(again.run_javascript(id, close, None).unwrap().error, None);
+    assert_eq!(again.run_javascript(id, inspect, None).unwrap().result.as_deref(), Some("false|true|B"));
+    let type_other = Edit::SetFieldValue { name: "Choice".into(), value: FieldValue::Choice(vec!["Other".into()]) };
+    assert!(again.apply(id, type_other).is_err());
+}
+
+#[test]
 fn multiselect_choice_indices_stay_sorted_through_engine_save_and_reopen() {
     let (mut s, id) = session_with(1);
     s.apply(

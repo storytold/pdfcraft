@@ -45,6 +45,8 @@ pub struct FieldChange {
     pub formatted: bool,
     pub read_only: Option<bool>,
     pub required: Option<bool>,
+    /// Whether a combo box accepts text outside its options.
+    pub editable: Option<bool>,
     /// `display.visible` 0, `hidden` 1, `noPrint` 2, `noView` 3.
     pub display: Option<i32>,
     /// Normal push-button caption, applied to every widget of the field.
@@ -260,11 +262,20 @@ pub(crate) fn formatted_in_english(doc: &Document, f: &Field, value: &str, scrip
     scripts.rerun_with_english_dates(FieldEvent::Format, js, f, value, &fields(doc), doc).map(|r| r.value)
 }
 
+/// Use the same choice policy for a value set by this script and for later edits.
+fn choice_flags(f: &Field, c: &FieldChange) -> u32 {
+    match (f.kind, c.editable) {
+        (FieldKind::Combo, Some(true)) => f.flags | flags::EDIT,
+        (FieldKind::Combo, Some(false)) => f.flags & !flags::EDIT,
+        _ => f.flags,
+    }
+}
+
 /// Write the value change `c` gives field `f` as a script sets it: past the field's own Keystroke
 /// and Validate scripts and NoToggleToOff, and past its length limit too when `c.bound`.
 fn write_changed_value(doc: &mut Document, f: &Field, c: &FieldChange, value: &FieldValue) -> Result<(), FormError> {
     let mut tmp = f.clone();
-    tmp.flags &= !flags::NO_TOGGLE_TO_OFF;
+    tmp.flags = choice_flags(f, c) & !flags::NO_TOGGLE_TO_OFF;
     tmp.actions = Default::default();
     // Only past the limit: within it, a comb field still draws its cells.
     if c.bound && matches!((value, tmp.max_len), (FieldValue::Text(t), Some(max)) if t.chars().count() > max) {
@@ -332,7 +343,7 @@ fn apply_one_change(
             }
         }
     }
-    let mut ff = f.flags;
+    let mut ff = choice_flags(f, c);
     for (on, bit) in [(c.read_only, flags::READ_ONLY), (c.required, flags::REQUIRED)] {
         match on {
             Some(true) => ff |= bit,
