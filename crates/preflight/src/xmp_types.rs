@@ -926,8 +926,16 @@ fn real(v: &str) -> bool {
 /// ISO 16684-1 8.2.1.2: YYYY, YYYY-MM, YYYY-MM-DD, or a date with hh:mm, hh:mm:ss or hh:mm:ss.s
 /// and an optional time zone (Z, +hh:mm, -hh:mm).
 pub(crate) fn date(v: &str) -> bool {
-    let num = |s: &str, len: usize, max: u32| s.len() == len && digits(s) && s.parse::<u32>().is_ok_and(|n| n <= max);
+    let fixed_digits = |s: &str, len: usize| s.len() == len && digits(s);
+    let num = |s: &str, len: usize, max: u32| fixed_digits(s, len) && s.parse::<u32>().is_ok_and(|n| n <= max);
     let in_range = |s: &str, min: u32, max: u32| num(s, 2, max) && s.parse::<u32>().is_ok_and(|n| n >= min);
+    let calendar_day = |y: &str, m: &str, d: &str| {
+        if !(fixed_digits(y, 4) && fixed_digits(m, 2) && fixed_digits(d, 2)) {
+            return false;
+        }
+        let (Ok(y), Ok(m), Ok(d)) = (y.parse::<i32>(), m.parse::<u32>(), d.parse::<u32>()) else { return false };
+        chrono::NaiveDate::from_ymd_opt(y, m, d).is_some()
+    };
     let (day, time) = match v.split_once('T') {
         Some((d, t)) => (d, Some(t)),
         None => (v, None),
@@ -936,7 +944,7 @@ pub(crate) fn date(v: &str) -> bool {
     let day_ok = match parts.as_slice() {
         [y] => num(y, 4, 9999),
         [y, m] => num(y, 4, 9999) && in_range(m, 1, 12),
-        [y, m, d] => num(y, 4, 9999) && in_range(m, 1, 12) && in_range(d, 1, 31),
+        [y, m, d] => calendar_day(y, m, d),
         _ => false,
     };
     let Some(time) = time else { return day_ok };

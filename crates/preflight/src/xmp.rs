@@ -315,22 +315,6 @@ fn stated(root: &craft_xml::El, ns: &str, local: &str) -> Vec<String> {
     Vec::new()
 }
 
-/// Whether the day of an XMP date that names one (`YYYY-MM-DD`, with or without a time) is in its
-/// month, leap years included. `YYYY` and `YYYY-MM` have no day to check.
-fn real_day(date: &str) -> bool {
-    let mut parts = date.split('T').next().unwrap_or_default().split('-');
-    let (Some(year), Some(month), Some(day)) = (parts.next(), parts.next(), parts.next()) else { return true };
-    let (Ok(year), Ok(month), Ok(day)) = (year.parse::<u32>(), month.parse::<u32>(), day.parse::<u32>()) else { return false };
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = match month {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    (1..=days).contains(&day)
-}
-
 /// The XMP packet for `doc` declaring `level`, from its document information. What only the packet
 /// `doc` has states (PDF 2.0 files keep their title there) is carried over, so it isn't lost.
 pub fn packet(doc: &Document, level: crate::Level) -> String {
@@ -340,19 +324,20 @@ pub fn packet(doc: &Document, level: crate::Level) -> String {
         Some(v) => vec![esc(&v)],
         None => said(ns, local).iter().filter(|v| !v.is_empty()).map(|v| esc(v)).collect(),
     };
+    let text = |key, ns, local| texts(key, ns, local).into_iter().next();
     let date = |key, local| {
         let own = info(doc, key).and_then(|d| iso_date(&d));
-        own.or_else(|| said(XMP, local).into_iter().find(|d| crate::xmp_types::date(d) && real_day(d)))
+        own.or_else(|| said(XMP, local).into_iter().find(|d| crate::xmp_types::date(d)))
     };
     let mut props = String::new();
-    for t in texts("Title", DC, "title") {
+    if let Some(t) = text("Title", DC, "title") {
         props.push_str(&format!("   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{t}</rdf:li></rdf:Alt></dc:title>\n"));
     }
     let authors: String = texts("Author", DC, "creator").iter().map(|a| format!("<rdf:li>{a}</rdf:li>")).collect();
     if !authors.is_empty() {
         props.push_str(&format!("   <dc:creator><rdf:Seq>{authors}</rdf:Seq></dc:creator>\n"));
     }
-    for s in texts("Subject", DC, "description") {
+    if let Some(s) = text("Subject", DC, "description") {
         props.push_str(&format!("   <dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{s}</rdf:li></rdf:Alt></dc:description>\n"));
     }
     for (key, ns, local, name) in [
@@ -360,7 +345,7 @@ pub fn packet(doc: &Document, level: crate::Level) -> String {
         ("Producer", PDF, "Producer", "pdf:Producer"),
         ("Creator", XMP, "CreatorTool", "xmp:CreatorTool"),
     ] {
-        for v in texts(key, ns, local) {
+        if let Some(v) = text(key, ns, local) {
             props.push_str(&format!("   <{name}>{v}</{name}>\n"));
         }
     }

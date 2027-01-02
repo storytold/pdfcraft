@@ -1126,15 +1126,27 @@ fn xmp_simple_values_have_their_lexical_forms() {
     assert_eq!(element("pdf:Trapped", "true"), ["pdf:Trapped"]);
     assert_eq!(mistyped(r#"crs:AutoContrast="Yes">"#), ["crs:AutoContrast"]);
     assert!(mistyped(r#"crs:AutoContrast="False">"#).is_empty());
-    for good in
-        ["2016", "2016-02", "2016-02-01", "2016-02-01T13:19Z", "2016-02-01T13:19:21+01:00", "2016-02-01T13:19:21.5-08:00", "2016-02-01T13:19:21"]
-    {
+    for good in [
+        "2016",
+        "2016-02",
+        "2016-02-01",
+        "2024-02-29",
+        "2000-02-29",
+        "2016-02-01T13:19Z",
+        "2016-02-01T13:19:21+01:00",
+        "2016-02-01T13:19:21.5-08:00",
+        "2016-02-01T13:19:21",
+    ] {
         assert!(element("xmp:CreateDate", good).is_empty(), "{good}");
     }
     for bad in [
         "16-02-01",
         "2016-13-01",
         "2016-02-32",
+        "2024-02-31",
+        "2023-02-29",
+        "1900-02-29",
+        "2024-04-31",
         "2016-02T13:19",
         "2016-02-01T25:00",
         "2016-02-01T13:19:21+1:00",
@@ -2699,6 +2711,100 @@ fn convert_keeps_what_only_the_earlier_packet_states() {
     assert_eq!(xmp::value(&x, "xmp:CreateDate").as_deref(), Some("2024-01-05T09:30:00Z"));
     assert_eq!(xmp::value(&x, "xmp:CreatorTool").as_deref(), Some("Editor"));
     assert_eq!(xmp::value(&x, "xmp:ModifyDate").as_deref(), Some("2024-02"));
+}
+
+/// Malformed `rdf:Seq`/`rdf:Bag` arrays on scalar properties never cause duplicate elements in the
+/// written XMP packet, while `dc:creator` keeps all authors from its `rdf:Seq`.
+#[test]
+fn xmp_packet_emits_at_most_one_scalar_from_malformed_arrays_and_keeps_multiple_authors() {
+    let with_xmp = |packet: &str| {
+        let metadata_obj = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream", packet.len());
+        build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+                metadata_obj.as_str(),
+            ],
+            "",
+        )
+    };
+    let malformed = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:pdf="http://ns.adobe.com/pdf/1.3/" xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+<dc:title><rdf:Seq><rdf:li>First title</rdf:li><rdf:li>Second title</rdf:li></rdf:Seq></dc:title>
+<dc:description><rdf:Bag><rdf:li>First summary</rdf:li><rdf:li>Second summary</rdf:li></rdf:Bag></dc:description>
+<dc:creator><rdf:Seq><rdf:li>Ada Lovelace</rdf:li><rdf:li>Grace Hopper</rdf:li><rdf:li>Margaret Hamilton</rdf:li></rdf:Seq></dc:creator>
+<pdf:Keywords><rdf:Bag><rdf:li>alpha</rdf:li><rdf:li>beta</rdf:li></rdf:Bag></pdf:Keywords>
+<pdf:Producer><rdf:Seq><rdf:li>Producer A</rdf:li><rdf:li>Producer B</rdf:li></rdf:Seq></pdf:Producer>
+<xmp:CreatorTool><rdf:Bag><rdf:li>Tool A</rdf:li><rdf:li>Tool B</rdf:li></rdf:Bag></xmp:CreatorTool>
+</rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let written = xmp::packet(&with_xmp(malformed), Level::A2b);
+    for (tag, first, second) in [
+        ("dc:title", "First title", "Second title"),
+        ("dc:description", "First summary", "Second summary"),
+        ("pdf:Keywords", "alpha", "beta"),
+        ("pdf:Producer", "Producer A", "Producer B"),
+        ("xmp:CreatorTool", "Tool A", "Tool B"),
+    ] {
+        assert_eq!(written.matches(&format!("<{tag}>")).count(), 1, "duplicate <{tag}> in:\n{written}");
+        assert_eq!(xmp::value(&written, tag).as_deref(), Some(first), "{tag} in:\n{written}");
+        assert!(!written.contains(second), "unexpected second {tag} value {second:?} in:\n{written}");
+    }
+    let expected_authors =
+        "<dc:creator><rdf:Seq><rdf:li>Ada Lovelace</rdf:li><rdf:li>Grace Hopper</rdf:li><rdf:li>Margaret Hamilton</rdf:li></rdf:Seq></dc:creator>";
+    assert_eq!(written.matches("<dc:creator>").count(), 1, "{written}");
+    assert!(written.contains(expected_authors), "{written}");
+    let parsed = xmp::parse(&written).expect("written packet parses");
+    assert!(xmp_types::mistyped(&parsed).is_empty(), "{written}");
+
+    let valid_multi_author = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:creator><rdf:Seq><rdf:li>Ada Lovelace</rdf:li><rdf:li>Grace Hopper</rdf:li><rdf:li>Margaret Hamilton</rdf:li></rdf:Seq></dc:creator>
+</rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let mut doc = with_xmp(valid_multi_author);
+    let r = convert(&mut doc, Level::A2b).unwrap();
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+    let x = metadata(&doc).unwrap();
+    assert!(x.contains(expected_authors), "{x}");
+}
+
+/// Partial ISO 16684-1 dates (`YYYY`, `YYYY-MM`) and valid full calendar dates (including leap
+/// days) are kept from an earlier packet, while impossible calendar days are dropped.
+#[test]
+fn xmp_packet_keeps_valid_partial_and_full_dates_and_drops_impossible_calendar_days() {
+    let with_dates = |create: &str, modify: &str| {
+        let packet = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreateDate="{create}" xmp:ModifyDate="{modify}"/>
+</rdf:RDF></x:xmpmeta>"#
+        );
+        let metadata_obj = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream", packet.len());
+        build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+                metadata_obj.as_str(),
+            ],
+            "",
+        )
+    };
+    for good in ["2024", "2024-02", "2024-01-05", "2024-02-29", "2000-02-29", "2024-02-29T09:30:00Z"] {
+        let written = xmp::packet(&with_dates(good, good), Level::A2b);
+        assert_eq!(xmp::value(&written, "xmp:CreateDate").as_deref(), Some(good), "{good}");
+        assert_eq!(xmp::value(&written, "xmp:ModifyDate").as_deref(), Some(good), "{good}");
+    }
+    for bad in ["2024-00", "2024-13", "2024-02T09:30:00Z", "2024-02-31", "2024-02-31T09:30:00Z", "2023-02-29", "1900-02-29", "2024-04-31"] {
+        let written = xmp::packet(&with_dates(bad, bad), Level::A2b);
+        assert_eq!(xmp::value(&written, "xmp:CreateDate"), None, "{bad}");
+        assert_eq!(xmp::value(&written, "xmp:ModifyDate"), None, "{bad}");
+    }
+    let mut doc = with_dates("2024", "2024-02-29");
+    let r = convert(&mut doc, Level::A2b).unwrap();
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+    let x = metadata(&doc).unwrap();
+    assert_eq!(xmp::value(&x, "xmp:CreateDate").as_deref(), Some("2024"));
+    assert_eq!(xmp::value(&x, "xmp:ModifyDate").as_deref(), Some("2024-02-29"));
 }
 
 /// A content stream of unclosed `[` (PDFBOX-4623 `poppler-43279-0.pdf` holds 7.3 MB of them) is
