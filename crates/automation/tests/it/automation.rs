@@ -17976,6 +17976,24 @@ fn doc_compare_mark_places_marks_on_their_pages() {
 }
 
 #[test]
+fn doc_compare_mark_marks_a_deleted_page_once() {
+    let dir = workdir("compare-mark-deleted-page");
+    let mut a = auto(&dir);
+    let v1 =
+        ok(&mut a, "doc_create", json!({ "from": "text", "text": "alpha one two\x0Cgone three four\x0Cbeta five six" }))["doc"].as_u64().unwrap();
+    for pages in [json!(null), json!([1, 2]), json!([1, 2, 3])] {
+        let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "alpha one two\x0Cbeta five six" }))["doc"].as_u64().unwrap();
+        let mut args = json!({ "doc": v2, "other": v1 });
+        if !pages.is_null() {
+            args["pages"] = pages.clone();
+        }
+        assert_eq!(ok(&mut a, "doc_compare_mark", args)["comments"], 1, "{pages}");
+        let list = ok(&mut a, "comment_list", json!({ "doc": v2 }));
+        assert_eq!(list["comments"][0]["page"], 1, "{list}");
+    }
+}
+
+#[test]
 fn doc_compare_mark_does_not_place_repeated_text_on_an_earlier_page() {
     let dir = workdir("compare-mark-repeated-text");
     let mut a = auto(&dir);

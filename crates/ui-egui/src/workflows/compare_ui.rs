@@ -281,9 +281,8 @@ impl PdfCraftApp {
             Ok(pages) => pages,
             Err(e) => return self.notify_error(e.to_string()),
         };
-        match self.session.compare_pages(old, new, &pages) {
-            Ok(result) => {
-                let scored = self.session.compare_visual_pages(old, new, 72.0, &pages).unwrap_or_default();
+        match self.session.compare_text_and_looks(old, new, 72.0, &pages) {
+            Ok((result, scored)) => {
                 let visual = scored.iter().flat_map(|p| p.regions.iter().map(move |r| (p.old_page, p.page, *r))).collect();
                 let similarity: Vec<(usize, f64)> =
                     scored.iter().filter_map(|p| p.similarity.filter(|s| s.is_finite()).map(|s| (p.page, s))).collect();
