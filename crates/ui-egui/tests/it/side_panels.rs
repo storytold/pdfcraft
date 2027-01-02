@@ -285,3 +285,22 @@ fn a_planned_tool_groups_banner_names_the_coming_soon_chip() {
     let label = banner.accesskit_node().label().unwrap_or_default();
     assert_eq!(label, "Items marked Coming soon are not available yet.", "no Ready marker and no milestone wording");
 }
+
+/// The Tools panel's header reads as the side panels' do: its action, the title, then Close at the panel's end edge.
+#[test]
+fn the_tools_header_puts_its_title_between_its_action_and_close() {
+    let mut h = harness(|_| {});
+    let header = |h: &Harness<'static, PdfCraftApp>, action: &str, title: &str| {
+        let panel = h.get_by_role_and_label(Role::TabPanel, title).rect();
+        let [action, close] = [action.to_owned(), format!("Close {title}")].map(|name| h.get_by_role_and_label(Role::Button, &name).rect());
+        let title = h.get_all_by_role_and_label(Role::Tab, title).map(|tab| tab.rect()).find(|tab| panel.contains_rect(*tab)).unwrap();
+        assert!(action.right() <= title.left() && title.right() <= close.left(), "action, title, Close: {action:?} {title:?} {close:?}");
+        let (start, end) = (action.left() - panel.left(), panel.right() - close.right());
+        assert!(start >= 0.0 && end >= 0.0 && end < close.width(), "Close sits at the end edge: {close:?} in {panel:?}");
+        assert!((start - end).abs() <= 1.0, "the buttons are as far from the edges: {start} and {end}");
+    };
+    header(&h, "Expand all tools", "All tools");
+    h.set_option("tool", "export").unwrap();
+    h.run_steps(4);
+    header(&h, "Back to all tools", "Export a PDF");
+}

@@ -13,12 +13,15 @@ use craft::behavior::dock::{
     Action, Column, DockEdge, DockError, DockPlacement, Floating, Group, Layout, Node, PanelPlace, PanelState, Permissions, SplitSize, Target,
     Workspace, node_at,
 };
-use craft::behavior::{Axis, DockSide, IconId};
+use craft::behavior::{Axis, DockSide, IconId, Proposal};
 use craft::keymap::CommandRef;
+use craft::theme::TypeRole;
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Bind, BodyCx, PlainData, Props as _, Show as _, SizeLimits};
+use craft::ui::contract::{Bind, BodyCx, PlainData, Props as _, Show as _, ShowContainer as _, SizeLimits, Sizing};
+use craft::ui::display::Text;
 use craft::ui::docking::{
-    DockConfig, DockGrid, DockPanels, DockSizes, GroupAt, HidePanels, IconicMode, IconicSizes, PanelKey, PanelSpec, PanelSpecs,
+    DockConfig, DockGrid, DockGroup, DockPanels, DockSizes, GroupAt, HidePanels, IconicMode, IconicSizes, PanelKey, PanelSpec, PanelSpecs,
+    PanelTitle, Titles,
 };
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::DockArea;
@@ -393,7 +396,25 @@ fn restore_toolbar_steps(app: &mut PdfCraftApp, ui: &Ui) {
     drop(Arc::make_mut(&mut app.dock).apply(Action::set_column_steps(PanelId::Toolbar, steps), false, permissions));
 }
 
-/// Home fits the localized tool list. An open document also needs room for the editing controls
+/// The width at which the header of a panel titled `title` shows the whole title between one action and Close.
+pub(super) fn header_width(ui: &Ui, title: &str) -> f32 {
+    let key = PanelKey::of(&PanelId::Tools);
+    let titles = Titles::from_content(vec![PanelTitle::new(key, title.to_owned()).closable(true)]);
+    // The header lays a centred title over the room its controls leave, so its own measure counts the controls alone.
+    let controls = DockGroup::new(PanelId::Tools, titles, key)
+        .centered_title()
+        .closable()
+        .sizing(Sizing::Content)
+        .extra(|ui, _| {
+            IconButton::new(IconId::new("maximize_2")).label(title.to_owned()).show(ui);
+        })
+        .measure_in(ui, Proposal::Ideal, |_, _| ())
+        .x;
+    let title = Text::new(title.to_owned()).role(TypeRole::Title).measure_in(ui, Proposal::Ideal).x;
+    controls + Env::of(ui).tokens.space.gap.item + title
+}
+
+/// Home fits the localized tool list and its heading. An open document also needs room for the editing controls
 /// that share this dock, so switching tools keeps both the controls and the page in place.
 fn fit_tools_to_window(app: &mut PdfCraftApp, ui: &Ui) {
     let list_width = super::tools::all_tools_width(ui, app.all_tools_expanded);
@@ -619,7 +640,8 @@ impl PanelSpecs<PanelId> for DockSpecs {
             PanelId::Tools => {
                 let spec =
                     PanelSpec::new(self.tools_title.clone()).command(CommandRef::with_params(crate::menus::PANEL, json!({ "panel": panel.name() })));
-                let spec = spec.limits(self.panel_limits(panel));
+                // Its actions, the centred title and Close sit where every side panel has them.
+                let spec = spec.menu_at_start().limits(self.panel_limits(panel));
                 if self.tools_footer { spec.footer() } else { spec }
             }
             side => {

@@ -618,7 +618,7 @@ fn tools_scrollbar(h: &Harness<'static, PdfCraftApp>, dock: egui::Rect) -> Optio
                 if shape.corner_radius.ne > 0
                     && shape.rect.height() > shape.rect.width() * 5.0
                     && shape.rect.width() > 1.0
-                    && shape.rect.left() >= header.right()
+                    && shape.rect.left() >= dock.center().x
                     && shape.rect.top() >= header.bottom()
                     && dock.contains_rect(shape.rect) =>
             {

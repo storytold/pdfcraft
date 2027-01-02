@@ -116,7 +116,8 @@ pub(super) fn all_tools_width(ui: &egui::Ui, expanded: bool) -> f32 {
         return width;
     }
     let rows = visible_tools(expanded).iter().map(|group| tool_row(group, true).measure_in(ui, craft::behavior::Proposal::Ideal).x);
-    let width = (rows.fold(0.0, f32::max) + 2.0 * env.tokens.space.pad.regular).ceil();
+    let rows = rows.fold(0.0, f32::max) + 2.0 * env.tokens.space.pad.regular;
+    let width = rows.max(super::side_panels::header_width(ui, crate::i18n::t("All tools"))).ceil();
     ui.data_mut(|data| data.insert_temp(cache, (std::sync::Arc::clone(&env.tokens), width)));
     width
 }
