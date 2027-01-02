@@ -195,15 +195,11 @@ impl<'a> DocPages<'a> {
         if !scale.is_finite() || scale <= 0.0 {
             return ThumbRender::Later(Box::new(|_| Err(LoadFailure::Unreadable)));
         }
-        let tile = region.map(|r| Tile {
-            x: (f64::from(r.min.x) * pw * f64::from(scale)).floor().max(0.0) as u32,
-            y: (f64::from(r.min.y) * ph * f64::from(scale)).floor().max(0.0) as u32,
-            w: (part.0 * f64::from(scale)).ceil().max(1.0) as u32,
-            h: (part.1 * f64::from(scale)).ceil().max(1.0) as u32,
-        });
+        let tile = region.map(|r| detail_tile((pw, ph), r, scale, print.is_none()));
         let (bytes, rotation) = (self.bytes.clone(), self.rotation);
         // Installed faces draw on screen only: a print preview must match the printout.
-        let config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
+        let mut config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
+        config.fill_edges = print.is_none();
         let tag = if print.is_some() { PRINT_TAG } else { 0 };
         let whole_page = tile.is_none();
         ThumbRender::Later(Box::new(move |cancel| {
@@ -291,6 +287,25 @@ fn turned_size(width: f64, height: f64, rotation: u16) -> (f64, f64) {
     if rotation % 180 == 90 { (height, width) } else { (width, height) }
 }
 
+/// The tile holding `region` (fractions of the unturned page) of a `pw` × `ph` point page at `scale`.
+/// A screen tile stops before a row or column the page only partly covers: the rest of that pixel is
+/// the white background, which shows as a light line along a dark page.
+fn detail_tile((pw, ph): (f64, f64), region: Rect, scale: f32, screen: bool) -> Tile {
+    let scale = f64::from(scale);
+    let span = |page: f64, from: f32, to: f32| {
+        let start = (f64::from(from) * page * scale).floor().max(0.0);
+        let mut length = (f64::from(to - from) * page * scale).ceil();
+        if screen {
+            // The tolerance keeps float noise from dropping a whole row or column.
+            length = length.min((page * scale + 0.01).floor() - start);
+        }
+        (start as u32, length.max(1.0) as u32)
+    };
+    let (x, w) = span(pw, region.min.x, region.max.x);
+    let (y, h) = span(ph, region.min.y, region.max.y);
+    Tile { x, y, w, h }
+}
+
 /// The part of the unturned page that shows as `region` (fractions) once the page is turned `rotation` degrees
 /// clockwise.
 fn unturned(region: Rect, rotation: u16) -> Rect {
@@ -319,6 +334,100 @@ fn turned(image: ColorImage, rotation: u16) -> ColorImage {
 mod tests {
     use super::*;
 
+    /// A 1280×720 pt page covered by a black 1920×1080 image.
+    fn black_page() -> Vec<u8> {
+        let stream = |dict: &str, data: &[u8]| {
+            let mut object = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+            object.extend_from_slice(data);
+            object.extend_from_slice(b"\nendstream");
+            object
+        };
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1280 720] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            stream("", b"q 1280 0 0 720 0 0 cm /Im Do Q"),
+            stream("/Type /XObject /Subtype /Image /Width 1920 /Height 1080 /ColorSpace /DeviceGray /BitsPerComponent 8", &vec![0; 1920 * 1080]),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            pdf.extend_from_slice(object);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        pdf
+    }
+
+    /// A detail tile at the page's far edge ends on a whole row and column of the page.
+    #[test]
+    fn a_screen_detail_tile_has_no_light_last_row() {
+        let bytes = Arc::new(black_page());
+        // The page's size on screen in device pixels (rounded per side as the view does), the part in view
+        // [x0, y0, x1, y1] in those pixels, and the columns and rows the screen tile stops short of the print
+        // tile. The first two pages cover their bottom row only partly, the last two their right column.
+        for ((width, height), [x0, y0, x1, y1], short) in [
+            ((5670_u32, 3189_u32), [1792.0_f32, 1792.0, 3840.0, 3189.0], (0, 1)),
+            ((5665, 3186), [1792.0, 1792.0, 3840.0, 3186.0], (0, 1)),
+            ((5669, 3189), [3840.0, 0.0, 5669.0, 2048.0], (1, 0)),
+            ((5667, 3188), [3840.0, 0.0, 5667.0, 2048.0], (1, 0)),
+        ] {
+            let (w, h) = (width as f32, height as f32);
+            let region = Rect::from_min_max(egui::pos2(x0 / w, y0 / h), egui::pos2(x1 / w, y1 / h));
+            let part = f64::from(region.width()) * 1280.0;
+            let scale = (2048.0 / part.max(f64::from(region.height()) * 720.0)) as f32;
+            // The tile's size and the brightest red value in its last row or column.
+            let edges = |screen: bool| {
+                let tile = detail_tile((1280.0, 720.0), region, scale, screen);
+                let mut renderer = PageRenderer::new(bytes.clone(), RenderConfig::default());
+                let out = renderer.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: Some(tile), scale, tag: 0, preview: false });
+                assert!(out.error.is_none(), "{:?}", out.error);
+                let row = out.width as usize * 4;
+                let bottom = out.rgba.chunks_exact(row).next_back().into_iter().flat_map(|r| r.as_chunks::<4>().0);
+                let right = out.rgba.chunks_exact(row).filter_map(|r| r.as_chunks::<4>().0.last());
+                let brightest = bottom.chain(right).map(|p| p[0]).max();
+                ((out.width, out.height), brightest.unwrap_or(u8::MAX))
+            };
+            let (rounded_up, screen) = (edges(false), edges(true));
+            eprintln!("page {width}x{height}: (size, brightest) rounded up {rounded_up:?}, screen {screen:?}");
+            let ((up_w, up_h), (w, h)) = (rounded_up.0, screen.0);
+            assert_eq!((up_w - w, up_h - h), short, "page {width}x{height}: the screen tile drops the partial edge");
+            assert!(screen.1 <= 5, "page {width}x{height}: light edge: {screen:?}");
+        }
+    }
+
+    /// `render_page` leaves no partly covered far edge on screen and keeps it for a print preview, whole page
+    /// and part alike.
+    #[test]
+    fn only_screen_pictures_drop_the_partial_edge() {
+        let mut session = Session::new();
+        let id = session.open_new("black.pdf", Arc::new(black_page())).expect("document");
+        let pages = DocPages::new(&session, id);
+        // The picture's size and whether its last row or column is light.
+        let drawn = |request: &ThumbRequest, print: Option<bool>| {
+            let ThumbRender::Later(job) = pages.render_page(0, request, print) else { panic!("a page renders as a job") };
+            let Ok(LoadedPicture::Image(image)) = job(&Cancel::new()) else { panic!("the page is drawn") };
+            let width = image.size[0];
+            let bottom = image.pixels.chunks_exact(width).next_back().into_iter().flatten();
+            let right = image.pixels.chunks_exact(width).filter_map(|r| r.last());
+            (image.size, bottom.chain(right).any(|p| p.r() > 5))
+        };
+        let whole = ThumbRequest::exact(932.0, 1.0);
+        assert_eq!(drawn(&whole, None), ([932, 525], false));
+        assert_eq!(drawn(&whole, Some(false)), ([932, 525], true));
+        let region = Rect::from_min_max(egui::pos2(1792.0 / 5670.0, 1792.0 / 3189.0), egui::pos2(3840.0 / 5670.0, 1.0));
+        let part = ThumbRequest::exact(2048.0, 1.0).region(region);
+        assert_eq!(drawn(&part, None), ([2049, 1397], false));
+        assert_eq!(drawn(&part, Some(false)), ([2049, 1398], true));
+    }
+
     /// #4340: every warning a page's whole-page render reports is kept once per page, and a
     /// page's reports go together when its content changes.
     #[test]
@@ -341,6 +450,7 @@ mod tests {
         assert!(reports.warned_pages().is_empty());
     }
     use crate::PdfCraftApp;
+    use craft::host::queue::Cancel;
     use craft::host::{AppInfo, Host, ManualJobs, Wake};
     use egui_kittest::Harness;
 
