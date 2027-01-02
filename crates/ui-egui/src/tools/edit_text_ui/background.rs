@@ -2,6 +2,8 @@ use craft::ui::primitives::textures::{CachedTexture, Revision, TextureState, Tex
 use craft::ui::primitives::{ContentPainterCx, Draw};
 use egui::Color32;
 
+use crate::PageAppearance;
+
 use super::{Arc, Edit, LineEditor, PageXform, Pos2, TextTarget};
 
 /// The store's salt: the one raster of the open paragraph's page lives under it.
@@ -21,8 +23,9 @@ pub(super) fn background_store(ctx: &egui::Context) -> TextureStore<BackgroundKe
 #[derive(Default)]
 pub(crate) struct TextBackground {
     key: Option<BackgroundKey>,
+    pub(crate) appearance: PageAppearance,
     renderer: Option<pdfcraft_render::RenderPool>,
-    /// The scale (in thousandths) the raster in flight was asked for; the raster's revision.
+    /// The scale (in thousandths) the raster in flight was asked for.
     pub(super) tag: Option<u64>,
     received: Option<u64>,
     /// The raster as the store holds it, kept so `ready` and `paint` need no context. Its id stays
@@ -89,26 +92,27 @@ impl TextBackground {
         editor: Option<&LineEditor>,
         draft: Option<&crate::content_ui::TextDraft>,
         scale: f32,
+        appearance: PageAppearance,
     ) {
         let store = background_store(ctx);
         let key = editor
             .map(|ed| (doc.edit_generation(), ed.page, TextTarget::Block(ed.block)))
             .or_else(|| draft.and_then(|d| d.index.map(|index| (doc.edit_generation(), d.page, TextTarget::Added(index)))));
-        if key.is_none() && self.settling.is_some() {
+        if key.is_none() && self.settling.is_some() && self.appearance == appearance {
             return;
         }
-        if self.key != key {
+        if self.key != key || self.appearance != appearance {
             if let Some(old) = &self.key {
                 store.forget(ctx, old);
             }
-            *self = Self { key, ..Default::default() };
+            *self = Self { key, appearance, ..Default::default() };
             if let Some((_, page, target)) = key {
                 self.renderer = match target {
                     TextTarget::Block(block) => doc.text_edit_preview(page, block),
                     TextTarget::Added(index) => doc.added_text_preview(page, index),
                 }
                 .ok()
-                .map(|p| p.renderer());
+                .map(|p| appearance.edit_renderer(p));
             }
         }
         if let Some(ed) = editor {
@@ -128,6 +132,7 @@ impl TextBackground {
         let max_side = ctx.input(|i| i.max_texture_side) as f32;
         let scale = scale.min(crate::canvas::TILE_THRESHOLD.min(max_side) / p.width.max(p.height).max(1.0));
         let tag = (scale * 1000.0) as u64;
+        let revision = Revision::of(&(tag, appearance));
         if self.tag != Some(tag) {
             renderer.set_queue(vec![pdfcraft_render::RenderRequest { page, scale, tag, ..Default::default() }]);
             self.tag = Some(tag);
@@ -141,12 +146,12 @@ impl TextBackground {
             }
             if out.request.tag == tag {
                 let image = crate::canvas::texture_image([out.width as usize, out.height as usize], out.rgba);
-                self.shown = Some(store.put(ctx, key, Revision::new(tag), image));
+                self.shown = Some(store.put(ctx, key, revision, crate::canvas::apply_appearance(image, appearance)));
                 self.received = Some(tag);
             }
         }
         // Marks the entry seen this frame, so the store keeps it; one the store dropped is asked for again.
-        if self.shown.is_some() && matches!(store.state(ctx, &key, Revision::new(tag)), TextureState::Missing) {
+        if self.shown.is_some() && matches!(store.state(ctx, &key, revision), TextureState::Missing) {
             self.shown = None;
             self.received = None;
         }

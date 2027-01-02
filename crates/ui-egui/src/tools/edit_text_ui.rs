@@ -1255,6 +1255,7 @@ fn width_frame(
 /// (source runs, faces, OCR size) at the page's scale, mapped to document units through the canvas
 /// view. Every edit goes into the box's own history.
 struct ParagraphHost<'a> {
+    appearance: crate::PageAppearance,
     ctx: &'a egui::Context,
     ed: &'a mut LineEditor,
     faces: &'a BTreeMap<String, FontRef>,
@@ -1300,7 +1301,7 @@ impl ParagraphHost<'_> {
     /// The laid-out text, laid out again once an edit has changed it.
     fn galley(&mut self) -> Arc<egui::Galley> {
         let (ctx, ed, faces, scale, width) = (self.ctx, &*self.ed, self.faces, self.scale, self.width);
-        Arc::clone(self.galley.get_or_insert_with(|| editor_galley(ctx, ed, faces, &ed.text, scale, width)))
+        Arc::clone(self.galley.get_or_insert_with(|| editor_galley(ctx, ed, faces, &ed.text, scale, width, self.appearance)))
     }
 
     /// A point of the laid-out text (screen pixels from its top left) in document units.
@@ -1467,13 +1468,14 @@ fn editor_session(
     ed.max_width = ed.rect.width();
     let scale = (ed.rect.width() / (ed.source_rect[2] - ed.source_rect[0]).abs().max(0.01)).max(0.01);
     ed.size = (ed.look.size as f32 * scale).clamp(1.0, 300.0);
-    let text_color = color32(ed.look.color);
+    let appearance = session.text_background.appearance;
+    let text_color = appearance.color(color32(ed.look.color));
     // A one-row draft grows toward the page's right edge.
     let room = (xf.rect.right() - ed.rect.left() - 36.0 * scale).max(ed.rect.width());
     // The layout in the paragraph's source faces, and the cover under the editor until the textless
     // page is ready.
     let cover = ed.has_changes() && !background_ready;
-    let laid = ParagraphCover::new(doc, ed, scale, room, draft_rect, cover).show_at(ui, page_clip);
+    let laid = ParagraphCover::new(doc, ed, scale, room, draft_rect, cover, appearance).show_at(ui, page_clip);
     let (faces, width, live) = (laid.faces, laid.width, laid.live);
     let frame = [rect_path(doc_rect(&body.view, live.expand(2.0)))];
     let _ = SelectionOutline::solid(tl!("Text editing line").to_string(), &frame).show_at(ui, page_clip);
@@ -1491,7 +1493,7 @@ fn editor_session(
     // paragraph's reach outside the editor, where the editor sees a click away: it doesn't apply it.
     let fresh = std::mem::replace(&mut ed.focus, false);
     let (output, galley) = {
-        let mut host = ParagraphHost { ctx: &ctx, ed: &mut *ed, faces: &faces, view: body.view, scale, width, origin, galley: None };
+        let mut host = ParagraphHost { appearance, ctx: &ctx, ed: &mut *ed, faces: &faces, view: body.view, scale, width, origin, galley: None };
         // Escape cancels and selects the paragraph's box (Acrobat); ⌘Enter and a press on the page
         // background apply.
         let editor = TextEditor::new(tl!("Text editing line").to_string(), &mut host, Bind::bound(&mut selection)).esc_commits(false);
@@ -2061,7 +2063,7 @@ mod tests {
         let key = (generation, 0, TextTarget::Block(0));
         let mut background = TextBackground::default();
         for _ in 0..100 {
-            background.prepare(&ctx, doc, Some(&ed), None, 1.0);
+            background.prepare(&ctx, doc, Some(&ed), None, 1.0, app.page_appearance);
             if background.ready(0, 0) {
                 break;
             }
@@ -2069,18 +2071,46 @@ mod tests {
         }
         assert!(background.ready(0, 0));
         assert!(!background.pending());
-        let revision = Revision::new(background.tag.unwrap());
+        let revision = Revision::of(&(background.tag.unwrap(), app.page_appearance));
         let TextureState::Ready(texture) = store.state(&ctx, &key, revision) else { panic!("the raster is in the store") };
-        background.prepare(&ctx, doc, Some(&ed), None, 1.0);
+        background.prepare(&ctx, doc, Some(&ed), None, 1.0, app.page_appearance);
         let TextureState::Ready(again) = store.state(&ctx, &key, revision) else { panic!("the raster stays in the store") };
         assert_eq!(again.id, texture.id, "a second prepare reuses the texture");
         assert_eq!(doc.bytes, source);
         assert_eq!(doc.edit_generation(), generation);
         assert!(!doc.dirty && doc.can_undo().is_none());
-        background.prepare(&ctx, doc, None, None, 1.0);
+        background.prepare(&ctx, doc, None, None, 1.0, app.page_appearance);
         assert!(!background.ready(0, 0), "released when the paragraph closes");
         assert_eq!(store.state(&ctx, &key, revision), TextureState::Missing, "the store let go of the raster");
         ctx.end_pass().textures_delta.clear();
+    }
+
+    #[test]
+    fn page_appearance_changes_the_open_paragraph_background_at_the_same_zoom() {
+        let (mut app, ed) = preview_app();
+        app.set_reading_colors(pdfcraft_render::ReadingColors::WHITE_ON_BLACK);
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let ctx = egui::Context::default();
+        let mut background = TextBackground::default();
+        let key = (doc.edit_generation(), 0, TextTarget::Block(0));
+        for appearance in [crate::PageAppearance::NightContrast, crate::PageAppearance::WarmPaper] {
+            ctx.begin_pass(egui::RawInput::default());
+            for _ in 0..100 {
+                background.prepare(&ctx, doc, Some(&ed), None, 1.0, appearance);
+                if background.ready(0, 0) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let revision = Revision::of(&(background.tag.unwrap(), appearance));
+            let store = background::background_store(&ctx);
+            let TextureState::Ready(texture) = store.state(&ctx, &key, revision) else { panic!("missing background") };
+            let mut output = ctx.end_pass();
+            let delta = output.textures_delta.set[&texture.id].last().unwrap();
+            let egui::ImageData::Color(image) = &delta.image;
+            assert_eq!(image.pixels[0], appearance.paper_color().unwrap());
+            output.textures_delta.clear();
+        }
     }
 
     #[test]
@@ -2094,7 +2124,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.begin_pass(egui::RawInput { max_texture_side: Some(16384), ..Default::default() });
         let mut background = TextBackground::default();
-        background.prepare(&ctx, doc, Some(&ed), None, 8.0);
+        background.prepare(&ctx, doc, Some(&ed), None, 8.0, app.page_appearance);
         let expected = 8.0f32.min(crate::canvas::TILE_THRESHOLD / page.width.max(page.height));
         assert!(expected > crate::canvas::BASE_SIDE / page.width.max(page.height), "the test page needs the larger side");
         assert_eq!(background.tag, Some((expected * 1000.0) as u64));
@@ -2102,7 +2132,7 @@ mod tests {
         ctx.end_pass().textures_delta.clear();
         ctx.begin_pass(egui::RawInput { max_texture_side: Some(2048), ..Default::default() });
         let mut small = TextBackground::default();
-        small.prepare(&ctx, doc, Some(&ed), None, 8.0);
+        small.prepare(&ctx, doc, Some(&ed), None, 8.0, app.page_appearance);
         assert_eq!(small.tag, Some(((2048.0 / page.width.max(page.height)) * 1000.0) as u64));
         ctx.end_pass().textures_delta.clear();
     }

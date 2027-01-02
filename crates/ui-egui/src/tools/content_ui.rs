@@ -186,7 +186,7 @@ struct Preview {
     resizing: bool,
 }
 
-/// The open box as the page body paints it: the white paper and the laid-out text. The editor draws
+/// The open box as the page body paints it: the paper and the laid-out text. The editor draws
 /// its caret and selection over it.
 #[derive(Clone, Debug)]
 struct DraftPaint {
@@ -196,6 +196,7 @@ struct DraftPaint {
     cover: Option<Rect>,
     /// Whether the paper is filled: not once the page without the item is shown behind it.
     fill: bool,
+    appearance: crate::PageAppearance,
     galley: Arc<egui::Galley>,
     origin: Pos2,
 }
@@ -205,6 +206,7 @@ impl PartialEq for DraftPaint {
         self.paper == other.paper
             && self.cover == other.cover
             && self.fill == other.fill
+            && self.appearance == other.appearance
             && self.origin == other.origin
             && Arc::ptr_eq(&self.galley, &other.galley)
     }
@@ -260,13 +262,14 @@ impl ContentView {
     /// content painter after the page, the document's own pixels being content.
     pub(crate) fn paint_draft(&self, content: &ContentPainterCx<'_>) {
         let Some(drawn) = &self.drawn else { return };
+        let paper = drawn.appearance.color(Color32::WHITE);
         if let Some(cover) = drawn.cover {
-            content.painter.rect_filled(cover, CornerRadius::ZERO, Color32::WHITE);
+            content.painter.rect_filled(cover, CornerRadius::ZERO, paper);
         }
         if drawn.fill {
-            content.painter.rect_filled(drawn.paper, CornerRadius::ZERO, Color32::WHITE);
+            content.painter.rect_filled(drawn.paper, CornerRadius::ZERO, paper);
         }
-        content.painter.galley(drawn.origin, Arc::clone(&drawn.galley), Color32::BLACK);
+        content.painter.galley(drawn.origin, Arc::clone(&drawn.galley), drawn.appearance.color(Color32::BLACK));
     }
 
     /// Hand a canvas edit to the end-of-frame queue, retaining typing through the engine's result.
@@ -303,6 +306,7 @@ impl ContentView {
 #[derive(Default)]
 pub(crate) struct MoveBackground {
     key: Option<(u64, usize, usize)>,
+    appearance: crate::PageAppearance,
     renderer: Option<pdfcraft_render::RenderPool>,
     /// The two rasters live in this store, which keeps what the painter shows from being evicted.
     store: Option<TextureStore<Raster>>,
@@ -331,15 +335,15 @@ impl MoveBackground {
         self.texture.is_some() && self.item.is_some()
     }
 
-    pub fn prepare(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document, cv: &ContentView, scale: f32) {
+    pub fn prepare(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document, cv: &ContentView, scale: f32, appearance: crate::PageAppearance) {
         let picture = |page, index| on_page(doc.added(), page).into_iter().any(|(i, a)| i == index && matches!(a.content, AddedContent::Image(_)));
         // Text resized by a corner rewraps, so only a picture's pixels can follow the corner.
         let key = cv.preview.filter(|p| !p.resizing || picture(p.page, p.index)).map(|p| (doc.edit_generation(), p.page, p.index));
-        if !(key.is_none() && self.settling.is_some()) && self.key != key {
-            *self = Self { key, ..Default::default() };
+        if self.appearance != appearance || (self.key != key && !(key.is_none() && self.settling.is_some())) {
+            *self = Self { key, appearance, ..Default::default() };
             if let Some((_, page, index)) = key {
-                self.renderer = doc.added_content_preview(page, index).ok().map(|p| p.renderer());
-                self.item_renderer = doc.added_content_alone(page, index).ok().map(|p| p.renderer());
+                self.renderer = doc.added_content_preview(page, index).ok().map(|p| appearance.edit_renderer(p));
+                self.item_renderer = doc.added_content_alone(page, index).ok().map(|p| appearance.edit_renderer(p));
                 self.from = on_page(doc.added(), page).into_iter().find(|(i, _)| *i == index).map(|(_, a)| a.content.rect());
                 self.picture = picture(page, index);
             }
@@ -379,7 +383,8 @@ impl MoveBackground {
                 failed = true;
             } else if out.request.tag == tag {
                 let image = crate::canvas::texture_image([out.width as usize, out.height as usize], out.rgba);
-                *slot = Some(store.put(ctx, raster, Revision::new(tag), image));
+                let revision = Revision::of(&(tag, self.appearance));
+                *slot = Some(store.put(ctx, raster, revision, crate::canvas::apply_appearance(image, self.appearance)));
             }
         }
         if failed {
@@ -432,7 +437,7 @@ impl MoveBackground {
         // Painting marks both rasters as seen, so the store keeps them for the whole gesture.
         if let Some(store) = &self.store {
             let ctx = content.painter.ctx();
-            let revision = Revision::new(self.tag.unwrap_or_default());
+            let revision = Revision::of(&(self.tag.unwrap_or_default(), self.appearance));
             for raster in [Raster::Page, Raster::Item] {
                 let _ = store.state(ctx, &raster, revision);
             }
@@ -1072,10 +1077,11 @@ fn draft_session(
         _ => 0.0,
     };
     let at = r.min - egui::vec2((width - r.width()) * anchor, 0.0);
+    let appearance = session.text_background.appearance;
     let [cr, cg, cb] = draft.style.color.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
     let layout = BoxLayout {
         font,
-        color: Color32::from_rgb(cr, cg, cb),
+        color: appearance.color(Color32::from_rgb(cr, cg, cb)),
         // Character spacing shows as the page will draw it, scaled like the font.
         letter_spacing: (draft.style.char_spacing * f64::from(zoom)) as f32,
         wrap: (width - INSET.x * 2.0).max(1.0),
@@ -1097,6 +1103,7 @@ fn draft_session(
         paper,
         cover: source_rect.filter(|_| !background_ready).map(|source| source.union(r).expand(1.0)),
         fill: !background_ready,
+        appearance,
         galley,
         origin,
     });
@@ -1909,6 +1916,42 @@ mod tests {
         assert!(i.flip_h && !i.flip_v, "Flip horizontal mirrors left and right");
         let i = flipped("Flip vertical");
         assert!(i.flip_v && !i.flip_h, "Flip vertical mirrors top and bottom");
+    }
+
+    #[test]
+    fn page_appearance_follows_both_the_paper_and_the_dragged_item() {
+        let mut session = pdfcraft_engine::Session::new();
+        let blank = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open_new("move.pdf", blank).unwrap();
+        let rect = [20.0, 100.0, 180.0, 160.0];
+        let text = AddedText { rect, text: "Move".into(), size: 24.0, color: [0.0; 3], ..Default::default() };
+        session.apply(id, Edit::AddText { page: 0, text }).unwrap();
+        session.set_reading_colors(id, pdfcraft_render::ReadingColors::WHITE_ON_BLACK);
+        let doc = session.get(id).unwrap();
+        let cv = ContentView { preview: Some(Preview { page: 0, index: 0, rect, resizing: false }), ..Default::default() };
+        let ctx = egui::Context::default();
+        let mut moving = MoveBackground::default();
+        for appearance in [crate::PageAppearance::WarmPaper, crate::PageAppearance::NightContrast] {
+            ctx.begin_pass(egui::RawInput::default());
+            for _ in 0..100 {
+                moving.prepare(&ctx, doc, &cv, 1.0, appearance);
+                if moving.ready() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let mut output = ctx.end_pass();
+            let pixels = |texture: CachedTexture| {
+                let delta = output.textures_delta.set[&texture.id].last().unwrap();
+                let egui::ImageData::Color(image) = &delta.image;
+                &image.pixels
+            };
+            assert_eq!(pixels(moving.texture.unwrap())[0], appearance.paper_color().unwrap());
+            let item = pixels(moving.item.unwrap());
+            assert_eq!(item[0], Color32::TRANSPARENT);
+            assert!(item.contains(&appearance.color(Color32::BLACK)));
+            output.textures_delta.clear();
+        }
     }
 
     /// #4464: both rasters were in at one scale and a render at a new scale failed. The rasters
