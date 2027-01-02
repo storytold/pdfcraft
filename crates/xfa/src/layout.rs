@@ -80,7 +80,10 @@ const MAX_IMAGE_BYTES: usize = 256 << 20;
 /// check box and radio values and display pattern, and the text in their kind (choice options, date
 /// and time patterns, radio group, button caption) and action (URL or script). Each widget holds its
 /// own copy of a field's text, so many widgets of one long tooltip multiply it.
+#[cfg(not(test))]
 const MAX_WIDGET_TEXT_BYTES: usize = 256 << 20;
+#[cfg(test)]
+const MAX_WIDGET_TEXT_BYTES: usize = 1 << 20;
 /// Placeholder for the page count in text laid out before the count is known.
 const PAGE_COUNT_MARK: char = '\u{E000}';
 
