@@ -26,22 +26,30 @@ fn one_bit_bytes(w: u64, h: u64) -> u64 {
 
 /// The resources of a page, inherited from the page tree if the page has none.
 pub(crate) fn page_resources(doc: &Document, page: ObjRef) -> Option<Dict> {
-    held_page_resources(doc, page).map(|(resources, _)| resources)
+    with_page_resources(doc, page, |raw, _| held_dict(doc, raw, &mut None).cloned())
 }
 
-/// [`page_resources`], and the object holding them: the page or the page-tree node they are
-/// written in (inherited from), or the resources dictionary when it is an object of its own.
-fn held_page_resources(doc: &Document, page: ObjRef) -> Option<(Dict, ObjRef)> {
+/// Keep the page or its ancestor alive while `read` uses its `/Resources` entry.
+fn with_page_resources<T>(doc: &Document, page: ObjRef, read: impl FnOnce(Option<&Object>, ObjRef) -> T) -> T {
     let mut node = Some(page);
     for _ in 0..64 {
-        let n = node?;
-        let d = doc.get(n).as_dict()?.clone();
-        if let Some(r) = d.get(b"Resources") {
-            return Some((doc.resolve(r).as_dict().cloned()?, r.as_ref().unwrap_or(n)));
+        let Some(n) = node else { break };
+        let object = doc.get(n);
+        let Some(d) = object.as_dict() else { break };
+        if let Some(raw) = d.get(b"Resources") {
+            return read(Some(raw), n);
         }
         node = d.reference(b"Parent");
     }
-    None
+    read(None, page)
+}
+
+/// Borrow a direct dictionary. Keep the resolved object alive for an indirect dictionary.
+fn held_dict<'a>(doc: &Document, raw: Option<&'a Object>, held: &'a mut Option<Arc<Object>>) -> Option<&'a Dict> {
+    match raw? {
+        r @ Object::Ref(_) => held.insert(doc.resolve(r)).as_dict(),
+        direct => direct.as_dict(),
+    }
 }
 
 /// The page content `contents` names, decoded against `budget` and joined. `None` when a stream
@@ -51,6 +59,9 @@ pub(crate) fn content_bytes(doc: &Document, contents: &Object, budget: &mut Deco
     let pieces = reads.into_iter().map(|read| read.ok().filter(|(_, damaged)| !damaged).map(|(data, _)| data)).collect::<Option<Vec<_>>>()?;
     Some(Pieces::join(&pieces).data().to_vec())
 }
+
+/// Most `q` saves one content stream holds open that the walk tracks a matrix for.
+const MAX_SAVES: usize = 256;
 
 /// Integer entry `key` of `d`, written in place or as a reference to it (an image's `/Width` and
 /// `/Height` can be either).
@@ -82,7 +93,7 @@ const MAX_FORM_DEPTH: usize = 12;
 const MAX_REWALKS: usize = 100_000;
 
 /// State of one [`effective_resolutions`] pass.
-struct Walk<'a> {
+struct Walk<'a, const SAVES: usize> {
     doc: &'a Document,
     /// The forms being walked right now, outermost first: a form drawing one of these is a cycle.
     path: Vec<ObjRef>,
@@ -93,19 +104,42 @@ struct Walk<'a> {
     /// Forms walked at least once.
     seen: HashSet<ObjRef>,
     rewalks: usize,
+    /// Dictionaries already listed under each default colour space setting.
+    listed: HashSet<(XObjectOwner, bool)>,
     /// Decoded bytes left for the page being walked.
     budget: DecodeBudget,
-    /// False once a use may have been missed (depth or work limit).
+    /// False if the walk skipped content or the optimizer lost the scale.
     complete: bool,
     out: HashMap<ObjRef, ImageMeasurement>,
     /// Reports retain measurable uses separately from unusable transforms.
     reporting: bool,
+    /// A direct placement can win the minimum while a form use remains
+    /// uncertain. Print-check deduplicates direct uses separately.
+    form_images: HashSet<ObjRef>,
+    /// Direct uses without a known scale, if print-check needs the fallback inventory.
+    direct_unknown: usize,
     /// Images drawn or listed at least once where `/DefaultGray` or `/DefaultRGB` is in force, by
     /// object number: a reference with another generation reaches the same image.
     defaults: HashSet<u32>,
     /// The references the walk followed to reach its images, and the pages and page-tree nodes
     /// whose resources it read.
     read: Read,
+}
+
+/// The dictionary is the whole object, its `/XObject`, or its `/Resources/XObject`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum XObjectOwner {
+    Dictionary(ObjRef),
+    InResources(ObjRef),
+    InPageOrForm(ObjRef),
+}
+
+impl XObjectOwner {
+    fn number(self) -> u32 {
+        match self {
+            Self::Dictionary(r) | Self::InResources(r) | Self::InPageOrForm(r) => r.num,
+        }
+    }
 }
 
 /// Where a walk read a reference: under a name in an `/XObject` dictionary (an image or a form),
@@ -125,40 +159,88 @@ struct Read {
     roots: HashSet<u32>,
 }
 
-impl Walk<'_> {
+impl Read {
+    fn resource_owner(&mut self, node: ObjRef, reference: Option<ObjRef>) -> XObjectOwner {
+        match reference {
+            Some(r) => {
+                self.entries.insert((r.num, node.num, Entry::Resources));
+                XObjectOwner::InResources(r)
+            }
+            None => XObjectOwner::InPageOrForm(node),
+        }
+    }
+}
+
+impl<'a, const SAVES: usize> Walk<'a, SAVES> {
+    fn new(doc: &'a Document, reporting: bool) -> Self {
+        Self {
+            doc,
+            path: Vec::new(),
+            walked: HashSet::new(),
+            seen: HashSet::new(),
+            rewalks: 0,
+            listed: HashSet::new(),
+            budget: DecodeBudget::page(),
+            complete: true,
+            out: HashMap::new(),
+            reporting,
+            form_images: HashSet::new(),
+            direct_unknown: 0,
+            defaults: HashSet::new(),
+            read: Read::default(),
+        }
+    }
+
     /// Walk one content stream, recording each image's displayed resolution (pixels per inch, the
-    /// smaller of the two axes) and descending into form XObjects. `holder` is the object holding
-    /// `resources`. `defaults`: an enclosing stream's resources remap a device colour space.
-    fn content(&mut self, data: &[u8], resources: &Dict, holder: ObjRef, ctm: Matrix, defaults: bool) {
+    /// smaller of the two axes) and descending into form XObjects. `holder` identifies a direct
+    /// `/XObject` in `resources`. `defaults`: an enclosing stream's resources remap a device colour space.
+    fn content(&mut self, data: &[u8], resources: &Dict, holder: XObjectOwner, ctm: Matrix, defaults: bool) {
         let doc = self.doc;
         let defaults = defaults || remaps_device_spaces(doc, resources);
-        let xobjects = resources.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
-        let xholder = match resources.get(b"XObject").and_then(Object::as_ref) {
+        let raw = resources.get(b"XObject");
+        let mut held = None;
+        let xobjects = held_dict(doc, raw, &mut held);
+        let xholder = match raw.and_then(Object::as_ref) {
             Some(x) => {
-                self.read.entries.insert((x.num, holder.num, Entry::XObject));
-                x
+                self.read.entries.insert((x.num, holder.number(), Entry::XObject));
+                XObjectOwner::Dictionary(x)
             }
             None => holder,
         };
-        // Every entry counts as read, drawn here or not: content using these resources (a Type3
-        // glyph without its own, say) draws it under the same defaults.
-        for (name, v) in xobjects.iter() {
-            if let Some(r) = v.as_ref() {
-                self.read.entries.insert((r.num, xholder.num, Entry::Name(name.to_vec())));
-                if defaults {
-                    self.defaults.insert(r.num);
+        // Even unused names can be drawn by content that inherits these resources.
+        if let Some(xobjects) = xobjects
+            && self.listed.insert((xholder, defaults))
+        {
+            for (name, v) in xobjects.iter() {
+                if let Some(r) = v.as_ref() {
+                    self.read.entries.insert((r.num, xholder.number(), Entry::Name(name.to_vec())));
+                    if defaults {
+                        self.defaults.insert(r.num);
+                    }
                 }
             }
         }
         let mut stack = vec![ctm];
-        for op in pdfcraft_content::parse(data).ops {
+        // Saves past the cap keep the matrix they started from and are matched with their `Q`.
+        let mut over = 0usize;
+        // An operator at a time: dense content parsed whole holds about 80 bytes for each byte.
+        for op in pdfcraft_content::ops(data) {
             let top = stack.last().copied().unwrap_or(ctm);
             match op.op.as_slice() {
+                b"q" if stack.len() > SAVES => {
+                    if !self.reporting {
+                        self.complete = false;
+                    }
+                    over = over.saturating_add(1);
+                }
                 b"q" => stack.push(top),
+                b"Q" if over > 0 => over -= 1,
                 b"Q" if stack.len() > 1 => {
                     stack.pop();
                 }
-                b"cm" => {
+                // Do not let transformations in an untracked scope change
+                // the tracked matrix that Q must restore.
+                b"cm" if over == 0 => {
                     if let Some(m) = Matrix::from_operands(&op.operands)
                         && let Some(t) = stack.last_mut()
                     {
@@ -167,9 +249,11 @@ impl Walk<'_> {
                 }
                 b"Do" => {
                     let Some(name) = op.name(0) else { continue };
-                    let Some(r) = xobjects.get(name).and_then(Object::as_ref) else { continue };
+                    let Some(r) = xobjects.and_then(|x| x.reference(name)) else { continue };
                     let obj = doc.get(r);
                     let Object::Stream(s) = &*obj else { continue };
+                    // A Form with an unknown scale needs a different cache key from a measured Form.
+                    let top = if self.reporting && over > 0 { Matrix([f64::NAN; 6]) } else { top };
                     match s.dict.name(b"Subtype") {
                         Some(b"Image") => {
                             let [width, height] = [&b"Width"[..], b"Height"].map(|key| int_of(doc, &s.dict, key).unwrap_or(0));
@@ -185,12 +269,16 @@ impl Walk<'_> {
                                 in_form: !self.path.is_empty(),
                                 unmeasurable: 0,
                             };
+                            if self.reporting && measurement.in_form {
+                                self.form_images.insert(r);
+                            }
                             if self.reporting && (!measurable || !ppi.is_finite() || !sx.is_finite() || !sy.is_finite()) {
                                 // An overflowing use must not erase a known low-resolution use.
-                                // Direct unusable placements are counted by the page inventory.
                                 let e = self.out.entry(r).or_insert(ImageMeasurement { ppi: f64::NAN, ..measurement });
                                 if measurement.in_form {
                                     e.unmeasurable = e.unmeasurable.saturating_add(1);
+                                } else {
+                                    self.direct_unknown = self.direct_unknown.saturating_add(1);
                                 }
                             } else if measurable {
                                 let e = self.out.entry(r).or_insert(measurement);
@@ -222,26 +310,28 @@ impl Walk<'_> {
             if !self.read.roots.insert(n.num) {
                 return;
             }
-            let Some(d) = doc.get(n).as_dict().cloned() else { return };
-            if let Some(r) = d.get(b"Resources")
-                && let Some(resources) = doc.resolve(r).as_dict().cloned()
-            {
-                let holder = match r.as_ref() {
-                    Some(res) => {
-                        self.read.entries.insert((res.num, n.num, Entry::Resources));
-                        res
-                    }
-                    None => n,
-                };
-                self.content(&[], &resources, holder, Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), false);
+            let object = doc.get(n);
+            let Some(d) = object.as_dict() else { return };
+            if let Some(raw) = d.get(b"Resources") {
+                self.page_content(&[], Some(raw), n, Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
             }
             node = d.reference(b"Parent");
         }
     }
 
+    fn page_content(&mut self, data: &[u8], raw: Option<&Object>, node: ObjRef, ctm: Matrix) {
+        let mut held = None;
+        let empty = Dict::new();
+        let (resources, owner) = match held_dict(self.doc, raw, &mut held) {
+            Some(d) => (d, self.read.resource_owner(node, raw.and_then(Object::as_ref))),
+            None => (&empty, XObjectOwner::InPageOrForm(node)),
+        };
+        self.content(data, resources, owner, ctm, false);
+    }
+
     /// Descend into form `r` drawn with `ctm` from a stream whose resources are `resources`, with
     /// the object holding them.
-    fn form(&mut self, r: ObjRef, s: &Stream, (resources, holder): (&Dict, ObjRef), ctm: Matrix, defaults: bool) {
+    fn form(&mut self, r: ObjRef, s: &Stream, (resources, holder): (&Dict, XObjectOwner), ctm: Matrix, defaults: bool) {
         if self.path.contains(&r) {
             return;
         }
@@ -252,8 +342,10 @@ impl Walk<'_> {
         let doc = self.doc;
         let m = s.dict.get(b"Matrix").map(|m| doc.resolve(m)).and_then(|m| m.as_array().map(|a| Matrix::from_operands(a))).flatten();
         let inner = m.unwrap_or(Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])).then(&ctm);
-        let own = s.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
         // A form without resources uses its caller's, so the same form can draw other images.
+        let raw = s.dict.get(b"Resources");
+        let mut held = None;
+        let own = held_dict(doc, raw, &mut held);
         if own.is_some() {
             let [a, b, c, d, ..] = inner.0;
             if !self.walked.insert((r, [a.to_bits(), b.to_bits(), c.to_bits(), d.to_bits()], defaults)) {
@@ -276,15 +368,9 @@ impl Walk<'_> {
             return;
         };
         self.path.push(r);
-        match &own {
+        match own {
             Some(own) => {
-                let own_holder = match s.dict.get(b"Resources").and_then(Object::as_ref) {
-                    Some(res) => {
-                        self.read.entries.insert((res.num, r.num, Entry::Resources));
-                        res
-                    }
-                    None => r,
-                };
+                let own_holder = self.read.resource_owner(r, raw.and_then(Object::as_ref));
                 self.content(&data, own, own_holder, inner, defaults);
             }
             None => self.content(&data, resources, holder, inner, defaults),
@@ -296,15 +382,13 @@ impl Walk<'_> {
 /// Whether `resources` remap a device colour space an image may be moved between, so that the
 /// same samples would be drawn otherwise: `/DefaultGray` or `/DefaultRGB` (ISO 32000-2 §8.6.5.6).
 fn remaps_device_spaces(doc: &Document, resources: &Dict) -> bool {
-    let spaces = resources.get(b"ColorSpace").map(|c| doc.resolve(c));
-    spaces.as_deref().and_then(Object::as_dict).is_some_and(|c| c.contains(b"DefaultGray") || c.contains(b"DefaultRGB"))
+    held_dict(doc, resources.get(b"ColorSpace"), &mut None).is_some_and(|c| c.contains(b"DefaultGray") || c.contains(b"DefaultRGB"))
 }
 
 /// The effective resolution (ppi) of every image drawn by `pages`: the smallest over its uses.
 ///
-/// If forms nest too deeply, are drawn too many times, or a page's or form's content doesn't
-/// decode within its budget or is damaged partway, every image is given `INFINITY` (never
-/// resampled), since its largest use may be among those missed.
+/// If a save, Form, or decode limit is reached, or content is damaged, the walk can miss the largest use.
+/// All returned resolutions are then `INFINITY` to prevent resampling.
 pub fn effective_resolutions(doc: &Document, pages: &[ObjRef]) -> HashMap<ObjRef, f64> {
     let Ok((images, ..)) = walk_pages(doc, pages, false, &mut |_| true) else { return HashMap::new() };
     images.into_iter().map(|(r, image)| (r, image.ppi)).collect()
@@ -313,7 +397,7 @@ pub fn effective_resolutions(doc: &Document, pages: &[ObjRef]) -> HashMap<ObjRef
 /// An image's lowest-resolution placement, with dimensions from that same use.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageMeasurement {
-    /// Minimum pixels per inch over measurable uses; NaN if none, infinity if the walk was incomplete.
+    /// Minimum pixels per inch over measured uses. NaN means no known scale. Infinity means the walk is incomplete.
     pub ppi: f64,
     /// Pixel dimensions, or zero for a dimension outside the supported `u32` range.
     pub pixels: [u32; 2],
@@ -328,13 +412,18 @@ pub struct ImageMeasurement {
 /// The lowest-ppi measurable placement, retaining its dimensions and counting unusable Form uses.
 /// On a tie the first placement wins. Dimensions must not be used when `ppi` is not finite.
 pub fn image_measurements(doc: &Document, pages: &[ObjRef]) -> HashMap<ObjRef, ImageMeasurement> {
-    let Ok((images, ..)) = walk_pages(doc, pages, true, &mut |_| true) else { return HashMap::new() };
-    images
+    image_measurements_with_direct_unknowns(doc, pages).0
+}
+
+/// Also count direct placements with no known resolution for reports without a direct inventory.
+pub fn image_measurements_with_direct_unknowns(doc: &Document, pages: &[ObjRef]) -> (HashMap<ObjRef, ImageMeasurement>, usize) {
+    let Ok((images, _, _, direct_unknown)) = walk_pages(doc, pages, true, &mut |_| true) else { return (HashMap::new(), 0) };
+    (images, direct_unknown)
 }
 
 /// What a walk of the pages found: each image's resolution, the images under remapped device
-/// spaces, and the references followed.
-type PagesWalked = (HashMap<ObjRef, ImageMeasurement>, HashSet<u32>, Read);
+/// spaces, and the references followed. The last value counts direct placements with no known resolution.
+type PagesWalked = (HashMap<ObjRef, ImageMeasurement>, HashSet<u32>, Read, usize);
 
 /// [`effective_resolutions`], the images drawn or listed where `/DefaultGray` or `/DefaultRGB` is
 /// in force, by object number (all of them when a use may have been missed), and the references
@@ -342,42 +431,36 @@ type PagesWalked = (HashMap<ObjRef, ImageMeasurement>, HashSet<u32>, Read);
 ///
 /// `tick` hears how many pages are done, and stops the walk by returning false.
 fn walk_pages(doc: &Document, pages: &[ObjRef], reporting: bool, tick: &mut dyn FnMut(usize) -> bool) -> Result<PagesWalked, OptimizeError> {
-    let mut walk = Walk {
-        doc,
-        path: Vec::new(),
-        walked: HashSet::new(),
-        seen: HashSet::new(),
-        rewalks: 0,
-        budget: DecodeBudget::page(),
-        complete: true,
-        out: HashMap::new(),
-        reporting,
-        defaults: HashSet::new(),
-        read: Read::default(),
-    };
+    let mut walk = Walk::<MAX_SAVES>::new(doc, reporting);
     for (done, p) in pages.iter().enumerate() {
         if !tick(done) {
             return Err(OptimizeError::Cancelled);
         }
-        let Some(dict) = doc.get(*p).as_dict().cloned() else { continue };
-        let page = pdfcraft_model::Page { obj: *p, dict };
+        let object = doc.get(*p);
+        let Some(page) = object.as_dict() else { continue };
         walk.resources_above(*p);
-        let Some(contents) = page.dict.get(b"Contents") else { continue };
-        let (res, holder) = held_page_resources(doc, *p).unwrap_or_else(|| (Dict::default(), *p));
+        let Some(contents) = page.get(b"Contents") else { continue };
         walk.budget = DecodeBudget::page();
         let Some(data) = content_bytes(doc, contents, &mut walk.budget) else {
             walk.complete = false;
             continue;
         };
         // Content coordinates are in page units; image resolution is in physical inches.
-        let unit = page.user_unit(doc);
-        walk.content(&data, &res, holder, Matrix([unit, 0.0, 0.0, unit, 0.0, 0.0]), false);
+        let unit = pdfcraft_model::page_user_unit(doc, page);
+        with_page_resources(doc, *p, |raw, node| walk.page_content(&data, raw, node, Matrix([unit, 0.0, 0.0, unit, 0.0, 0.0])));
     }
     if !walk.complete {
-        walk.out.values_mut().for_each(|v| v.ppi = f64::INFINITY);
+        for (object, image) in &mut walk.out {
+            image.ppi = f64::INFINITY;
+            // A shared image may also have a direct placement, already
+            // reported by print-check. Keep its form uncertainty visible.
+            if walk.form_images.contains(object) {
+                image.unmeasurable = image.unmeasurable.max(1);
+            }
+        }
         walk.defaults.extend(walk.out.keys().map(|r| r.num));
     }
-    Ok((walk.out, walk.defaults, walk.read))
+    Ok((walk.out, walk.defaults, walk.read, walk.direct_unknown))
 }
 
 /// Whether image `r` is one [`one_bit`] may make grey: eight-bit `DeviceRGB`, not in an image codec.
@@ -1504,7 +1587,7 @@ pub(crate) fn run(
     progress: &mut dyn FnMut(Stage) -> bool,
     budget: &mut ImageBudget,
 ) -> Result<(), OptimizeError> {
-    let (ppi, mut defaults, read) = walk_pages(doc, pages, false, &mut |done| progress(Stage::Reading { done, total: pages.len() }))?;
+    let (ppi, mut defaults, read, _) = walk_pages(doc, pages, false, &mut |done| progress(Stage::Reading { done, total: pages.len() }))?;
     // Black-and-white RGB becomes grey, which default colour spaces would draw otherwise, and an
     // indexed image's palette says which of its samples a resampled one keeps, which they may
     // change: one used where the walk didn't look may be drawn so.
@@ -2724,7 +2807,113 @@ mod dimension_tests {
 
 #[cfg(test)]
 mod tests {
-    use pdfcraft_cos::{DecodeBudget, Dict, Document, MAX_PAGE_DECODED, Object, Stream};
+    use super::{MAX_SAVES, Walk, XObjectOwner, page_resources, with_page_resources};
+    use pdfcraft_content::Matrix;
+    use pdfcraft_cos::{DecodeBudget, Dict, Document, MAX_PAGE_DECODED, ObjRef, Object, Stream};
+
+    fn image(doc: &mut Document) -> ObjRef {
+        let mut image = Dict::new();
+        image.set(b"Subtype".to_vec(), Object::name("Image"));
+        image.set(b"Width".to_vec(), Object::Int(300));
+        image.set(b"Height".to_vec(), Object::Int(300));
+        doc.add(Stream::from_raw(image, Vec::new()))
+    }
+
+    fn resources(entries: &[(&str, ObjRef)]) -> Dict {
+        let mut xobjects = Dict::new();
+        for &(name, object) in entries {
+            xobjects.set(name.as_bytes().to_vec(), Object::Ref(object));
+        }
+        let mut resources = Dict::new();
+        resources.set(b"XObject".to_vec(), Object::Dict(xobjects));
+        resources
+    }
+
+    #[test]
+    fn inherited_direct_xobjects_are_listed_once_per_default_setting() {
+        for indirect in [false, true] {
+            let mut doc = Document::new_empty();
+            let image = image(&mut doc);
+            let res = Object::Dict(resources(&[("Im", image)]));
+            let raw = if indirect { Object::Ref(doc.add(res)) } else { res };
+            let reference = raw.as_ref();
+            let mut parent = Dict::new();
+            parent.set(b"Resources".to_vec(), raw);
+            let parent = doc.add(parent);
+            let owner = reference.map_or(XObjectOwner::InPageOrForm(parent), XObjectOwner::InResources);
+            let mut page = Dict::new();
+            page.set(b"Parent".to_vec(), Object::Ref(parent));
+            let (a, b) = (doc.add(page.clone()), doc.add(page));
+            let mut walk = Walk::<MAX_SAVES>::new(&doc, false);
+            for (p, size) in [(a, 72.0), (b, 720.0)] {
+                walk.resources_above(p);
+                with_page_resources(&doc, p, |raw, n| walk.page_content(b"/Im Do", raw, n, Matrix([size, 0.0, 0.0, size, 0.0, 0.0])));
+            }
+            assert_eq!(walk.out[&image].ppi, 30.0);
+            assert_eq!(walk.listed.len(), 1);
+            assert!(walk.listed.contains(&(owner, false)));
+            walk.content(&[], &page_resources(&doc, b).unwrap_or_default(), owner, Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), true);
+            assert!(walk.listed.contains(&(owner, true)));
+            assert!(walk.defaults.contains(&image.num));
+        }
+    }
+
+    #[test]
+    fn form_reports_keep_known_and_unknown_placements_separate() {
+        let mut doc = Document::new_empty();
+        let image = image(&mut doc);
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        form.set(b"Resources".to_vec(), Object::Dict(resources(&[("Im", image)])));
+        let form = doc.add(Stream::from_raw(form, b"/Im Do".to_vec()));
+        let mut page = Dict::new();
+        page.set(b"Resources".to_vec(), Object::Dict(resources(&[("Fm", form), ("Im", image)])));
+        let page = doc.add(page);
+        for (ops, known, in_form, form_unknown, direct_unknown) in [
+            ("/Fm Do q q Q Q", true, true, 0, 0),
+            ("/Fm Do q q 2 0 0 2 0 0 cm /Fm Do Q Q", true, true, 1, 0),
+            ("q q 2 0 0 2 0 0 cm /Fm Do Q Q /Fm Do", true, true, 1, 0),
+            ("q q 2 0 0 2 0 0 cm /Fm Do Q Q", false, true, 1, 0),
+            ("/Im Do q q 2 0 0 2 0 0 cm /Fm Do Q Q", true, false, 1, 0),
+            ("/Fm Do q q 2 0 0 2 0 0 cm /Im Do Q Q", true, true, 0, 1),
+            ("q q 2 0 0 2 0 0 cm /Im Do Q Q", false, false, 0, 1),
+        ] {
+            let mut walk = Walk::<1>::new(&doc, true);
+            with_page_resources(&doc, page, |raw, n| walk.page_content(ops.as_bytes(), raw, n, Matrix([720.0, 0.0, 0.0, 720.0, 0.0, 0.0])));
+            let measured = walk.out[&image];
+            assert_eq!(measured.in_form, in_form);
+            assert_eq!((measured.unmeasurable, walk.direct_unknown), (form_unknown, direct_unknown));
+            if known {
+                assert_eq!((measured.ppi, measured.size_pt), (30.0, [720.0, 720.0]));
+            } else {
+                assert!(measured.ppi.is_nan());
+            }
+        }
+    }
+
+    #[test]
+    fn overflowing_saves_preserve_the_outer_matrix_but_disable_resampling() {
+        let mut doc = Document::new_empty();
+        let image = image(&mut doc);
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        let form = doc.add(Stream::from_raw(form, b"720 0 0 720 0 0 cm /Im Do".to_vec()));
+        let resources = resources(&[("Im", image), ("Fm", form)]);
+        for (depth, size) in [(MAX_SAVES, 72), (MAX_SAVES + 1, 72), (MAX_SAVES + 1, 1440)] {
+            let data = format!("q {size} 0 0 {size} 0 0 cm /Im Do Q {}0.01 0 0 0.01 0 0 cm Q /Fm Do", "q ".repeat(depth));
+            let stream = doc.add(Stream::from_raw(Dict::new(), data.into_bytes()));
+            let mut page = Dict::new();
+            page.set(b"Resources".to_vec(), Object::Dict(resources.clone()));
+            page.set(b"Contents".to_vec(), Object::Ref(stream));
+            let page = doc.add(page);
+            let measured = super::image_measurements(&doc, &[page])[&image];
+            assert_eq!(measured.in_form, size < 720);
+            assert_eq!(measured.ppi, if size < 720 { 30.0 } else { 15.0 });
+            assert_eq!(measured.unmeasurable, 0);
+            let optimized = super::effective_resolutions(&doc, &[page])[&image];
+            assert_eq!(optimized, if depth > MAX_SAVES { f64::INFINITY } else { measured.ppi });
+        }
+    }
 
     #[test]
     fn repeated_content_references_share_one_decode_budget() {

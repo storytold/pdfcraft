@@ -92,7 +92,7 @@ impl Page {
     /// The size of the page's user-space unit in points (`/UserUnit`; it isn't inherited), read
     /// as Acrobat reads it: a number from 1 up, at most [`MAX_USER_UNIT`]; anything else is 1.
     pub fn user_unit(&self, doc: &Document) -> f64 {
-        self.dict.get(b"UserUnit").and_then(|o| doc.resolve(o).as_f64()).filter(|u| *u >= 1.0).map_or(1.0, |u| u.min(MAX_USER_UNIT))
+        page_user_unit(doc, &self.dict)
     }
 
     /// The displayed size (width, height) in points, after `/UserUnit` and `/Rotate`.
@@ -110,6 +110,11 @@ impl Page {
         let u = self.user_unit(doc);
         if u == 1.0 { m } else { [m[0] / u, m[1] / u, m[2] / u, m[3] / u, m[4], m[5]] }
     }
+}
+
+/// Read [`Page::user_unit`] from a borrowed page dictionary.
+pub fn page_user_unit(doc: &Document, page: &Dict) -> f64 {
+    page.get(b"UserUnit").and_then(|o| doc.resolve(o).as_f64()).filter(|u| *u >= 1.0).map_or(1.0, |u| u.min(MAX_USER_UNIT))
 }
 
 /// [`Page::view_matrix`] for a region `crop` (`[x0, y0, x1, y1]`) shown turned clockwise by
