@@ -2470,6 +2470,39 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn blank_bound_text_creates_one_node_unless_data_adjustment_is_disabled() {
+    // Add a template field to the existing static PDF and vary only its binding and config.
+    let form = |binding: &str, config: &str| {
+        let mut doc = Document::open(Arc::new(static_shell("<form1><page1><keep>unrelated</keep></page1></form1>"))).unwrap();
+        let xml = String::from_utf8(xfa_bytes(&doc))
+            .unwrap()
+            .replace(
+                r#"<subform name="form1"/>"#,
+                &format!(
+                    r#"<subform name="form1"><subform name="page1">
+                <field name="name"><ui><textEdit/></ui>{binding}</field></subform></subform>"#
+                ),
+            )
+            .replace("</xdp:xdp>", &format!("{config}</xdp:xdp>"));
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), xml.as_bytes())));
+        doc
+    };
+    let blank = &static_fields("", false)[..1];
+    let mut doc = form("", "");
+    assert!(write_datasets(&mut doc, blank).unwrap().written);
+    assert_eq!(read_values(&doc, blank)[0].1, FieldData::Text(String::new()));
+    assert!(!write_datasets(&mut doc, blank).unwrap().written);
+    write_datasets(&mut doc, &static_fields("entered", false)[..1]).unwrap();
+    assert!(write_datasets(&mut doc, blank).unwrap().written);
+    assert_eq!(read_values(&doc, blank)[0].1, FieldData::Text(String::new()));
+    assert!(String::from_utf8(xfa_bytes(&doc)).unwrap().contains("<keep>unrelated</keep>"));
+    for mut untouched in [form(r#"<bind match="none"/>"#, ""), form("", "<config><common><data><adjustData>0</adjustData></data></common></config>")]
+    {
+        assert!(!write_datasets(&mut untouched, blank).unwrap().written);
+    }
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));

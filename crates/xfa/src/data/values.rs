@@ -171,13 +171,23 @@ fn time_patterns_of(doc: &Document, f: &FieldDatum) -> Option<Vec<String>> {
     (!patterns.is_empty()).then_some(patterns)
 }
 
+/// What an empty write means depends on why the node is wanted.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Empty {
+    /// Clear an existing value, without adding one.
+    Clear,
+    /// Create a missing binding and clear an existing value.
+    Write,
+    /// Add a row or image placeholder, leaving an existing node alone.
+    Ensure,
+}
+
 /// A value to write: where (the field's SOM path, and the data path it binds to) and what.
 pub(super) struct Want {
     pub(super) som: String,
     pub(super) path: DataPath,
     pub(super) text: String,
-    /// Create the node even for an empty value (an instance of a repeating subform).
-    pub(super) ensure: bool,
+    pub(super) empty: Empty,
 }
 
 /// `tpl`, or the document's own template when none is given (parsed once).
@@ -234,7 +244,22 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             FieldData::Radio(sel) => radio_dataset_value(doc, f, sel),
             FieldData::None => continue,
         };
-        out.push(Want { som, path, text, ensure: false });
+        // Re-normalization (XFA 3.3 pp. 209–210) gives even a blank bound
+        // text field a data node. Do not materialize template defaults as blanks.
+        let empty = if text.is_empty()
+            && matches!(f.data, FieldData::Text(_))
+            && let Some(tpl) = tpl
+            && !tpl.keep_data_shape
+            && let Some(field) = super::template_field(tpl, &som)
+            && field.ui == super::Ui::TextEdit
+            && field.binds_data()
+            && (matches!(field.value, crate::model::Value::Empty) || matches!(&field.value, crate::model::Value::Text(t) if t.is_empty()))
+        {
+            Empty::Write
+        } else {
+            Empty::Clear
+        };
+        out.push(Want { som, path, text, empty });
     }
     out
 }

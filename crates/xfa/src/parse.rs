@@ -1479,6 +1479,13 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
         root: root_sf,
+        keep_data_shape: root.tag_name().name() == "xdp"
+            && child(root, "config")
+                .and_then(|n| child(n, "common"))
+                .and_then(|n| child(n, "data"))
+                .and_then(|n| child(n, "adjustData"))
+                .and_then(|n| n.text())
+                .is_some_and(|s| s.trim() == "0"),
         page_roles,
         embedded,
         embedded_paths: Default::default(),
