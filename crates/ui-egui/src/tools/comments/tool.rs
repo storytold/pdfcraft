@@ -350,6 +350,15 @@ impl CanvasTool for CommentsTool<'_> {
             }
             return false;
         }
+        // The text tool owns Shift+Arrow only when Select has no annotation to move.
+        if self.quick == QuickTool::Select
+            && matches!(key, ToolKey::Nudge { mods, .. } if mods.shift)
+            && self.paste.is_none()
+            && self.annotate.drawing().is_empty()
+            && self.annotate.selected.is_empty()
+        {
+            return self.beneath.as_mut().is_some_and(|beneath| beneath.key(key, cx));
+        }
         self.annotate.key(key, cx)
     }
 
