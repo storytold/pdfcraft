@@ -1654,6 +1654,47 @@ fn a_band_joins_a_table_whose_rows_overlap() {
     assert_eq!(found[0].rows[0][0].text, "Header band");
 }
 
+/// A tall cell in the lower row can reach above the upper row's bottom (#7305). The rows' gap is
+/// then the other column's, so a header band at that pitch still joins, and with it the table.
+#[test]
+fn a_band_joins_a_table_whose_lower_row_has_a_tall_cell() {
+    let blocks = [
+        block("Electricity readings", 72.0, 120.0, 312.0, 132.0),
+        block("Date", 72.0, 100.0, 120.0, 112.0),
+        block("Reading", 250.0, 100.0, 312.0, 112.0),
+        block("1 May", 72.0, 84.0, 120.0, 94.0),
+        block("37414", 250.0, 80.0, 312.0, 106.0),
+    ];
+    let (found, _) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rows.len(), 3, "band + 2 rows: {:?}", found[0]);
+    assert_eq!(found[0].rows[0][0].text, "Electricity readings");
+}
+
+/// A tall cell of an earlier row can reach below the table's last row (#7305). A totals band is as
+/// close to the table as that cell is, however far the last row is; a paragraph farther down stays
+/// out.
+#[test]
+fn a_band_under_a_tall_cell_that_reaches_past_the_last_row_joins_the_table() {
+    let with_line_under = |top: f64| {
+        let blocks = [
+            block("Meter", 72.0, 620.0, 120.0, 632.0),
+            block("Reading", 250.0, 620.0, 312.0, 632.0),
+            block("Cost", 330.0, 620.0, 360.0, 632.0),
+            block("A1", 72.0, 590.0, 120.0, 602.0),
+            block("37414.00", 250.0, 550.0, 312.0, 602.0),
+            block("A2", 72.0, 575.0, 120.0, 587.0),
+            block("8.00", 330.0, 575.0, 360.0, 587.0),
+            block("Totals", 72.0, top - 12.0, 312.0, top),
+        ];
+        let (found, _) = tables(&blocks, &[]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0].rows.iter().flatten().any(|cell| cell.text == "Totals")
+    };
+    assert!(with_line_under(534.0));
+    assert!(!with_line_under(480.0));
+}
+
 /// A band that sits as close to the table above as to the one below joins only the first of them,
 /// so its text is not exported twice.
 #[test]
