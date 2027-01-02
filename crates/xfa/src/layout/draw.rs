@@ -333,6 +333,9 @@ impl Layouter<'_> {
             for s in &mut block.spans {
                 s.x = rect.x + (s.x - rect.x) * scale;
                 s.baseline = rect.y + (s.baseline - rect.y) * scale;
+                if let Some(crate::model::LetterSpacing::Points(points)) = &mut s.face.spacing {
+                    *points *= scale;
+                }
                 s.face.size *= scale;
             }
         }

@@ -1053,26 +1053,32 @@ fn undrawable(s: &Span, pieces: Option<&Vec<Piece>>) -> Option<char> {
 /// Write span `s` (on a page `h` tall) in its standard font, resource `name`; with `pieces`, its
 /// Thai in the shaped fonts.
 fn write_text(content: &mut Vec<u8>, s: &Span, name: &str, pieces: Option<&Vec<Piece>>, shaped: &ShapedFonts, h: f64) {
-    // Horizontal scaling is text state, which outlives the text object: a condensed span gets a
-    // graphics state of its own, so the next isn't.
+    // Character spacing and scaling outlive a text object. Isolate both per span.
+    let spacing = s.face.character_spacing();
+    let tc = if spacing != 0.0 { format!(" {} Tc", n(spacing)) } else { String::new() };
     let scaled = (s.face.h_scale - 1.0).abs() > 1e-6;
     if let Some(pieces) = pieces {
         // Each piece is placed with its own `Tm`, which `Tz` doesn't scale: a condensed span is
         // scaled about its start instead.
         let (open, close) = if scaled {
             (format!("q {} 0 0 1 {} 0 cm BT", n(s.face.h_scale), n(s.x * (1.0 - s.face.h_scale))), "ET Q")
+        } else if !tc.is_empty() {
+            ("q BT".to_string(), "ET Q")
         } else {
             ("BT".to_string(), "ET")
         };
-        content.extend(format!("{open} /{name} {} Tf {} rg\n", n(s.face.size), rgb(s.face.color)).bytes());
-        let face = s.face.clone().unscaled();
+        content.extend(format!("{open} /{name} {} Tf {} rg{tc}\n", n(s.face.size), rgb(s.face.color)).bytes());
+        let face = crate::text::Face { h_scale: 1.0, ..s.face.clone() };
         let mut current = None;
         shaped.show_line(content, pieces, s.x, h - s.baseline, s.face.size, name, win_ansi, |t| face.width(t), &mut current);
         content.extend_from_slice(format!("{close}\n").as_bytes());
         return;
     }
-    let (open, tz, close) = if scaled { ("q BT", format!(" {} Tz", n(s.face.h_scale * 100.0)), " ET Q") } else { ("BT", String::new(), " ET") };
-    content.extend(format!("{open} /{name} {} Tf {} rg{tz} 1 0 0 1 {} {} Tm ", n(s.face.size), rgb(s.face.color), n(s.x), n(h - s.baseline)).bytes());
+    let (open, close) = if scaled || !tc.is_empty() { ("q BT", " ET Q") } else { ("BT", " ET") };
+    let tz = if scaled { format!(" {} Tz", n(s.face.h_scale * 100.0)) } else { String::new() };
+    content.extend(
+        format!("{open} /{name} {} Tf {} rg{tz}{tc} 1 0 0 1 {} {} Tm ", n(s.face.size), rgb(s.face.color), n(s.x), n(h - s.baseline)).bytes(),
+    );
     content.extend(literal(&win_ansi(&s.text)));
     content.extend_from_slice(format!(" Tj{close}\n").as_bytes());
 }

@@ -122,6 +122,142 @@ fn bare_font_size_is_inches_in_template_and_points_in_rich_text_css() {
     assert!((twelve_pt.face.size - 12.0).abs() < 0.01, "laid-out CSS font-size:12 should stay 12pt: {}", twelve_pt.face.size);
 }
 
+#[test]
+fn character_advances_agree_across_word_breaks_and_fit_scaling() {
+    let xml = one_area_form(
+        "",
+        r#"<draw w="2in" h="1in"><font typeface="Helvetica" size="10pt" letterSpacing="-3pt"/>
+        <value><text>iiiiWWWW</text></value></draw>"#,
+    );
+    let face = &draw_spans(&xml)[0].face;
+    let combined = face.width("iiiiWWWW");
+    assert!((combined - 4.0 * (face.width("i") + face.width("W"))).abs() < 0.001);
+    for spacing in ["2pt", "0.2em"] {
+        let fit = one_area_form(
+            "",
+            &format!(
+                r#"<draw w="130pt" h="12pt"><font typeface="Courier" size="10pt" letterSpacing="{spacing}"/>
+            <value><text>aaaa aaaa aaaa aaaa</text></value></draw>"#
+            ),
+        );
+        let spans = draw_spans(&fit);
+        assert!(matches!(spans.as_slice(), [s] if s.face.size < 10.0 && s.face.width(&s.text) <= 130.0));
+    }
+}
+
+#[test]
+fn growing_rich_fields_measure_embeds_in_the_container() {
+    // The rich value embeds the first sibling, even though its own name also
+    // matches the second data item. The second item's text must not add lines.
+    let next = |second: &str| {
+        let xml = one_area_form(
+            r#"layout="tb""#,
+            r##"
+        <field name="item" id="first" presence="hidden"><ui><textEdit/></ui></field>
+        <field name="item" w="50pt" minH="0pt" access="nonInteractive"><bind match="none"/>
+        <ui><textEdit multiLine="1"/></ui><value><exData contentType="text/html">
+        <body xmlns="http://www.w3.org/1999/xhtml"><p><span xfa:embed="#first" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/></p></body>
+        </exData></value></field>
+        <field name="next" w="2in" h="1in"><ui><textEdit/></ui></field>"##,
+        );
+        let xml = xml.replace(
+            "</xdp:xdp>",
+            &format!(
+                r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+            <form><item>short</item><item>{second}</item></form></xfa:data></xfa:datasets></xdp:xdp>"#
+            ),
+        );
+        let form = layout_xml(&xml).unwrap();
+        assert!(texts(&form.pages[0]).concat().contains("short"));
+        widgets(&form.pages[0])[0].rect.y
+    };
+    assert_eq!(next("one"), next(&"many words ".repeat(10)));
+}
+
+#[test]
+fn buttons_measure_only_the_plain_caption_the_widget_shows() {
+    let size = |width: &str, spacing: &str, content: &str| {
+        let items = positioned(&format!(
+            r#"
+            <field id="hint" presence="hidden"><value><text>many words that would wrap</text></value></field>
+            <field name="go" {width}><ui><button/></ui><font typeface="Courier" size="10pt" letterSpacing="{spacing}"/>
+            <caption><value>{content}</value></caption></field>"#
+        ));
+        items.iter().find_map(|i| if let Item::Widget(w) = i { Some((w.rect.w, w.rect.h)) } else { None }).unwrap()
+    };
+    let plain = "<text>AAAA BBBB</text>";
+    let rich = r##"<exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+        <p><span style="letter-spacing:5pt">AAAA BBBB</span><span xfa:embed="#hint" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/></p>
+        </body></exData>"##;
+    let fixed = r#"w="60pt""#;
+    assert_eq!(size("", "-2pt", plain), size("", "0pt", plain));
+    assert_eq!(size("", "0pt", rich), size("", "0pt", plain));
+    assert_eq!(size(fixed, "0pt", rich), size(fixed, "0pt", plain));
+    assert_eq!(size(fixed, "3pt", plain), size(fixed, "0pt", plain));
+}
+
+#[test]
+fn rich_spacing_reserves_caption_width_and_grows_unbound_text() {
+    let form = |spacing| {
+        one_area_form(
+            r#"layout="tb""#,
+            &format!(
+                r#"
+        <field w="62pt" minH="0pt" access="nonInteractive"><ui><textEdit multiLine="1"/></ui>
+        <font typeface="Courier" size="10pt"/><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+        <p><span style="letter-spacing:{spacing}">aaaa bbbb</span></p></body></exData></value></field>
+        <field name="next" w="2in" h="1in"><ui><textEdit/></ui><caption placement="left"><font typeface="Courier" size="10pt"/>
+        <value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+        <p><span style="letter-spacing:{spacing}">Name:</span></p></body></exData></value></caption></field>"#
+            ),
+        )
+    };
+    let next = |spacing| {
+        let form = layout_xml(&form(spacing)).unwrap();
+        widgets(&form.pages[0])[0].rect
+    };
+    let plain = next("normal");
+    let spaced = next("2pt");
+    assert!(spaced.y > plain.y && spaced.x > plain.x, "{spaced:?} vs {plain:?}");
+}
+
+#[test]
+fn letter_spacing_changes_wrapping_and_stays_with_its_text() {
+    let draw = |spacing: &str| {
+        one_area_form(
+            "",
+            &format!(
+                r#"
+        <draw w="62pt" h="1in"><font typeface="Courier" size="10pt" letterSpacing="{spacing}"/>
+        <value><text>aaaa bbbb</text></value></draw>"#
+            ),
+        )
+    };
+    let height = |spacing| {
+        let spans = draw_spans(&draw(spacing));
+        spans.last().unwrap().baseline - spans[0].baseline
+    };
+    assert!(height("2pt") > height("0pt"));
+    assert_eq!(height("0.2em"), height("2pt"));
+    assert!(height("50%") > height("0pt"));
+    let xml = one_area_form(
+        "",
+        r#"<draw w="6in" h="1in"><font letterSpacing="2pt"/>
+        <value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+        <p>wide<span style="letter-spacing:normal">plain</span><span style="letter-spacing:-1pt">close</span></p>
+        </body></exData></value></draw>"#,
+    );
+    let spans = draw_spans(&xml);
+    let width = |part| spans.iter().find(|s| s.text == part).unwrap().face.width("test");
+    assert!(width("wide") > width("plain") && width("plain") > width("close"));
+    let (doc, page) = written(&xml);
+    let ops = page_content(&doc, &page);
+    let line = |part: &str| ops.lines().find(|l| l.contains(part)).unwrap();
+    assert!(line("(wide)").contains(" 2 Tc ") && line("(wide)").ends_with(" ET Q"));
+    assert!(!line("(plain)").contains(" Tc "));
+    assert!(line("(close)").contains(" -1 Tc "));
+}
+
 /// Two draws of the same text, one at `fontHorizontalScale="80%"`, each 90% as wide as the
 /// text is at full width, and a rich-text draw condensed to half by its span style.
 fn scaled_text_template() -> (String, &'static str) {
@@ -5215,6 +5351,7 @@ fn a_caption_without_a_font_or_a_reserve_takes_room_in_its_fields_font() {
         color: [0.0; 3],
         underline: false,
         h_scale: 1.0,
+        spacing: None,
     };
     let courier_room = text::Face { family: crate::text::Family::Courier, ..helvetica(10.0) }.width("Name:") + 2.0;
     let mut rooms = Vec::new();
@@ -6341,6 +6478,7 @@ fn faces_measure_text_at_their_standard_14_widths() {
         color: [0.0; 3],
         underline: false,
         h_scale: 1.0,
+        spacing: None,
     };
     let sample = "Mill Wax 0123 Departure Date";
     for (family, bold, italic, std14) in [

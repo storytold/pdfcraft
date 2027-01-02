@@ -41,7 +41,7 @@ impl Layouter<'_> {
             return m.size;
         }
         // A field's caption is measured in the paragraph around the field, as it is drawn.
-        let size = self.measure(node, avail_w, &own, &ctx.para, depth);
+        let size = self.measure(node, avail_w, &own, ctx, depth);
         if let Some(key) = key
             && let Ok(mut cache) = self.measured.try_borrow_mut()
         {
@@ -55,9 +55,9 @@ impl Layouter<'_> {
     /// a button as wide as its caption and anything else takes `avail_w`; without a height, it is
     /// as tall as its content.
     /// `ctx` holds the SOM path of the instance measured: its repeating children count their
-    /// instances under it, and a growing text field finds its value at it. `outer_para` is the
-    /// paragraph around the node, which a field's caption takes.
-    fn measure(&self, node: &Node, avail_w: f64, ctx: &Ctx, outer_para: &Para, depth: usize) -> (f64, f64) {
+    /// instances under it, and a growing text field finds its value at it. `outer` is the
+    /// enclosing context for caption paragraphs and embedded field references.
+    fn measure(&self, node: &Node, avail_w: f64, ctx: &Ctx, outer: &Ctx, depth: usize) -> (f64, f64) {
         let c = node.common();
         let som = ctx.som.clone();
         // A container without a width is as wide as its content (a radio group beside its
@@ -73,7 +73,7 @@ impl Layouter<'_> {
                 }
                 Node::Draw(d) => match &d.value {
                     Value::Line { edge, .. } => (edge.thickness.clamp(0.1, 20.0) + c.margin.horizontal()).min(avail_w),
-                    _ => self.natural_width(&d.value, &ctx.font, &ctx.para).map_or(avail_w, |t| (t + c.margin.horizontal()).min(avail_w)),
+                    _ => self.natural_width(&d.value, &Face::of(&ctx.font), &ctx.para).map_or(avail_w, |t| (t + c.margin.horizontal()).min(avail_w)),
                 },
                 // A button keeps its caption's width even where less is available (a table
                 // column narrower than the cell holding it), as other viewers draw it: squeezed,
@@ -81,7 +81,13 @@ impl Layouter<'_> {
                 Node::Field(f) if f.ui == Ui::Button => f
                     .caption
                     .as_ref()
-                    .and_then(|cap| self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &outer_para.apply(&cap.para)))
+                    .and_then(|cap| {
+                        self.natural_width(
+                            &Value::Text(f.button_caption()),
+                            &Face::of(&ctx.font.apply(&cap.font)).unscaled(),
+                            &outer.para.apply(&cap.para),
+                        )
+                    })
                     .map_or(avail_w, |t| t + c.margin.horizontal() + f.ui_margin.horizontal()),
                 Node::Field(f) if f.ui == Ui::CheckButton => (self.check_width(f, ctx) + c.margin.horizontal()).min(avail_w),
                 Node::Field(_) => avail_w,
@@ -91,7 +97,7 @@ impl Layouter<'_> {
         let h = match c.h {
             Some(h) => h,
             None => {
-                let content = self.content_height(node, (w - c.margin.horizontal()).max(1.0), ctx, &som, outer_para, depth);
+                let content = self.content_height(node, (w - c.margin.horizontal()).max(1.0), ctx, &som, outer, depth);
                 match node {
                     // A row's cells already take its margins ([`Self::cells`]), as it is drawn.
                     Node::Subform(s) if s.layout == Layout::Row => content,
@@ -118,11 +124,11 @@ impl Layouter<'_> {
 
     /// The height of `node`'s content within `inner_w` (inside its margins), whatever height it
     /// gives itself. `ctx` is the node's own context ([`Ctx::with_som`]), `som` its SOM path and
-    /// `outer_para` the paragraph around it, which a field's caption takes.
-    fn content_height(&self, node: &Node, inner_w: f64, ctx: &Ctx, som: &str, outer_para: &Para, depth: usize) -> f64 {
+    /// `outer` the enclosing context for captions and embeds.
+    fn content_height(&self, node: &Node, inner_w: f64, ctx: &Ctx, som: &str, outer: &Ctx, depth: usize) -> f64 {
         match node {
             Node::Draw(d) => self.value_height(&d.value, inner_w, ctx),
-            Node::Field(f) => self.field_height(f, inner_w, ctx, outer_para),
+            Node::Field(f) => self.field_height(f, inner_w, ctx, outer),
             Node::ExclGroup(g) => self.group_height(g, inner_w, ctx, depth),
             Node::Area(a) => self.positioned_height(&a.children, inner_w, ctx, depth),
             Node::Subform(s) => match s.layout {
@@ -208,7 +214,7 @@ impl Layouter<'_> {
             return check;
         };
         // The 2pt matches `caption_reserve`'s room for a caption without a reserve.
-        let text = || self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0);
+        let text = || self.natural_width(&cap.value, &Face::of(&ctx.font.apply(&cap.font)), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0);
         match cap.placement {
             Placement::Top | Placement::Bottom => check.max(text()),
             _ => check + cap.reserve.unwrap_or_else(text),
@@ -218,14 +224,14 @@ impl Layouter<'_> {
     /// How wide text `v` is unwrapped, in `font` and `para`, with a hair to spare so that laying
     /// it out at that width keeps it on its lines; `None` for what isn't text, or text that draws
     /// nothing.
-    fn natural_width(&self, v: &Value, font: &Font, para: &Para) -> Option<f64> {
+    fn natural_width(&self, v: &Value, face: &Face, para: &Para) -> Option<f64> {
         let rich = match v {
             Value::Text(t) => text::plain(t),
             Value::Rich(r) => r.clone(),
             _ => return None,
         };
         // No text (a bordered spacer or rule): nothing to size to, so it keeps what it has room for.
-        let w = text::natural_width(&rich, para, &Face::of(font), &|id, max| self.embed(id, max));
+        let w = text::natural_width(&rich, para, face, &|id, max| self.embed(id, max));
         (w > 0.0).then_some(w + 0.01)
     }
 
@@ -242,11 +248,11 @@ impl Layouter<'_> {
 
     /// Where field `f`'s caption goes and how much room it takes from the field's box, or `None`
     /// when it has no caption that takes room (a button's is drawn inside its box). `ctx` is the
-    /// field's own and `outer_para` the paragraph around the field: the caption is measured in
+    /// field's own and `outer` the enclosing context: the caption is measured in
     /// the field's font (XFA 3.3, "Formatting Text That Appears as Fixed or Variable Content",
     /// p. 43) and the outer paragraph, each with the caption's own properties on top, as it is
     /// drawn.
-    pub(super) fn caption_reserve(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer_para: &Para) -> Option<(Placement, f64)> {
+    pub(super) fn caption_reserve(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer: &Ctx) -> Option<(Placement, f64)> {
         let cap = f.caption.as_ref()?;
         if !cap.presence.occupies() || f.ui == Ui::Button {
             return None;
@@ -260,16 +266,23 @@ impl Layouter<'_> {
         }
         let placement = if cap.placement == Placement::Inline { Placement::Left } else { cap.placement };
         let font = ctx.font.apply(&cap.font);
-        let para = outer_para.apply(&cap.para);
+        let para = outer.para.apply(&cap.para);
         let reserve = cap.reserve.unwrap_or_else(|| match placement {
             Placement::Top | Placement::Bottom => {
                 let rich = match &cap.value {
                     Value::Rich(r) => r.clone(),
                     other => text::plain(&other.plain().unwrap_or_default()),
                 };
-                text::measure_height(&rich, inner_w, &para, &Face::of(&font), &|id, max| self.embed(id, max))
+                text::measure_height(&rich, inner_w, &para, &Face::of(&font), &|id, max| self.embed_in(id, max, &outer.som))
             }
-            _ => (Face::of(&font).width(&cap.value.plain().unwrap_or_default()) + 2.0).min(inner_w * 0.6),
+            _ => {
+                let face = Face::of(&font);
+                let width = match &cap.value {
+                    Value::Rich(r) => text::natural_width(r, &para, &face, &|id, max| self.embed_in(id, max, &outer.som)),
+                    other => face.width(&other.plain().unwrap_or_default()).max(0.0),
+                };
+                (width + 2.0).min(inner_w * 0.6)
+            }
         });
         Some((placement, reserve))
     }
@@ -277,8 +290,8 @@ impl Layouter<'_> {
     /// The height of field `f`'s content within `inner_w` (inside its margins): its widget (a check
     /// box, a button's caption, or one line of text or three when multi-line, more for a text field
     /// that grows) plus a caption above or below it, or the taller of the two for one beside it.
-    /// `ctx` is the field's own and `outer_para` the paragraph around it, which its caption takes.
-    fn field_height(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer_para: &Para) -> f64 {
+    /// `ctx` is the field's own and `outer` the surrounding context for its caption and embeds.
+    fn field_height(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer: &Ctx) -> f64 {
         let font = ctx.font.apply(&f.common.font);
         // An empty multi-line field is three lines tall, unless it gives a minimum height (`minH`,
         // XFA 3.3 p. 731): then that is where it starts, as a growable table cell does, and one
@@ -289,18 +302,16 @@ impl Layouter<'_> {
             // A button shows its caption: as tall as the caption's text in its own font.
             Ui::Button if f.caption.as_ref().is_some_and(|c| !c.value.is_empty()) => {
                 let cap = f.caption.as_ref().map_or(0.0, |c| {
-                    let rich = match &c.value {
-                        Value::Rich(r) => r.clone(),
-                        other => text::plain(&other.plain().unwrap_or_default()),
-                    };
+                    let rich = text::plain(&f.button_caption());
                     let w = (inner_w - f.ui_margin.horizontal()).max(1.0);
-                    text::measure_height(&rich, w, &outer_para.apply(&c.para), &Face::of(&ctx.font.apply(&c.font)), &|id, max| self.embed(id, max))
+                    let face = Face::of(&ctx.font.apply(&c.font)).unscaled();
+                    text::measure_height(&rich, w, &outer.para.apply(&c.para), &face, &|_, _| String::new())
                 });
                 cap + f.ui_margin.vertical()
             }
-            _ => (text::line_height(font.size) * lines).max(self.grown_text_height(f, inner_w, ctx, outer_para)) + 4.0 + f.ui_margin.vertical(),
+            _ => (text::line_height(font.size) * lines).max(self.grown_text_height(f, inner_w, ctx, outer)) + 4.0 + f.ui_margin.vertical(),
         };
-        match self.caption_reserve(f, inner_w, ctx, outer_para) {
+        match self.caption_reserve(f, inner_w, ctx, outer) {
             Some((Placement::Top | Placement::Bottom, r)) => ui + r,
             Some((placement, r)) => {
                 // A check box's caption without a reserve is drawn in all the box leaves; any
@@ -315,8 +326,8 @@ impl Layouter<'_> {
                         Value::Rich(r) => r.clone(),
                         other => text::plain(&other.plain().unwrap_or_default()),
                     };
-                    text::measure_height(&rich, w.max(1.0), &outer_para.apply(&c.para), &Face::of(&ctx.font.apply(&c.font)), &|id, max| {
-                        self.embed(id, max)
+                    text::measure_height(&rich, w.max(1.0), &outer.para.apply(&c.para), &Face::of(&ctx.font.apply(&c.font)), &|id, max| {
+                        self.embed_in(id, max, &outer.som)
                     })
                 });
                 ui.max(cap.unwrap_or(0.0))
@@ -335,28 +346,35 @@ impl Layouter<'_> {
 
     /// The height the text of a multi-line text field takes (its value in the data, else the
     /// template's), for a field without a fixed height, which grows to hold its text. `ctx`
-    /// is the field's own (its SOM ends in the field) and `outer_para` the paragraph around it.
+    /// is the field's own (its SOM ends in the field) and `outer` the enclosing context for embeds.
     /// Zero for anything else. A nameless field takes no part in data binding (XFA 3.3 p. 194),
     /// and its `ctx` ends in its parent: its text is the template's. So is a non-interactive
     /// `match="none"` field's; an interactive one is measured by the data its widget shows.
-    fn grown_text_height(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer_para: &Para) -> f64 {
+    fn grown_text_height(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer: &Ctx) -> f64 {
         if !f.grows_with_text() {
             return 0.0;
         }
         let bound = self.data.filter(|_| if f.access == Access::NonInteractive { f.binds_data() } else { f.common.name.is_some() });
-        let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
-        let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
+        let data = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty());
         // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
         // padding on each side, a non-interactive field's (drawn as text) none, so it wraps
         // where it is drawn.
-        let beside = match self.caption_reserve(f, inner_w, ctx, outer_para) {
+        let beside = match self.caption_reserve(f, inner_w, ctx, outer) {
             Some((Placement::Top | Placement::Bottom, _)) | None => 0.0,
             Some((_, r)) => r,
         };
         let padding = if f.access == Access::NonInteractive { 0.0 } else { 4.0 };
         let w = (inner_w - beside - f.ui_margin.horizontal() - padding).max(1.0);
         let font = ctx.font.apply(&f.common.font);
-        text::measure_height(&text::plain(value.trim_end()), w, &ctx.para, &Self::field_text_face(f, &font), &|_, _| String::new())
+        let face = Self::field_text_face(f, &font);
+        if f.access == Access::NonInteractive
+            && data.is_none()
+            && let Value::Rich(r) = &f.value
+        {
+            return text::measure_height(r, w, &ctx.para, &face, &|id, max| self.embed_in(id, max, &outer.som));
+        }
+        let Some(value) = data.or_else(|| f.value.plain()).filter(|t| !t.trim().is_empty()) else { return 0.0 };
+        text::measure_height(&text::plain(value.trim_end()), w, &ctx.para, &face, &|_, _| String::new())
     }
 
     /// The height of an exclusion group's fields at `inner_w`, by the group's layout: stacked
@@ -487,7 +505,7 @@ impl Layouter<'_> {
                     let own = ctx.with_som(&s.common, sibs.at(i));
                     // At the width it is drawn at: the column's, not the cell's own.
                     let inner = (w - s.common.margin.horizontal()).max(1.0);
-                    let content = self.content_height(k, inner, &own, &own.som, &ctx.para, depth + 1);
+                    let content = self.content_height(k, inner, &own, &own.som, &ctx, depth + 1);
                     clamp_opt(content + s.common.margin.vertical(), None, s.common.max_h)
                 }
                 // A button without a width is as wide as its caption (`measure`), but as a cell
@@ -495,7 +513,7 @@ impl Layouter<'_> {
                 Node::Field(f) if f.ui == Ui::Button && f.common.w.is_none() && f.common.h.is_none() => {
                     let own = ctx.with_som(&f.common, sibs.at(i));
                     let inner = (w - f.common.margin.horizontal()).max(1.0);
-                    let content = self.content_height(k, inner, &own, &own.som, &ctx.para, depth + 1);
+                    let content = self.content_height(k, inner, &own, &own.som, &ctx, depth + 1);
                     clamp_opt(content + f.common.margin.vertical(), f.common.min_h, f.common.max_h)
                 }
                 _ => ch,
