@@ -10904,6 +10904,40 @@ fn xfa_rows_in_areas_are_laid_out_read_calculated_and_written_where_adobe_binds_
 }
 
 #[test]
+fn xfa_scripts_can_inspect_named_connections_without_executing_them() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="go" w="2in" h="0.3in"><ui><button/></ui>
+<event activity="click"><script contentType="application/x-javascript">
+var set = xfa.connectionSet;
+var service = set.Order;
+set.Order = null;
+service.name = "Changed";
+console.println([set === $connectionSet, set.Order.name, service.className, typeof service.execute].join("|"));
+var list = xfa.resolveNodes("$connectionSet.Catalog[*]");
+console.println([list.length, list.item(0) === set.Catalog, list.item(0).className, list.item(1) === null].join("|"));
+console.println([this.resolveNode("xfa.connectionSet.Schema[0]").className, xfa.resolveNode("$connectionSet.Nested") === null,
+  xfa.resolveNode("$connectionSet.toString") === null, set.Fake === undefined].join("|"));
+</script></event></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
+<connectionSet xmlns="http://www.xfa.org/schema/xfa-connection-set/2.8/"><xmlConnection name="Nested"/></connectionSet>
+</form></xfa:data></xfa:datasets>
+<connectionSet xmlns="http://www.xfa.org/schema/xfa-connection-set/2.8/">
+<wsdlConnection name="Order"/><xmlConnection name="Catalog"/><xsdConnection name="Schema"/>
+<xmlConnection xmlns="urn:other" name="Fake"/>
+</connectionSet></xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("named.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+    let output = session.run_javascript(id, "", Some("go")).unwrap();
+    assert_eq!(output.error, None);
+    assert!(output.console.contains(&"true|Order|wsdlConnection|undefined".to_string()), "{output:?}");
+    assert!(output.console.contains(&"1|true|xmlConnection|true".to_string()), "{output:?}");
+    assert!(output.console.contains(&"xsdConnection|true|true|true".to_string()), "{output:?}");
+}
+
+#[test]
 fn a_value_a_script_sets_reaches_every_field_bound_to_the_same_data_node() {
     // `carried` inside the area and a second `carried` outside it bind to one data node (areas
     // are not data scopes). In document order: `setter` writes the inner one, `echo` reads the

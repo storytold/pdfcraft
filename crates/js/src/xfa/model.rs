@@ -83,6 +83,8 @@ impl XfaEvent {
 /// About the document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct XfaDoc {
+    /// Named connections declared in the XDP, by name and class only.
+    pub connections: std::sync::Arc<std::collections::BTreeMap<String, &'static str>>,
     pub file_name: String,
     /// The current page, 0-based.
     pub page: usize,
