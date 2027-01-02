@@ -213,6 +213,34 @@ fn keystroke_scripts_see_the_change() {
 }
 
 #[test]
+fn field_arrays_enumerate_live_terminal_children_in_document_order() {
+    let fields = ["Row.2.amount", "Rows.total", "Row.1.price", "Row.1.qty"].map(|name| FieldState::new(name, FieldType::Text, vec![]));
+    let out = run(
+        "var group = getField('Row'), rows = group.getArray(), first = getField('Row.2.amount'); \
+         rows[1].value = 'changed'; \
+         [group.name, rows.map(function (f) { return f.name; }).join(','), rows[0] === first, \
+          first.getArray()[0] === first, getField('Row.1').getArray().length, getField('Row.1.price').value].join('|');",
+        &Event::doc("Console"),
+        &doc(),
+        &fields,
+        &[],
+        Limits::default(),
+    );
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("Row|Row.2.amount,Row.1.price,Row.1.qty|true|true|2|changed"));
+    assert_eq!(out.changed.len(), 1);
+    assert_eq!(out.changed[0].name, "Row.1.price");
+}
+
+#[test]
+fn field_arrays_bound_the_bytes_of_child_names_before_building_objects() {
+    let fields =
+        [FieldState::new("Group.small", FieldType::Text, vec![]), FieldState::new(format!("Group.{}", "x".repeat(1 << 20)), FieldType::Text, vec![])];
+    let out = run("getField('Group').getArray()", &Event::doc("Console"), &doc(), &fields, &[], Limits::default());
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("getArray") && e.contains("names")), "{:?}", out.error);
+}
+
+#[test]
 fn scripts_change_other_fields_and_their_properties() {
     let o = go(
         "var t = getField('total'); t.value = 99; t.readonly = true; t.display = display.hidden; \

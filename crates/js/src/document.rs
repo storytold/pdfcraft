@@ -28,6 +28,12 @@ pub(crate) fn field_object_by_id(ctx: &mut Context, name: &str, id: Option<u64>)
         .ok()
         .and_then(|h| h.borrow().fields.iter().find(|f| f.object_id == id && (id.is_some() || f.name == name)).map(|f| f.instance_id))
         .unwrap_or(0);
+    field_with_token(ctx, name, id, token)
+}
+
+/// A snapshot scan already knows each instance token. Do not search the whole
+/// field list again for every member of a group.
+fn field_with_token(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) -> JsObject {
     let key = crate::host::field_cache_key(name, id, token);
     if let Some(object) = host(ctx).ok().and_then(|h| h.borrow().objects.get(&key).cloned()) {
         return object;
@@ -396,6 +402,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("userName"), Some(user_name_get), Some(user_name_set), rw)
         .accessor(js_string!("strokeColor"), Some(stroke_color_get), Some(stroke_color_set), rw)
         .accessor(js_string!("rect"), Some(rect_get), Some(rect_set), rw)
+        .function(NativeFunction::from_fn_ptr(terminal_array), js_string!("getArray"), 0)
         .function(get_item_at, js_string!("getItemAt"), 2)
         .function(is_box_checked, js_string!("isBoxChecked"), 1)
         .function(check_this_box, js_string!("checkThisBox"), 2)
@@ -425,10 +432,43 @@ pub(crate) fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
     if exists {
         return Ok(field_object(ctx, &name).into());
     }
-    // A parent name (e.g. "total" for "total.0"): its first kid stands in, as for groups.
+    // Keep the first child's accessors for existing scripts. Put the parent name
+    // and getArray on a separate object so neither shadows the child's own members.
     let prefix = format!("{name}.");
-    let kid = host(ctx)?.borrow().fields.iter().find(|f| f.name.starts_with(&prefix)).map(|f| f.name.clone());
-    Ok(kid.map_or(JsValue::null(), |k| field_object(ctx, &k).into()))
+    let fields = host(ctx)?.borrow().fields.clone();
+    let Some(kid) = fields.iter().find(|f| f.name.starts_with(&prefix)) else { return Ok(JsValue::null()) };
+    let first = field_with_token(ctx, &kid.name, kid.object_id, kid.instance_id);
+    let get_array = NativeFunction::from_copy_closure_with_captures(child_array, JsString::from(prefix.as_str()));
+    Ok(ObjectInitializer::with_native_data_and_proto(boa_engine::builtins::object::OrdinaryObject, first, ctx)
+        .property(js_string!("name"), s(&name), Attribute::READONLY)
+        .function(get_array, js_string!("getArray"), 0)
+        .build()
+        .into())
+}
+
+fn terminal_array(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(JsArray::from_iter([this.clone()], ctx).into())
+}
+
+/// Terminal descendants in document order. Check the same limits as setItems
+/// before allocating any of the array's field wrappers.
+fn child_array(_: &JsValue, _: &[JsValue], prefix: &JsString, ctx: &mut Context) -> JsResult<JsValue> {
+    let prefix = prefix.to_std_string_escaped();
+    let fields = host(ctx)?.borrow().fields.clone();
+    let mut children = Vec::new();
+    let mut bytes = 0usize;
+    for field in fields.iter().filter(|f| f.name.starts_with(&prefix)) {
+        if children.len() >= MAX_ITEMS {
+            return Err(error(format!("getArray: at most {MAX_ITEMS} fields")));
+        }
+        bytes = bytes.saturating_add(field.name.len());
+        if bytes > MAX_ITEM_BYTES {
+            return Err(error("getArray: the field names are too long"));
+        }
+        children.push(field);
+    }
+    let objects: Vec<JsValue> = children.into_iter().map(|f| field_with_token(ctx, &f.name, f.object_id, f.instance_id).into()).collect();
+    Ok(JsArray::from_iter(objects, ctx).into())
 }
 
 pub(crate) fn get_nth_field_name(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
