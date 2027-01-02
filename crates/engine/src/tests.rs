@@ -8815,6 +8815,37 @@ fn exporting_office_files_takes_italic_from_the_angle_not_the_flag_alone() {
     assert_eq!((italic("Flagged words"), italic("Angled words")), (Some(false), Some(true)), "{:?}", pages[0].blocks);
 }
 
+/// A bold face need not say so in its name: the font's weight counts, and without one its ForceBold flag.
+#[test]
+fn exporting_office_files_takes_bold_from_the_font_not_its_name_alone() {
+    let font = |name: &str, entries: &str| {
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding /FontDescriptor << /Type /FontDescriptor /FontName /{name} /ItalicAngle 0 {entries} >> >>"
+        )
+    };
+    let pdf = one_line_page(
+        &format!(
+            "/Font << /F1 {} /F2 {} /F3 {} /F4 {} /F5 {} >>",
+            font("Academico", "/Flags 32 /FontWeight 400"),
+            font("Univers-65", "/Flags 32 /FontWeight 700"),
+            font("Univers-66", "/Flags 262176"),
+            font("AvantGarde-Demi", "/Flags 32"),
+            font("NunitoSans-Regular", "/Flags 262176 /FontWeight 400"),
+        ),
+        "BT /F1 12 Tf 72 250 Td (Regular words) Tj ET BT /F2 12 Tf 72 200 Td (Weighted words) Tj ET BT /F3 12 Tf 72 150 Td (Forced words) Tj ET BT /F4 12 Tf 72 100 Td (Demi words) Tj ET BT /F5 12 Tf 72 50 Td (Flagged regular words) Tj ET",
+    );
+    let mut s = Session::new();
+    let id = s.open("bold.pdf", None, Arc::new(pdf), None).unwrap();
+    let pages = s.get(id).unwrap().export_pages();
+    let bold = |text: &str| pages[0].blocks.iter().find(|b| b.text == text).map(|b| b.bold);
+    assert_eq!(
+        [bold("Regular words"), bold("Weighted words"), bold("Forced words"), bold("Demi words"), bold("Flagged regular words")],
+        [Some(false), Some(true), Some(true), Some(true), Some(false)],
+        "{:?}",
+        pages[0].blocks
+    );
+}
+
 #[test]
 fn office_export_positions_follow_the_displayed_crop_rotation_and_units() {
     use pdfcraft_cos::{Document as CosDocument, ObjRef, Object, SaveOptions, write_full};

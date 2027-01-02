@@ -1063,7 +1063,8 @@ fn be(b: &[u8]) -> u32 {
 
 fn style_from_name(name: &str) -> (bool, bool) {
     let name = name.to_ascii_lowercase();
-    let name = name.split_once('+').map_or(name.as_str(), |(_, n)| n);
+    // "Academico" and "Academica" are no demi faces.
+    let name = name.split_once('+').map_or(name.as_str(), |(_, n)| n).replace("academi", "");
     (
         ["bold", "black", "heavy", "semibold", "demi"].iter().any(|s| name.contains(s)),
         ["italic", "oblique", "slanted"].iter().any(|s| name.contains(s)),
@@ -1372,7 +1373,9 @@ impl Metrics {
             let weight = d.get(b"FontWeight").and_then(|v| doc.resolve(v).as_f64()).unwrap_or(0.0);
             m.italic |= flags & 64 != 0 || angle.abs() > 0.1;
             m.slanted |= angle.abs() > 0.1;
-            m.bold |= flags & 262_144 != 0 || weight >= 600.0;
+            // ForceBold asks for thicker drawing at small sizes, and regular fonts carry it too, so a
+            // stated weight comes first.
+            m.bold |= if weight > 0.0 { weight >= 600.0 } else { flags & 262_144 != 0 };
             // Type 3 descriptors may omit these metrics; the glyph-space FontBBox still applies.
             let ascent = d.get(b"Ascent").and_then(|v| doc.resolve(v).as_f64());
             let descent = d.get(b"Descent").and_then(|v| doc.resolve(v).as_f64());
