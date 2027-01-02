@@ -1,5 +1,5 @@
 use super::common::clean_name;
-use super::items::{Item, Rounded, Turned};
+use super::items::{EllipseArc, Item, Rounded, Turned};
 use super::{
     Arc, Border, Ctx, Draw, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_IMAGE_BYTES, Node, Para, Rect, SomIndices, Stroke,
     Subform, Value, XfaError, data_path, text,
@@ -98,8 +98,8 @@ impl Layouter<'_> {
             Node::Draw(d) => {
                 let start = self.item_count();
                 self.draw_draw(d, rect, ctx)?;
-                // Text and pictures stay with their border; a bare line or rectangle is cut.
-                if matches!(d.value, Value::Text(_) | Value::Rich(_) | Value::Image { .. }) {
+                // Text, pictures and arcs stay with their border; a bare line or rectangle is cut.
+                if matches!(d.value, Value::Text(_) | Value::Rich(_) | Value::Image { .. } | Value::Arc(_)) {
                     self.keep_whole(start, rect);
                 }
                 Ok(())
@@ -375,6 +375,17 @@ impl Layouter<'_> {
                 self.push(Item::Line { from, to, width, color: edge.color.0, dashed: edge.stroke == Stroke::Dashed })
             }
             Value::Rectangle(b) => self.draw_border(b, inner),
+            Value::Arc(a) => {
+                let edge = a.edge.visible().then(|| {
+                    let color = if a.edge.stroke == Stroke::Relief { [0.55, 0.55, 0.55] } else { a.edge.color.0 };
+                    (a.edge.thickness.clamp(0.1, 20.0), color, matches!(a.edge.stroke, Stroke::Dashed | Stroke::Dotted))
+                });
+                let fill = a.fill.map(|f| f.0);
+                if (edge.is_none() && fill.is_none()) || a.sweep.abs() < 1e-9 {
+                    return Ok(());
+                }
+                self.push(Item::Arc(Box::new(EllipseArc { rect: inner, start: a.start, sweep: a.sweep, fill, edge })))
+            }
             Value::Empty => Ok(()),
         }
     }
