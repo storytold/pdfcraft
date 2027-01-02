@@ -123,6 +123,8 @@ pub fn combine_selected_with(sources: &[(&str, &Document, Option<&[usize]>)], co
 pub struct Combiner {
     out: Document,
     marks: Vec<Mark>,
+    /// Each added page's source file (its starting offset in the combine) and original page index.
+    page_sources: Vec<(usize, usize)>,
     attachments: Vec<(Vec<u8>, Object)>,
     labels: Vec<crate::LabelRange>,
     has_labels: bool,
@@ -164,6 +166,7 @@ impl Combiner {
         Self {
             out: Document::new_empty(),
             marks: Vec::new(),
+            page_sources: Vec::new(),
             attachments: Vec::new(),
             labels: Vec::new(),
             has_labels: false,
@@ -201,6 +204,7 @@ impl Combiner {
         let mut has_labels = self.has_labels;
         crate::labels::collect_page_labels(src, &pages, at, &mut labels, &mut has_labels)?;
         let imported = import_pages_mapped(&mut self.out, src, &pages, at, self.field_conflicts)?;
+        self.page_sources.extend(pages.iter().map(|&page| (at, page)));
         self.labels = labels;
         self.has_labels = has_labels;
         self.renamed_fields.extend(imported.renamed_fields);
@@ -239,8 +243,35 @@ impl Combiner {
 
     /// [`Combiner::finish`] reporting what the combine renamed.
     pub fn finish_with_renames(self) -> Result<CombineOutcome, OrganizeError> {
+        self.finish_with_runs(None)
+    }
+
+    /// Interleave the added pages according to a permutation of their zero-based indices.
+    /// Keep each file's bookmark and links, splitting tags where the source changes or its pages stop advancing.
+    pub fn finish_interleaved(self, order: &[usize]) -> Result<CombineOutcome, OrganizeError> {
+        let pages = crate::pages(&self.out)?;
+        let mut runs = HashMap::with_capacity(pages.len());
+        // Within a run tags keep the source's reading order. Keep a paragraph together
+        // across ascending pages, but split it if a range goes backwards or repeats a page.
+        let mut run = 0usize;
+        let mut previous = None;
+        for &index in order {
+            let page = pages.get(index).ok_or(OrganizeError::NoSuchPage(index))?;
+            let &(file, source) = self.page_sources.get(index).ok_or(OrganizeError::NoSuchPage(index))?;
+            if !matches!(previous, Some((f, p)) if f == file && p < source) {
+                run = run.saturating_add(1);
+            }
+            runs.insert(page.obj, run);
+            previous = Some((file, source));
+        }
+        let mut joined = self.finish_with_runs(Some(&runs))?;
+        crate::reorder_pages(&mut joined.doc, order)?;
+        Ok(joined)
+    }
+
+    fn finish_with_runs(self, runs: Option<&HashMap<ObjRef, usize>>) -> Result<CombineOutcome, OrganizeError> {
         let Combiner { mut out, marks, attachments, labels, has_labels, standard, agreed, renamed_fields, tags, .. } = self;
-        let ua = tags.finish(&mut out, None)?;
+        let ua = tags.finish(&mut out, runs)?;
         match standard.filter(|_| agreed) {
             Some(first) => crate::pdfx::carry(&mut out, first.source.as_ref(), &first.declared, first.objects, ua.as_ref())?,
             None => identify_ua(&mut out, ua.as_ref())?,

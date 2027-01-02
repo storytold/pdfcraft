@@ -73,17 +73,32 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let mut grid_actions: Vec<RowAction> = Vec::new();
     let mut combine = false;
     let mut dropped = None;
+    let mut interleave = false;
+    // Interleaving takes whole files, none left out: one that can't be read stops it, as it
+    // stops Combine until the user has chosen to leave it out.
+    let interleave_blocker = blocker.clone().or_else(|| {
+        app.combine_draft.iter().find(|f| f.unreadable()).map(|f| {
+            crate::i18n::fmt(tl!("{name} can't be combined: {why}"), &[("name", &f.name), ("why", f.problem.as_deref().unwrap_or_default())])
+        })
+    });
 
     Panel::new(tl!("Combine files")).titled().fallback_collection(super::collection_id()).show(ui, |ui, _| {
-        // Why it can't run is the button's hover text, as in production (no warning line above the grid).
-        let why = blocker.clone().unwrap_or_default();
-        let mut combine_button = Button::new(tl!("Combine")).variant(Variant::PRIMARY).icon(IconId::new("files")).enabled(blocker.is_none());
-        if blocker.is_some() {
-            combine_button = combine_button.tooltip(why);
-        }
-        if combine_button.show(ui).clicked() {
-            combine = true;
-        }
+        ui.horizontal_wrapped(|ui| {
+            let mut combine_button = Button::new(tl!("Combine")).variant(Variant::PRIMARY).icon(IconId::new("files")).enabled(blocker.is_none());
+            if let Some(why) = &blocker {
+                combine_button = combine_button.tooltip(why.clone());
+            }
+            combine = combine_button.show(ui).clicked();
+            let hint = interleave_blocker
+                .clone()
+                .unwrap_or_else(|| tl!("Alternate the pages of the files: page 1 of each, then page 2 of each, and so on.").to_string());
+            interleave = Button::new(tl!("Interleave pages"))
+                .icon(IconId::new("swap_horizontal"))
+                .enabled(interleave_blocker.is_none())
+                .tooltip(hint)
+                .show(ui)
+                .clicked();
+        });
         let hint = if grid {
             tl!("Files are combined in the order shown. Drag them to change it.")
         } else {
@@ -209,6 +224,9 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     unlock_dialog(app, ui);
     for action in action.into_iter().chain(grid_actions) {
         app.combine_apply(action);
+    }
+    if interleave && interleave_blocker.is_none() {
+        app.interleave_staged(ui.ctx());
     }
     if combine && blocker.is_none() {
         if app.combine_draft.iter().any(CombineFile::unreadable) {
