@@ -234,6 +234,33 @@ impl Session {
         Some(pdfcraft_organize::outline_tree(&editor.cos, path))
     }
 
+    /// Copy the document-level attachment filed under `key` in document `id`, to paste into any
+    /// open document with [`crate::Edit::PasteAttachment`]. `None` when no document has `id`, or
+    /// its structure could not be read for editing; the error says why a file can't be carried
+    /// (not embedded, undecodable, too large, or encrypted and not unlocked).
+    pub fn attachment_clip(&self, id: DocId, key: &str) -> Option<Result<pdfcraft_organize::AttachmentClip, pdfcraft_organize::OrganizeError>> {
+        let editor = self.get(id)?.editor.as_ref()?;
+        Some(pdfcraft_organize::copy_attachment(&editor.cos, key))
+    }
+
+    /// Everything else in document `id` that still uses the file of the document-level attachment
+    /// `key` ([`pdfcraft_organize::attachment_uses`]). A removal takes the file off the attachments
+    /// list, so what opens it by name would find nothing. `None` when no document has `id`, or its
+    /// structure could not be read for editing; an `Err` means the check could not be finished,
+    /// which a caller treats as "in use".
+    pub fn attachment_uses(&self, id: DocId, key: &str) -> Option<Result<Vec<pdfcraft_organize::AttachmentUse>, pdfcraft_organize::OrganizeError>> {
+        let editor = self.get(id)?.editor.as_ref()?;
+        Some(pdfcraft_organize::attachment_uses(&editor.cos, key))
+    }
+
+    /// The name-tree keys of the document-level attachments of document `id`, read from the
+    /// structure being edited, so none is left out as the displayed listing may leave it. `None`
+    /// when no document has `id`, or its structure could not be read for editing.
+    pub fn attachment_keys(&self, id: DocId) -> Option<Vec<String>> {
+        let editor = self.get(id)?.editor.as_ref()?;
+        Some(pdfcraft_organize::attachment_keys(&editor.cos))
+    }
+
     /// Top-level bookmarks as split points: (first page of each part, its bookmark's title).
     pub fn bookmark_splits(&self, id: DocId) -> Vec<(usize, String)> {
         let Some(doc) = self.get(id) else { return Vec::new() };

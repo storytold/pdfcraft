@@ -14,6 +14,8 @@
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, XrefEntry};
 use std::collections::{HashMap, HashSet};
 
+mod attachment_clip;
+mod attachment_uses;
 mod attachments;
 mod boxes;
 mod boxes_outside;
@@ -32,7 +34,9 @@ mod transition;
 pub mod view;
 mod xmp;
 
-pub use attachments::{add_attachment, attachment_keys, delete_attachment, mime_for_name, set_attachment_description};
+pub use attachment_clip::{AttachmentClip, copy_attachment, paste_attachment};
+pub use attachment_uses::{AttachmentUse, attachment_uses, describe_uses};
+pub use attachments::{add_attachment, attachment_keys, delete_attachment, free_attachment_key, mime_for_name, set_attachment_description};
 pub use boxes::{BoxSpec, PageBox, defined_page_boxes, page_boxes, set_page_box};
 pub use boxes_outside::{BoxOutside, boxes_outside_media};
 pub use comments::import_comments;

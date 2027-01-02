@@ -2,6 +2,7 @@
 
 mod action_failures;
 mod area_pdf;
+mod attachment_clipboard;
 mod attachment_key;
 mod attachment_mime;
 mod automation;

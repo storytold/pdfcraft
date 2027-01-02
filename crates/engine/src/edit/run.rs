@@ -170,6 +170,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::FixHairlines { .. }
         | Edit::RenameInk { .. }
         | Edit::AddAttachment { .. }
+        | Edit::PasteAttachment { .. }
         | Edit::DeleteAttachment { .. }
         | Edit::ConvertColours { .. }
         | Edit::ConvertSpotsToProcess { .. }
@@ -874,6 +875,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::AddAttachment { name, bytes, description, mime } => {
             pdfcraft_organize::add_attachment(doc, name, bytes, description.as_deref(), mime.as_deref(), cx.date.as_deref())?;
+        }
+        Edit::PasteAttachment { clip } => {
+            pdfcraft_organize::paste_attachment(doc, clip)?;
         }
         Edit::DeleteAttachment { key } => pdfcraft_organize::delete_attachment(doc, key)?,
         Edit::ConvertColours { pages, settings } => {

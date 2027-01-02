@@ -161,18 +161,6 @@ impl Args<'_> {
     }
 }
 
-/// The name-tree keys of a document's own attachments, leaving out the files attached to pages as comments.
-pub(crate) fn document_attachment_keys(doc: &Document) -> Vec<String> {
-    doc.info
-        .attachments
-        .iter()
-        .filter_map(|x| match &x.source {
-            pdfcraft_render::AttachmentSource::Document { key } => Some(key.clone()),
-            pdfcraft_render::AttachmentSource::Annotation { .. } => None,
-        })
-        .collect()
-}
-
 /// Bookmark rows in listing order as JSON: a row holds the rows that follow it on the page at the
 /// next level down in `children`, and paths and pages are 1-based.
 pub(crate) fn nest_rows(rows: &[pdfcraft_engine::BookmarkRow], pages: &[pdfcraft_render::PageInfo]) -> Vec<Value> {

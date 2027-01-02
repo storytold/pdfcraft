@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{Algorithm, Document, NewEncryption, SaveOptions, write_full};
-use pdfcraft_organize::{OrganizeError, combine};
+use pdfcraft_organize::{OrganizeError, combine, copy_attachment};
 
 /// The password values (`/O`, `/U`, `/OE`, `/UE`, `/Perms`) of an AES-256 (R6) protection with a
 /// user password, as a save writes them.
@@ -42,6 +42,11 @@ fn efopen_pdf() -> Vec<u8> {
 
 /// [`efopen_pdf`] with `catalog` as its catalog, and `more` as objects 7, 8…
 fn efopen_pdf_with(catalog: &str, more: &[&str]) -> Vec<u8> {
+    efopen_pdf_stream(catalog, "<< /Type /EmbeddedFile /Length 32 >>", more)
+}
+
+/// [`efopen_pdf_with`] whose attached file's stream dictionary is `stream_dict`.
+fn efopen_pdf_stream(catalog: &str, stream_dict: &str, more: &[&str]) -> Vec<u8> {
     let encrypt = format!(
         "<< /Filter /Standard /V 5 /R 6 {} /P -4 /CF << /StdCF << /AuthEvent /EFOpen /CFM /AESV3 /Length 32 >> >> /StmF /Identity /StrF /Identity /EFF /StdCF >>",
         r6_password_values()
@@ -51,7 +56,7 @@ fn efopen_pdf_with(catalog: &str, more: &[&str]) -> Vec<u8> {
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_string(),
         "<< /Type /Filespec /F (note.txt) /EF << /F 5 0 R >> >>".to_string(),
-        "<< /Type /EmbeddedFile /Length 32 >>\nstream\n0123456789abcdef0123456789abcdef\nendstream".to_string(),
+        format!("{stream_dict}\nstream\n0123456789abcdef0123456789abcdef\nendstream"),
         encrypt,
     ];
     objs.extend(more.iter().map(|o| o.to_string()));
@@ -94,5 +99,29 @@ fn combining_does_not_copy_attachments_held_encrypted_through_the_tags() {
         Err(OrganizeError::Invalid(why)) => assert!(why.contains("password"), "{why}"),
         Err(other) => panic!("{other}"),
         Ok(_) => panic!("an encrypted attachment was copied as the file"),
+    }
+}
+
+#[test]
+fn copying_an_attachment_held_encrypted_is_refused() {
+    let src = Document::open(Arc::new(efopen_pdf())).unwrap();
+    assert!(src.embedded_files_locked());
+    match copy_attachment(&src, "note.txt") {
+        Err(OrganizeError::Invalid(why)) => assert!(why.contains("password"), "{why}"),
+        Err(other) => panic!("{other}"),
+        Ok(clip) => panic!("encrypted bytes were copied as the file: {:?}", clip.bytes),
+    }
+}
+
+#[test]
+fn copying_an_attachment_held_encrypted_is_refused_when_its_stream_has_no_type() {
+    // `/Type /EmbeddedFile` is optional (Table 44): the `/EF` entry is what makes it a file.
+    let catalog = "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(note.txt) 4 0 R] >> >> >>";
+    let src = Document::open(Arc::new(efopen_pdf_stream(catalog, "<< /Length 32 >>", &[]))).unwrap();
+    assert!(src.embedded_files_locked());
+    match copy_attachment(&src, "note.txt") {
+        Err(OrganizeError::Invalid(why)) => assert!(why.contains("password"), "{why}"),
+        Err(other) => panic!("{other}"),
+        Ok(clip) => panic!("encrypted bytes were copied as the file: {:?}", clip.bytes),
     }
 }
