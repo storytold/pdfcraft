@@ -234,7 +234,8 @@ impl PageText {
     /// line, parted by a gutter (see [`Self::gutter_between`]) from the row level with it, takes
     /// that line: between two lines of one column, it is not taken by another column's line that
     /// different baselines put level. Nor is a point beside a barcode drawn with a font taken by
-    /// the code's row level with it.
+    /// the code's row level with it. In the gap between two lines in one column, ending a drag
+    /// just past a short line stays on that line until the other line is closer vertically.
     pub fn nearest(&self, x: f32, y: f32) -> Option<usize> {
         self.nearest_above(x, y, f32::INFINITY)
     }
@@ -259,6 +260,9 @@ impl PageText {
         // box never wins over a real one.
         let mut on_row: Option<(usize, f32, f32)> = None;
         let mut any: Option<(usize, f32, f32)> = None;
+        // In a gap, consider a line edge up to half a line height away, as in the column
+        // check below. Break ties by distance along the line.
+        let mut edge = None;
         let closer = |best: Option<(usize, f32, f32)>, d: f32, c: f32| best.is_none_or(|(_, b, bc)| d.total_cmp(&b).then(c.total_cmp(&bc)).is_lt());
         for (i, g) in self.glyphs.iter().enumerate().filter(|(_, g)| g.above(bottom)) {
             let dx = if x < g.rect[0] {
@@ -281,6 +285,9 @@ impl PageText {
             }
             // Prefer the same line: vertical distance weighs more.
             let d = dx + dy * 3.0;
+            if on_row.is_none() && dy <= (g.rect[3] - g.rect[1]) * LINE_END_REACH && closer(edge, dy, dx) {
+                edge = Some((i, dy, dx));
+            }
             if closer(any, d, c) {
                 any = Some((i, d, c));
             }
@@ -302,8 +309,56 @@ impl PageText {
                     && self.line_of.get(r).is_some_and(|l| self.barcode_lines().contains(l));
                 Some(if off_barcode || (beside && self.gutter_between(from, x, y - reach, y + reach, h)) { i } else { r })
             }
-            (on_row, any) => on_row.or(any).map(|(i, _, _)| i),
+            (None, Some((i, _, _))) => {
+                let nearer = edge.and_then(|(j, _, _)| self.nearer_line_end(i, j, x, y, bottom));
+                nearer.or(Some(i))
+            }
+            (on_row, _) => on_row.map(|(i, _, _)| i),
         }
+    }
+
+    /// Just beyond a short line, prefer its end if the usual hit is across the gap
+    /// and farther away vertically. Keep ties, other columns and turned text as they were.
+    fn nearer_line_end(&self, hit: usize, edge: usize, x: f32, y: f32, bottom: f32) -> Option<usize> {
+        let line = self.line_of.get(hit)?;
+        let other = self.line_of.get(edge)?;
+        if line == other {
+            return None;
+        }
+        let (a, b) = (self.glyphs.get(hit)?, self.glyphs.get(edge)?);
+        // Synthetic italics shear the sides of the glyph without turning its baseline.
+        let horizontal = |g: &TextGlyph| g.direction == [1.0, 0.0];
+        let across = (y < a.rect[1] && y > b.rect[3]) || (y > a.rect[3] && y < b.rect[1]);
+        let vertical = |g: &TextGlyph| (g.rect[1] - y).max(y - g.rect[3]);
+        if !across || !horizontal(a) || !horizontal(b) || vertical(b) >= vertical(a) {
+            return None;
+        }
+        let (hit_left, hit_right) = self.line_span(hit)?;
+        let (left, right) = self.line_span(edge)?;
+        if hit_left >= right || left >= hit_right || (left..=right).contains(&x) {
+            return None;
+        }
+        let h = b.rect[3] - b.rect[1];
+        let reach = h * GUTTER_ROWS;
+        let from = if x > right { right } else { left };
+        if self.gutter_between(from, x, y - reach, y + reach, h) {
+            return None;
+        }
+        let codes = self.barcode_lines();
+        if codes.contains(line) || codes.contains(other) {
+            return None;
+        }
+        // A large initial can have the nearest edge. Take the letter nearest in x
+        // on that line so the smaller letters after the initial are still selected.
+        let (first, last) = self.line_at(edge)?;
+        let sideways = |g: &TextGlyph| (g.rect[0] - x).max(x - g.rect[2]).max(0.0);
+        self.glyphs
+            .get(first..=last)?
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.above(bottom) && !g.text.trim().is_empty())
+            .min_by(|(_, a), (_, b)| sideways(a).total_cmp(&sideways(b)))
+            .map(|(offset, _)| first + offset)
     }
 
     /// The word around glyph `i` as its first and last glyph (double-click): it stops at word
@@ -789,6 +844,8 @@ impl PageText {
     }
 }
 
+/// How far a line end can reach into a gap, as a fraction of the glyph height.
+const LINE_END_REACH: f32 = 0.5;
 /// Line heights above and below a point (or a one-row drag) looked over for a gutter.
 const GUTTER_ROWS: f32 = 4.0;
 /// The share of a row selection's visual rows that must have cells side by side for the rows to be
