@@ -124,6 +124,24 @@ fn number_pages_dialog_labels_the_selected_pages() {
 }
 
 #[test]
+fn a_long_bookmark_wraps_above_the_next_row_and_still_navigates() {
+    use pdfcraft_engine::Edit;
+    let mut h = harness();
+    let long = "An introduction to editing the document and organizing its pages before printing";
+    let ctx = h.ctx.clone();
+    for (index, title) in [long, "Index"].into_iter().enumerate() {
+        h.state_mut().apply_edit(&ctx, Edit::AddBookmark { parent: vec![], index, title: title.into(), page: index + 1, left: None, top: None });
+    }
+    h.run_steps(3);
+    let wrapped = h.get_by_label(long).rect();
+    let next = h.get_by_label("Index").rect();
+    assert!(wrapped.height() > next.height() && wrapped.bottom() <= next.top(), "{wrapped:?} {next:?}");
+    h.get_by_label(long).click();
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 1);
+}
+
+#[test]
 fn search_finds_collapsed_bookmarks_and_keeps_original_paths() {
     use pdfcraft_engine::Edit;
     let mut h = harness();
