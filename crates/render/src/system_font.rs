@@ -203,9 +203,10 @@ fn pick_face(bytes: &[u8], probe: char, region: &[&str], bold: bool) -> Option<u
 }
 
 /// List installed-font paths in preference order, with regional face-name hints for collections.
-/// Windows Simplified Chinese first tries the named document family; its generic list also
-/// prefers a bold face for bold requests. macOS includes bounded downloaded-font locations. Linux
-/// also finds those fixed names, and the Windows ones, anywhere in the font folders (bounded).
+/// Windows Simplified Chinese first tries the named document family; its generic list and the
+/// other scripts' lists prefer a bold face for bold requests. macOS includes bounded
+/// downloaded-font locations. Linux also finds those fixed names, and the Windows ones, anywhere
+/// in the font folders (bounded).
 /// Only fixed platform filenames are used: a PDF font name never becomes a filesystem path.
 fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidate> {
     let region: &'static [&'static str] = match script {
@@ -217,7 +218,6 @@ fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidat
     let files: Vec<PathBuf> = if cfg!(windows) {
         let dir = windows_fonts();
         let names: &[&str] = match script {
-            Script::Japanese => &["YuGothR.ttc", "meiryo.ttc", "msgothic.ttc"],
             Script::SimplifiedChinese => match family {
                 ChineseFamily::Song => &["simsun.ttc", "msyh.ttc", "msjh.ttc"],
                 ChineseFamily::Hei => &["simhei.ttf", "msyh.ttc", "simsun.ttc", "msjh.ttc"],
@@ -226,8 +226,7 @@ fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidat
                 ChineseFamily::Default if bold => &["msyhbd.ttc", "msyh.ttc", "simsun.ttc", "msjh.ttc"],
                 ChineseFamily::Default => &["msyh.ttc", "simsun.ttc", "msjh.ttc"],
             },
-            Script::TraditionalChinese => &["msjh.ttc", "mingliu.ttc", "msyh.ttc"],
-            Script::Korean => &["malgun.ttf", "gulim.ttc"],
+            _ => windows_names(script, family, bold),
         };
         names.iter().map(|f| dir.join(f)).collect()
     } else if cfg!(target_os = "macos") {
@@ -291,16 +290,20 @@ fn windows_family_names(script: Script, family: ChineseFamily) -> &'static [&'st
     }
 }
 
-/// Windows file names of a script's faces, tried on Linux after the distribution's own faces. As
-/// on Windows, a bold request with no named Chinese family tries YaHei Bold's file first.
+/// Windows file names of a script's faces: Windows uses them for every script but Simplified
+/// Chinese, and Linux tries them after the distribution's own faces. Windows keeps a family's bold
+/// face in a file of its own, which a bold request tries first; a named Chinese family has none.
 fn windows_names(script: Script, family: ChineseFamily, bold: bool) -> &'static [&'static str] {
     match script {
+        Script::Japanese if bold => &["YuGothB.ttc", "meiryob.ttc", "YuGothR.ttc", "meiryo.ttc", "msgothic.ttc"],
         Script::Japanese => &["YuGothR.ttc", "meiryo.ttc", "msgothic.ttc"],
         Script::SimplifiedChinese if bold && family == ChineseFamily::Default => {
             &["msyhbd.ttc", "msyh.ttc", "simsun.ttc", "simsun.ttf", "simhei.ttf", "simkai.ttf", "simfang.ttf", "msjh.ttc"]
         }
         Script::SimplifiedChinese => &["msyh.ttc", "simsun.ttc", "simsun.ttf", "simhei.ttf", "simkai.ttf", "simfang.ttf", "msjh.ttc"],
+        Script::TraditionalChinese if bold => &["msjhbd.ttc", "msjh.ttc", "mingliu.ttc", "msyh.ttc"],
         Script::TraditionalChinese => &["msjh.ttc", "mingliu.ttc", "msyh.ttc"],
+        Script::Korean if bold => &["malgunbd.ttf", "malgun.ttf", "gulim.ttc"],
         Script::Korean => &["malgun.ttf", "gulim.ttc"],
     }
 }
@@ -826,6 +829,47 @@ mod tests {
         assert_eq!(windows_names(gb, ChineseFamily::Default, true).first(), Some(&"msyhbd.ttc"));
         assert_eq!(windows_names(gb, ChineseFamily::Default, false).first(), Some(&"msyh.ttc"));
         assert_eq!(windows_names(gb, ChineseFamily::Hei, true).first(), Some(&"msyh.ttc"));
+    }
+
+    /// A bold request for the other scripts tries a file of its own first and keeps every regular
+    /// one after it, whatever family the font's name suggests.
+    #[test]
+    fn bold_text_of_every_script_tries_a_bold_file_first() {
+        for script in [Script::Japanese, Script::TraditionalChinese, Script::Korean] {
+            for family in [ChineseFamily::Default, ChineseFamily::Hei] {
+                let (bold, regular) = (windows_names(script, family, true), windows_names(script, family, false));
+                assert!(!regular.contains(&bold[0]), "{script:?}: {} is a bold file", bold[0]);
+                assert!(regular.iter().all(|f| bold.contains(f)), "{script:?}: a missing bold file falls back to the regular ones");
+            }
+        }
+    }
+
+    /// Bold text in a font the PDF doesn't embed is drawn with the installed family's bold face,
+    /// which Windows keeps in a file of its own.
+    #[cfg(windows)]
+    #[test]
+    fn windows_draws_bold_cjk_text_with_a_bold_face() {
+        use craft_pdf::interpret::hayro_cmap::CharacterCollection;
+        for (family, file) in [
+            (CidFamily::AdobeJapan1, "YuGothB.ttc"),
+            (CidFamily::AdobeGB1, "msyhbd.ttc"),
+            (CidFamily::AdobeCNS1, "msjhbd.ttc"),
+            (CidFamily::AdobeKorea1, "malgunbd.ttf"),
+        ] {
+            if !windows_fonts().join(file).is_file() {
+                eprintln!("{file} is not installed here: skipped");
+                continue;
+            }
+            let query = FallbackFontQuery {
+                is_bold: true,
+                character_collection: Some(CharacterCollection { family: family.clone(), supplement: 1 }),
+                ..FallbackFontQuery::default()
+            };
+            let (bytes, index) = fallback(&query).expect("an installed face");
+            let font = skrifa::FontRef::from_index(bytes.as_ref().as_ref(), index).unwrap();
+            let weight = font.attributes().weight;
+            assert!(weight > skrifa::attribute::Weight::NORMAL, "{family:?}: weight {weight:?}");
+        }
     }
 
     /// A file named by several lists is a candidate once.
