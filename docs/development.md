@@ -214,9 +214,9 @@ One cause is known (#6062). macOS refuses to open a PDF from Finder when all of 
 - another app, such as Preview, opens PDFs in general.
 
 macOS then shows “Apple could not verify … is free of malware” and offers **Move to Trash**
-and **Done**. The PDF is not damaged: its bytes do not change, and PdfCraft never receives
-it. Choose **Done**. The same happens with other apps that are not Apple's, so it is not a
-PdfCraft setting.
+and **Done**. The warning does not necessarily mean the PDF is damaged: in the cases
+observed, its bytes did not change, and PdfCraft never receives it. Choose **Done**. The
+same happens with other apps that are not Apple's, so it is not a PdfCraft setting.
 
 To open such a PDF by double-click, make PdfCraft the app that opens every PDF: select a PDF
 in Finder, choose **File → Get Info**, pick PdfCraft under **Open with** and press
