@@ -10,7 +10,7 @@ use craft::review::ui::signature::paint_signature;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
@@ -38,24 +38,47 @@ const OK: usize = 0;
 /// The footer index of the first extra button: OK and Cancel come first.
 const FIRST_EXTRA: usize = 2;
 
-/// The digital IDs as the rows of a list keyed by position; an unusable ID cannot take the lead.
-struct IdRows<'a>(&'a [DigitalIdEntry]);
+/// Linux has no OS key store, so there is nothing for Refresh to list again.
+const HAS_OS_KEY_STORE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// The digital IDs as the rows of a list in alphabetical order, each keyed by its position in
+/// `PdfCraftApp::digital_ids`, so the selection and the saved settings don't move with the
+/// sorting; an unusable ID cannot take the lead. Typing a letter jumps by the names (the list's
+/// own type-ahead, which ignores case and accents).
+struct IdRows<'a> {
+    ids: &'a [DigitalIdEntry],
+    order: Vec<usize>,
+}
+
+impl<'a> IdRows<'a> {
+    fn new(ids: &'a [DigitalIdEntry]) -> Self {
+        IdRows { ids, order: super::picker_order(ids) }
+    }
+
+    fn entry(&self, at: usize) -> Option<&'a DigitalIdEntry> {
+        self.order.get(at).and_then(|&i| self.ids.get(i))
+    }
+}
 
 impl DisplayOrder<usize> for IdRows<'_> {
     fn len(&self) -> usize {
-        self.0.len()
+        self.order.len()
     }
 
     fn key(&self, at: usize) -> usize {
-        at
+        self.order[at]
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        self.order.iter().position(|i| i == key)
     }
 
     fn enabled(&self, at: usize) -> bool {
-        self.0.get(at).is_some_and(|e| e.unusable.is_none())
+        self.entry(at).is_some_and(|e| e.unusable.is_none())
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        self.0.get(at).map(|e| Cow::Borrowed(e.name.as_str()))
+        self.entry(at).map(|e| Cow::Borrowed(e.name.as_str()))
     }
 }
 
@@ -100,10 +123,10 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let mut asked = Asked::default();
     let mut open = true;
     let out = {
-        let PdfCraftApp { sign_draft, digital_ids, signature, .. } = &mut *app;
+        let PdfCraftApp { sign_draft, digital_ids, signature, os_key_store_ids, .. } = &mut *app;
         let Some(draft) = sign_draft.as_mut() else { return };
         let ids: &[DigitalIdEntry] = digital_ids;
-        let extras = extra_buttons(draft, ids);
+        let extras = extra_buttons(draft, ids, HAS_OS_KEY_STORE && *os_key_store_ids);
         let ok_enabled = step != SignStep::Choose || draft.selected.is_some();
         let english_note = tl!("The labels are in English: the signature's font can't draw them in this language.");
         FormDialog::new(title, Bind::bound(draft))
@@ -129,17 +152,31 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     run(ui.ctx(), app, step, out.picked, asked);
 }
 
-/// The footer buttons that follow OK and Cancel at this step.
-fn extra_buttons(d: &SignDraft, ids: &[DigitalIdEntry]) -> Vec<FooterButton> {
+/// The footer buttons that follow OK and Cancel at this step. Refresh lists the OS key store
+/// again, so a certificate installed while the dialog is open shows up; it shows only when an OS
+/// key store is in use (`os_key_store`), and on Configure only while there is no ID to pick, for
+/// one installed after the dialog opened on an empty list.
+fn extra_buttons(d: &SignDraft, ids: &[DigitalIdEntry], os_key_store: bool) -> Vec<FooterButton> {
+    let refresh = || FooterButton::new(tl!("Refresh"), DialogRole::Other);
     match d.step {
         SignStep::Choose => {
             let can_remove = removable(d, ids).is_some() && d.confirm_remove.is_none();
-            vec![
+            let mut buttons = vec![
                 FooterButton::new(tl!("Configure New Digital ID"), DialogRole::Other),
                 FooterButton::new(tl!("Remove"), DialogRole::Other).enabled(can_remove),
-            ]
+            ];
+            if os_key_store {
+                buttons.push(refresh());
+            }
+            buttons
         }
-        SignStep::Configure if ids.is_empty() => Vec::new(),
+        SignStep::Configure if ids.is_empty() => {
+            if os_key_store {
+                vec![refresh()]
+            } else {
+                Vec::new()
+            }
+        }
         SignStep::Configure | SignStep::SignAs => vec![FooterButton::new(tl!("Back"), DialogRole::Other)],
     }
 }
@@ -170,6 +207,15 @@ fn run(ctx: &egui::Context, app: &mut PdfCraftApp, step: SignStep, picked: Optio
         app.pick_sign_graphic_image();
     }
     let has_ids = !app.digital_ids.is_empty();
+    let refresh = match step {
+        SignStep::Choose => picked == Some(FIRST_EXTRA + 2),
+        SignStep::Configure => picked == Some(FIRST_EXTRA) && !has_ids,
+        SignStep::SignAs => false,
+    };
+    if refresh {
+        app.refresh_digital_ids();
+        return;
+    }
     let mut sign_now = asked.submit && step == SignStep::SignAs;
     let Some(d) = app.sign_draft.as_mut() else { return };
     match (step, picked) {
@@ -257,13 +303,18 @@ fn choose(ui: &mut egui::Ui, d: &mut SignDraft, ids: &[DigitalIdEntry], asked: &
     if ids.is_empty() {
         caption(tl!("No digital IDs yet.")).show(ui);
     } else {
-        let source = IdRows(ids);
+        let source = IdRows::new(ids);
         let mut selection = d.selected.map_or_else(Selection::default, Selection::single);
+        // A few rows, then the list scrolls: with dozens of IDs (an accountant signing for many
+        // companies) the list would otherwise push the dialog off the screen. A typed letter
+        // jumps to the next ID whose name starts with it, ignoring case and accents.
         let out = List::<usize>::new(tl!("Digital IDs"))
             .select(SelectMode::Single)
-            .natural_height(true)
+            .type_ahead(true)
+            .sizing(Sizing::Content)
+            .max_rows(5)
             .selection(Bind::bound(&mut selection))
-            .show_items(ui, &source, &mut |_, icx| match ids.get(icx.at) {
+            .show_items(ui, &source, &mut |key, _| match ids.get(*key) {
                 Some(e) => {
                     let sub = details(e);
                     // Names are as long as their owners made them: the row cuts them and the tip says them whole.
