@@ -92,6 +92,7 @@ mod print_custom_paper_names;
 mod print_late_printer_list;
 mod properties_session;
 mod protect;
+mod protected_comment_copy;
 mod reading_colors;
 mod recent_files;
 mod recovery;

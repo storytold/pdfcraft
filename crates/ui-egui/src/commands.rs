@@ -345,12 +345,34 @@ impl PdfCraftApp {
         self.set_theme_preference(next);
     }
 
+    /// An isolated annotation can use the existing Copy comment action without copying page content.
+    /// The exception must not enable any of the other canvas Copy routes.
+    fn protected_comment_copy_enabled(&self) -> bool {
+        !self.is_preparing()
+            && self.active_ids().and_then(|(_, id)| self.session.get(id)).is_some_and(|doc| !doc.allows_copying())
+            && self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
+                !v.organize
+                    && v.session.forms.focus.is_none()
+                    && v.session.prepare.selected.is_none()
+                    && v.session.comments.primary().is_some()
+                    && !v.session.all_text
+                    && v.selection_waits_for_text().is_none()
+                    && v.selected_text().is_none_or(|t| t.is_empty())
+                    && v.session.picked_image.is_none()
+                    && v.session.image_selection.is_none()
+                    && v.session.objects.count() == 0
+            })
+    }
+
     /// Whether a registered command can run now. The engine judges the document (security,
     /// contents, undo history); view state it can't see is checked here.
     pub(crate) fn command_enabled(&self, spec: &CommandSpec) -> bool {
         // Undo and Redo act on the Combine files list while its tab shows.
         if self.combine_showing() && matches!(spec.needs, commands::Needs::Undo | commands::Needs::Redo) {
             return self.combine_can_undo(spec.needs == commands::Needs::Undo);
+        }
+        if spec.id == "edit.copy" && self.protected_comment_copy_enabled() {
+            return true;
         }
         // Undo also takes back typing in a box open on the page, and Redo what Undo took there,
         // with no document step.
