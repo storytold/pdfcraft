@@ -244,7 +244,7 @@ impl<'a> Builder<'a> {
             }
             Item::Img(im) => {
                 let Some(media) = self.add_media(im) else { return };
-                self.body.push(Block::Para(picture(media, im, sec)));
+                self.body.push(Block::Para(picture(media, im, sec, self.rtf.is_none())));
             }
             Item::PageBreak => {}
         }
@@ -268,17 +268,23 @@ impl<'a> Builder<'a> {
 
 /// A paragraph holding the picture `media`, scaled down to fit between the margins of `sec`, side
 /// to side and top to bottom.
-fn picture(media: String, im: &Image, sec: &SectionProps) -> Paragraph {
+fn picture(media: String, im: &Image, sec: &SectionProps, word: bool) -> Paragraph {
     let text_w = f64::from((sec.page_w - sec.margin_left - sec.margin_right).max(1.0));
     let text_h = f64::from((sec.page_h - sec.margin_top - sec.margin_bottom).max(1.0));
-    let (w, h) = ((im.rect[2] - im.rect[0]).max(1.0), (im.rect[3] - im.rect[1]).max(1.0));
-    let k = (text_w / w).min(text_h / h).min(1.0);
+    let dimension = |v: f64| if v.is_finite() && v > 0.0 { v } else { 1.0 };
+    let (bw, bh) = (dimension(im.rect[2] - im.rect[0]), dimension(im.rect[3] - im.rect[1]));
+    // Word supports a rotated inline picture; RTF gets its rotation baked into its bytes.
+    // Fit its displayed bounds and the maximum shape size with one scale, without clipping
+    // either dimension before scaling (which would distort a large rotated picture).
+    let rotation = if word { layout_number(-im.rotation).rem_euclid(360.0) } else { 0.0 };
+    let (w, h) = if rotation.min(360.0 - rotation) > 0.1 { (dimension(im.size[0]), dimension(im.size[1])) } else { (bw, bh) };
+    let k = (text_w / bw).min(text_h / bh).min(1584.0 / w).min(1584.0 / h).min(1.0);
     let pic = InlineObject::Image {
         media,
         w: (w * k) as f32,
         h: (h * k) as f32,
         alt: String::new(),
-        float: Float::default(),
+        float: Float { rot: rotation as f32, ..Float::default() },
         crop: [0.0; 4],
         fx: Default::default(),
         ole: None,

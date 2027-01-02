@@ -272,7 +272,7 @@ mod tests {
             margin_right: 50.0,
             ..Default::default()
         };
-        let p = super::super::picture(String::new(), &im, &section);
+        let p = super::super::picture(String::new(), &im, &section, false);
         assert!(matches!(p.objects.first(), Some(craft_wordmodel::InlineObject::Image { w, h, .. }) if *w == 30.0 && *h == 300.0));
     }
 
