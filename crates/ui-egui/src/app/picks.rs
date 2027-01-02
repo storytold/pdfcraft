@@ -17,11 +17,17 @@ use crate::files::PickTarget;
 /// What runs with a pick's answer, given the context of the pass that takes it.
 type Then = Box<dyn FnOnce(&mut PdfCraftApp, &egui::Context, Picked)>;
 
+struct WaitingPick {
+    target: Option<PickTarget>,
+    wait_for_close: bool,
+    then: Then,
+}
+
 /// The picks asked for and not answered yet, each with the document it acts on and its
 /// continuation. Keyed by ticket, in the order they were asked (tickets grow).
 #[derive(Default)]
 pub struct Picks {
-    waiting: BTreeMap<PickId, (Option<PickTarget>, Then)>,
+    waiting: BTreeMap<PickId, WaitingPick>,
 }
 
 impl std::fmt::Debug for Picks {
@@ -44,8 +50,11 @@ impl PdfCraftApp {
         target: Option<PickTarget>,
         then: impl FnOnce(&mut PdfCraftApp, &egui::Context, Picked) + 'static,
     ) -> PickId {
+        // A pending close owns the decision about edits to this document.
+        // Its own Save picker must remain able to complete.
+        let wait_for_close = target.is_some() && request.kind != craft::host::PickKind::Save;
         let id = self.host.files().pick(request);
-        self.picks.waiting.insert(id, (target, Box::new(then)));
+        self.picks.waiting.insert(id, WaitingPick { target, wait_for_close, then: Box::new(then) });
         id
     }
 
@@ -71,8 +80,11 @@ impl PdfCraftApp {
     pub(crate) fn process_picks(&mut self, ctx: &egui::Context) {
         let asked: Vec<PickId> = self.picks.waiting.keys().copied().collect();
         for id in asked {
+            if self.close_guard.is_some() && self.picks.waiting.get(&id).is_some_and(|pick| pick.wait_for_close) {
+                continue;
+            }
             let Some(picked) = self.host.files().take_answer(id) else { continue };
-            let Some((target, then)) = self.picks.waiting.remove(&id) else { continue };
+            let Some(WaitingPick { target, then, .. }) = self.picks.waiting.remove(&id) else { continue };
             if let Picked::Unavailable(cause) = &picked {
                 self.notify_fmt("Couldn't show the file picker: {e}", &[("e", cause.as_str())]);
             }

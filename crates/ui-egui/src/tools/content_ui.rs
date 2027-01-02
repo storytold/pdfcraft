@@ -1265,14 +1265,16 @@ pub(crate) fn hint(ui: &mut egui::Ui) {
     .show(ui);
 }
 
+/// The existing Add image formats, also used by image drops into an open document. Conversion-only
+/// formats such as PCX stay on the ordinary Open route; this does not widen Add image's filter.
+pub(crate) const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx"];
+
 impl crate::PdfCraftApp {
     /// Pick an image file for the active document, read it, and call `then` with its name and
     /// bytes on the frame the answer arrives, and only if that document is still the active one.
     #[cfg(not(target_arch = "wasm32"))]
     fn pick_image(&mut self, title: &str, then: impl FnOnce(&mut Self, &egui::Context, String, Vec<u8>) + 'static) {
-        let request = craft::host::PickRequest::open("image")
-            .title(title)
-            .filter(tl!("Images"), &["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx"]);
+        let request = craft::host::PickRequest::open("image").title(title).filter(tl!("Images"), IMAGE_EXTENSIONS);
         let target = self.pick_target(self.active_ids().map(|(_, id)| id));
         self.pick_first(request, target, move |app: &mut Self, ctx: &egui::Context, path: std::path::PathBuf| match std::fs::read(&path) {
             Ok(bytes) => {
@@ -1285,10 +1287,9 @@ impl crate::PdfCraftApp {
 
     /// Edit a PDF ▸ Add content ▸ Image: pick a file and place it in the middle of the current page.
     pub fn add_image_dialog(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        self.pick_image(tl!("Choose an image"), |app, ctx, name, bytes| app.add_image(ctx, name, bytes));
-        #[cfg(target_arch = "wasm32")]
-        self.notify_tr("Adding images arrives on the web with file pickers for images");
+        let Some((index, _)) = self.active_ids() else { return };
+        let page = self.views[index].current();
+        self.pick_files(crate::files::FilePurpose::AddImages { page }, false);
     }
 
     /// Edit text & images ▸ Replace Image: pick a file to draw in a page image's place.
@@ -1463,11 +1464,20 @@ impl crate::PdfCraftApp {
 
     /// Place image `bytes` in the middle of the current page and select it.
     pub fn add_image(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>) {
-        let Some((i, id)) = self.active_ids() else { return };
+        let Some((i, _)) = self.active_ids() else { return };
         let page = self.views[i].current();
+        self.add_image_on(ctx, page, name, bytes);
+    }
+
+    /// Place the image on the page specified when the user chose or dropped it.
+    pub(crate) fn add_image_on(&mut self, ctx: &egui::Context, page: usize, name: String, bytes: Vec<u8>) {
+        let Some((i, id)) = self.active_ids() else { return };
         let before_img = self.session.get(id).map_or(0, |d| d.page_images(page).len());
         let before_added = self.session.get(id).map_or(0, |d| d.added().iter().filter(|a| a.page == page).count());
         if self.apply_edit(ctx, Edit::AddImage { page, rect: None, name, bytes: std::sync::Arc::new(bytes) }) {
+            if self.views[i].current() != page {
+                self.views[i].go_to_page(page);
+            }
             self.views[i].session.content.selected = Some((page, before_added));
             self.views[i].session.content.select_added = Some((page, before_added));
             self.views[i].session.image_selection = Some(crate::edit_text_ui::ImageSelection::at(page, before_img));

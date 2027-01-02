@@ -66,7 +66,11 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let selected: Vec<bool> = app.combine_draft.iter().map(|f| app.combine_tab.selection.contains(&CombineKey::File(f.id))).collect();
     let count = selected.iter().filter(|s| **s).count();
     let pages_picked = app.combine_tab.selection.items.iter().filter(|k| matches!(k, CombineKey::Page(..))).count();
-    let blocker = blocker(&app.combine_draft, &checks);
+    let blocker = if app.combine_drops_pending() {
+        Some(tl!("Wait for the dropped files to finish reading.").to_string())
+    } else {
+        blocker(&app.combine_draft, &checks)
+    };
     let grid = app.combine_view == CombineView::Grid;
 
     let mut action: Option<RowAction> = None;
@@ -210,7 +214,7 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     for action in action.into_iter().chain(grid_actions) {
         app.combine_apply(action);
     }
-    if combine && blocker.is_none() {
+    if combine && blocker.is_none() && !app.combine_drops_pending() {
         if app.combine_draft.iter().any(CombineFile::unreadable) {
             app.combine_tab.confirm_skip = true;
         } else {

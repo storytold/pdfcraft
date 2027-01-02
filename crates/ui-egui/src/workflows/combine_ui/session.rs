@@ -283,6 +283,7 @@ impl PdfCraftApp {
         // (Revisions keep counting: a drag begun before can never match a list made after.)
         let revision = self.combine_tab.revision.wrapping_add(1);
         self.combine_tab = CombineTab { revision, ..CombineTab::default() };
+        self.cancel_combine_drops();
         self.combine_draft.clear();
         if showing {
             self.active = self.views.len().checked_sub(1);
@@ -549,6 +550,10 @@ impl PdfCraftApp {
     /// Combine the listed files into a new, unsaved document; the tab makes way for it.
     /// Files that can't be read are left out (the user was asked).
     pub fn combine_staged(&mut self, ctx: &egui::Context) {
+        if self.combine_drops_pending() {
+            self.notify_tr("Wait for the dropped files to finish reading.");
+            return;
+        }
         let files: Vec<&CombineFile> = self.combine_draft.iter().filter(|f| !f.unreadable()).collect();
         if files.is_empty() {
             return;
