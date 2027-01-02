@@ -918,6 +918,21 @@ fn print_dialog_shows_the_printer_driver_options() {
     assert_eq!(h.state().print_draft.job("form.pdf").options, media, "another queue must not inherit driver options");
 }
 
+#[test]
+fn the_print_dialog_shows_the_printer_description_but_targets_the_queue() {
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| {
+        let labels = spool::Printer { description: "Shipping labels".into(), ..printer("Label_Queue", false) };
+        vec![printer("Office", true), labels]
+    }));
+    h.open();
+    h.settle();
+    h.pick(Some("Label_Queue"));
+    h.settle();
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Printer").value().as_deref(), Some("Shipping labels"));
+    assert_eq!(h.state().print_draft.job("form.pdf").printer.as_deref(), Some("Label_Queue"));
+}
+
 /// The printer picked in the dialog, Save as PDF included, is still chosen the next time Print
 /// opens (#3537), until a fresh list no longer has it.
 #[test]

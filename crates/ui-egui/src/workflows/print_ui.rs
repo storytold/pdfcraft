@@ -190,9 +190,11 @@ fn listed_printers() -> Vec<spool::Printer> {
 fn offered_printers(list: &[spool::Printer]) -> Vec<craft::print::ui::Printer> {
     list.iter()
         .map(|p| {
-            let printer = craft::print::ui::Printer::new(p.name.clone()).label(printer_label(&p.name)).is_default(p.default);
+            let printer = craft::print::ui::Printer::from(p.clone());
             if p.name == crate::web_print::BROWSER_PRINTER {
-                printer.own_dialog(tl!("The browser's print dialog decides copies, two-sided printing and colour."))
+                printer
+                    .label(crate::web_print::browser_printer_label())
+                    .own_dialog(tl!("The browser's print dialog decides copies, two-sided printing and colour."))
             } else {
                 printer
             }
@@ -206,11 +208,6 @@ fn offered_printers(list: &[spool::Printer]) -> Vec<craft::print::ui::Printer> {
 /// `discovering` is the dialog's own fact that the list is being read.
 fn still_looking(d: &PrintDraft, discovering: bool) -> bool {
     discovering && d.printer.is_none() && !d.printer_picked
-}
-
-/// A printer's name as the dialog shows it.
-fn printer_label(name: &str) -> String {
-    if name == crate::web_print::BROWSER_PRINTER { crate::web_print::browser_printer_label().to_string() } else { name.to_string() }
 }
 
 /// The printer the dialog preselects: the one printed to last while it is listed (#2001), else
