@@ -1,6 +1,6 @@
 use super::import::datasets_packet;
 use super::merge::Op;
-use super::path::{data_path, parse_datasets_packet};
+use super::path::{BoundNames, data_path, parse_datasets_packet};
 use super::values::{Want, path_of, text_of, with_template};
 use super::write::{datasets_stream_ref, rewrite};
 use super::{DataNode, DataPath, Document, MAX_DEPTH, Node, ObjRef, Object, SomIndices, Template, Ui, XfaError};
@@ -113,6 +113,7 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
     let Ok(Some(packet)) = datasets_packet(doc) else { return Ok(Vec::new()) };
     let Some(data) = parse_datasets_packet(&packet) else { return Ok(Vec::new()) };
     Ok(with_template(doc, None, |tpl| {
+        let own_node = tpl.is_some_and(|t| t.match_template);
         let mut candidates: Vec<(String, DataPath, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         if let Some(t) = tpl {
@@ -196,8 +197,12 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
         candidates
             .into_iter()
             .filter_map(|(som, path, default)| {
+                // In `matchTemplate` mode a field binds an element only, never an attribute.
+                if own_node && data.get(&path).is_none() {
+                    return None;
+                }
                 let cur = data.value_at(&path)?;
-                (!cur.is_empty() && cur != default).then_some(Want { som, path, text: default, ensure: false })
+                (!cur.is_empty() && cur != default).then_some(Want { som, path, text: default, ensure: false, own_node })
             })
             .collect()
     }))
@@ -221,7 +226,8 @@ pub fn clear_password_values(doc: &mut Document) -> Result<usize, XfaError> {
     }
     let count = wants.len();
     let reuse = datasets_stream_ref(doc);
-    let report = rewrite(doc, &[Op::Values(&wants)], reuse)?;
+    let bound = with_template(doc, None, BoundNames::of);
+    let report = rewrite(doc, &[Op::Values(&wants)], reuse, &bound)?;
     if !report.written || !password_dataset_wants(doc)?.is_empty() {
         let reason = report.warnings.first().map_or("the XFA datasets password values could not be cleared", String::as_str);
         return Err(XfaError::Malformed(reason.to_string()));

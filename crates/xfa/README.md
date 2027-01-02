@@ -85,7 +85,9 @@ that warning and keeps the existing layout and accepted widget values.
   warning). `write_datasets` merges the
   AcroForm fields' values (by `/PCSom`, or by the Designer field names of a static form) into
   the existing `xfa:data`: only the bound nodes' text changes and missing nodes are added, so
-  unbound data, other namespaces, attributes and comments stay byte for byte. Values it can't
+  unbound data, other namespaces, unbound attributes and comments stay byte for byte (an
+  attribute a field binds is written in place; a data value given element children moves the
+  attributes fields bind to elements beside it and keeps the others). Values it can't
   write (a node holding structured content, absurd SOM indices, a packet that is neither UTF-8
   nor UTF-16) come back as warnings; UTF-16 packets are written back as UTF-16. `read_values`
   goes the other way, so a form filled here shows its values in Adobe's viewers and a form

@@ -1,8 +1,8 @@
 use super::build::{escape, fresh_datasets, xml_name};
 use super::merge::{Op, WRAP_CLOSE, WRAP_OPEN, qname, start_tag_end};
-use super::values::Want;
+use super::values::{Want, with_template};
 use super::write::{DatasetsWrite, rewrite};
-use super::{DataPath, Document, MAX_DEPTH, MAX_NODES, ObjRef, Object, XFA_DATA_NS, XfaError};
+use super::{BoundNames, DataPath, Document, MAX_DEPTH, MAX_NODES, ObjRef, Object, XFA_DATA_NS, XfaError};
 
 /// Data read from a file, held as a tree so it can be written into any packet with the
 /// prefix that packet uses, never as the file's own markup.
@@ -166,8 +166,10 @@ pub fn write_data_image(
     }
     let ct: String = content_type.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | '+')).take(64).collect();
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    let ensure = [Want { som: String::new(), path: path.clone(), text: String::new(), ensure: true }];
-    rewrite(doc, &[Op::Values(&ensure), Op::Picture(path, &ct, &b64)], reuse)
+    // In `matchTemplate` mode the picture's node is its own: no attribute beside it moves.
+    let (own_node, bound) = with_template(doc, None, |t| (t.is_some_and(|t| t.match_template), BoundNames::of(t)));
+    let ensure = [Want { som: String::new(), path: path.clone(), text: String::new(), ensure: true, own_node }];
+    rewrite(doc, &[Op::Values(&ensure), Op::Picture(path, &ct, &b64)], reuse, &bound)
 }
 
 /// What an import of a data file did.
@@ -244,7 +246,7 @@ pub fn import_data(doc: &mut Document, text: &str, expect_root: Option<&str>, re
     fn count(n: &[ImportNode]) -> usize {
         n.iter().map(|c| 1 + count(&c.children)).sum()
     }
-    let r = rewrite(doc, &[Op::ReplaceData(&nodes)], reuse)?;
+    let r = rewrite(doc, &[Op::ReplaceData(&nodes)], reuse, &BoundNames::default())?;
     if !r.written {
         return Err(XfaError::Malformed(r.warnings.first().cloned().unwrap_or_else(|| "the data could not be written".into())));
     }
