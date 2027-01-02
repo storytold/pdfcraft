@@ -1731,18 +1731,71 @@ struct RowSpacing<'a> {
     follow_source: bool,
     /// The baseline the row above was drawn on.
     previous: Option<f64>,
+    /// Drawn size, in points, of each row's first character: what the grouping judges the
+    /// reopened row by, and so what the step floor is taken from.
+    first_sizes: Vec<f64>,
+    /// Rise, in points, of each row's first character.
+    first_rises: Vec<f64>,
+    /// Stated leading of each row's first character (0 when the source sets none, as the
+    /// reader then takes no stated cap): the cap source for the first boundary's step,
+    /// where there is no step above to measure.
+    first_wraps: Vec<f64>,
+    /// Drawn size most of each row is set in, by drawn width (count × size as its proxy):
+    /// what the reader's heading check compares, where a row's first character may be a
+    /// drop capital or a footnote mark rather than the row's body size.
+    first_dominants: Vec<f64>,
+    /// Whether each row draws anything. Blank rows are placed but never compensate or floor,
+    /// and never anchor the row below them via the fields below (`previous` still updates).
+    non_empty: Vec<bool>,
+    /// Rows the edit does not reach. They keep their source operators, so they are never
+    /// compensated or floored; they do anchor the next drawn row.
+    kept: Vec<bool>,
+    /// Whether rows run along the layout frame's x axis — turned text laid out in display axes
+    /// counts — where the baseline and rise arithmetic below has its ordinary sign.
+    layout_upright: bool,
+    /// The baseline the last non-empty row was drawn on, and its first character's size and
+    /// rise: the boundary the next row is compensated and floored against.
+    last_placed_nonempty: Option<f64>,
+    prev_first_size: Option<f64>,
+    prev_first_rise: Option<f64>,
+    prev_first_wrap: Option<f64>,
+    /// Dominant size of the row above the previous one, and whether the previous row started
+    /// a paragraph: with those, a heading-shaped size pattern (a large row over two similar
+    /// smaller ones) whose steps the floor would pull apart can be kept within the reader's
+    /// heading tolerance, which joins on adjacent steps staying alike.
+    prev_dominant: Option<f64>,
+    prev_prev_dominant: Option<f64>,
+    prev_starts_paragraph: bool,
+    /// Whether the step into the previous row was raised above its intended step by the
+    /// floor or the heading guard. Normalizing this step to match is only warranted then:
+    /// unchanged source steps are already-valid spacing the guard must not rewrite.
+    prev_raised: bool,
+    /// Frame step into the last non-empty row: the leading the reader measures this row's
+    /// step against at its upper bound, once a step above exists.
+    prev_frame_step: Option<f64>,
+    /// Whether placement adjustments moved each row. A kept row below a moved row cannot
+    /// stay on its source operators (see the probe in the caller).
+    adjusted_rows: Vec<bool>,
+}
+
+/// Everything `RowSpacing::new` reads about the paragraph being written.
+struct RowSpacingInputs<'a, 'b> {
+    block: &'a TextBlock,
+    lines: &'a [TextLine],
+    first: &'a TextLine,
+    style: &'b BlockStyle,
+    row_ranges: &'b [std::ops::Range<usize>],
+    draft: &'b str,
+    explicit: ExplicitRows,
+    rows: &'b StyledRows,
+    kept: &'b [bool],
+    overrides: &'b HashMap<usize, &'b RangeStyle>,
+    layout_upright: bool,
 }
 
 impl<'a> RowSpacing<'a> {
-    fn new(
-        block: &'a TextBlock,
-        lines: &'a [TextLine],
-        first: &'a TextLine,
-        style: &BlockStyle,
-        row_ranges: &[std::ops::Range<usize>],
-        draft: &str,
-        explicit: ExplicitRows,
-    ) -> Result<Self, EditError> {
+    fn new<'b>(inputs: RowSpacingInputs<'a, 'b>) -> Result<Self, EditError> {
+        let RowSpacingInputs { block, lines, first, style, row_ranges, draft, explicit, rows, kept, overrides, layout_upright } = inputs;
         let (gap, set) = match style.paragraph_spacing {
             Some(p) if p.is_finite() => (p.clamp(0.0, 14_400.0), true),
             Some(_) => return Err(EditError::Invalid("the paragraph spacing must be a number".into())),
@@ -1751,6 +1804,69 @@ impl<'a> RowSpacing<'a> {
         };
         let row_step = source_row_step(block, lines, first.size * 1.5);
         let sources = row_sources(block, draft, row_ranges, &explicit);
+        // Each row's first character, as drawn: the styled line it comes from already carries a
+        // covering range's size and rise, and `overrides` names that range. A kept row is never
+        // redrawn, so its size and rise are its source row's, whatever the paragraph styling.
+        let phrase_size = block.phrase_size();
+        let mut first_sizes = Vec::with_capacity(row_ranges.len());
+        let mut first_rises = Vec::with_capacity(row_ranges.len());
+        let mut first_wraps = Vec::with_capacity(row_ranges.len());
+        let mut first_dominants = Vec::with_capacity(row_ranges.len());
+        let mut non_empty = Vec::with_capacity(row_ranges.len());
+        for (r, range) in row_ranges.iter().enumerate() {
+            non_empty.push(!range.is_empty());
+            let kept_row = kept.get(r).copied().unwrap_or(false);
+            let first_item = rows.get(r).and_then(|row| row.first());
+            let source = block.rows.get(r).and_then(|row| row.first()).and_then(|i| lines.get(*i));
+            let wrap_of = |line: &TextLine| if line.origin.state.leading > 0.0 { line.wrap_leading() } else { 0.0 };
+            // Drawn size of the styled line `index`, in points, mirroring `size_of` without
+            // its `/k` (a kept row's line is its source line, drawn at its own size).
+            let size_at = |index: usize| {
+                let line = lines.get(index).unwrap_or(first);
+                if kept_row {
+                    line.size.max(MIN_SIZE)
+                } else {
+                    overrides.get(&index).and_then(|o| o.size).or(style.size).or(phrase_size).unwrap_or(line.size).max(MIN_SIZE)
+                }
+            };
+            let (size, rise, wrap) = if kept_row {
+                let line = source.unwrap_or(first);
+                (line.size.max(MIN_SIZE), line.rise(), wrap_of(line))
+            } else if let Some(item) = first_item
+                && let Some(line) = lines.get(item.1)
+            {
+                (size_at(item.1), line.rise(), wrap_of(line))
+            } else {
+                (first.size.max(MIN_SIZE), first.rise(), wrap_of(first))
+            };
+            // The size most of the row is drawn in, mirroring the reader's dominant size
+            // (widest coverage wins) with character count × size standing in for width.
+            let dominant = {
+                let mut buckets: Vec<(f64, f64)> = Vec::new();
+                let mut sized: Vec<(usize, f64)> = Vec::new();
+                if let Some(row_items) = rows.get(r) {
+                    for item in row_items {
+                        let s = match sized.iter().find(|(idx, _)| *idx == item.1) {
+                            Some((_, s)) => *s,
+                            None => {
+                                let s = size_at(item.1);
+                                sized.push((item.1, s));
+                                s
+                            }
+                        };
+                        match buckets.iter_mut().find(|(bs, _)| (bs - s).abs() < 0.01) {
+                            Some((_, weight)) => *weight += s,
+                            None => buckets.push((s, s)),
+                        }
+                    }
+                }
+                buckets.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).map_or(size, |(s, _)| s)
+            };
+            first_sizes.push(size);
+            first_rises.push(rise);
+            first_wraps.push(wrap);
+            first_dominants.push(dominant);
+        }
         Ok(Self {
             block,
             lines,
@@ -1762,11 +1878,33 @@ impl<'a> RowSpacing<'a> {
             explicit,
             follow_source: style.line_spacing.is_none() && style.size.is_none(),
             previous: None,
+            first_sizes,
+            first_rises,
+            first_wraps,
+            first_dominants,
+            non_empty,
+            kept: kept.to_vec(),
+            layout_upright,
+            last_placed_nonempty: None,
+            prev_first_size: None,
+            prev_first_rise: None,
+            prev_first_wrap: None,
+            prev_dominant: None,
+            prev_prev_dominant: None,
+            prev_starts_paragraph: false,
+            prev_raised: false,
+            prev_frame_step: None,
+            adjusted_rows: Vec::new(),
         })
     }
 
     fn run_of(&self, row: usize) -> Option<&'a TextLine> {
         self.block.rows.get(row).and_then(|r| r.first()).and_then(|i| self.lines.get(*i))
+    }
+
+    /// Whether placement adjustments (compensation, floor, cap) moved `row`.
+    fn adjusted(&self, row: usize) -> bool {
+        self.adjusted_rows.get(row).copied().unwrap_or(false)
     }
 
     /// The baseline of output row `row_index`, given the one the row above ended on (`baseline`),
@@ -1795,6 +1933,94 @@ impl<'a> RowSpacing<'a> {
             }
         } else {
             baseline -= paragraph.unwrap_or(0.0);
+        }
+        // Keep the row where the grouping will find it again (#11384). On reopen the first run's
+        // rise lifts the row's frame, so compensation puts the unraised baseline the rise-shift
+        // away, making the frame step the intended one; the floor then bounds the frame step
+        // itself at 0.9× the smaller adjacent drawn size — past the grouping's 0.8 lower bound.
+        // The cap keeps a floored step under the grouping's upper bound (1.5× the leading it
+        // measures from: the step into the row above, or that row's stated leading at the first
+        // boundary, each only where the reader counts it), so flooring a mixed-size paragraph
+        // cannot split a boundary that grouped before — but it only ever undoes step the floor
+        // added, never tightening the intended step itself. Only drawn rows move: a kept row
+        // stays on its source operators, and a paragraph start keeps its break. Following the
+        // source, compensation is skipped — those rows keep the source baselines the
+        // raised-row tests pin — but the floor and cap still apply there.
+        let non_empty = self.non_empty.get(row_index).copied().unwrap_or(false);
+        let cur_size = self.first_sizes.get(row_index).copied().unwrap_or(self.first.size);
+        let cur_rise = self.first_rises.get(row_index).copied().unwrap_or(0.0);
+        let cur_wrap = self.first_wraps.get(row_index).copied().unwrap_or(0.0);
+        let cur_dom = self.first_dominants.get(row_index).copied().unwrap_or(self.first.size);
+        let kept = self.kept.get(row_index).copied().unwrap_or(false);
+        let prev_frame = self.last_placed_nonempty.zip(self.prev_first_rise).map(|(placed, rise)| placed + rise);
+        let unadjusted = baseline;
+        let mut intended = baseline;
+        if non_empty && !kept && self.layout_upright {
+            if !self.follow_source
+                && let Some(prev_rise) = self.prev_first_rise
+            {
+                baseline += prev_rise - cur_rise;
+            }
+            intended = baseline;
+            if !starts_paragraph
+                && let (Some(placed), Some(prev_rise), Some(prev_size)) = (self.last_placed_nonempty, self.prev_first_rise, self.prev_first_size)
+            {
+                let mut floor = prev_size.min(cur_size) * 0.9;
+                let mut never_tighten = intended;
+                // The reader splits a large heading row from the similar-sized body rows
+                // under it when their steps differ by more than 8% + 0.5pt. Floors keyed on
+                // different adjacent sizes can pull two equal source steps apart across
+                // that line; in follow-source placement, keep this step within tolerance
+                // of the step above when the sizes have that shape and the step above was
+                // itself raised by flooring (unchanged source steps need no normalizing).
+                if self.follow_source
+                    && self.prev_raised
+                    && !self.prev_starts_paragraph
+                    && let (Some(above_dom), Some(prev_dom)) = (self.prev_prev_dominant, self.prev_dominant)
+                    && prev_dom < above_dom * 0.9
+                    && prev_dom.min(cur_dom) >= prev_dom.max(cur_dom) * 0.9
+                    && let Some(prev_step) = self.prev_frame_step
+                {
+                    let target = prev_step.abs() * 0.93 - 0.5;
+                    if target > 0.0 {
+                        floor = floor.max(target);
+                        never_tighten = never_tighten.min(placed + prev_rise - cur_rise - target);
+                    }
+                }
+                baseline = baseline.min(placed + prev_rise - cur_rise - floor);
+                let tol = prev_size.max(cur_size).max(1.0);
+                let lead =
+                    self.prev_frame_step.filter(|step| step.abs() > tol * 0.4).or_else(|| self.prev_first_wrap.filter(|wrap| *wrap > tol * 0.4));
+                if let Some(lead) = lead {
+                    baseline = baseline.max(placed + prev_rise - cur_rise - lead.abs() * 1.45).min(never_tighten);
+                }
+            }
+        }
+        let adjusted = baseline != unadjusted;
+        if non_empty {
+            // A kept row was not drawn where `baseline` puts it (the caller leaves it on its
+            // source operators), so the next row steps from where it actually is.
+            let effective = if kept { anchor.map_or(baseline, |a| a.origin.baseline - a.rise()) } else { baseline };
+            if let Some(prev_frame) = prev_frame {
+                self.prev_frame_step = Some(prev_frame - (effective + cur_rise));
+            }
+            self.last_placed_nonempty = Some(effective);
+            self.prev_prev_dominant = self.prev_dominant;
+            self.prev_dominant = Some(cur_dom);
+            self.prev_first_size = Some(cur_size);
+            self.prev_first_rise = Some(cur_rise);
+            self.prev_first_wrap = Some(cur_wrap);
+            self.prev_starts_paragraph = starts_paragraph;
+            self.prev_raised = effective < intended;
+        }
+        match self.adjusted_rows.get_mut(row_index) {
+            Some(slot) => *slot = adjusted,
+            None => {
+                while self.adjusted_rows.len() < row_index {
+                    self.adjusted_rows.push(false);
+                }
+                self.adjusted_rows.push(adjusted);
+            }
         }
         self.previous = Some(baseline);
         (baseline, anchor.or_else(|| self.run_of(row_index)).unwrap_or(self.first))
@@ -2307,7 +2533,11 @@ pub(crate) fn rewrite_styled_block(
     let mut crop = p.crop(doc);
     let mut axes = Matrix::IDENTITY;
     let mut layout_block = std::borrow::Cow::Borrowed(block);
+    // Whether the transform below lays turned text out in display axes, where its rows are
+    // upright in the layout frame even though `upright()` (the PDF-space direction) says not.
+    let mut turned_layout = false;
     if style.resource.is_some() && block.lines.iter().filter_map(|i| lines.get(*i)).any(|line| !line.upright()) {
+        turned_layout = true;
         let rotation = p.rotation(doc);
         let inverse_rotation = (360 - rotation) % 360;
         // Pure rotation keeps the existing PDF units. With a nonzero crop origin
@@ -2444,6 +2674,52 @@ pub(crate) fn rewrite_styled_block(
     } else {
         vec![false; rows.len()]
     };
+    let source_leading = block
+        .rows
+        .windows(2)
+        .filter_map(|rows| {
+            let a = rows[0].first().and_then(|i| lines.get(*i))?;
+            let b = rows[1].first().and_then(|i| lines.get(*i))?;
+            Some(((a.origin.baseline - a.rise()) - (b.origin.baseline - b.rise())).abs())
+        })
+        .rfind(|v| *v > 0.0)
+        .unwrap_or(first.size * 1.5);
+    // Placement adjustments move redrawn rows off their source baselines (#11384). A kept row
+    // below a moved row would stay at its source position while the rows above it move down
+    // onto it, overdrawing it, so simulate placement with the kept set as computed and redraw
+    // any kept row below an adjusted one. The anchor and drop set below then see the final set.
+    if kept.iter().any(|k| *k) {
+        let mut probe = RowSpacing::new(RowSpacingInputs {
+            block,
+            lines,
+            first,
+            style,
+            row_ranges: &row_ranges,
+            draft,
+            explicit: explicit.clone(),
+            rows: &rows,
+            kept: &kept,
+            overrides: &overrides,
+            layout_upright: turned_layout || first.upright(),
+        })?;
+        let mut probe_baseline = first.origin.baseline - first.rise();
+        let mut displaced = false;
+        for row_index in 0..rows.len() {
+            let anchor;
+            (probe_baseline, anchor) = probe.place(row_index, probe_baseline);
+            if probe.adjusted(row_index) {
+                displaced = true;
+            }
+            if kept.get(row_index).copied().unwrap_or(false) {
+                if displaced && let Some(slot) = kept.get_mut(row_index) {
+                    *slot = false;
+                }
+                probe_baseline -= source_leading;
+            } else {
+                probe_baseline -= row_step(style, anchor.size, source_leading);
+            }
+        }
+    }
     let kept_lines: std::collections::HashSet<usize> =
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();
     // The rewrite is placed after the last rewritten row unless a text-show operator there
@@ -2476,22 +2752,33 @@ pub(crate) fn rewrite_styled_block(
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
     let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
-    let source_leading = block
-        .rows
-        .windows(2)
-        .filter_map(|rows| {
-            let a = rows[0].first().and_then(|i| lines.get(*i))?;
-            let b = rows[1].first().and_then(|i| lines.get(*i))?;
-            Some(((a.origin.baseline - a.rise()) - (b.origin.baseline - b.rise())).abs())
-        })
-        .rfind(|v| *v > 0.0)
-        .unwrap_or(first.size * 1.5);
-    let mut spacing = RowSpacing::new(block, lines, first, style, &row_ranges, draft, explicit)?;
+    let mut spacing = RowSpacing::new(RowSpacingInputs {
+        block,
+        lines,
+        first,
+        style,
+        row_ranges: &row_ranges,
+        draft,
+        explicit,
+        rows: &rows,
+        kept: &kept,
+        overrides: &overrides,
+        layout_upright: turned_layout || first.upright(),
+    })?;
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
-    let largest =
-        block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| l.size).chain(style.ranges.iter().filter_map(|r| r.size)).fold(first.size, f64::max);
+    let largest = block
+        .lines
+        .iter()
+        .filter_map(|i| lines.get(*i))
+        .map(|l| l.size)
+        .chain(style.ranges.iter().filter_map(|r| r.size))
+        .chain(style.size)
+        .chain(block.phrase_size())
+        .fold(first.size, f64::max);
     // At least one line of the largest glyphs, so a larger range reaches up as far as it draws.
+    // The 1.2 line height also covers steps the floor opens to 0.9x the largest drawn size, so
+    // the reach extends past the lowest row actually emitted.
     const LINE_EM: f64 = 1.2;
     let pitch = source_leading.max(row_step(style, largest, source_leading)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);

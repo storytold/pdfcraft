@@ -8626,6 +8626,345 @@ fn justify_underline_and_spacing() {
     assert!(((w2[2] - w2[0]) - (w0[2] - w0[0]) / 2.0).abs() < 1.0, "{w0:?} → {w2:?}");
 }
 
+/// A range style with every field unset except the caller's; tests set the fields they exercise.
+fn styled_range(range: std::ops::Range<usize>) -> text::RangeStyle {
+    text::RangeStyle {
+        range,
+        family: None,
+        bold: None,
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    }
+}
+
+/// Three short 10 pt rows 12 pt apart: the paragraph the tight-spacing tests restyle.
+const THREE_SHORT_ROWS: &str = "BT /F1 10 Tf 12 TL 100 700 Td (One two) Tj T* (Three four) Tj T* (Five six) Tj ET";
+
+/// Rewrites the paragraph in `doc` with `style` and the draft `text`, reopens the file, and
+/// returns its blocks and lines.
+fn rewritten(doc: &mut Document, text: Option<&str>, style: &text::BlockStyle) -> (Vec<text::TextBlock>, Vec<text::TextLine>) {
+    text::rewrite_block(doc, 0, 0, text, style).unwrap();
+    let reopened = reopen(doc);
+    let lines = text::text_lines(&reopened, 0).unwrap();
+    let blocks = text::text_blocks(&reopened, 0).unwrap();
+    (blocks, lines)
+}
+
+/// The frame step down from each row of `block` to the next: successive first lines' baselines.
+fn row_steps(block: &text::TextBlock, lines: &[text::TextLine]) -> Vec<f64> {
+    let firsts: Vec<f64> = block.rows.iter().filter_map(|row| row.first().and_then(|i| lines.get(*i)).map(|l| l.origin_baseline())).collect();
+    firsts.windows(2).map(|w| w[0] - w[1]).collect()
+}
+
+/// Guards #11384 case 1: rows enlarged by ranges and written at spacing 0.5 (a 5 pt step under
+/// 14 pt glyphs) reopen as one paragraph, because the placement floors the step at the drawn size.
+#[test]
+fn enlarged_ranges_at_tight_spacing_reopen_as_one_paragraph() {
+    let mut doc = text_page(THREE_SHORT_ROWS);
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style = text::BlockStyle {
+        line_spacing: Some(0.5),
+        width: Some(400.0),
+        ranges: vec![text::RangeStyle { size: Some(14.0), ..styled_range(0..draft.len()) }],
+        ..Default::default()
+    };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the enlarged rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "the three rows stay three rows: {:?}", blocks[0].editor_text);
+    for step in row_steps(&blocks[0], &lines) {
+        assert!(step >= 12.6 - 0.5, "row step {step} under the 14 pt glyphs");
+    }
+}
+
+/// Guards #11384 case 1 on the plain (no ranges) writer: a paragraph size chosen with spacing
+/// 0.5 floors `line_lead` the same way, so the rows reopen as one paragraph. The width wraps the
+/// reflowed text back to three rows (at 400 pt it would sit on one line and guard nothing).
+#[test]
+fn a_larger_paragraph_size_at_tight_spacing_reopens_as_one_paragraph() {
+    let mut doc = text_page(THREE_SHORT_ROWS);
+    let style = text::BlockStyle { size: Some(14.0), line_spacing: Some(0.5), width: Some(80.0), ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, None, &style);
+    assert_eq!(blocks.len(), 1, "the enlarged rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "the reflow keeps three rows: {:?}", blocks[0].editor_text);
+    for step in row_steps(&blocks[0], &lines) {
+        assert!(step >= 12.6 - 0.5, "row step {step} under the 14 pt glyphs");
+    }
+}
+
+/// Guards the `style.size` step of the drawn-size precedence on the styled path: a rise-only
+/// range forces that path, and the paragraph size (not any range size) sets the floor.
+#[test]
+fn a_styled_size_at_tight_spacing_reopens_as_one_paragraph() {
+    let mut doc = text_page(THREE_SHORT_ROWS);
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style = text::BlockStyle {
+        size: Some(14.0),
+        line_spacing: Some(0.5),
+        width: Some(400.0),
+        ranges: vec![text::RangeStyle { rise: Some(1.0), ..styled_range(0..draft.len()) }],
+        ..Default::default()
+    };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the enlarged rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "the three rows stay three rows: {:?}", blocks[0].editor_text);
+    for step in row_steps(&blocks[0], &lines) {
+        assert!(step >= 12.6 - 0.5, "row step {step} under the 14 pt glyphs");
+    }
+}
+
+/// Guards the follow-source path of #11384: ranges alone enlarge the rows, no spacing or size is
+/// chosen, and the floor inside placement still lifts the source step (10 pt) to the drawn size.
+#[test]
+fn ranges_only_enlargement_at_the_source_step_reopens_as_one_paragraph() {
+    let mut doc = text_page("BT /F1 10 Tf 10 TL 100 700 Td (One two) Tj T* (Three four) Tj T* (Five six) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style = text::BlockStyle {
+        width: Some(400.0),
+        ranges: vec![text::RangeStyle { size: Some(14.0), ..styled_range(0..draft.len()) }],
+        ..Default::default()
+    };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the enlarged rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "the three rows stay three rows: {:?}", blocks[0].editor_text);
+    for step in row_steps(&blocks[0], &lines) {
+        assert!(step >= 12.6 - 0.5, "row step {step} under the 14 pt glyphs");
+    }
+}
+
+/// Guards the per-boundary floor against a paragraph-wide one: one 15 pt row among 10 pt rows at
+/// spacing 0.5 reopens as one paragraph only if its neighbours' boundaries floor at 9 pt (0.9×
+/// the smaller side; a paragraph-wide 0.9×15 = 13.5 pt would meet the first gap's cap — the
+/// stated leading 9 × 1.5 — exactly, and the strict bound would split it), which the reopened
+/// leading pins down.
+#[test]
+fn one_enlarged_row_at_tight_spacing_reopens_as_one_paragraph() {
+    let mut doc = text_page("BT /F1 10 Tf 9 TL 100 700 Td (One) Tj T* (Two) Tj T* (Three) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let two = draft.find("Two").unwrap();
+    let style = text::BlockStyle {
+        line_spacing: Some(0.5),
+        width: Some(400.0),
+        ranges: vec![text::RangeStyle { size: Some(15.0), ..styled_range(two..two + 3) }],
+        ..Default::default()
+    };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the rows reopen as separate paragraphs: {blocks:?}");
+    let first = lines[blocks[0].rows[0][0]].wrap_leading();
+    assert!((first - 9.0).abs() < 0.5, "the stated leading 9 is carried, not {first}");
+    for step in row_steps(&blocks[0], &lines) {
+        assert!((step - 9.0).abs() < 0.5, "boundary step {step}, floored per boundary at 9");
+    }
+}
+
+/// Guards the floor factor against the stated-leading cap: a TL-9 paragraph enlarged uniformly
+/// to 14 pt floors to 12.6 pt steps, under the 13.5 pt cap the carried TL sets — a 1.0× floor
+/// (14 pt) would split at the first boundary however the later steps joined.
+#[test]
+fn uniform_enlargement_at_a_tight_leading_reopens_as_one_paragraph() {
+    let mut doc = text_page("BT /F1 10 Tf 9 TL 100 700 Td (One two) Tj T* (Three four) Tj T* (Five six) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style = text::BlockStyle {
+        line_spacing: Some(0.5),
+        width: Some(400.0),
+        ranges: vec![text::RangeStyle { size: Some(14.0), ..styled_range(0..draft.len()) }],
+        ..Default::default()
+    };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the enlarged rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "the three rows stay three rows: {:?}", blocks[0].editor_text);
+    for step in row_steps(&blocks[0], &lines) {
+        assert!((step - 12.6).abs() < 0.5, "row step {step}, floored at 0.9×14 under the stated cap");
+    }
+}
+
+/// Guards #11384 case 2: a raised first run shrinks the measured step to the row below; rise
+/// compensation plus the frame floor keep both steps at the floored 9 pt and the block whole.
+/// The multibyte first word (PDF octal `\351`) separates char offsets from byte offsets.
+#[test]
+fn a_raised_first_run_reopens_as_one_paragraph() {
+    let mut doc = text_page("BT /F1 10 Tf 12 TL 100 700 Td (Caf\\351 one) Tj T* (Two three) Tj T* (Four five) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let two = draft.find("Two").unwrap();
+    let style = text::BlockStyle {
+        line_spacing: Some(0.9),
+        width: Some(400.0),
+        ranges: vec![text::RangeStyle { rise: Some(1.9), ..styled_range(two..two + 3) }],
+        ..Default::default()
+    };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the raised row splits the paragraph: {blocks:?}");
+    let steps = row_steps(&blocks[0], &lines);
+    assert_eq!(steps.len(), 2, "three rows: {steps:?}");
+    for step in &steps {
+        assert!((step - 9.0).abs() < 0.5, "frame step {step}, floored at 9 with the rise compensated");
+    }
+}
+
+/// Guards the kept-row floor: the drawn rows below a row the edit does not reach floor against
+/// that kept row's source position (11 pt rows at a 9 pt source step take the floored 9.9 pt
+/// step) instead of following the source step. The step assertions are the operative guard —
+/// at 9 pt the block still joins (9 > 0.8×11), so only the floored step distinguishes. The kept
+/// row is the first: a kept row below drawn rows paints in reading order, while a kept middle
+/// row currently reopens split whatever the steps (its source operators stay ahead of the
+/// drawn rows in the stream, and grouping follows paint order) — #11706.
+#[test]
+fn the_row_after_a_kept_row_takes_the_floored_step() {
+    let mut doc = text_page("BT /F1 11 Tf 9 TL 100 700 Td (One two) Tj T* (Three four) Tj T* (Five six) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let red = |range| text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(range) };
+    let three = draft.find("Three").unwrap();
+    let five = draft.find("Five").unwrap();
+    let style = text::BlockStyle { ranges: vec![red(three..three + 5), red(five..five + 4)], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the rows reopen as separate paragraphs: {blocks:?}");
+    let steps = row_steps(&blocks[0], &lines);
+    assert_eq!(steps.len(), 2, "three rows: {steps:?}");
+    assert!((steps[0] - 9.9).abs() < 0.5, "the row below the kept row floors to 9.9, not the source 9: {}", steps[0]);
+    assert!((steps[1] - 9.9).abs() < 0.5, "the next boundary floors the same way: {}", steps[1]);
+}
+
+/// Guards the reader's upper gap bound against the floor: mixed sizes [13, 20, 20] at gaps
+/// 11.5/16.1 group as one paragraph, and a colour-only restyle must keep them grouped. The
+/// first boundary floors to 11.7 (0.9×13); the second, floored toward 18, is capped under
+/// 1.5×11.7 instead of splitting the paragraph it started from.
+#[test]
+fn a_colour_only_restyle_keeps_mixed_sizes_grouped() {
+    let mut doc = text_page("BT /F1 13 Tf 12 TL 100 700 Td (One) Tj 0 -11.5 Td /F1 20 Tf (Two) Tj 0 -16.1 Td (Three) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the restyled rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "the three rows stay three rows: {:?}", blocks[0].editor_text);
+    let steps = row_steps(&blocks[0], &lines);
+    assert!((steps[0] - 11.7).abs() < 0.5, "first step {}, floored at 0.9x13", steps[0]);
+    assert!(steps[1] > 16.0 && steps[1] < 17.5, "second step {}, capped under 1.5x the first and over 0.8x20", steps[1]);
+}
+
+/// Guards kept-row invalidation: 11 pt rows at 9 pt leading, the first three recoloured and
+/// the last untouched. The floor moves each redrawn step to 9.9 pt, accumulating onto the
+/// kept row's source baseline; the kept row is redrawn with the rest instead of being
+/// overdrawn where the moved rows land.
+#[test]
+fn a_kept_row_below_moved_rows_is_redrawn_with_them() {
+    let mut doc = text_page("BT /F1 11 Tf 9 TL 100 700 Td (One two) Tj T* (Three four) Tj T* (Five six) Tj T* (Seven eight) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let red = |word: &str| {
+        let at = draft.find(word).unwrap();
+        text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(at..at + word.len()) }
+    };
+    let style = text::BlockStyle { ranges: vec![red("One"), red("Three"), red("Five")], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 4, "the four rows stay four rows: {:?}", blocks[0].editor_text);
+    for step in row_steps(&blocks[0], &lines) {
+        assert!((step - 9.9).abs() < 0.5, "row step {step}, floored at 0.9x11 including below the redrawn row");
+    }
+}
+
+/// Guards the cap against a stated leading the reader ignores: rows positioned by Td at
+/// 12 pt steps under a 1 pt TL (below the reader's stated-leading threshold) keep their
+/// steps on a colour-only restyle, instead of being compressed toward the bogus leading.
+#[test]
+fn a_tiny_stated_leading_does_not_compress_unchanged_steps() {
+    let mut doc = text_page("BT /F1 10 Tf 1 TL 100 700 Td (One) Tj 0 -12 Td (Two) Tj 0 -12 Td (Three) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the restyled rows reopen as separate paragraphs: {blocks:?}");
+    for step in row_steps(&blocks[0], &lines) {
+        assert!((step - 12.0).abs() < 0.5, "row step {step}, unchanged from the source");
+    }
+}
+
+/// Guards the cap against tightening a requested step: 12 pt rows under TL 14 rewritten at
+/// line spacing 2.0 keep the requested 24 pt first step, even though the reader's stated cap
+/// (1.5×14) would split there. The cap only ever undoes step the floor added.
+#[test]
+fn a_requested_wide_spacing_is_not_capped_back() {
+    let mut doc = text_page("BT /F1 12 Tf 14 TL 100 700 Td (One) Tj T* (Two) Tj T* (Three) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style = text::BlockStyle {
+        line_spacing: Some(2.0),
+        width: Some(400.0),
+        ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }],
+        ..Default::default()
+    };
+    let (_, lines) = rewritten(&mut doc, Some(&draft), &style);
+    let baseline_of =
+        |word: &str| lines.iter().find(|l| l.text.contains(word)).unwrap_or_else(|| panic!("no line shows {word:?}: {lines:?}")).origin_baseline();
+    let first_step = baseline_of("One") - baseline_of("Two");
+    assert!((first_step - 24.0).abs() < 0.5, "first step {first_step}, the requested 2.0x12");
+}
+
+/// Guards the reader's heading check against the floors: sizes [60, 40, 36] at equal
+/// 32.1 pt steps group as one paragraph, and a colour-only restyle must keep them grouped.
+/// The first boundary floors to 36 (0.9×40); the second keeps its step within the reader's
+/// 8% + 0.5 tolerance of it instead of dropping to its own 32.4 floor and splitting.
+#[test]
+fn a_colour_only_restyle_keeps_a_heading_over_body_together() {
+    let mut doc = text_page("BT /F1 60 Tf 32.1 TL 100 700 Td (One) Tj /F1 40 Tf T* (Two) Tj /F1 36 Tf T* (Three) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the restyled rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "the three rows stay three rows: {:?}", blocks[0].editor_text);
+    let steps = row_steps(&blocks[0], &lines);
+    assert!((steps[0] - 36.0).abs() < 0.5, "first step {}, floored at 0.9x40", steps[0]);
+    let scale = steps[0].abs().max(steps[1].abs());
+    assert!((steps[1] - steps[0]).abs() <= scale * 0.08 + 0.5, "steps {} and {}, within the heading tolerance", steps[0], steps[1]);
+}
+
+/// Guards the heading guard against normalizing unchanged source spacing: mixed-run rows
+/// (first-character sizes [20, 10, 10, 9], dominant [15, 15, 10, 9]) at steps [18, 9, 9]
+/// already group and already clear their floors, so a colour-only restyle keeps every step
+/// as it was instead of raising the second toward the first and splitting at the heading
+/// check it would newly trip.
+#[test]
+fn unchanged_source_steps_are_not_normalized_by_the_heading_guard() {
+    let mut doc = text_page(
+        "BT /F1 20 Tf 18 TL 100 700 Td (X) Tj /F1 15 Tf ( body body body) Tj 0 -18 Td /F1 10 Tf (X) Tj /F1 15 Tf ( body body body) Tj 0 -9 Td /F1 10 Tf (Third) Tj 0 -9 Td /F1 9 Tf (Fourth) Tj ET",
+    );
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the restyled rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 4, "the four rows stay four rows: {:?}", blocks[0].editor_text);
+    let steps = row_steps(&blocks[0], &lines);
+    for (step, want) in steps.iter().zip([18.0, 9.0, 9.0]) {
+        assert!((step - want).abs() < 0.5, "row step {step}, unchanged from the source {want}");
+    }
+}
+
+/// Guards the heading guard's size comparison against first-character sizes: row 1 opens
+/// with a 40 pt `X` but is mostly 60 pt (` Heading`), so the dominant sizes are [60, 40, 36]
+/// while the first sizes are [40, 40, 36]. The floors make steps 36/32.4; the guard must
+/// still recognize the heading pattern (by dominant size) and keep the steps within the
+/// reader's tolerance, or the recolour splits the paragraph it started from.
+#[test]
+fn a_heading_pattern_by_dominant_size_keeps_its_steps_together() {
+    let mut doc = text_page("BT /F1 40 Tf 32.1 TL 100 700 Td (X) Tj /F1 60 Tf ( Heading) Tj /F1 40 Tf T* (Two) Tj /F1 36 Tf T* (Three) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the restyled rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "the three rows stay three rows: {:?}", blocks[0].editor_text);
+    let steps = row_steps(&blocks[0], &lines);
+    assert!((steps[0] - 36.0).abs() < 0.5, "first step {}, floored at 0.9x40", steps[0]);
+    let scale = steps[0].abs().max(steps[1].abs());
+    assert!((steps[1] - steps[0]).abs() <= scale * 0.08 + 0.5, "steps {} and {}, within the heading tolerance", steps[0], steps[1]);
+}
+
 #[test]
 fn a_line_drawn_twice_is_replaced_everywhere() {
     // Fake bold: a line drawn twice at the same spot (each copy its own text object). The two
@@ -10922,6 +11261,29 @@ fn an_ocr_rewrite_goes_on_top_of_paint_over_where_it_lands() {
         let shows = ["Tj", "TJ", "'", "\""];
         assert!(ops.iter().skip(scan_at).any(|o| shows.iter().any(|s| o.is(s))), "{edit:?}: the rewrite is drawn over the scan");
     }
+}
+
+/// The reach pitch must cover steps the floor opens, not only the requested spacing:
+/// invisible 10 pt text enlarged to 40 pt at spacing 0.5 wraps to rows 36 pt apart (the
+/// 0.9 floor), far below where a pitch from the 10 pt source predicted; a scan image over
+/// those lower rows still lifts the revealed rewrite on top of it.
+#[test]
+fn a_floored_enlargement_still_goes_on_top_of_a_later_scan() {
+    let scan = "q 200 0 0 50 100 300 cm /Im0 Do Q";
+    let content = format!("BT /F1 10 Tf 3 Tr 100 500 Td (One two three four five six) Tj ET {scan}");
+    let mut doc = image_page_with(&content);
+    let style = text::BlockStyle {
+        size: Some(40.0),
+        line_spacing: Some(0.5),
+        width: Some(100.0),
+        ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..3) }],
+        ..Default::default()
+    };
+    text::rewrite_block(&mut doc, 0, 0, Some("One two three four five six"), &style).unwrap();
+    let ops = pdfcraft_content::parse(&page_content_bytes(&doc, 0)).ops;
+    let scan_at = ops.iter().position(|o| o.is("Do")).unwrap();
+    let shows = ["Tj", "TJ", "'", "\""];
+    assert!(ops.iter().skip(scan_at).any(|o| shows.iter().any(|s| o.is(s))), "the floored rows are drawn over the scan");
 }
 
 /// [`crate::Reach`] grows the old box to the move, the width either way and the lines below.

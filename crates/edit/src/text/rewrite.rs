@@ -744,7 +744,9 @@ struct LeadScale {
 
 fn line_lead(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, scale: &LeadScale) -> f64 {
     if let Some(m) = style.line_spacing {
-        return scale.size * m.clamp(0.5, 5.0);
+        // At least 0.9 of a line of the chosen size (#11384): a tighter step would reopen the
+        // rows as separate paragraphs, under the grouping's lower bound for their drawn size.
+        return scale.size * m.clamp(0.5, 5.0).max(0.9);
     }
     // From the first two rows (a row may hold several runs).
     let rows = block.rows.first().zip(block.rows.get(1)).and_then(|(upper, lower)| upper.first().zip(lower.first()));
@@ -1139,6 +1141,12 @@ pub(crate) fn rewrite_block_from(
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
+    // `line_lead` clamps the spacing and floors it (#11384), which would turn a non-finite
+    // spacing into a plausible step nobody asked for; refuse it here, on the path every
+    // caller shares. The other style numbers keep their downstream per-field refusals.
+    if style.line_spacing.is_some_and(|value| !value.is_finite()) {
+        return Err(EditError::Invalid("the line spacing must be a number".into()));
+    }
     let blocks = group_blocks(&lines);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
