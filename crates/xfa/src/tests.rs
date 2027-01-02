@@ -1517,15 +1517,48 @@ fn rich_paragraph_breaks_skip_columns_and_coalesce_at_a_shared_boundary() {
 
 #[test]
 fn rich_paragraph_breaks_warn_where_they_are_not_applied() {
-    let body = r#"First</p><p style="page-break-before:always">Second"#;
-    let warned = |xml: &str| layout_xml(xml).unwrap().warnings.iter().any(|w| w.contains("forced page break between paragraphs"));
-    let supported = rich_draw_form("2in", body);
-    assert!(!warned(&supported));
+    let warned = |xml: &str| layout_xml(xml).unwrap().warnings.iter().any(|w| w.contains("forced page break before, between or after"));
+    let between = rich_draw_form("2in", r#"First</p><p style="page-break-before:always">Second"#);
+    let leading = rich_draw_form("2in", r#"</p><p style="page-break-before:always">Only"#);
+    let trailing = rich_draw_form("2in", r#"First</p><p style="page-break-after:always">Last"#);
+    // Where the breaks are taken, nothing is reported; one after the whole draw is not.
+    assert!(!warned(&between));
+    assert!(!warned(&leading));
     assert!(!warned(&rich_draw_form("2in", "First</p><p>Second")));
+    assert!(warned(&trailing));
     // A fixed height, a rotation and a horizontal flow keep the text together.
-    assert!(warned(&supported.replace("w=\"2in\"", "w=\"2in\" h=\"1in\"")));
-    assert!(warned(&supported.replace("w=\"2in\"", "w=\"2in\" rotate=\"90\"")));
-    assert!(warned(&supported.replace("layout=\"tb\"", "layout=\"lr-tb\"")));
+    for xml in [&between, &leading] {
+        assert!(warned(&xml.replace("w=\"2in\"", "w=\"2in\" h=\"1in\"")));
+        assert!(warned(&xml.replace("w=\"2in\"", "w=\"2in\" rotate=\"90\"")));
+        assert!(warned(&xml.replace("layout=\"tb\"", "layout=\"lr-tb\"")));
+    }
+}
+
+#[test]
+fn rich_paragraph_parts_share_the_width_and_min_height_of_their_draw() {
+    let text = |form: &str, word: &str| {
+        let form = layout_xml(form).unwrap();
+        form.pages
+            .iter()
+            .enumerate()
+            .flat_map(|(n, p)| p.items.iter().map(move |i| (n, i)))
+            .find_map(|(n, i)| match i {
+                Item::Text(s) if s.text == word => Some((n, s.x)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    // Without a width, a short right-aligned part lines up with the longest one.
+    let aligned = |body: &str| rich_draw_form("2in", body).replace(" w=\"2in\"", "").replace("<font ", "<para hAlign=\"right\"/><font ");
+    let together = text(&aligned("A much longer first paragraph</p><p>Hi"), "Hi");
+    let split = text(&aligned(r#"A much longer first paragraph</p><p style="page-break-before:always">Hi"#), "Hi");
+    assert_eq!(split.0, together.0 + 1);
+    assert!((split.1 - together.1).abs() < 0.01, "{split:?} {together:?}");
+    // `minH` counts once for the draw: a later field still fits under its last part.
+    let xml = rich_draw_form("2in", r#"First</p><p style="page-break-before:always">Second"#)
+        .replace("<draw name=\"note\" w=\"2in\"", "<draw name=\"note\" w=\"2in\" minH=\"9.9in\"")
+        .replace("</subform></template>", "<draw name=\"tail\"><value><text>Tail</text></value></draw></subform></template>");
+    assert_eq!(text(&xml, "Tail").0, 1);
 }
 
 #[test]

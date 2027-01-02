@@ -515,18 +515,52 @@ impl Layouter<'_> {
         {
             let mut part = Node::Draw(Box::new(Draw { common: d.common.clone(), value: Value::Empty }));
             let mut origin = (x, inner_w);
-            for (index, group) in text.paragraphs.chunk_by(|a, b| !a.break_after && !b.break_before).enumerate() {
+            let groups: Vec<_> = text.paragraphs.chunk_by(|a, b| !a.break_after && !b.break_before).collect();
+            // A draw without a width keeps the width of all its text in every part, and its
+            // `minH` is a minimum for the parts together: the last one takes what is left.
+            let mut whole: Option<(u64, f64)> = None;
+            let mut placed = 0.0;
+            for (index, group) in groups.iter().enumerate() {
+                let last = index + 1 == groups.len();
                 if index > 0 || (group.first().is_some_and(|p| p.break_before) && self.page_has_flow()) {
                     self.break_frames(0.0, true)?;
                     if let Some(frame) = self.frames.last() {
                         origin = frame.inner_width();
                     }
                 }
+                let width = if d.common.w.is_none() {
+                    let bits = origin.1.to_bits();
+                    match whole {
+                        Some((avail, w)) if avail == bits => Some(w),
+                        _ => {
+                            let w = self.size_at(node, origin.1, ctx, depth, sib).0;
+                            self.check_measures()?;
+                            whole = Some((bits, w));
+                            Some(w)
+                        }
+                    }
+                } else {
+                    None
+                };
                 if let Node::Draw(draw) = &mut part {
-                    draw.value = Value::Rich(RichText { paragraphs: group.to_vec() });
+                    // The breaks this part starts and ends with are taken here; one left after the
+                    // whole draw is not applied, which drawing it reports.
+                    let mut paragraphs = group.to_vec();
+                    if let Some(first) = paragraphs.first_mut() {
+                        first.break_before = false;
+                    }
+                    if !last && let Some(end) = paragraphs.last_mut() {
+                        end.break_after = false;
+                    }
+                    draw.value = Value::Rich(RichText { paragraphs });
+                    if width.is_some() {
+                        draw.common.w = width;
+                    }
+                    draw.common.min_h = if last { d.common.min_h.map(|m| (m - placed).max(0.0)) } else { None };
                 }
                 let size = self.size_at(&part, origin.1, ctx, depth, sib);
                 self.check_measures()?;
+                placed += size.1;
                 self.flow_block(&part, origin.0, size, ctx, depth, sib)?;
             }
             return Ok(());
