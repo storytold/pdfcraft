@@ -1936,6 +1936,18 @@ evidence = ["crates/edit/src/tests.rs::paragraphs_move_and_rewrap_to_a_new_width
 notes = "existing paragraphs: drag the box to move it, drag the handle on its left or right edge to rewrap it to a new width (upright pages), including the half of the handle outside the box, which started an area selection instead (#2276); a wrap rejoins when the box is widened, with the number of spaces that wrap consumed (a typed run stays a run; a Chinese or Japanese word split adds none) and that count survives an incremental save and a full rewrite (#2529), and a newline that was typed stays; an unmarked line that fills the measure rejoins, a short line does not; the move is applied in page space through the paragraph's CTM, in its own q … Q; a click still opens it for typing (#40); once open, its frame grabs the box (click to select, drag to move) while the text keeps the caret, and the arrow keys nudge the selected box or image a point, Shift ten points (#1520)"
 
 [[feature]]
+id = "edit.text-outlines"
+title = "Choose which text blocks are outlined while editing"
+area = "C"
+tier = "P2"
+milestone = "M7"
+status = "shipped"
+commands = []
+tools = []
+evidence = ["crates/ui-egui/tests/it/text_outlines.rs::the_outlines_preference_picks_the_framed_paragraphs_and_leaves_all_editable", "crates/ui-egui/tests/it/text_outlines.rs::add_text_opens_a_paragraph_that_has_no_outline"]
+notes = "Preferences ▸ Documents and view ▸ Show text block outlines (#11948): Always (the default), On hover or selection, or Selected only, which also hides the width handles of the block under the pointer. Remembered across restarts (control channel: text-outlines always/hover/selected). The grey outline of text drawn as a clipping mask, which can't be edited, and the outlines of pictures are not part of it."
+
+[[feature]]
 id = "edit.paragraph-detection"
 title = "Detect paragraphs and text blocks for editing"
 area = "C"

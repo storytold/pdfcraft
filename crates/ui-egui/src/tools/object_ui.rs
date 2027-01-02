@@ -436,11 +436,11 @@ pub(crate) fn object_controls(
             .unwrap_or(Vec2::ZERO);
         let rects: Vec<Rect> = s.selected.iter().map(|o| screen(&xf, info, page, o)).collect();
         let shown: Vec<BezPath> = rects.iter().map(|r| outline_path(body, r.translate(offset))).collect();
-        SelectionOutline::solid(tl!("Selected object"), &shown).color(accent_ink(ui, 1.0)).show(ui);
+        SelectionOutline::solid(tl!("Selected object"), &shown).color(accent_ink(ui, 1.0)).show_at(ui, body.rect);
         if rects.len() > 1 {
             let union = rects.iter().fold(Rect::NOTHING, |u, r| u.union(*r)).translate(offset).expand(4.0);
             let group = [outline_path(body, union)];
-            SelectionOutline::faint(tl!("Selected objects"), &group).color(accent_ink(ui, 1.0)).show(ui);
+            SelectionOutline::faint(tl!("Selected objects"), &group).color(accent_ink(ui, 1.0)).show_at(ui, body.rect);
         }
     }
     None

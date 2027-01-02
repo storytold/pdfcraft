@@ -1040,9 +1040,50 @@ fn rect_path(rect: DocRect) -> BezPath {
     rect.to_path(0.1)
 }
 
-/// Edit text's paragraph controls on the pages of `body`: the faint outline of every closed
-/// paragraph, the box being dragged, the width frame of the paragraph under the pointer, and the open
-/// paragraph's editor. The press and the hover are the pass's part output's (`parts`): the press when
+/// Which closed paragraphs Edit text outlines (Preferences ▸ Show text block outlines, #11948).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextOutlines {
+    /// Every paragraph.
+    #[default]
+    Always,
+    /// The one under the pointer.
+    Hover,
+    /// None: only an open or selected paragraph has a frame.
+    Selected,
+}
+
+impl TextOutlines {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "always" => Some(Self::Always),
+            "hover" => Some(Self::Hover),
+            "selected" => Some(Self::Selected),
+            _ => None,
+        }
+    }
+
+    /// Whether closed paragraph `block` is outlined while `hovered` is the one under the pointer.
+    fn shows(self, block: usize, hovered: Option<usize>) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Hover => hovered == Some(block),
+            Self::Selected => false,
+        }
+    }
+}
+
+/// How [`paragraph_controls`] treats the closed paragraphs.
+#[derive(Clone, Copy)]
+pub(crate) struct ParagraphLook {
+    /// The Add text tool is in use, not Edit text.
+    pub adding_text: bool,
+    pub outlines: TextOutlines,
+}
+
+/// Edit text's paragraph controls on the pages of `body`: the faint outlines of the closed
+/// paragraphs that `look` shows, the box being dragged, the width frame of the paragraph under the
+/// pointer, and the open paragraph's editor. The press and the hover are the pass's part output's (`parts`): the press when
 /// its owner is a paragraph, and the `(page, block)` of the paragraph under the pointer. Returns the
 /// edit a rewrap or an applied paragraph gives.
 // A paragraph's width-frame handles count as that paragraph for the hover, so the frame stays shown
@@ -1054,7 +1095,7 @@ pub(crate) fn paragraph_controls(
     doc: &pdfcraft_engine::Document,
     parts: &PagePartsOutput,
     geo: PageGeometry<'_>,
-    adding_text: bool,
+    look: ParagraphLook,
 ) -> Option<Edit> {
     let press = parts.press.as_ref().filter(|p| matches!(p.owner, Owner::Paragraph { .. }));
     let hovered = match parts.hovered {
@@ -1069,7 +1110,8 @@ pub(crate) fn paragraph_controls(
         let boxes: Vec<Rect> = blocks.iter().map(|l| paragraph_box(&xf, &doc.info, page, l)).collect();
         open_waiting(session, doc, page, &blocks, &boxes, geo);
         let clip = xf.rect.intersect(geo.viewport);
-        outline_closed(ui, body, session, page, &boxes, clip);
+        let over = hovered.filter(|(p, _)| *p == page).map(|(_, block)| block);
+        outline_closed(ui, body, session, page, &boxes, clip, |block| look.outlines.shows(block, over));
         let masks: Vec<Rect> = blocks.iter().filter(|l| l.clips).map(|l| text_box(&xf, &doc.info, page, l)).filter(|m| m.is_positive()).collect();
         outline_masks(ui, body, page, &masks, clip, hovered.is_some_and(|(p, _)| p == page));
         draw_move(ui, body, session, page, &boxes, press);
@@ -1078,12 +1120,15 @@ pub(crate) fn paragraph_controls(
             .enumerate()
             .find_map(|(block, _)| craft::ui::runtime::pointer::active_part(ui.ctx(), width_frame_id(ui, page, block)).map(|_| (page, block)));
         let framed = held
-            .or(hovered)
+            // The width frame outlines the paragraph too, so it follows the same preference.
+            .or(hovered.filter(|(_, block)| look.outlines.shows(*block, over)))
             .filter(|(p, _)| *p == page)
             .and_then(|(_, block)| blocks.get(block).zip(boxes.get(block).copied()).map(|(l, b)| (block, l, b)));
         let mut clicked = None;
         edit = edit.or_else(|| width_frame(ui, body, session, doc, page, framed, geo, &mut clicked));
-        if adding_text && let Some(block) = clicked {
+        if look.adding_text
+            && let Some(block) = clicked
+        {
             edit = edit.or_else(|| open_by_click(session, doc, page, block, geo));
         }
     }
@@ -1137,14 +1182,22 @@ fn open_waiting(
     }
 }
 
-/// The faint outline of every closed paragraph on `page`, one control with every path.
-fn outline_closed(ui: &mut egui::Ui, body: &PageBody<'_>, session: &PageSession, page: usize, boxes: &[Rect], clip: Rect) {
+/// The faint outlines of the closed paragraphs on `page` that `shown` picks, one control with every path.
+fn outline_closed(
+    ui: &mut egui::Ui,
+    body: &PageBody<'_>,
+    session: &PageSession,
+    page: usize,
+    boxes: &[Rect],
+    clip: Rect,
+    shown: impl Fn(usize) -> bool,
+) {
     let open = session.line_editor.as_ref().filter(|e| e.page == page).map(|e| e.block);
     // A paragraph with no box (drawn as a clipping path, #4786) has nothing to outline.
     let paths: Vec<BezPath> = boxes
         .iter()
         .enumerate()
-        .filter(|(i, b)| Some(*i) != open && b.is_positive())
+        .filter(|(i, b)| Some(*i) != open && b.is_positive() && shown(*i))
         .take(MAX_OUTLINES)
         .map(|(_, b)| rect_path(doc_rect(&body.view, *b)))
         .collect();

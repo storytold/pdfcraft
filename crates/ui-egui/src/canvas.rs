@@ -1182,6 +1182,8 @@ struct PageBodyCx<'a> {
     text_links: bool,
     /// Preferences: the validation marks over signed signatures (#4221).
     signature_badges: bool,
+    /// Preferences: which closed paragraphs Edit text outlines (#11948).
+    text_outlines: crate::edit_text_ui::TextOutlines,
     /// No dialog, close prompt or palette over the pages.
     unobstructed: bool,
     /// Every page's size in view space, unturned by the view (`DocView::page_sizes`).
@@ -1815,11 +1817,12 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
             Some((Owner::Added { index }, page)) => Some((page, index)),
             _ => None,
         };
+        let look = crate::edit_text_ui::ParagraphLook { adding_text: cx.tool == QuickTool::AddText, outlines: cx.text_outlines };
         let edits = [
             crate::edit_text_ui::picture_controls(ui, body, session, cx.doc, cx.info, geo),
             crate::object_ui::object_controls(ui, body, session, cx.info, parts_out.press.as_slice(), geo),
             crate::content_ui::content_controls(ui, body, session, cx.doc, added_hovered, cx.view_key),
-            crate::edit_text_ui::paragraph_controls(ui, body, session, cx.doc, parts_out, geo, cx.tool == QuickTool::AddText),
+            crate::edit_text_ui::paragraph_controls(ui, body, session, cx.doc, parts_out, geo, look),
         ];
         // One edit per pass, the first control's that made one, as each control's own `or` keeps its first.
         if let Some(edit) = edits.into_iter().flatten().next() {
@@ -2234,6 +2237,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         comments_hidden: doc.comments_hidden(),
         text_links: app.text_links,
         signature_badges: app.show_signature_badges,
+        text_outlines: app.text_outlines,
         unobstructed,
         prefs: &app.comment_prefs,
         redact_hover: (app.redact_prefs.hover_fill, app.redact_prefs.opacity),

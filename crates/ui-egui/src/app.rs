@@ -314,6 +314,7 @@ impl PdfCraftApp {
             highlight_fields: true,
             units: Default::default(),
             show_page_boxes: false,
+            text_outlines: Default::default(),
             blank_paper: crate::paper::Paper::system(),
             mode_override: None,
             left: LeftPanel::AllTools,
