@@ -365,7 +365,7 @@ impl PdfCraftApp {
                             || v.session.all_text
                             || v.selection_waits_for_text().is_some()
                             || v.selected_text().is_some_and(|t| !t.is_empty())
-                            || v.session.picked_image.is_some()
+                            || !v.session.picked_images.is_empty()
                             || v.session.image_selection.is_some()
                             || v.session.comments.primary().is_some())
                 }))

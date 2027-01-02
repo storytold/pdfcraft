@@ -515,6 +515,7 @@ impl PdfCraftApp {
             last_snapshot_of: None,
             last_copied_image: None,
             last_copied_file: None,
+            last_copied_files: Vec::new(),
             clipboard,
             page_props_draft: None,
             delete_pages_draft: None,
@@ -980,7 +981,7 @@ impl PdfCraftApp {
         // Another tool lets go of a click whose picture is still being found.
         if self.quick_tool != QuickTool::Select {
             for view in &mut self.views {
-                view.session.pending_pick = None;
+                view.session.pending_picks.clear();
             }
         }
         // Forms' scripts read Highlight fields as `app.runtimeHighlight`.

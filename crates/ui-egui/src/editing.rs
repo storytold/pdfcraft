@@ -300,7 +300,7 @@ impl PdfCraftApp {
                 view.session.applied_editor = None;
                 // A picture picked with the Select tool may be the one this edit removed or moved:
                 // drop its highlight now, not on the next frame (which only comes with the next input).
-                view.session.picked_image = None;
+                view.session.picked_images.clear();
                 self.wake.wake();
                 if matches!(edit, Edit::AddAnnotation(_)) {
                     // A released drawing's raster can come now: it will have the annotation.
@@ -537,7 +537,7 @@ impl PdfCraftApp {
                     && let Some(view) = self.views.get_mut(i)
                 {
                     view.document_changed(ctx, &doc.info);
-                    view.session.picked_image = None;
+                    view.session.picked_images.clear();
                     if let Some((page, target, ambiguous_before)) = target_image {
                         let page_images = doc.page_images(page);
                         re_resolve_image_selection(view, page, &target, ambiguous_before, &page_images);
@@ -1294,7 +1294,7 @@ impl PdfCraftApp {
         let draft = view.session.forms.committed.take();
         view.session.marks_across_pages = None;
         view.session.comments.tool_done = false;
-        view.session.picked_image = None;
+        view.session.picked_images.clear();
         if let (Some(mut draft), Some(object)) = (draft, committed_field)
             && !view.session.forms.settle_quietly
         {
@@ -1657,7 +1657,7 @@ impl PdfCraftApp {
                 v.session.marks_across_pages.take(),
                 std::mem::take(&mut v.session.comments.tool_done),
                 v.session.applied_editor.take(),
-                v.session.picked_image.take(),
+                std::mem::take(&mut v.session.picked_images),
             )
         });
         // Tab `i`'s own document: it need not be the active tab (the old half of a comparison).
@@ -1666,7 +1666,7 @@ impl PdfCraftApp {
             v.session.marks_across_pages = marks;
             v.session.comments.tool_done = tool_done;
             v.session.applied_editor = editor;
-            v.session.picked_image = image;
+            v.session.picked_images = image;
         }
         let Err(e) = result else {
             return ScrollCommit::Settled;

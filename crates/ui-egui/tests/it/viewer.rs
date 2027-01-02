@@ -2881,7 +2881,7 @@ fn a_clicked_picture_is_selected_and_copied_in_its_original_format() {
     let i = h.state().active.unwrap();
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
     crate::support::pick_page_picture(&mut h, at);
-    assert_eq!(h.state().views[i].session.picked_image.map(|p| (p.page, p.index)), Some((0, 0)));
+    assert_eq!(h.state().views[i].session.picked_images.first().map(|p| (p.page, p.index)), Some((0, 0)));
     h.event(egui::Event::Copy);
     h.run_steps(2);
     let (name, bytes) = h.state().last_copied_file.clone().expect("the image was copied as a file");
@@ -2891,7 +2891,7 @@ fn a_clicked_picture_is_selected_and_copied_in_its_original_format() {
     // Escape deselects.
     h.key_press(egui::Key::Escape);
     h.run_steps(1);
-    assert_eq!(h.state().views[i].session.picked_image, None);
+    assert!(h.state().views[i].session.picked_images.is_empty());
 }
 
 /// A picture picked with the Select tool, then deleted in Edit text & images, leaves no highlight
@@ -2903,7 +2903,7 @@ fn a_picked_picture_that_is_deleted_in_edit_mode_loses_its_highlight() {
     let id = h.state().views[i].id;
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
     crate::support::pick_page_picture(&mut h, at);
-    assert!(h.state().views[i].session.picked_image.is_some(), "picked with the Select tool");
+    assert!(!h.state().views[i].session.picked_images.is_empty(), "picked with the Select tool");
     // Edit text & images: click the picture, delete it with the Delete key.
     assert!(h.execute("edit.edit_text"));
     h.run_steps(2);
@@ -2917,7 +2917,7 @@ fn a_picked_picture_that_is_deleted_in_edit_mode_loses_its_highlight() {
     // One frame, no more input: the highlight goes at once, it does not wait for a click.
     h.run_steps(1);
     assert!(h.state().session.get(id).unwrap().page_images(0).is_empty(), "the picture is gone");
-    assert_eq!(h.state().views[i].session.picked_image, None, "and so is its highlight");
+    assert!(h.state().views[i].session.picked_images.is_empty(), "and so is its highlight");
 }
 
 /// The highlight goes in the very edit that removes the picture, not on a later frame: the window
@@ -2928,12 +2928,12 @@ fn an_edit_clears_the_picked_picture_at_once() {
     let i = h.state().active.unwrap();
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
     crate::support::pick_page_picture(&mut h, at);
-    assert!(h.state().views[i].session.picked_image.is_some(), "picked with the Select tool");
+    assert!(!h.state().views[i].session.picked_images.is_empty(), "picked with the Select tool");
     let delete = pdfcraft_engine::Edit::EditPageImage { page: 0, index: 0, change: pdfcraft_engine::ImageEdit::Delete };
     let ctx_h = h.ctx.clone();
     assert!(h.state_mut().apply_edit(&ctx_h, delete));
     // No frame has run since the edit.
-    assert_eq!(h.state().views[i].session.picked_image, None);
+    assert!(h.state().views[i].session.picked_images.is_empty());
 }
 
 #[test]
@@ -3026,13 +3026,379 @@ fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
     // On the caption ("WWWWWWW" at y 130–170 of 300, from x 15).
     let at = egui::pos2(r.left() + 60.0 / 200.0 * r.width(), r.top() + (300.0 - 145.0) / 300.0 * r.height());
     crate::support::pick_page_picture(&mut h, at);
-    assert_eq!(h.state().views[i].session.picked_image.map(|p| (p.page, p.index)), Some((0, 0)));
+    assert_eq!(h.state().views[i].session.picked_images.first().map(|p| (p.page, p.index)), Some((0, 0)));
     h.event(egui::Event::Copy);
     h.run_steps(2);
     let (name, bytes) = h.state().last_copied_file.clone().expect("the picture was copied");
     assert_eq!(name, "scan p1 img1.png");
     let png = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap().into_rgba8();
     assert_eq!(png.into_raw(), vec![255, 0, 0, 255, 0, 0, 255, 255]);
+}
+
+/// A 200×300 page with two 60×60 pictures of one pixel each: red on the left, blue on the right.
+fn two_pictures_pdf() -> Vec<u8> {
+    two_pictures_pdf_of(0, [1, 1])
+}
+
+/// [`two_pictures_pdf`] with a comment of `padding` bytes, to make the file large, and a blue picture of `blue` pixels.
+fn two_pictures_pdf_of(padding: usize, blue: [usize; 2]) -> Vec<u8> {
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R /Im2 6 0 R >> >> >>".to_vec(),
+        stream("", b"q 60 0 0 60 20 200 cm /Im1 Do Q q 60 0 0 60 120 200 cm /Im2 Do Q"),
+        stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[255, 0, 0]),
+        stream(
+            &format!("/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8", blue[0], blue[1]),
+            &[0, 0, 255].repeat(blue[0] * blue[1]),
+        ),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    pdf.push(b'%');
+    pdf.extend(std::iter::repeat_n(b'x', padding));
+    pdf.push(b'\n');
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    pdf
+}
+
+/// Selecting multiple pictures with Ctrl/Cmd-click or Shift-click selects them together, toggles
+/// individual pictures on repeat modified click, keeps the selection on modified click over empty
+/// space, and copies all selected pictures as files on Copy.
+#[test]
+fn ctrl_and_shift_click_select_and_copy_multiple_pictures() {
+    let pdf = two_pictures_pdf();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = app_on(Arc::new(ScriptedFiles::new()), &Written::default());
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "two.pdf", None, pdf).unwrap();
+            app
+        }
+    });
+    crate::support::settle(&mut h);
+    let i = h.state().active.unwrap();
+    let r = h.state().views[i].page_screen_rect(0).expect("on screen");
+    let pt = |x: f32, y: f32| egui::pos2(r.left() + x / 200.0 * r.width(), r.top() + (300.0 - y) / 300.0 * r.height());
+    let click_mod = |h: &mut Harness<'_, PdfCraftApp>, p: egui::Pos2, modifiers: egui::Modifiers| {
+        h.hover_at(p);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers });
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers });
+        h.run_steps(4);
+    };
+
+    let img1 = pt(50.0, 230.0);
+    let img2 = pt(150.0, 230.0);
+    let empty = pt(100.0, 80.0);
+
+    // Plain click selects first image; Ctrl/Cmd-click adds second image.
+    click_mod(&mut h, img1, egui::Modifiers::NONE);
+    assert_eq!(h.state().views[i].session.picked_images.iter().map(|p| (p.page, p.index)).collect::<Vec<_>>(), vec![(0, 0)]);
+
+    click_mod(&mut h, img2, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().views[i].session.picked_images.iter().map(|p| (p.page, p.index)).collect::<Vec<_>>(), vec![(0, 0), (0, 1)]);
+
+    // Ctrl-click on empty space keeps the selection.
+    click_mod(&mut h, empty, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().views[i].session.picked_images.len(), 2);
+
+    // Copy copies both images as files.
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    let copied = h.state().last_copied_files.clone();
+    assert_eq!(copied.len(), 2);
+    assert_eq!(copied[0].0, "two p1 img1.png");
+    assert_eq!(copied[1].0, "two p1 img2.png");
+    let png1 = image::load_from_memory_with_format(&copied[0].1, image::ImageFormat::Png).unwrap().into_rgba8();
+    let png2 = image::load_from_memory_with_format(&copied[1].1, image::ImageFormat::Png).unwrap().into_rgba8();
+    assert_eq!(png1.into_raw(), vec![255, 0, 0, 255]);
+    assert_eq!(png2.into_raw(), vec![0, 0, 255, 255]);
+
+    // The menu's Copy on one of the selected pictures copies them all.
+    let menu_copy = |h: &mut Harness<'_, PdfCraftApp>, p: egui::Pos2| {
+        h.hover_at(p);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+        }
+        h.run_steps(2);
+        h.get_by_label("Copy").click();
+        h.run_steps(3);
+    };
+    h.state_mut().last_copied_files.clear();
+    menu_copy(&mut h, img2);
+    assert_eq!(h.state().last_copied_files.len(), 2);
+
+    // Ctrl-click on an already-selected image toggles it off.
+    click_mod(&mut h, img1, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().views[i].session.picked_images.iter().map(|p| (p.page, p.index)).collect::<Vec<_>>(), vec![(0, 1)]);
+
+    // The menu's Copy on a picture that is not selected copies that picture, not the selected one.
+    menu_copy(&mut h, img1);
+    assert_eq!(h.state().last_copied_image.clone().map(|(_, _, rgba)| rgba), Some(vec![255, 0, 0, 255]));
+
+    // Shift-click adds the first image back.
+    click_mod(&mut h, img1, egui::Modifiers::SHIFT);
+    assert_eq!(h.state().views[i].session.picked_images.iter().map(|p| (p.page, p.index)).collect::<Vec<_>>(), vec![(0, 1), (0, 0)]);
+
+    // Escape clears all selected images.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(1);
+    assert!(h.state().views[i].session.picked_images.is_empty());
+}
+
+/// The two pictures in an app whose clipboard gives copied files back, as the system's does. `name` names the copied
+/// files, so it is each test's own.
+fn two_pictures_with_files(name: &'static str) -> Harness<'static, PdfCraftApp> {
+    pictures_with_files(name, two_pictures_pdf())
+}
+
+/// [`two_pictures_with_files`] over `pdf`.
+fn pictures_with_files(name: &'static str, pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let clipboard = craft::platform::clipboard::MemoryClipboard::default();
+        let mut app = PdfCraftApp::with_host(crate::support::host(), crate::support::services(clipboard));
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), name, None, pdf).unwrap();
+        app
+    });
+    crate::support::settle(&mut h);
+    h
+}
+
+/// The middle of the red (0) or the blue (1) picture on screen.
+fn picture_centre(h: &Harness<'_, PdfCraftApp>, index: usize) -> egui::Pos2 {
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+    let x = [50.0, 150.0][index];
+    egui::pos2(r.left() + x / 200.0 * r.width(), r.top() + 70.0 / 300.0 * r.height())
+}
+
+fn menu_pick(h: &mut Harness<'_, PdfCraftApp>, at: egui::Pos2, row: &str) {
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+    }
+    h.run_steps(2);
+    h.get_by_label(row).click();
+    h.run_steps(3);
+}
+
+fn image_rects(h: &Harness<'_, PdfCraftApp>) -> Vec<[f64; 4]> {
+    let id = h.state().views[0].id;
+    h.state().session.get(id).unwrap().page_images(0).iter().map(|i| i.rect).collect()
+}
+
+/// Pastes as Linux delivers copied files: their paths come as the paste's text too.
+fn paste_files(h: &mut Harness<'_, PdfCraftApp>) {
+    h.event(egui::Event::Paste("file:///copied.png".into()));
+    h.run_steps(4);
+}
+
+/// Copy Image in Original Format on one of the pictures picked together copies them all, and Paste puts them all on
+/// the page, apart from each other, in one undo step. A picture that is not picked is copied and pasted alone.
+#[test]
+fn pictures_copied_together_from_the_menu_paste_together() {
+    let mut h = two_pictures_with_files("menu-many.pdf");
+    let (red, blue) = (picture_centre(&h, 0), picture_centre(&h, 1));
+    crate::support::pick_page_picture(&mut h, red);
+    menu_pick(&mut h, blue, "Copy Image in Original Format");
+    assert_eq!(h.state().last_copied_files.len(), 1, "the blue picture is not picked");
+
+    crate::support::pick_page_picture(&mut h, blue);
+    menu_pick(&mut h, blue, "Copy Image in Original Format");
+    assert_eq!(h.state().last_copied_files.len(), 2);
+
+    paste_files(&mut h);
+    let rects = image_rects(&h);
+    assert_eq!(rects.len(), 4);
+    assert_ne!(rects[2], rects[3], "neither hides the other");
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(image_rects(&h).len(), 2, "one undo step");
+
+    // Pixels copied since are what Paste takes.
+    menu_pick(&mut h, red, "Copy Image");
+    h.event(egui::Event::PasteImage(Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED))));
+    h.run_steps(4);
+    assert_eq!(image_rects(&h).len(), 3);
+}
+
+/// Pictures selected together in Edit a PDF are copied as files, all of them, while Paste still puts the objects back
+/// at their size; pictures copied with the Select tool since are newer than the objects.
+#[test]
+fn pictures_copied_together_in_edit_mode_are_all_copied_as_files() {
+    let mut h = two_pictures_with_files("edit-many.pdf");
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(3);
+    h.event(egui::Event::Copy);
+    h.run_steps(3);
+    assert_eq!(h.state().last_copied_files.len(), 2);
+    paste_files(&mut h);
+    let width = |r: &[f64; 4]| r[2] - r[0];
+    let rects = image_rects(&h);
+    assert_eq!(rects.len(), 4);
+    assert!(rects.iter().all(|r| (width(r) - width(&rects[0])).abs() < 0.01), "objects keep their size: {rects:?}");
+    assert!(h.execute("edit.undo"));
+    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Select;
+    h.run_steps(3);
+
+    for index in [0, 1] {
+        let at = picture_centre(&h, index);
+        crate::support::pick_page_picture(&mut h, at);
+    }
+    h.event(egui::Event::Copy);
+    h.run_steps(3);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(3);
+    paste_files(&mut h);
+    let rects = image_rects(&h);
+    assert_eq!(rects.len(), 4);
+    assert!(width(&rects[3]) < width(&rects[0]), "the files, at their own size: {rects:?}");
+}
+
+/// Selects both pictures as objects in Edit a PDF and copies them.
+fn copy_both_as_objects(h: &mut Harness<'_, PdfCraftApp>) {
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(3);
+    h.event(egui::Event::Copy);
+    h.run_steps(3);
+    assert_eq!(h.state().last_copied_files.len(), 2);
+}
+
+/// Picks both pictures with the Select tool and copies them.
+fn copy_both_picked(h: &mut Harness<'_, PdfCraftApp>) {
+    for index in [0, 1] {
+        let at = picture_centre(h, index);
+        crate::support::pick_page_picture(h, at);
+    }
+    h.event(egui::Event::Copy);
+    h.run_steps(3);
+    assert_eq!(h.state().last_copied_files.len(), 2);
+}
+
+/// A picture the paste itself brings is newer than the files copied before it, and than the objects copied before them.
+#[test]
+fn a_delivered_picture_wins_over_copied_files_and_older_objects() {
+    let mut h = two_pictures_with_files("delivered.pdf");
+    copy_both_as_objects(&mut h);
+    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Select;
+    h.run_steps(3);
+    copy_both_picked(&mut h);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(3);
+    h.event(egui::Event::PasteImage(Arc::new(egui::ColorImage::filled([5, 5], egui::Color32::GREEN))));
+    h.run_steps(4);
+    assert_eq!(image_rects(&h).len(), 3, "the delivered picture alone");
+}
+
+/// Copied pictures pasted anywhere on a page stay on it, as far apart as in the middle, and none hides another, also when
+/// a large one lies over a small one.
+#[test]
+fn pictures_pasted_near_a_page_edge_do_not_hide_each_other() {
+    for (name, blue) in [("corner.pdf", [1, 1]), ("corner-mixed.pdf", [150, 230])] {
+        let mut h = pictures_with_files(name, two_pictures_pdf_of(0, blue));
+        copy_both_picked(&mut h);
+        let mut apart = None;
+        for at in [[100.0, 150.0], [190.0, 150.0], [199.0, 1.0], [1.0, 299.0], [1.0, 1.0]] {
+            let before = image_rects(&h).len();
+            let ctx = h.ctx.clone();
+            assert!(h.state_mut().paste_image_at(&ctx, 0, at));
+            h.run_steps(3);
+            let rects = image_rects(&h);
+            let [red, blue] = rects[before..] else { panic!("two pictures: {rects:?}") };
+            // From one top-left corner to the other.
+            let offset = [blue[0] - red[0], blue[3] - red[3]];
+            let middle = *apart.get_or_insert(offset);
+            assert!(offset.iter().zip(middle).all(|(a, b)| (a - b).abs() < 0.01), "{name} at {at:?}: {offset:?}, in the middle {middle:?}");
+            let covered = red[0] >= blue[0] && red[1] >= blue[1] && red[2] <= blue[2] && red[3] <= blue[3];
+            assert!(!covered, "{name} at {at:?}: {red:?} is under {blue:?}");
+            for r in [red, blue] {
+                assert!(r[0] >= -0.01 && r[1] >= -0.01 && r[2] <= 200.01 && r[3] <= 300.01, "on the page: {r:?}");
+            }
+        }
+    }
+}
+
+/// Pasting the same pictures again puts them exactly over the first ones: the new ones are selected all the same.
+#[test]
+fn pictures_pasted_again_in_the_same_place_are_selected() {
+    let mut h = two_pictures_with_files("again.pdf");
+    copy_both_picked(&mut h);
+    paste_files(&mut h);
+    paste_files(&mut h);
+    assert_eq!(image_rects(&h).len(), 6);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert_eq!(image_rects(&h).len(), 4, "Delete takes the two just pasted");
+}
+
+/// Create ▸ Clipboard takes the pictures copied together in Edit a PDF, a page each.
+#[test]
+fn create_from_clipboard_takes_pictures_copied_together_in_edit_mode() {
+    let mut h = two_pictures_with_files("create-many.pdf");
+    copy_both_as_objects(&mut h);
+    assert!(h.execute("create.clipboard"));
+    h.run_steps(3);
+    assert_eq!(h.state().views.len(), 2, "a new document opened");
+    let id = h.state().views[1].id;
+    assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), 2);
+}
+
+/// On a large file a page's pictures are found on a job: a click made meanwhile is kept when the next one adds to it.
+#[test]
+fn clicks_made_while_the_pictures_are_being_found_all_count() {
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let host = crate::support::host_with(jobs.clone(), Arc::new(ScriptedFiles::new()));
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(host);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "large.pdf", None, two_pictures_pdf_of(8 * 1024 * 1024, [1, 1])).unwrap();
+        app
+    });
+    for _ in 0..600 {
+        jobs.run_all();
+        h.run_steps(2);
+        if h.state().views[0].page_screen_rect(0).is_some() {
+            break;
+        }
+    }
+    for index in [0, 1] {
+        let at = picture_centre(&h, index);
+        crate::support::pick_page_picture(&mut h, at);
+    }
+    assert!(h.state().views[0].session.picked_images.is_empty(), "the pictures are not known yet");
+    for _ in 0..5 {
+        jobs.run_all();
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().views[0].session.picked_images.iter().map(|p| p.index).collect::<Vec<_>>(), vec![0, 1]);
 }
 
 /// A picture in Edit text & images, right-clicked so its menu is open (in a tall window, so the

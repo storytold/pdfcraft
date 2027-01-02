@@ -375,7 +375,8 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
     });
     // A text selection whose pages are still being read copies once they are.
     let has_text = view.selected_text().is_some() || view.selection_waits_for_text().is_some();
-    let can_copy_items = cx.can_copy && (view.session.image_selection.is_some() || has_text || picture_under.is_some());
+    let can_copy_items =
+        cx.can_copy && (view.session.image_selection.is_some() || !view.session.picked_images.is_empty() || has_text || picture_under.is_some());
     let perms = PageMenuPerms {
         can_modify,
         can_assemble: cx.doc.allows_assembly(),

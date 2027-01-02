@@ -1336,6 +1336,7 @@ impl crate::PdfCraftApp {
             let image = ClipboardImage { width: w, height: h, rgba: rgba.clone() };
             self.clipboard.write_image(&image).map(|_| ()).map_err(|e| e.to_string())?;
             self.last_copied_file = None;
+            self.last_copied_files.clear();
             self.last_copied_image = Some((w, h, rgba));
             Ok((w, h))
         });
@@ -1531,6 +1532,9 @@ impl crate::PdfCraftApp {
     }
 
     fn paste_image_internal(&mut self, ctx: &egui::Context, page: usize, rect: Option<[f64; 4]>, at: Option<[f64; 2]>) -> bool {
+        if rect.is_none() && self.holds_copied_files() {
+            return self.paste_copied_files(ctx, page, at);
+        }
         // Text on the clipboard beats an image copied in the app before it.
         let system = if self.clipboard.has(&[TEXT]) {
             Some(crate::create_ui::Clip::Text(String::new()))
@@ -1542,6 +1546,70 @@ impl crate::PdfCraftApp {
             })
         };
         self.paste_image_with_system(ctx, page, rect, at, system, cfg!(not(target_arch = "wasm32")), None)
+    }
+
+    /// Paste the image files the app copied last onto `page`, centred there or at `at` (user space): several cascade
+    /// down and to the right, so each shows, and are one undo step.
+    pub(crate) fn paste_copied_files(&mut self, ctx: &egui::Context, page: usize, at: Option<[f64; 2]>) -> bool {
+        const CASCADE: f64 = 18.0;
+        let files = self.last_copied_files.clone();
+        if files.len() < 2 {
+            return self.paste_image_with_system(ctx, page, None, at, None, false, None);
+        }
+        let Some((i, id)) = self.active_ids() else { return false };
+        let Some(doc) = self.session.get(id) else { return false };
+        if !doc.allows_modification() {
+            self.notify_error(tl!("The document's security settings don't allow this change"));
+            return false;
+        }
+        let Some(info) = doc.info.pages.get(page) else { return false };
+        let (pw, ph) = (f64::from(info.width), f64::from(info.height));
+        // Added content uses the page's bottom-left display origin; rendered view space is y-down.
+        let centre = at.map_or([pw / 2.0, ph / 2.0], |at| {
+            let view = info.user_to_view(at[0] as f32, at[1] as f32).map(f64::from);
+            [view[0], ph - view[1]]
+        });
+        let before = doc.editable_objects(page).unwrap_or_default();
+        let count = files.len();
+        let sizes: Vec<(f64, f64)> = files
+            .iter()
+            .map(|(_, bytes)| {
+                let (raw_w, raw_h) = pdfcraft_engine::image_dimensions(bytes).map_or((100.0, 100.0), |(w, h)| (f64::from(w), f64::from(h)));
+                let k = ((pw * 0.8) / raw_w.max(1.0)).min((ph * 0.8) / raw_h.max(1.0)).min(1.0);
+                (raw_w * k, raw_h * k)
+            })
+            .collect();
+        // Each picture takes at most 80% of the page, so the steps have room; many large ones take smaller steps.
+        let steps = (count - 1) as f64;
+        let (widest, tallest) = sizes.iter().fold((0.0_f64, 0.0_f64), |(x, y), (w, h)| (x.max(*w), y.max(*h)));
+        let step = (CASCADE.min((pw - widest) / steps), CASCADE.min((ph - tallest) / steps));
+        // One top-left corner for the whole cascade, which fits on the page from there: placed each on its own, a large
+        // picture could cover a small one.
+        let left = (centre[0] - widest / 2.0).min(pw - widest - steps * step.0).max(0.0);
+        let top = (centre[1] + tallest / 2.0).max(tallest + steps * step.1).min(ph);
+        let edits = files
+            .into_iter()
+            .zip(sizes)
+            .enumerate()
+            .map(|(n, ((name, bytes), (w, h)))| {
+                let (x, y) = (left + n as f64 * step.0, top - h - n as f64 * step.1);
+                pdfcraft_engine::Edit::AddImage { page, rect: Some([x, y, x + w, y + h]), name, bytes: std::sync::Arc::new(bytes) }
+            })
+            .collect();
+        if !self.apply_edit(ctx, pdfcraft_engine::Edit::Batch { label: "Paste".into(), edits }) {
+            return false;
+        }
+        self.quick_tool = crate::QuickTool::EditText;
+        if let (Some((generation, Ok(after))), Some(view)) =
+            (self.session.get(id).map(|d| (d.edit_generation(), d.editable_objects(page))), self.views.get_mut(i))
+        {
+            view.go_to_page(page);
+            view.session.content.selected = None;
+            view.session.image_selection = None;
+            view.session.objects.select_pasted(page, generation, &before, after);
+        }
+        self.notify_fmt("{count} images pasted", &[("count", &count.to_string())]);
+        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1573,6 +1641,7 @@ impl crate::PdfCraftApp {
                     .is_some_and(|(w, h, bytes)| *w as usize == width && *h as usize == height && bytes.as_slice() == rgba.as_slice());
                 if !is_same {
                     self.last_copied_file = None;
+                    self.last_copied_files.clear();
                     self.last_copied_image = Some((width as u32, height as u32, rgba.clone()));
                 }
                 crate::create_ui::png_from_rgba(width, height, &rgba).ok().map(|b| ("pasted_image.png".to_string(), b))
@@ -1582,6 +1651,7 @@ impl crate::PdfCraftApp {
                 if matches!(system, Some(crate::create_ui::Clip::Text(_))) || (system_authoritative && system.is_none()) {
                     self.last_copied_image = None;
                     self.last_copied_file = None;
+                    self.last_copied_files.clear();
                     self.notify_tr("No image on clipboard to paste");
                     return false;
                 }
@@ -1602,6 +1672,7 @@ impl crate::PdfCraftApp {
                     } else {
                         // System clipboard has a newer / external image!
                         self.last_copied_file = None;
+                        self.last_copied_files.clear();
                         self.last_copied_image = Some((img_width as u32, img_height as u32, img_bytes.clone()));
                         crate::create_ui::png_from_rgba(img_width, img_height, &img_bytes).ok().map(|b| ("clipboard_image.png".to_string(), b))
                     }

@@ -407,7 +407,7 @@ fn reading_click_on_a_scan_margin_never_picks_the_background() {
     let mut h = open(text_over_page_image(3), "150", false);
     let blank = at(&h, 27.0, 180.0);
     mouse_click(&mut h, blank);
-    assert!(h.state().views[0].session.picked_image.is_none(), "blank part of a searchable scan");
+    assert!(h.state().views[0].session.picked_images.is_empty(), "blank part of a searchable scan");
 }
 
 #[test]
@@ -416,7 +416,7 @@ fn reading_click_on_an_image_only_page_leaves_it_unselected() {
     let mid = at(&h, 150.0, 200.0);
     mouse_click(&mut h, mid);
     h.run_steps(8);
-    assert!(h.state().views[0].session.picked_image.is_none(), "scan with no glyphs");
+    assert!(h.state().views[0].session.picked_images.is_empty(), "scan with no glyphs");
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn reading_click_near_a_word_does_not_pick_a_scan_with_print_margins() {
     let mut h = open(page_backdrop("278 0 0 376 11 12", "BT /F1 12 Tf 0 Tr 40 300 Td (MINT) Tj ET"), "125", false);
     let between_lines = at(&h, 70.0, 292.0);
     mouse_click(&mut h, between_lines);
-    assert!(h.state().views[0].session.picked_image.is_none(), "page picture just inside the crop box");
+    assert!(h.state().views[0].session.picked_images.is_empty(), "page picture just inside the crop box");
 }
 
 #[test]
@@ -432,7 +432,7 @@ fn reading_click_on_a_photo_in_the_page_still_picks_the_photo() {
     let mut h = open(page_backdrop("180 0 0 150 60 115", ""), "150", false);
     let mid = at(&h, 150.0, 200.0);
     mouse_click(&mut h, mid);
-    assert!(h.state().views[0].session.picked_image.is_some(), "an ordinary inset photo");
+    assert!(!h.state().views[0].session.picked_images.is_empty(), "an ordinary inset photo");
 }
 
 /// A 300×400 page drawn by one Form at twice the Form's size, as programs that place a page on another write it. `art`
@@ -467,7 +467,7 @@ fn reading_click_on_a_photo_in_page_sized_artwork_picks_the_photo() {
     let mut h = open(page_from_a_form("q 30 57.5 90 75 re W n 150 0 0 200 0 0 cm /Main Do Q q 30 0 0 20 10 170 cm /Small Do Q"), "150", false);
     let photo = at(&h, 150.0, 200.0);
     mouse_click(&mut h, photo);
-    let [left, bottom, right, top] = h.state().views[0].session.picked_image.expect("a photo smaller than the page").rect;
+    let [left, bottom, right, top] = h.state().views[0].session.picked_images.first().expect("a photo smaller than the page").rect;
     assert!(left > 50.0 && bottom > 105.0 && right < 250.0 && top < 275.0, "the photo is marked, not the page: {left} {bottom} {right} {top}");
     h.event(egui::Event::Copy);
     h.run_steps(2);
@@ -476,7 +476,7 @@ fn reading_click_on_a_photo_in_page_sized_artwork_picks_the_photo() {
     // Copy would give the photo here too, so these clicks pick nothing.
     for beside in [at(&h, 50.0, 360.0), at(&h, 150.0, 60.0)] {
         mouse_click(&mut h, beside);
-        assert!(h.state().views[0].session.picked_image.is_none(), "the other picture, and a gap");
+        assert!(h.state().views[0].session.picked_images.is_empty(), "the other picture, and a gap");
     }
 }
 
@@ -485,7 +485,7 @@ fn reading_click_on_a_scan_in_page_sized_artwork_leaves_it_unselected() {
     let mut h = open(page_from_a_form("q 150 0 0 200 0 0 cm /Main Do Q q 90 0 0 75 30 57.5 cm /Small Do Q"), "150", false);
     for spot in [at(&h, 150.0, 60.0), at(&h, 150.0, 200.0)] {
         mouse_click(&mut h, spot);
-        assert!(h.state().views[0].session.picked_image.is_none(), "the scan, and a picture on it");
+        assert!(h.state().views[0].session.picked_images.is_empty(), "the scan, and a picture on it");
     }
 }
 
@@ -496,7 +496,7 @@ fn a_click_on_text_does_not_select_the_page_image() {
         let word = at(&h, 40.0 + 4.5 * 7.2, 304.0);
         assert_eq!(wait_for_cursor(&mut h, word, |c| c == egui::CursorIcon::Text), egui::CursorIcon::Text);
         mouse_click(&mut h, word);
-        assert!(h.state().views[0].session.picked_image.is_none(), "the I-beam was over text (Tr {mode})");
+        assert!(h.state().views[0].session.picked_images.is_empty(), "the I-beam was over text (Tr {mode})");
         assert!(h.state().views[0].selected_text().is_none());
     }
 }
@@ -511,7 +511,7 @@ fn clearing_text_does_not_select_the_page_image() {
     assert_eq!(h.state().views[0].selected_text().as_deref(), Some("TWO SIX"));
     mouse_click(&mut h, blank);
     assert!(h.state().views[0].selected_text().is_none());
-    assert!(h.state().views[0].session.picked_image.is_none());
+    assert!(h.state().views[0].session.picked_images.is_empty());
 }
 
 #[test]
@@ -543,14 +543,14 @@ fn dragging_across_invisible_ocr_text_selects_the_words_instead_of_the_scan() {
     let mut h = open(text_over_page_image(3), "150", false);
     let background = at(&h, 150.0, 180.0);
     crate::support::pick_page_picture(&mut h, background);
-    assert!(h.state().views[0].session.picked_image.is_some(), "a deliberate pick still selects the scan");
+    assert!(!h.state().views[0].session.picked_images.is_empty(), "a deliberate pick still selects the scan");
 
     // In 12 pt Courier each glyph is 7.2 points wide. Start inside the T and release inside the X.
     let start = at(&h, 40.0 + 4.5 * 7.2, 304.0);
     let end = at(&h, 40.0 + 10.5 * 7.2, 304.0);
     mouse_drag(&mut h, start, end - start);
     assert_eq!(h.state().views[0].selected_text().as_deref(), Some("TWO SIX"));
-    assert!(h.state().views[0].session.picked_image.is_none(), "the underlying image stays unselected after the drag");
+    assert!(h.state().views[0].session.picked_images.is_empty(), "the underlying image stays unselected after the drag");
 }
 
 /// With the Select tool a click on a link over a picture follows the link and picks no picture; one
@@ -560,12 +560,12 @@ fn a_click_on_a_link_over_a_picture_follows_it_and_picks_no_picture() {
     let mut h = open(linked_picture_pdf(), "150", false);
     let beside = at(&h, 70.0, 300.0);
     mouse_click(&mut h, beside);
-    assert!(h.state().views[0].session.picked_image.is_some(), "the picture beside the link is picked");
-    h.state_mut().views[0].session.picked_image = None;
+    assert!(!h.state().views[0].session.picked_images.is_empty(), "the picture beside the link is picked");
+    h.state_mut().views[0].session.picked_images.clear();
     let on_link = at(&h, 150.0, 300.0);
     mouse_click(&mut h, on_link);
     assert_eq!(pending_url(&h).as_deref(), Some("https://example.org/"), "the link is followed");
-    assert!(h.state().views[0].session.picked_image.is_none(), "and no picture is picked");
+    assert!(h.state().views[0].session.picked_images.is_empty(), "and no picture is picked");
 }
 
 /// The I-beam drops over a link only where a press would go to it: with the Select tool the link's
@@ -1812,10 +1812,10 @@ fn a_drag_from_a_link_lets_the_picked_picture_go() {
     let mut h = open(linked_picture_pdf(), "150", false);
     let beside = at(&h, 70.0, 300.0);
     mouse_click(&mut h, beside);
-    assert!(h.state().views[0].session.picked_image.is_some(), "the picture is picked");
+    assert!(!h.state().views[0].session.picked_images.is_empty(), "the picture is picked");
     let on_link = at(&h, 150.0, 300.0);
     mouse_drag(&mut h, on_link, egui::vec2(30.0, 0.0));
-    assert!(h.state().views[0].session.picked_image.is_none(), "the drag lets it go");
+    assert!(h.state().views[0].session.picked_images.is_empty(), "the drag lets it go");
 }
 
 /// With the Edit panel open and the Note tool, a click on added text is the added text's: no note is

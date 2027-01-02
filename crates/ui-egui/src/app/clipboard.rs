@@ -40,11 +40,12 @@ pub(crate) fn print_refused() -> &'static str {
 
 /// What objects copied in Edit a PDF put on the system clipboard for other applications, so ⌘V
 /// can tell whether it still holds that copy or something copied since: their text, or else the
-/// first picture's pixels (a hash of them), or nothing.
+/// first picture's pixels (a hash of them), or several pictures as files, or nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum ObjectClipMark {
     Text(String),
     Picture(u64),
+    Files,
     #[default]
     None,
 }
@@ -250,7 +251,8 @@ impl PdfCraftApp {
             rgba.extend(img.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied));
             Some(ClipboardImage { width, height, rgba })
         });
-        let received = delivered_text.is_some() || delivered_image.is_some();
+        let image_delivered = delivered_image.is_some();
+        let received = delivered_text.is_some() || image_delivered;
         let text = delivered_text.or_else(|| {
             if !received && self.clipboard.has(&[TEXT]) { self.clipboard.read_text().ok().flatten().filter(|t| !t.is_empty()) } else { None }
         });
@@ -260,8 +262,20 @@ impl PdfCraftApp {
             self.paste_fields(i, text.as_deref());
             return;
         }
-        if self.quick_tool == QuickTool::EditText && self.object_clipboard.is_some() && self.pastes_objects(text.as_deref(), image.as_ref()) {
+        // Image files the app copied are asked for before text: some platforms also offer copied files as text (their
+        // paths). A picture the paste itself brings is newer.
+        let files_held = !image_delivered && self.holds_copied_files();
+        let objects_held = if files_held || self.object_clip_mark == ObjectClipMark::Files {
+            files_held && self.object_clip_mark == ObjectClipMark::Files
+        } else {
+            self.pastes_objects(text.as_deref(), image.as_ref())
+        };
+        if self.quick_tool == QuickTool::EditText && self.object_clipboard.is_some() && objects_held {
             self.paste_objects(ctx, i);
+            return;
+        }
+        if files_held {
+            self.paste_copied_files(ctx, page, target.map(|(_, at)| at));
             return;
         }
         if let Some(image) = image {
@@ -281,6 +295,7 @@ impl PdfCraftApp {
             if !text.is_empty() {
                 self.last_copied_image = None;
                 self.last_copied_file = None;
+                self.last_copied_files.clear();
             }
             if self.paste_comment_text(ctx, i, text) {
                 return;
@@ -303,8 +318,8 @@ impl PdfCraftApp {
     }
 
     /// Copy in Edit a PDF with objects selected together: copy them for Paste in any open
-    /// document, and put their text (or else their first picture) on the system clipboard for
-    /// other applications. A cut then deletes them, as one undo step.
+    /// document, and put their text (or else their picture, several as files) on the system
+    /// clipboard for other applications. A cut then deletes them, as one undo step.
     pub(crate) fn copy_objects(&mut self, ctx: &egui::Context, i: usize, cut: bool) -> bool {
         let Some((id, Some((page, targets)))) = self.views.get(i).map(|v| (v.id, v.session.objects.selection())) else { return false };
         if !self.may_copy(id) {
@@ -324,12 +339,18 @@ impl PdfCraftApp {
         };
         self.cancel_text_copies();
         let text = clip.text();
-        let picture =
-            clip.objects().iter().find(|o| o.target.kind == pdfcraft_engine::ObjectKind::Image && o.content_type == "image").map(|o| o.target.index);
+        let pictures: Vec<(usize, usize)> = clip
+            .objects()
+            .iter()
+            .filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Image && o.content_type == "image")
+            .map(|o| (page, o.target.index))
+            .collect();
         self.object_clip_mark = if !text.is_empty() {
             self.put_text(&text);
             ObjectClipMark::Text(text)
-        } else if let Some(index) = picture
+        } else if pictures.len() > 1 && cfg!(not(target_arch = "wasm32")) && self.copy_page_image_files(&pictures) {
+            ObjectClipMark::Files
+        } else if let Some(&(_, index)) = pictures.first()
             && self.copy_page_image(page, index)
             && let Some((w, h, rgba)) = &self.last_copied_image
         {
@@ -350,12 +371,12 @@ impl PdfCraftApp {
         let text_is_ours = text.is_none_or(|text| match &self.object_clip_mark {
             ObjectClipMark::Text(copied) => text.replace("\r\n", "\n").trim_end() == copied.trim_end(),
             ObjectClipMark::None => !pdfcraft_engine::is_xfdf_comments(text),
-            ObjectClipMark::Picture(_) => false,
+            ObjectClipMark::Picture(_) | ObjectClipMark::Files => false,
         });
         let image_is_ours = image.is_none_or(|image| match &self.object_clip_mark {
             ObjectClipMark::Picture(hash) => picture_hash(image.width as usize, image.height as usize, &image.rgba) == *hash,
             ObjectClipMark::None => true,
-            ObjectClipMark::Text(_) => false,
+            ObjectClipMark::Text(_) | ObjectClipMark::Files => false,
         });
         text_is_ours && image_is_ours
     }
@@ -380,8 +401,10 @@ impl PdfCraftApp {
         if !self.apply_edit(ctx, edit) {
             return false;
         }
-        if let (Some(Ok(after)), Some(view)) = (self.session.get(id).map(|d| d.editable_objects(page)), self.views.get_mut(i)) {
-            view.session.objects.select_pasted(page, &before, after);
+        if let (Some((generation, Ok(after))), Some(view)) =
+            (self.session.get(id).map(|d| (d.edit_generation(), d.editable_objects(page))), self.views.get_mut(i))
+        {
+            view.session.objects.select_pasted(page, generation, &before, after);
         }
         true
     }

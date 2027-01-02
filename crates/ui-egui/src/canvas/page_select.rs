@@ -9,27 +9,27 @@ use pdfcraft_render::DocInfo;
 use crate::canvas::PageXform;
 use crate::canvas::image_pick::{PendingPick, PickedImage};
 
-/// What a press on the page sets or lets go: the click whose picture is still being looked for, the picture found,
+/// What a press on the page sets or lets go: the clicks whose pictures are still being looked for, the pictures found,
 /// and the selection whose action bar Copy closed.
 pub(crate) struct PickSlots<'a> {
-    pending: &'a mut Option<PendingPick>,
-    picked: &'a mut Option<PickedImage>,
+    pending: &'a mut Vec<PendingPick>,
+    picked: &'a mut Vec<PickedImage>,
     dismissed: &'a mut Option<TextSelection>,
 }
 
 impl<'a> PickSlots<'a> {
-    /// The slots over the view's `pending_pick`, `picked_image` and `actions_dismissed`.
-    pub(crate) fn new(pending: &'a mut Option<PendingPick>, picked: &'a mut Option<PickedImage>, dismissed: &'a mut Option<TextSelection>) -> Self {
+    /// The slots over the view's `pending_picks`, `picked_images` and `actions_dismissed`.
+    pub(crate) fn new(pending: &'a mut Vec<PendingPick>, picked: &'a mut Vec<PickedImage>, dismissed: &'a mut Option<TextSelection>) -> Self {
         Self { pending, picked, dismissed }
     }
 
     fn let_go(&mut self) {
-        *self.picked = None;
-        *self.pending = None;
+        self.picked.clear();
+        self.pending.clear();
     }
 
     fn held(&self) -> bool {
-        self.picked.is_some() || self.pending.is_some()
+        !self.picked.is_empty() || !self.pending.is_empty()
     }
 }
 
@@ -51,6 +51,9 @@ pub(crate) struct PageSelectTool<'a> {
     /// Whether `drag` ran in the active gesture: a plain single click without a drag clears the
     /// single-glyph press anchor on release, as production's text selection did.
     dragged: &'a mut bool,
+    /// Whether a text selection existed before this press (so Shift-click extends text instead of
+    /// toggling pictures).
+    had_text_selection: bool,
     column: bool,
 }
 
@@ -58,7 +61,7 @@ impl<'a> PageSelectTool<'a> {
     /// The tool over the placed `pages` and their `xforms` (the pages as the view shows them), reading text from
     /// `texts`, keeping its gesture in `text`; `generation` is the document's edit generation, which a pick carries.
     // PLAN: the decisions give no `info`; the view-to-user mapping of the pick needs it (pdf-canvas-w9's arm passes it,
-    // and the two pick fields as `PickSlots::new(&mut pending_pick, &mut picked_image)`).
+    // and the two pick fields as `PickSlots::new(&mut pending_picks, &mut picked_images)`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         pages: &'a [PlacedPage],
@@ -70,7 +73,18 @@ impl<'a> PageSelectTool<'a> {
         generation: u64,
         dragged: &'a mut bool,
     ) -> Self {
-        Self { text: TextSelectTool::new(pages, texts, text), info, picks, xforms, generation, cap_clicks: false, dragged, column: false }
+        let had_text_selection = text.selection.is_some();
+        Self {
+            text: TextSelectTool::new(pages, texts, text),
+            info,
+            picks,
+            xforms,
+            generation,
+            cap_clicks: false,
+            dragged,
+            had_text_selection,
+            column: false,
+        }
     }
 
     /// The Column Select tool is active.
@@ -87,8 +101,18 @@ impl<'a> PageSelectTool<'a> {
     }
 
     /// A press asks for the picture under it, unless it is a double click or more, which select text.
+    /// Ctrl/Cmd-click or Shift-click (when no text is selected) toggles the picture in/out of the
+    /// multi-image selection instead of replacing it.
     fn pick(&mut self, pointer: &ToolPointer) {
-        self.picks.let_go();
+        if pointer.mods.shift && !pointer.mods.cmd && self.had_text_selection {
+            self.picks.let_go();
+            return;
+        }
+        let multi = pointer.mods.cmd || pointer.mods.shift;
+        // A click that adds keeps the earlier ones, found or still being looked for.
+        if !multi || pointer.clicks >= 2 {
+            self.picks.let_go();
+        }
         if pointer.clicks >= 2 {
             return;
         }
@@ -96,7 +120,7 @@ impl<'a> PageSelectTool<'a> {
         let Some(info_page) = self.info.pages.get(*page) else { return };
         let (vx, vy) = xf.screen_to_view(pointer.pos);
         let u = info_page.view_to_user(vx, vy);
-        *self.picks.pending = Some(PendingPick {
+        self.picks.pending.push(PendingPick {
             page: *page,
             at: [f64::from(u[0]), f64::from(u[1])],
             generation: self.generation,
@@ -118,7 +142,7 @@ impl CanvasTool for PageSelectTool<'_> {
         let capped = if self.cap_clicks && pointer.clicks > 2 { pointer.clicks(1) } else { *pointer };
         let action = self.text.press(&capped, cx);
         self.pick(&capped);
-        if action == ToolAction::Done && self.picks.pending.is_some() { ToolAction::Claimed } else { action }
+        if action == ToolAction::Done && !self.picks.pending.is_empty() { ToolAction::Claimed } else { action }
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -130,7 +154,7 @@ impl CanvasTool for PageSelectTool<'_> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let clicks = if self.cap_clicks && pointer.clicks > 2 { 1 } else { pointer.clicks };
         self.text.release(pointer, cx);
-        if !*self.dragged && clicks < 2 && !pointer.mods.shift {
+        if !*self.dragged && clicks < 2 && (!pointer.mods.shift || !self.had_text_selection) {
             self.text.key(&ToolKey::Cancel, cx);
         }
         *self.dragged = false;
@@ -155,7 +179,7 @@ impl CanvasTool for PageSelectTool<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         // A plain press has an anchor, not a selection yet. The first drag drops the pending pick.
-        let holding = cx.gesture_id().is_some() && self.picks.pending.is_some();
+        let holding = cx.gesture_id().is_some() && !self.picks.pending.is_empty();
         if holding && !self.column && !self.cap_clicks && !cx.mods.alt && !cx.mods.shift {
             return;
         }

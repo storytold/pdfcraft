@@ -191,8 +191,16 @@ impl PdfCraftApp {
     }
 
     /// Create ▸ Clipboard: a new document from copied pages, or from the image (one page, its
-    /// size) or the text on the clipboard, as Acrobat does.
+    /// size) or the text on the clipboard, as Acrobat does. Pictures copied together in Edit a PDF are
+    /// on the clipboard as files only: they become a page each.
     pub(crate) fn create_from_clipboard(&mut self) {
+        if self.object_clip_mark == crate::app::ObjectClipMark::Files && self.holds_copied_files() {
+            let created = self.session.create_from_images(&self.last_copied_files).map_err(|e| e.to_string());
+            if let Err(e) = created.and_then(|bytes| self.open_new_document("Clipboard.pdf", bytes)) {
+                self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
+            }
+            return;
+        }
         let sys_clip = self.read_clipboard();
         if let Some(clip) = self.page_clipboard.as_ref()
             && clip.superseded_by_clip.is_none()
