@@ -423,6 +423,19 @@ mod pm_marker_tests {
         }
         assert_eq!(parse_date("2026 05 Sep. 5:30", "yyyy dd mmm HH:MM").map(|d| d.hh), Some(5), "a dot after \"Sep\" is no PM marker");
     }
+
+    /// Hungarian writes Friday "P": the marker is not that day, and that day is not the marker.
+    #[test]
+    fn a_weekday_named_p_and_a_dotted_pm_are_told_apart() {
+        let mut names = ENGLISH_DATE_NAMES;
+        names.days_short[5] = "P";
+        names.months[4] = "május";
+        let hour = |typed: &str, fmt: &str| format::parse_date_in(typed, fmt, 50, &names).map(|d| d.hh);
+        for typed in ["5:30 p.m.", "5:30 p. m.", "5:30 P.M."] {
+            assert_eq!(hour(typed, "h:MM tt"), Some(17), "{typed}");
+        }
+        assert_eq!(hour("2026 8 P. május 5:30", "yyyy d ddd mmmm h:MM"), Some(5));
+    }
 }
 
 #[cfg(test)]

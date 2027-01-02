@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 /// Acrobat's AFDate_Format(n) / AFTime_Format(n) presets.
 pub const DATE_PRESETS: [&str; 14] = [
@@ -367,15 +368,34 @@ pub fn parse_date(text: &str, fmt: &str) -> Option<DateTime> {
 
 /// [`parse_date`] with a two-digit year below `century_split` read as 20xx and the rest as 19xx.
 pub(super) fn parse_date_split(text: &str, fmt: &str, century_split: i32) -> Option<DateTime> {
-    let names = date_names();
+    parse_date_in(text, fmt, century_split, &date_names())
+}
+
+/// [`parse_date_split`] with the month and weekday names of `names`.
+pub(super) fn parse_date_in(text: &str, fmt: &str, century_split: i32, names: &DateNames) -> Option<DateTime> {
+    // First, as Hungarian writes Friday "P", which "5:30 p.m." must not be read as.
+    let text = &*undotted_marker(text);
     let lists: [&[&str]; 4] = [&names.months, &names.months_short, &names.days, &names.days_short];
     // Weekdays are shown, not typed (see `order`): where the format has one but none was typed, a
     // name the language shares between a weekday and a month (Italian "mar") is the month, as
     // the names are read again with no weekday expected (#5303).
-    read_date(&english_names(text, fmt, lists), fmt, &names, century_split).or_else(|| {
+    read_date(&english_names(text, fmt, lists), fmt, names, century_split).or_else(|| {
         let no_weekday = fmt.replace("dddd", " ").replace("ddd", " ");
-        (no_weekday != fmt).then(|| read_date(&english_names(text, &no_weekday, lists), fmt, &names, century_split)).flatten()
+        (no_weekday != fmt).then(|| read_date(&english_names(text, &no_weekday, lists), fmt, names, century_split)).flatten()
     })
+}
+
+/// `text` with the marker of a typed time written without the dots it often has: "5:30 p.m." and
+/// "5:30 p. m." become "5:30 pm". Only right after a digit, and not where a word goes on ("5 P. május").
+fn undotted_marker(text: &str) -> Cow<'_, str> {
+    for (i, letter) in text.match_indices(['a', 'A', 'p', 'P']) {
+        let (before, after) = (&text[..i], &text[i + 1..]);
+        let Some(rest) = after.strip_prefix('.').and_then(|r| r.trim_start().strip_prefix(['m', 'M'])) else { continue };
+        if before.trim_end().ends_with(|c: char| c.is_ascii_digit()) && !rest.starts_with(char::is_alphabetic) {
+            return Cow::Owned(format!("{before}{letter}m{}", rest.strip_prefix('.').unwrap_or(rest)));
+        }
+    }
+    Cow::Borrowed(text)
 }
 
 /// [`parse_date_split`] of `english`, typed text whose month and weekday names are English.
@@ -385,13 +405,11 @@ fn read_date(english: &str, fmt: &str, names: &DateNames, century_split: i32) ->
         return None;
     }
     let lower = t.to_lowercase();
-    // "pm", or with the dots it is often written with: "p.m.", "p. m.".
-    let written = |forms: [&str; 3]| forms.iter().any(|f| lower.contains(f));
     // A bare trailing "p" ("5:30p") only counts when it follows a digit, not a word like "Sep".
     let bare_p = lower.strip_suffix('p').is_some_and(|rest| rest.trim_end().ends_with(|c: char| c.is_ascii_digit()));
-    let pm = written(["pm", "p.m", "p. m"]) || bare_p;
+    let pm = lower.contains("pm") || bare_p;
     let bare_a = lower.strip_suffix('a').is_some_and(|rest| rest.trim_end().ends_with(|c: char| c.is_ascii_digit()));
-    let am = written(["am", "a.m", "a. m"]) || bare_a;
+    let am = lower.contains("am") || bare_a;
     // Tokens: runs of digits (kept as text, so a run can be split between fields typed without
     // separators) and month names.
     let mut nums: VecDeque<String> = VecDeque::new();
