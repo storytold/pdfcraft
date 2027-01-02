@@ -84,6 +84,51 @@ impl crate::Document {
         Ok(finish(b, incomplete))
     }
 
+    /// Selected table rows of `page`, as [`PageText::table_rows`] reads them: the copy's `text` is the table (its
+    /// `rows`) and `html` a `<table>` with a `<td>` per cell, each cell's runs styled as in [`Self::rich_copy`]. `glyphs`
+    /// are the selection (indices into `text`), whose plain text is [`PageText::column_text`]'s tab-separated rows.
+    /// `None` when the glyphs are not table rows; refused when the document does not allow copying.
+    pub fn rich_copy_table(&self, page: usize, text: &PageText, glyphs: &[usize]) -> Result<Option<RichCopy>, EditError> {
+        self.rich_copy_table_within(page, text, glyphs, MAX_MATCH_STEPS)
+    }
+
+    /// [`Self::rich_copy_table`] with `steps` block tests to match glyphs to blocks.
+    fn rich_copy_table_within(&self, page: usize, text: &PageText, glyphs: &[usize], mut steps: usize) -> Result<Option<RichCopy>, EditError> {
+        self.check_copying()?;
+        let Some(rows) = text.table_rows(glyphs) else { return Ok(None) };
+        let (blocks, mut incomplete) = self.styled_blocks(page);
+        let mut nested = vec![None; blocks.len()];
+        let mut b = ClipBuilder::new();
+        let mut hint: Option<usize> = None;
+        'rows: for row in &rows {
+            for cell in row {
+                b.cell();
+                // The previous glyph of this cell: a space between two that are not neighbours in the text layer, or
+                // that the layer puts a space before, as the plain text has it.
+                let mut prev: Option<usize> = None;
+                for &i in cell {
+                    let Some(g) = text.glyphs.get(i) else { continue };
+                    let near = hint.filter(|&k| !holds_smaller(&blocks, &mut nested, k, &mut steps));
+                    let found = block_at(&blocks, g.rect, near, &mut steps).unwrap_or_else(|| {
+                        incomplete = true;
+                        None
+                    });
+                    hint = found;
+                    if prev.is_some() && (text.space_before.get(i).copied().unwrap_or(false) || prev.and_then(|p| p.checked_add(1)) != Some(i)) {
+                        b.space();
+                    }
+                    let style = found.and_then(|k| blocks.get(k)).map(|s| &s.style);
+                    if !b.push(&g.text, style.unwrap_or(&ClipStyle::default())) {
+                        break 'rows;
+                    }
+                    prev = Some(i);
+                }
+            }
+            b.row();
+        }
+        Ok(Some(finish(b, incomplete)))
+    }
+
     /// `page`'s reading blocks in view space with their style, and whether reading stopped at
     /// its limits.
     fn styled_blocks(&self, page: usize) -> (Vec<StyledBlock>, bool) {
@@ -385,5 +430,77 @@ mod tests {
         let text = pdfcraft_render::PageText { glyphs: Vec::new(), line_of: Vec::new(), space_before: Vec::new(), truncated: false };
         let err = s.get(id).unwrap().rich_copy(0, &text, &[]).unwrap_err();
         assert!(matches!(err, crate::EditError::NotPermitted(_)), "{err:?}");
+    }
+
+    /// What the paragraph copy of `styled_page` wrote before tables were read, byte for byte.
+    const PARAGRAPHS_HTML: &str = "<p style=\"margin:0\"><span style=\"font-family:'Helvetica';font-size:24pt\"><strong>Title</strong></span></p>\n<p style=\"margin:0\"><span style=\"font-family:'Helvetica';font-size:12pt\">Body text </span><span style=\"font-family:'Helvetica';font-size:12pt;color:#FF0000\">red</span></p>\n<p style=\"margin:0\"><span style=\"font-family:'Helvetica';font-size:12pt;color:#FF0000\">a&lt;b &amp; c</span></p>\n";
+
+    /// A table of two rows and three cells ("A&B", "<x>", "3" over "d", "e>", "f") whose columns sit well apart.
+    fn table_page() -> Vec<u8> {
+        page_with(
+            b"BT /F2 12 Tf 20 200 Td (A&B) Tj ET BT /F2 12 Tf 110 200 Td (<x>) Tj ET BT /F2 12 Tf 200 200 Td (3) Tj ET \
+              BT /F2 12 Tf 20 186 Td (d) Tj ET BT /F2 12 Tf 110 186 Td (e>) Tj ET BT /F2 12 Tf 200 186 Td (f) Tj ET",
+        )
+    }
+
+    fn open_table() -> (Session, crate::DocId, Arc<pdfcraft_render::PageText>) {
+        let mut s = Session::new();
+        let id = s.open("table.pdf", None, Arc::new(table_page()), None).unwrap();
+        let text = page_text(&s, id);
+        (s, id, text)
+    }
+
+    #[test]
+    fn a_selected_table_copies_as_html_rows_and_cells_in_order() {
+        let (s, id, text) = open_table();
+        let all: Vec<usize> = (0..text.glyphs.len()).collect();
+        let copy = s.get(id).unwrap().rich_copy_table(0, &text, &all).unwrap().expect("a table");
+        let html = &copy.html;
+        assert_eq!(html.matches("<tr>").count(), 2, "{html}");
+        assert_eq!(html.matches("<td>").count(), 6, "{html}");
+        assert_eq!(copy.text.rows, [3, 3]);
+        let cell = |c: &str| format!("font-family:'Helvetica';font-size:12pt\">{c}</span></td>");
+        let at: Vec<usize> =
+            ["A&amp;B", "&lt;x&gt;", "3", "d", "e&gt;", "f"].iter().map(|c| html.find(&cell(c)).unwrap_or_else(|| panic!("{c}: {html}"))).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "cells in order: {at:?} in {html}");
+        assert!(html.find("</tr>").unwrap() > at[2] && html.find("</tr>").unwrap() < at[3], "three cells to a row: {html}");
+        assert!(!html.contains("<b>") && !html.contains("<x>") && !html.contains(">e>"), "escaped: {html}");
+        assert!(!copy.truncated && !copy.styles_incomplete);
+        // The plain text of the same glyphs: a line per row, cells apart by a tab.
+        assert_eq!(text.column_text(&all), "A&B\t<x>\t3\nd\te>\tf");
+    }
+
+    #[test]
+    fn part_of_a_table_row_copies_only_those_cells() {
+        let (s, id, text) = open_table();
+        let below = text.glyphs.iter().find(|g| g.text == "d").unwrap().rect[1];
+        let last_two: Vec<usize> = (0..text.glyphs.len()).filter(|&i| text.glyphs[i].rect[0] >= 100.0 && text.glyphs[i].rect[1] < below).collect();
+        let copy = s.get(id).unwrap().rich_copy_table(0, &text, &last_two).unwrap().expect("one row of cells");
+        assert_eq!(copy.text.rows, [2]);
+        assert_eq!(copy.html.matches("<tr>").count(), 1, "{}", copy.html);
+        assert_eq!(copy.html.matches("<td>").count(), 2, "{}", copy.html);
+        assert!(
+            copy.html.contains("&lt;x&gt;") && copy.html.contains(">3<") && !copy.html.contains("A&amp;B") && !copy.html.contains(">d<"),
+            "{}",
+            copy.html
+        );
+    }
+
+    #[test]
+    fn text_that_is_not_a_table_copies_as_before() {
+        let mut s = Session::new();
+        let id = s.open("styled.pdf", None, Arc::new(styled_page()), None).unwrap();
+        let text = page_text(&s, id);
+        let all: Vec<usize> = (0..text.glyphs.len()).collect();
+        let doc = s.get(id).unwrap();
+        assert_eq!(doc.rich_copy_table(0, &text, &all).unwrap(), None, "paragraphs are not a table");
+        let copy = doc.rich_copy(0, &text, &all).unwrap();
+        assert!(copy.text.rows.is_empty());
+        assert_eq!(copy.html, PARAGRAPHS_HTML);
+        // A table through the paragraph copy is the paragraphs it always was.
+        let (s, id, text) = open_table();
+        let all: Vec<usize> = (0..text.glyphs.len()).collect();
+        let plain = s.get(id).unwrap().rich_copy(0, &text, &all).unwrap();
+        assert!(plain.text.rows.is_empty() && !plain.html.contains("<table"), "{}", plain.html);
     }
 }
