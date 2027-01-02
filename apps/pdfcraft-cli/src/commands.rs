@@ -184,6 +184,55 @@ fn page_list(s: &str) -> Result<Vec<usize>, String> {
 /// The options `edit` understands, for its "unknown option" message.
 const EDIT_OPTIONS: &str = "--out, --password, --full, --rotate, --delete, --move, --insert-blank, --title, --author";
 
+/// One edit parsed from `pdfcraft-cli edit` options.
+///
+/// Blank-page dimensions depend on the neighbouring page at apply time (after earlier options
+/// have run), so `--insert-blank` is resolved in the apply loop rather than during option parsing.
+enum CliEdit {
+    Direct(Box<pdfcraft_engine::Edit>),
+    InsertBlank { at: usize },
+}
+
+impl CliEdit {
+    fn destination(&self) -> Option<(&'static str, usize)> {
+        match self {
+            Self::Direct(edit) => {
+                if let pdfcraft_engine::Edit::MovePages { to, .. } = edit.as_ref() {
+                    Some(("--move target", *to))
+                } else {
+                    None
+                }
+            }
+            Self::InsertBlank { at } => Some(("--insert-blank", *at)),
+        }
+    }
+
+    fn listed_pages(&self) -> Option<(&'static str, &[usize])> {
+        match self {
+            Self::Direct(edit) => match edit.as_ref() {
+                pdfcraft_engine::Edit::RotatePages { pages, .. } => Some(("--rotate", pages)),
+                pdfcraft_engine::Edit::DeletePages { pages } => Some(("--delete", pages)),
+                pdfcraft_engine::Edit::MovePages { pages, .. } => Some(("--move", pages)),
+                _ => None,
+            },
+            Self::InsertBlank { .. } => None,
+        }
+    }
+
+    fn into_edit(self, pages: &[pdfcraft_render::PageInfo]) -> pdfcraft_engine::Edit {
+        match self {
+            Self::Direct(edit) => *edit,
+            Self::InsertBlank { at } => {
+                // Default to the displayed size of the neighbouring page (as `page_insert_blank`
+                // does); US Letter for empty documents (#12074).
+                let near = pages.get(at.saturating_sub(1)).or(pages.first());
+                let (width, height) = near.map_or((612.0, 792.0), |p| (f64::from(p.width), f64::from(p.height)));
+                pdfcraft_engine::Edit::InsertBlankPage { at, width, height }
+            }
+        }
+    }
+}
+
 /// Apply page and metadata edits through the engine and save (incrementally unless `--full`).
 ///
 /// Every argument is parsed before the file is opened: an option this command does not know
@@ -233,9 +282,9 @@ pub(crate) fn edit(args: &[String]) -> Result<(), CliError> {
                 if degrees % 90 != 0 {
                     return Err(format!("bad --rotate degrees: expected a multiple of 90 (such as 90, -90 or 180), got {degrees}").into());
                 }
-                edits.push(Edit::RotatePages { pages: page_list(pages)?, degrees });
+                edits.push(CliEdit::Direct(Box::new(Edit::RotatePages { pages: page_list(pages)?, degrees })));
             }
-            "--delete" => edits.push(Edit::DeletePages { pages: page_list(value)? }),
+            "--delete" => edits.push(CliEdit::Direct(Box::new(Edit::DeletePages { pages: page_list(value)? }))),
             "--move" => {
                 let (pages, to) = value.split_once(':').ok_or("--move PAGES:TO")?;
                 let target: usize = to
@@ -243,7 +292,7 @@ pub(crate) fn edit(args: &[String]) -> Result<(), CliError> {
                     .ok()
                     .filter(|target| *target > 0)
                     .ok_or_else(|| format!("bad --move target: expected a page number of at least 1, got {to:?}"))?;
-                edits.push(Edit::MovePages { pages: page_list(pages)?, to: target - 1 });
+                edits.push(CliEdit::Direct(Box::new(Edit::MovePages { pages: page_list(pages)?, to: target - 1 })));
             }
             "--insert-blank" => {
                 let position: usize = value
@@ -251,10 +300,10 @@ pub(crate) fn edit(args: &[String]) -> Result<(), CliError> {
                     .ok()
                     .filter(|position| *position > 0)
                     .ok_or_else(|| format!("bad --insert-blank position: expected a page position of at least 1, got {value:?}"))?;
-                edits.push(Edit::InsertBlankPage { at: position - 1, width: 612.0, height: 792.0 });
+                edits.push(CliEdit::InsertBlank { at: position - 1 });
             }
-            "--title" => edits.push(Edit::SetInfo { key: "Title".into(), value: value.into() }),
-            "--author" => edits.push(Edit::SetInfo { key: "Author".into(), value: value.into() }),
+            "--title" => edits.push(CliEdit::Direct(Box::new(Edit::SetInfo { key: "Title".into(), value: value.into() }))),
+            "--author" => edits.push(CliEdit::Direct(Box::new(Edit::SetInfo { key: "Author".into(), value: value.into() }))),
             other => return Err(format!("edit: unknown option {other:?} (expected one of: {EDIT_OPTIONS})").into()),
         }
         i += 2;
@@ -263,30 +312,20 @@ pub(crate) fn edit(args: &[String]) -> Result<(), CliError> {
     let out = out.ok_or("edit: missing --out")?;
     let mut session = Session::new();
     let id = session.open(path, Some(path.to_string()), read(path)?, password).map_err(|e| e.to_string())?;
-    for e in edits {
+    for pending in edits {
         // A destination past the end must fail like `page_move` / `page_insert_blank` do, not
         // silently become an append (#1330). Checked per edit: earlier edits change the count.
         let n = session.get(id).map_or(0, |d| d.info.pages.len());
-        let destination = match &e {
-            Edit::MovePages { to, .. } => Some(("--move target", *to)),
-            Edit::InsertBlankPage { at, .. } => Some(("--insert-blank", *at)),
-            _ => None,
-        };
-        if let Some((option, at)) = destination.filter(|(_, at)| *at > n) {
+        if let Some((option, at)) = pending.destination().filter(|(_, at)| *at > n) {
             return Err(format!("{option} {} is past the end: it must be between 1 and {} (the document has {n} pages)", at + 1, n + 1).into());
         }
         // Pages count from the document as the earlier options left it, so a page past the end is
         // reported with its own option and the current page count (#1550).
-        let listed = match &e {
-            Edit::RotatePages { pages, .. } => Some(("--rotate", pages)),
-            Edit::DeletePages { pages } => Some(("--delete", pages)),
-            Edit::MovePages { pages, .. } => Some(("--move", pages)),
-            _ => None,
-        };
-        if let Some((option, bad)) = listed.and_then(|(option, pages)| pages.iter().find(|p| **p >= n).map(|p| (option, *p))) {
+        if let Some((option, bad)) = pending.listed_pages().and_then(|(option, pages)| pages.iter().find(|p| **p >= n).map(|p| (option, *p))) {
             return Err(format!("{option}: page {} does not exist; after the earlier options the document has {n} pages", bad + 1).into());
         }
-        session.apply(id, e).map_err(|e| e.to_string())?;
+        let edit = pending.into_edit(session.get(id).map_or(&[], |d| d.info.pages.as_slice()));
+        session.apply(id, edit).map_err(|e| e.to_string())?;
     }
     let bytes = if full { session.save_full_bytes(id) } else { session.save_bytes(id) }.map_err(|e| e.to_string())?;
     // As the app's Save: the file must reopen with its pages before it replaces anything (#1698).
