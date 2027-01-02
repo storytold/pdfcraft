@@ -6,6 +6,7 @@ use super::{
 };
 
 pub(crate) struct Host {
+    pub(crate) comment_budget: usize,
     pub(crate) event_name: String,
     pub(crate) fields: Arc<Vec<FieldState>>,
     pub(crate) icons: Vec<(super::JsObject, u64)>,

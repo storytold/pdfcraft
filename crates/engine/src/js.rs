@@ -555,6 +555,14 @@ impl JsRunner {
         current.doc.zoom = self.doc.zoom;
         current.doc.page = self.doc.page;
         current.doc.layers = std::mem::take(&mut self.doc.layers);
+        // Keep the shared snapshot across edits that cannot change comments. A full
+        // structural edit can move pages, so do not expose old page numbers.
+        use crate::history::{Scope, scope_of};
+        current.doc.comments = match scope_of(edit) {
+            Scope::Metadata | Scope::Content | Scope::Form | Scope::Links => self.doc.comments.take(),
+            Scope::Comments if self.doc.comments.is_some() => crate::live_scripts::comment_snapshot(&crate::comments::comment_list(cos)),
+            Scope::Comments | Scope::Full => None,
+        };
         self.doc = current.doc;
         self.doc_scripts = current.doc_scripts;
         self.calculations = None;
@@ -587,6 +595,7 @@ impl JsRunner {
             runtime_highlight: highlight,
             icon_epoch: 0,
             icon_versions: Default::default(),
+            comments: None,
             layers: Vec::new(),
         };
         // Once XFA owns the form, the PDF container's scripts belong to its fallback view.
@@ -1224,6 +1233,7 @@ impl Session {
             return Ok(xfa_click_outcome(out));
         }
         let mut runner = JsRunner::new(&cos, &doc.name, self.field_highlight);
+        runner.doc.comments = crate::live_scripts::js_comments(&doc.info);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
@@ -1842,6 +1852,7 @@ impl Session {
         };
         let cos = &cos;
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        runner.doc.comments = crate::live_scripts::js_comments(&doc.info);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = page;
         // As a button's script: the document's layers, and the fields as page actions and timers
@@ -1952,6 +1963,7 @@ impl Session {
             return self.start_xfa_click(id, som);
         }
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        runner.doc.comments = crate::live_scripts::js_comments(&doc.info);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);

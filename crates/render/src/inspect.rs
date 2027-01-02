@@ -69,6 +69,8 @@ pub struct DocInfo {
     /// The outline has bookmarks that `outline` leaves out (see `OUTLINE_WINDOW`, `OUTLINE_DEPTH`).
     pub outline_more: bool,
     pub annotations: Vec<Annotation>,
+    /// False if inspection failed or stopped retaining comments at its byte limit.
+    pub annotations_complete: bool,
     pub fields: Vec<Field>,
     pub links: Vec<Link>,
     /// 3D models (3D annotations) in page and `/Annots` order, at most 1024.

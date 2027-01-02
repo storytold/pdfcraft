@@ -283,6 +283,7 @@ pub(crate) fn run_in_context(
         calculation_evaluations: setup.calculation_evaluations,
         calculation_limit_exceeded: setup.calculation_limit_exceeded,
         calculation_work: 0,
+        comment_budget: crate::xfa::MAX_PAYLOAD,
         current_event: JsValue::undefined(),
         reset_calls: setup.reset_calls,
         reset_limit_exceeded: false,
