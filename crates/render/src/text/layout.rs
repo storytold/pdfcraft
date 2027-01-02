@@ -1,4 +1,4 @@
-use super::device::{DIRECTION_TOLERANCE, Drawn, WORD_GAP};
+use super::device::{DIRECTION_TOLERANCE, Drawn, OutlineId, WORD_GAP};
 use super::order::{
     NONE, REDRAW_CANDIDATES, Run, SAME_LINE_GAP, Scratch, Seg, fingerprint, ink_of, is_script_on, mark_barcode_rows, measure_cluster_gaps,
     place_glyphs, redraws, restarts_run, reverse_rtl, same_line,
@@ -20,7 +20,7 @@ pub(super) struct Flow {
 pub(super) fn arrange_flow(glyphs: &[Drawn], ids: Vec<usize>, rects: Vec<[f32; 4]>, quarter: Option<u8>) -> Flow {
     let top = ids.iter().filter_map(|&i| glyphs.get(i)).map(|g| g.2.rect[1]).fold(f32::INFINITY, f32::min);
     let framed: Vec<TextGlyph> = ids.iter().zip(rects).filter_map(|(&i, rect)| glyphs.get(i).map(|g| TextGlyph { rect, ..g.2.clone() })).collect();
-    let (order, line_of, space_before) = arrange(&framed);
+    let (order, line_of, space_before) = arrange(&framed, |i| ids.get(i).and_then(|&k| glyphs.get(k)).and_then(|g| g.3));
     let ids = order.into_iter().filter_map(|k| ids.get(k).copied()).collect();
     Flow { top, quarter, ids, line_of, space_before }
 }
@@ -30,7 +30,7 @@ pub(super) fn arrange_flow(glyphs: &[Drawn], ids: Vec<usize>, rects: Vec<[f32; 4
 pub(super) fn unrolled<'g>(run: impl Iterator<Item = &'g Drawn>) -> Vec<[f32; 4]> {
     let mut pen = [0.0, 0.0];
     let mut previous: Option<([f64; 2], [f64; 4])> = None;
-    run.map(|(_, u, g)| {
+    run.map(|(_, u, g, _)| {
         let b = along_baseline(&g.quad, *u);
         if let Some((pu, pb)) = previous {
             let at = along_baseline(&g.quad, pu);
@@ -202,7 +202,7 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    several lines does so only after a one-line block narrower than [`SAME_LINE_GAP`] heights (a
 ///    label): beside a wider one, or the last line of a column, it is the next column.
 pub fn layout(glyphs: Vec<TextGlyph>) -> PageText {
-    let (order, line_of, space_before) = arrange(&glyphs);
+    let (order, line_of, space_before) = arrange(&glyphs, |_| None);
     let mut slots: Vec<Option<TextGlyph>> = glyphs.into_iter().map(Some).collect();
     // Each glyph is emitted exactly once.
     let glyphs = order.iter().filter_map(|i| slots.get_mut(*i).and_then(Option::take)).collect();
@@ -241,7 +241,7 @@ fn text_hash(text: &str) -> u64 {
 }
 
 /// Marks glyphs retained after the bounded near and far redraw checks.
-fn glyphs_without_redraws(glyphs: &[TextGlyph]) -> Vec<bool> {
+fn glyphs_without_redraws(glyphs: &[TextGlyph], outline_id: impl Fn(usize) -> Option<OutlineId>) -> Vec<bool> {
     // Drop "fake bold" duplicates: the same character redrawn at (almost) the same place. A redraw
     // also overlaps most of its own width: a narrow letter in condensed text (80 Tz and below) sits
     // closer than a fifth of its height to its double, as the second "l" of "Alle" (#1467), and
@@ -282,9 +282,16 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph]) -> Vec<bool> {
         let h = (g.rect[3] - g.rect[1]).max(0.1);
         let w = g.rect[2] - g.rect[0];
         let dx = if w > 0.0 { (h * 0.2).min(w * 0.5) } else { h * 0.2 };
+        let id = outline_id(i);
         let same = |j: usize| {
             let p = &glyphs[j];
-            keep[j] && p.text == g.text && (p.rect[0] - g.rect[0]).abs() < dx && (p.rect[1] - g.rect[1]).abs() < h * 0.2
+            // ToUnicode can give two shapes the same text, as a raised Arabic mark and its base letter: overlapping
+            // boxes of different glyphs of one font are not a redraw. A blank glyph has no shape to lose.
+            keep[j]
+                && p.text == g.text
+                && (p.rect[0] - g.rect[0]).abs() < dx
+                && (p.rect[1] - g.rect[1]).abs() < h * 0.2
+                && (p.rect == g.rect || g.text.trim().is_empty() || id.zip(outline_id(j)).is_none_or(|(a, b)| a.0 != b.0 || a.1 == b.1))
         };
         // The last kept glyph is checked too: copies of it drawn more than four times in a row
         // are all past the window, and the far check is skipped for a glyph that follows it.
@@ -328,8 +335,8 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph]) -> Vec<bool> {
 }
 
 /// [`layout`] as the reading order of indices into `glyphs`, with each one's line and word gap.
-fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
-    let keep = glyphs_without_redraws(glyphs);
+fn arrange(glyphs: &[TextGlyph], outline_id: impl Fn(usize) -> Option<OutlineId>) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
+    let keep = glyphs_without_redraws(glyphs, outline_id);
     let kept: Vec<usize> = (0..glyphs.len()).filter(|i| keep[*i]).collect();
     let glyphs: Vec<&TextGlyph> = kept.iter().map(|i| &glyphs[*i]).collect();
     let n = glyphs.len();
