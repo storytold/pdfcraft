@@ -289,6 +289,10 @@ impl Session {
     /// The first part of [`Session::apply`]: check that `edit` may be made, and make the copy of
     /// the document it runs on, with its context. `None`: there is nothing to do.
     pub(crate) fn begin_edit(&mut self, id: DocId, edit: Edit) -> Result<Option<BegunEdit>, EditError> {
+        // NFC-normalise the user's text before anything else (#6839): an NFD form (e + U+0301)
+        // becomes the composed character the fonts cover, so it is neither refused by the
+        // drawability check nor rendered loose, and it is found by search.
+        let edit = edit.nfc_text();
         let now = self.now();
         let today = self.today();
         let js_off = self.js_off;

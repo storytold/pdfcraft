@@ -10,6 +10,7 @@ mod form_edit_reads;
 mod form_rotation;
 mod insert_attachments;
 mod marked_content_isolation;
+mod nfc_normalisation;
 mod ocr_edit;
 mod office_export_images;
 mod optimize_unembed_fonts;

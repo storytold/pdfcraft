@@ -6800,6 +6800,7 @@ dependencies = [
  "pdfcraft-xfa",
  "rustix 1.1.6",
  "thiserror 2.0.21",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -6875,6 +6876,7 @@ dependencies = [
  "pdfcraft-xfdf",
  "rustix 1.1.6",
  "thiserror 2.0.21",
+ "unicode-normalization",
  "unicode-segmentation",
  "url",
 ]
