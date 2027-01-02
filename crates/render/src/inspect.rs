@@ -69,6 +69,9 @@ pub struct DocInfo {
     /// The outline has bookmarks that `outline` leaves out (see `OUTLINE_WINDOW`, `OUTLINE_DEPTH`).
     pub outline_more: bool,
     pub annotations: Vec<Annotation>,
+    /// Logical fields reached by the inspector, including those omitted from `fields` by its text budget.
+    /// `None` when the nesting limit stopped the traversal before it finished.
+    pub field_count: Option<usize>,
     pub fields: Vec<Field>,
     pub links: Vec<Link>,
     /// 3D models (3D annotations) in page and `/Annots` order, at most 1024.
