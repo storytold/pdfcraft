@@ -292,12 +292,14 @@ const TITLE_GAP: f64 = 8.0;
 /// Whether paragraph `i` is the number of the heading beside it: "2.1.2", with the next paragraph on
 /// its line, a tab away, a worded heading.
 fn numbers_a_heading(paragraphs: &[Vec<Run>], i: usize, body: f64) -> bool {
-    let Some([number]) = paragraphs.get(i).map(Vec::as_slice) else { return false };
-    let text = number.text.trim().trim_end_matches(['.', ')']);
+    let Some(number) = paragraphs.get(i).filter(|runs| para_level(runs, body) > 0) else { return false };
+    let (Some(from), Some(to)) = (number.first().map(|r| r.block), number.last().map(|r| r.block)) else { return false };
+    let text: String = number.iter().map(|r| r.text.as_str()).collect();
+    let text = text.trim().trim_end_matches(['.', ')']);
     if !text.split('.').all(|part| (1..=2).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit())) {
         return false;
     }
-    let [_, y0, x1, y1] = number.block.rect;
+    let ([_, y0, _, y1], x1) = (from.rect, to.rect[2]);
     let on_line = |b: &Block| {
         let [left, bottom, _, top] = b.rect;
         left >= x1 - 1.0 && top.min(y1) - bottom.max(y0) > 0.5 * (top - bottom).min(y1 - y0)
@@ -308,7 +310,9 @@ fn numbers_a_heading(paragraphs: &[Vec<Run>], i: usize, body: f64) -> bool {
         .filter(|(_, first)| on_line(first))
         .min_by(|(_, a), (_, b)| a.rect[0].total_cmp(&b.rect[0]))
         .is_some_and(|(title, first)| {
-            first.rect[0] - x1 <= TITLE_GAP * number.block.size && large_or_worded(title, body) && para_level(title, body) > 0
+            first.rect[0] - x1 <= TITLE_GAP * from.size
+                && title.iter().any(|r| r.block.text.chars().any(char::is_alphabetic))
+                && para_level(title, body) > 0
         })
 }
 

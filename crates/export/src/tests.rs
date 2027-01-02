@@ -1932,11 +1932,12 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
 /// which is often a piece of text of its own, stays in it (#12031).
 #[test]
 fn bold_numbers_at_body_size_are_no_headings() {
-    let export = |pieces: &[(&str, f64)], size: f64| {
+    let export_sized = |pieces: &[(&str, f64, f64)]| {
         let body = Block { size: 10.0, ..block(&"Plain words of the text. ".repeat(10), 72.0, 100.0, 500.0, 110.0) };
-        let pieces = pieces.iter().map(|(text, x)| Block { size, bold: true, ..block(text, *x, 600.0, *x + 20.0, 600.0 + size) });
+        let pieces = pieces.iter().map(|&(text, x, size)| Block { size, bold: true, ..block(text, x, 600.0, x + 20.0, 600.0 + size) });
         html(&[Page { width: 612.0, height: 792.0, blocks: pieces.chain([body]).collect(), ..Page::default() }], "Sample")
     };
+    let export = |pieces: &[(&str, f64)], size: f64| export_sized(&pieces.iter().map(|(text, x)| (*text, *x, size)).collect::<Vec<_>>());
     let heading = |html: &str| (1..=6).find_map(|n| Some(html.split_once(&format!("<h{n}>"))?.1.split_once(&format!("</h{n}>"))?.0.to_string()));
     for number in ["100", "1,234.50", "12 %"] {
         let html = export(&[(number, 72.0)], 10.0);
@@ -1947,6 +1948,10 @@ fn bold_numbers_at_body_size_are_no_headings() {
     // Set a tab away from its title, the number is a paragraph of its own (#12050).
     let tabbed = export(&[("2.1.2", 72.0), ("History", 121.0)], 10.0);
     assert!(heading(&tabbed).is_some_and(|h| h.contains("2.1.2")), "{tabbed}");
+    let in_pieces = export(&[("2", 72.0), (".1", 92.0), ("Scope", 141.0)], 10.0);
+    assert!(heading(&in_pieces).is_some_and(|h| h.contains(".1")), "{in_pieces}");
+    let large = export_sized(&[("12", 72.0, 10.0), ("34", 121.0, 14.0)]);
+    assert!(large.contains("<p><strong>12"), "a large number is no title: {large}");
     for row in [[("2.1.2", 72.0), ("History", 300.0)], [("1,234.50", 72.0), ("Total", 121.0)], [("12", 72.0), ("34", 121.0)]] {
         let html = export(&row, 10.0);
         assert!(!heading(&html).is_some_and(|h| h.contains(row[0].0)), "no section number beside its title: {html}");
