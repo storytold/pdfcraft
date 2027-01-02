@@ -153,8 +153,8 @@ fn every_registered_command_is_implemented() {
             use pdfcraft_engine::{Edit, PrinterMarks};
             app.apply_edit(&egui::Context::default(), Edit::AddPrinterMarks { pages: vec![0], settings: PrinterMarks::default(), replace: false });
         }
-        // Copying comments needs a selected comment; pasting needs copied ones.
-        if matches!(spec.id, "comment.copy" | "comment.paste") {
+        // Copy and Duplicate need a selection. Paste also needs copied comments.
+        if matches!(spec.id, "comment.copy" | "comment.duplicate" | "comment.paste") {
             let shape = pdfcraft_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
             let style = pdfcraft_engine::Style::default_for(&shape);
             assert!(app.apply_edit(

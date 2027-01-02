@@ -268,6 +268,8 @@ fn read_format(node: &craft_xml::El, d: &mut Dict) {
 fn annotation_names(doc: &Document, pages: &[pdfcraft_model::Page], only: Option<&HashSet<(usize, usize)>>) -> HashMap<ObjRef, String> {
     let mut names: HashMap<ObjRef, String> = HashMap::new();
     let mut unnamed: Vec<(usize, usize, ObjRef)> = Vec::new();
+    let mut selected = HashMap::new();
+    let mut ambiguous = HashSet::new();
     let mut targets: HashSet<ObjRef> = HashSet::new();
     // Every name in use, those of annotations written straight into the page array too, so a
     // given name is new.
@@ -281,6 +283,14 @@ fn annotation_names(doc: &Document, pages: &[pdfcraft_model::Page], only: Option
             let nm = d.as_ref().and_then(|d| text_of(doc, d, b"NM")).filter(|nm| !nm.is_empty());
             if let Some(nm) = &nm {
                 taken.insert(nm.clone());
+                // /NM need only be unique on its page. A selection can span pages,
+                // while XFDF resolves inreplyto by name across the entire selection.
+                if only.is_some_and(|set| set.contains(&(pi, ai)))
+                    && let Some(previous) = selected.insert(nm.clone(), (pi, ai, a.as_ref()))
+                {
+                    ambiguous.insert(previous);
+                    ambiguous.insert((pi, ai, a.as_ref()));
+                }
             }
             // Only an indirect annotation can be an `/IRT` target, so only it is keyed here.
             let Some(r) = a.as_ref() else { continue };
@@ -293,6 +303,9 @@ fn annotation_names(doc: &Document, pages: &[pdfcraft_model::Page], only: Option
         }
     }
     unnamed.retain(|(pi, ai, r)| only.is_some_and(|only| only.contains(&(*pi, *ai))) || targets.contains(r));
+    // Give each indirect target its own export name, even if a direct
+    // annotation in the selection uses the same /NM.
+    unnamed.extend(ambiguous.into_iter().filter_map(|(pi, ai, r)| Some((pi, ai, r?))));
     for (pi, ai, r) in unnamed {
         let mut name = format!("pdfcraft-{pi}-{ai}");
         while taken.contains(&name) {
@@ -675,7 +688,19 @@ pub fn comment_outlines(text: &str) -> Vec<Outline> {
 
 /// How many comments (replies not counted) an XFDF text holds.
 pub fn comment_count(text: &str) -> usize {
-    comment_nodes(text).iter().filter(|(_, irt, _)| irt.is_none()).count()
+    comment_counts(text).0
+}
+
+/// Number of top-level comments and total number of entries, including replies.
+/// A skipped parent must not be masked by a successfully imported reply.
+pub fn comment_counts(text: &str) -> (usize, usize) {
+    let mut parents = 0;
+    let mut total = 0;
+    with_comment_nodes(text, |node| {
+        parents += usize::from(node.attr("inreplyto").is_none());
+        total += 1;
+    });
+    (parents, total)
 }
 
 /// The pages (0-based) the comments of an XFDF text are on, each once, replies left out: the

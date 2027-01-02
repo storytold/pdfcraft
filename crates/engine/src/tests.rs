@@ -15745,6 +15745,66 @@ fn pasting_copied_comments_adds_copies_that_undo_as_one_step() {
 }
 
 #[test]
+fn duplicating_comments_matches_replies_by_parent_and_rejects_a_partial_import() {
+    // Two pages use the same local name. Only the second parent has a reply.
+    let open = |first_rect: &str| {
+        let bytes = pdf_of_objects(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".to_vec(),
+            format!("<< /Type /Annot /Subtype /Square /NM (local) {first_rect} >>").into_bytes(),
+            b"<< /Type /Annot /Subtype /Square /NM (local) /Rect [20 60 80 90] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Text /IRT 6 0 R /NM (reply) /Rect [20 60 40 80] >>".to_vec(),
+        ]);
+        let mut s = Session::new();
+        let id = s.open("local-names.pdf", None, Arc::new(bytes), None).unwrap();
+        (s, id)
+    };
+    let duplicate = || Edit::DuplicateComments { comments: vec![(0, 0), (1, 0)] };
+    let (mut s, id) = open("/Rect [20 20 80 50]");
+    s.apply(id, duplicate()).unwrap();
+    let comments = &s.get(id).unwrap().info.annotations;
+    let parent = comments.iter().find(|c| c.page == 1 && c.index >= 2 && !c.is_reply()).unwrap();
+    let reply = comments.iter().find(|c| c.page == 1 && c.index >= 2 && c.is_reply()).unwrap();
+    assert_eq!(reply.in_reply_to, parent.name);
+    // Without a rectangle the first parent cannot be imported. The second parent
+    // and its reply alone must not count as two successful selections.
+    let (mut s, id) = open("");
+    let before = s.get(id).unwrap().info.annotations.len();
+    assert!(s.apply(id, duplicate()).is_err());
+    assert_eq!(s.get(id).unwrap().info.annotations.len(), before);
+    assert!(!s.get(id).unwrap().dirty);
+}
+
+#[test]
+fn duplicating_comments_stays_on_their_pages_with_their_replies() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, rect_comment(0, [40.0, 60.0, 80.0, 100.0])).unwrap();
+    s.apply(id, rect_comment(1, [80.0, 80.0, 120.0, 120.0])).unwrap();
+    s.apply(id, Edit::ReplyToAnnotation { page: 0, index: 0, text: "Keep the thread".into(), author: "Ada".into() }).unwrap();
+    let before = s.get(id).unwrap().info.annotations.clone();
+    assert!(s.apply(id, Edit::DuplicateComments { comments: vec![(0, 0), (1, 99)] }).is_err());
+    assert_eq!(s.get(id).unwrap().info.annotations.len(), before.len(), "an invalid selection creates no copies");
+    s.apply(id, Edit::DuplicateComments { comments: vec![(0, 0), (1, 0), (0, 0)] }).unwrap();
+    let after = &s.get(id).unwrap().info.annotations;
+    assert_eq!(after.len(), before.len() * 2, "two distinct selected comments and their reply are copied once");
+    let copies: Vec<_> = after.iter().filter(|a| !before.iter().any(|b| b.name == a.name)).collect();
+    for original in before.iter().filter(|a| !a.is_reply()) {
+        let copy = copies.iter().find(|a| a.page == original.page && !a.is_reply()).expect("a copy on its original page");
+        assert_ne!(copy.rect, original.rect);
+        assert_eq!(copy.contents, original.contents);
+        assert!(after.iter().any(|a| a.name == original.name && a.rect == original.rect), "the original remains at its location");
+    }
+    let reply = copies.iter().find(|a| a.is_reply()).unwrap();
+    let parent = copies.iter().find(|a| a.page == 0 && !a.is_reply()).unwrap();
+    assert_eq!(reply.in_reply_to, parent.name, "the copied thread points at its copied parent");
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Duplicate comments"));
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.annotations.len(), before.len());
+}
+
+#[test]
 fn repeated_backdrop_artwork_survives_background_undo_redo_and_both_save_modes() {
     let white = "1 g";
     let rectangle = "0 0 100 100 re f";
