@@ -672,3 +672,64 @@ fn a_picture_for_a_native_edit_paste_with_a_context_menu_open_lands_on_the_page(
     assert_ne!(can_undo(&h, 0), before, "the picture was dropped");
     assert_eq!(can_undo(&h, 0).as_deref(), Some("Add image"), "the picture landed on the page");
 }
+
+/// A document with one page of the given content, in Edit text at 100%.
+fn levels_harness(content: &str) -> Harness<'static, PdfCraftApp> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    for (i, object) in objects.iter().enumerate() {
+        pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    pdf.extend_from_slice(b"trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n");
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::new(&cc.egui_ctx);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "levels.pdf", None, pdf.clone()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
+        app
+    });
+    crate::support::settle(&mut h);
+    h
+}
+
+/// Scrolling with the button held keeps the area selection's start on its page point, so what was
+/// swept before the scroll stays swept.
+#[test]
+fn a_marquee_keeps_its_start_on_the_page_while_the_wheel_scrolls() {
+    let _gpu = crate::gpu();
+    let mut h = levels_harness("BT /F1 18 Tf 40 440 Td (Top) Tj ET BT /F1 18 Tf 40 60 Td (Bottom) Tj ET");
+    h.set_size(egui::vec2(1400.0, 600.0));
+    h.run_steps(4);
+    let start = at(&h, 20.0, 30.0);
+    let top = h.state().views[0].page_screen_rect(0).unwrap().top();
+    h.hover_at(start);
+    h.run_steps(2);
+    h.drag_at(start);
+    h.run_steps(2);
+    let end = Pos2::new(at(&h, 200.0, 0.0).x, 530.0);
+    h.hover_at(end);
+    h.run_steps(2);
+    for _ in 0..12 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -25.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(8);
+    assert!(h.state().views[0].page_screen_rect(0).unwrap().top() < top - 150.0, "the wheel scrolls during the drag");
+    h.drop_at(end);
+    h.run_steps(4);
+    h.get_by_label("2 objects selected");
+}
