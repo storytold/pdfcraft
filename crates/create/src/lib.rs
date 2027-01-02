@@ -318,7 +318,7 @@ fn png_image(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
         craft_image_codecs::CodecError::LimitExceeded(m) => bad(format!("image too large: {m}")),
         other => bad(other.to_string()),
     })?;
-    let dpi = img.meta.dpi.map(|(x, y)| (f64::from(x), f64::from(y))).filter(|&(x, y)| x > 0.0 && y > 0.0).unwrap_or((72.0, 72.0));
+    let dpi = recorded_dpi(&img);
     let icc = img.icc.clone();
     let (w, h) = (img.width(), img.height());
     let (channels, cs) = match img.layout() {
@@ -393,8 +393,12 @@ fn rgba_image(rgba: &[u8], (w, h): (u32, u32), dpi: (f64, f64)) -> Embedded {
     Embedded { dict: d, data: colour, filtered: false, smask, icc: None, px: (w, h), dpi }
 }
 
-/// BMP and GIF (the first frame), through `craft-image-codecs`. Their resolution is not read:
-/// 72 dpi, as for images without one.
+/// The resolution an image file records, or 72 dpi.
+fn recorded_dpi(img: &craft_image_codecs::Image) -> (f64, f64) {
+    img.meta.dpi.map(|(x, y)| (f64::from(x), f64::from(y))).filter(|&(x, y)| x > 0.0 && y > 0.0).unwrap_or((72.0, 72.0))
+}
+
+/// BMP and GIF (the first frame), through `craft-image-codecs`. A GIF has no resolution.
 fn decoded(name: &str, bytes: &[u8], format: craft_image_codecs::Format) -> Result<Embedded, CreateError> {
     // A GIF's first frame is painted on a canvas the size of its logical screen, however small
     // the frame: a few bytes can ask for hundreds of MB.
@@ -408,7 +412,7 @@ fn decoded(name: &str, bytes: &[u8], format: craft_image_codecs::Format) -> Resu
         .map_err(|e| CreateError::Image(name.into(), e.to_string()))?;
     let dims = (img.width(), img.height());
     let raw = img.to_rgba8();
-    Ok(rgba_image(&raw, dims, (72.0, 72.0)))
+    Ok(rgba_image(&raw, dims, recorded_dpi(&img)))
 }
 
 fn le16(b: &[u8], at: usize) -> Option<u16> {
@@ -548,7 +552,7 @@ fn tiff_pages_within(name: &str, bytes: &[u8], wanted: usize, budget: usize) -> 
         }
         let img = craft_image_codecs::decode_tiff_page(bytes, idx, &opts).map_err(|e| bad(e.to_string()))?;
         let (w, h) = (img.width(), img.height());
-        let dpi = img.meta.dpi.map(|(x, y)| (f64::from(x), f64::from(y))).filter(|&(x, y)| x > 0.0 && y > 0.0).unwrap_or((72.0, 72.0));
+        let dpi = recorded_dpi(&img);
         let data_buf: std::borrow::Cow<'_, [u8]> = if let Some(u8s) = img.as_u8() {
             std::borrow::Cow::Borrowed(u8s)
         } else if let Some(u16s) = img.to_u16_samples() {

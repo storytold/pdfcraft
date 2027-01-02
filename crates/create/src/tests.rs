@@ -329,6 +329,20 @@ fn bmp_gif_and_multi_page_tiff_images() {
     assert!(matches!(from_images(&[("x.webp".into(), b"RIFF0000WEBP".to_vec())]), Err(CreateError::Image(..))));
 }
 
+/// A scan saved as a BMP makes a page of the size it was scanned at, as the same scan does as a PNG.
+#[test]
+fn a_bmp_is_placed_at_the_resolution_it_records() {
+    let mut scan = craft_image_codecs::Image::from_u8(30, 60, craft_image_codecs::ChannelLayout::Rgb, [10, 20, 30].repeat(1800)).unwrap();
+    scan.meta.dpi = Some((300.0, 300.0));
+    let page = |format, name: &str| {
+        let bytes = craft_image_codecs::encode(&scan, format, &craft_image_codecs::EncodeOptions::default()).unwrap();
+        media(&pages(&reopen(&from_images(&[(name.into(), bytes)]).unwrap()))[0])
+    };
+    let (bmp, png) = (page(craft_image_codecs::Format::Bmp, "scan.bmp"), page(craft_image_codecs::Format::Png, "scan.png"));
+    assert_eq!(bmp, png);
+    assert!(bmp[2] < 30.0, "smaller than a point a pixel: {bmp:?}");
+}
+
 /// #4937: a BMP whose header gives the pixel data's offset as 0 is placed as the same image as
 /// the intact file, not shifted by the header bytes.
 #[test]
