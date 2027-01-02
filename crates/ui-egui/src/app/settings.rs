@@ -141,7 +141,7 @@ impl View {
     pub const KEY: &'static str = "view";
 }
 
-/// The per-tool comment styles and font sizes.
+/// The per-tool comment styles, font sizes and shared recent colours.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Comment {
@@ -149,6 +149,8 @@ pub struct Comment {
     pub comment_styles: Option<String>,
     /// JSON text: one entry per tool.
     pub comment_font_sizes: Option<String>,
+    /// JSON text of the most recent custom RGB triples, newest first.
+    pub recent_colours: Option<String>,
 }
 
 impl Comment {
@@ -730,7 +732,11 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
 
     let comment = {
         let r = Reader::new(&root, Comment::KEY, &mut errors);
-        Comment { comment_styles: r.text("comment_styles"), comment_font_sizes: r.text("comment_font_sizes") }
+        Comment {
+            comment_styles: r.text("comment_styles"),
+            comment_font_sizes: r.text("comment_font_sizes"),
+            recent_colours: r.text("recent_colours"),
+        }
     };
 
     let signature = {
