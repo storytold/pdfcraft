@@ -34,11 +34,20 @@ fn time_clause(picture: &str) -> Option<(Option<&str>, &str)> {
 /// `time{h:MM A}` (XFA 3.3, "Time Pictures", pp. 1173–1174), or `None` when it isn't one or has
 /// a symbol this doesn't read (`k`, `K`, `FFF`, zones, quoted text).
 pub(crate) fn time_letters(picture: &str) -> Option<String> {
+    clock_pattern(picture, false)
+}
+
+/// Display-only symbols must never enter a generated PDF time action.
+pub(crate) fn display_time_letters(picture: &str) -> Option<String> {
+    clock_pattern(picture, true)
+}
+
+fn clock_pattern(picture: &str, display: bool) -> Option<String> {
     // Of several alternatives, the first: the one a field shows and keeps its value in.
     let (locale, inner) = time_clause(picture)?;
     // Numeric components use the separators written in the picture. The widget only
     // knows English AM/PM, so never substitute those for another locale's markers.
-    if inner.contains('A') && locale.is_some_and(|code| !matches!(code, "en" | "en_US")) {
+    if inner.contains(['A', 'Z']) && locale.is_some_and(|code| !matches!(code, "en" | "en_US")) {
         return None;
     }
     let chars: Vec<char> = inner.chars().collect();
@@ -56,6 +65,7 @@ pub(crate) fn time_letters(picture: &str) -> Option<String> {
             // XFA's seconds are `S`; Acrobat's are `s`.
             ('S', 1 | 2) => out.extend(std::iter::repeat_n('s', run)),
             ('A', 1) => out.push_str("tt"),
+            ('Z', 1) if display && j == chars.len() => out.push('Z'),
             (':' | '.' | ' ' | '-' | ',', _) => out.extend(std::iter::repeat_n(c, run)),
             _ => return None,
         }
@@ -86,10 +96,15 @@ pub(crate) fn time_pattern(f: &Field) -> String {
 /// The picture clause a time field shows its value in, as scripts read it: its display picture
 /// when that is one this reads, else the picture it is typed in, else the canonical form. It is
 /// the pattern the page draws (see `time_pattern`), as a clause `formatted_value` takes.
-pub(crate) fn time_display_picture(f: &Field) -> String {
+pub(crate) fn time_display_picture(f: &Field, value: &str) -> String {
     [&f.display_picture, &f.picture]
         .into_iter()
-        .find_map(|p| p.as_deref().filter(|p| time_letters(p).is_some()))
+        .find_map(|p| {
+            p.as_deref().filter(|p| {
+                display_time_letters(p)
+                    .is_some_and(|pattern| !pattern.ends_with('Z') || (value.contains(['Z', '+', '-']) && read_canonical(value).is_some()))
+            })
+        })
         .map_or_else(|| "time{HH:MM:SS}".to_string(), str::to_string)
 }
 
@@ -180,6 +195,31 @@ pub(crate) fn canonical_to_pattern(canonical: &str, pattern: &str) -> String {
         }
     }
     out
+}
+
+/// XFA 3.3 pp. 1173–1174: uppercase Z asks for a zone name. An explicit offset
+/// gives us a GMT label, but never identifies a particular region or daylight rule.
+pub(crate) fn display_time(raw: &str, pattern: &str) -> String {
+    let Some(clock) = pattern.strip_suffix('Z') else { return canonical_to_pattern(raw, pattern) };
+    let text = raw.trim();
+    let Some(at) = text.find(['Z', '+', '-']) else { return raw.to_string() };
+    if read_canonical(text).is_none() {
+        return raw.to_string();
+    }
+    let mut shown = canonical_to_pattern(text, clock);
+    shown.push_str("GMT");
+    let zone = &text[at..];
+    if zone != "Z" {
+        // read_canonical checked the sign and two hour digits, then optional minutes.
+        let (hours, rest) = zone.split_at(3);
+        let minutes = rest.trim_start_matches(':');
+        if &hours[1..] != "00" || (!minutes.is_empty() && minutes != "00") {
+            shown.push_str(hours);
+            shown.push(':');
+            shown.push_str(if minutes.is_empty() { "00" } else { minutes });
+        }
+    }
+    shown
 }
 
 /// Whether a time field showing `text` in `pattern` still holds the data value `old`: `old` is a

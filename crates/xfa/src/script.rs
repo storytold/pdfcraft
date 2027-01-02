@@ -316,7 +316,7 @@ impl<'a> Walker<'a> {
     fn reserve_pictures(&mut self, node: &mut FormNode) -> bool {
         if node.kind == Some(NodeKind::Field)
             && let Some(f) = self.pending_fields.pop_front()
-            && let Some(p) = script_display_picture(f)
+            && let Some(p) = script_display_picture(f, &node.value)
         {
             if !self.charge_bytes(p.len()) {
                 return false;
@@ -940,11 +940,11 @@ pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
 /// The display picture a script's snapshot formats the field's value through, if it has one.
 /// Only a date-time field shows a time through its picture; the same fallback as its page
 /// applies when the display picture is missing or unsupported.
-fn script_display_picture(f: &Field) -> Option<String> {
+fn script_display_picture(f: &Field, value: &str) -> Option<String> {
     if crate::data::is_time_field(f) {
-        Some(crate::data::time_display_picture(f))
+        Some(crate::data::time_display_picture(f, value))
     } else {
-        f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()).cloned()
+        f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::display_time_letters(p).is_none()).cloned()
     }
 }
 
@@ -1004,6 +1004,14 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
             let f = crate::data::template_field(cx.tpl, &c.som)?;
             let value = Walker::plain_field_value(cx.tpl, cx.data, f, &c.som);
             if c.value != value {
+                // A zoned clock may switch between a GMT picture and the fallback.
+                // Rebuild so the retained picture and its byte charge change together.
+                if [&f.display_picture, &f.picture].into_iter().flatten().any(|p| p.contains('Z'))
+                    && crate::data::is_time_field(f)
+                    && script_display_picture(f, &value) != script_display_picture(f, &c.value)
+                {
+                    return None;
+                }
                 // The output of the picture the build reserved for the old value, and of the
                 // new one (none for a field without a kept picture).
                 let shown_len = |p: Option<&str>, v: &str| p.and_then(|p| crate::formatted_value(p, v)).map_or(0, |s| s.len());
@@ -1013,7 +1021,7 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
                 // have (its own, if it was left out) shrinks, frees room a left-out picture
                 // may now use.
                 if cx.left_out {
-                    let own = script_display_picture(f);
+                    let own = script_display_picture(f, &c.value);
                     let own = kept.or(own.as_deref());
                     if value.len() < c.value.len() || shown_len(own, &value) < shown_len(own, &c.value) {
                         return None;

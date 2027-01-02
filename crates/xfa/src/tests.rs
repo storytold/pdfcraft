@@ -2015,6 +2015,44 @@ fn dates_convert_between_iso_and_acrobat_patterns() {
 }
 
 #[test]
+fn xfa_clocks_label_explicit_offsets_in_gmt_without_guessing_a_zone() {
+    let picture = "time{HH:MM Z}";
+    let shown = |raw| crate::formatted_value(picture, raw);
+    assert_eq!(shown("14:05:29Z").as_deref(), Some("14:05 GMT"));
+    assert_eq!(shown("140529-0030").as_deref(), Some("14:05 GMT-00:30"));
+    assert_eq!(shown("14:05:29+02").as_deref(), Some("14:05 GMT+02:00"));
+    assert_eq!(shown("14:05:29"), None);
+    assert_eq!(shown("14:05:29+02:60"), None);
+
+    let xml = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+        <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+        <field name="at" id="at" w="3in" h="0.3in" access="nonInteractive"><ui><dateTimeEdit/></ui>
+            <value><time>14:05:29+05:45</time></value><format><picture>time{HH:MM Z}</picture></format></field>
+        <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"
+            xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Start <span xfa:embed="#at"/></p></body></exData></value></draw>
+    </subform></template>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let live = form_tree(&tpl, None, &Overrides::default());
+    let clock = &live.root.children[0];
+    assert_eq!(crate::formatted_value(clock.display_picture.as_deref().unwrap(), &clock.value).as_deref(), Some("14:05 GMT+05:45"));
+    let page = layout_xml(xml).unwrap();
+    let expected = ["14:05 GMT+05:45", "Start 14:05 GMT+05:45"];
+    assert_eq!(texts(&page.pages[0]), expected);
+    let edit_only = xml
+        .replace("<format><picture>time{HH:MM Z}</picture></format>", "")
+        .replace("<dateTimeEdit/>", "<dateTimeEdit/><picture>time{HH:MM Z}</picture>");
+    assert_eq!(texts(&layout_xml(&edit_only).unwrap().pages[0]), expected);
+    let fallback = xml.replace("<dateTimeEdit/>", "<dateTimeEdit/><picture>time{h:MM A}</picture>");
+    let unzoned = fallback.replace("14:05:29+05:45", "14:05:29");
+    assert_eq!(texts(&layout_xml(&unzoned).unwrap().pages[0])[0], "2:05 PM");
+    let (tpl, _) = parse(&fallback).unwrap();
+    for (value, shown) in [("14:05:29", "2:05 PM"), ("14:05:29+02:60", "14:05:29+02:60")] {
+        let data = parse_datasets(&template_with_data(1, &format!("<form><at>{value}</at></form>"))).unwrap();
+        assert_eq!(texts(&layout(&tpl, Some(&data)).unwrap().pages[0])[0], shown);
+    }
+}
+
+#[test]
 fn formatted_values_follow_time_display_pictures() {
     let shown = crate::formatted_value;
     assert_eq!(shown("time{h:MM A}|time{HH:MM:SS}", "14:05:29").as_deref(), Some("2:05 PM"));
