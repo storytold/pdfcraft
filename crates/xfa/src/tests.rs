@@ -796,6 +796,34 @@ fn line_starts(text: &str, w: f64, para: &str) -> Vec<f64> {
     lines.into_iter().map(|(_, x)| x - 36.0).collect()
 }
 
+#[test]
+fn explicit_left_tabs_align_columns_and_control_wrapping() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+        <para tabStops="left 1in 2in"/>
+        <draw name="wide"><value><text>A&#9;One&#9;Two</text></value></draw>
+        <draw name="short" w="3in"><value><text>Longer&#9;&#9;Three</text></value></draw>
+        <draw name="wrap" w="1.1in"><value><text>B&#9;Extra</text></value></draw>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    let span = |label: &str| {
+        form.pages[0]
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text(s) if s.text == label => Some(s),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    assert!(span("One").x > span("A").x);
+    assert!(span("Two").x > span("One").x);
+    assert!((span("Two").x - span("Three").x).abs() < 0.01);
+    assert_eq!(span("Two").baseline, span("A").baseline);
+    assert!(span("Extra").baseline > span("B").baseline);
+}
+
 /// A negative textIndent hangs the first line: it starts left of the others, never left of the
 /// box, and the other lines move in by the hang. A positive indent still moves only the first line.
 #[test]

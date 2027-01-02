@@ -219,6 +219,22 @@ fn parse_font(n: Option<XmlNode>) -> FontSpec {
     }
 }
 
+/// XFA 3.3 pp. 61–62. An omitted alignment means left. Leave lists using
+/// other alignments or leaders on the existing space fallback.
+fn left_stops(s: &str) -> std::sync::Arc<[f64]> {
+    let mut stops = Vec::new();
+    let mut tokens = s.split_whitespace();
+    while let Some(token) = tokens.next() {
+        let pos = if token == "left" { tokens.next() } else { Some(token) };
+        let Some(x) = pos.and_then(measure) else { return Default::default() };
+        if x > 0.0 {
+            stops.push(x);
+        }
+    }
+    stops.sort_unstable_by(f64::total_cmp);
+    stops.into()
+}
+
 fn parse_para(n: Option<XmlNode>) -> ParaSpec {
     let Some(n) = n else { return ParaSpec::default() };
     ParaSpec {
@@ -230,6 +246,7 @@ fn parse_para(n: Option<XmlNode>) -> ParaSpec {
         space_above: attr_measure(n, "spaceAbove"),
         space_below: attr_measure(n, "spaceBelow"),
         text_indent: attr_measure(n, "textIndent"),
+        tab_stops: n.attribute("tabStops").map(left_stops),
     }
 }
 

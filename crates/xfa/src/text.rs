@@ -179,6 +179,8 @@ pub struct Block {
 
 #[derive(Clone, Debug)]
 struct Word {
+    /// An empty word is a tab. Its width starts at one space and is
+    /// resolved against the current line before placing the next word.
     text: String,
     face: Face,
     width: f64,
@@ -187,9 +189,24 @@ struct Word {
     link: Option<std::sync::Arc<str>>,
 }
 
+impl Word {
+    fn width_at(&self, x: f64, para: &Para) -> f64 {
+        if self.text.is_empty() {
+            let at = para.tab_stops.partition_point(|stop| *stop <= x);
+            if let Some(stop) = para.tab_stops.get(at) {
+                return stop - x;
+            }
+        }
+        self.width
+    }
+}
+
 /// The width of `w` without the spaces it ends with: what it takes at the end of a line, where
 /// a space is never drawn.
 fn ink_width(w: &Word) -> f64 {
+    if w.text.is_empty() {
+        return 0.0;
+    }
     let ink = w.text.trim_end_matches(' ');
     if ink.len() == w.text.len() { w.width } else { w.face.width(ink) }
 }
@@ -210,7 +227,7 @@ pub fn prefix(s: &str, max: usize) -> &str {
 /// Break the runs of a paragraph into words (spaces stay attached to the word before them).
 /// Embedded values take from `embed_left` bytes and are cut when it runs out; `embed` is asked
 /// for at most that many bytes of each.
-fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed_left: &mut usize) -> Vec<Word> {
+fn words(runs: &[Run], base: &Face, tabs: bool, embed: &dyn Fn(&str, usize) -> String, embed_left: &mut usize) -> Vec<Word> {
     let mut out = Vec::new();
     for run in runs {
         let face = base.with_run(run);
@@ -228,6 +245,7 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
                 .text
                 .chars()
                 .filter_map(|c| match c {
+                    '\t' if tabs => Some(c),
                     '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' | '\u{2009}' | '\u{202F}' | '\u{3000}' => Some(' '),
                     '\u{00AD}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' => None,
                     '\u{2010}'..='\u{2013}' => Some('-'),
@@ -238,6 +256,14 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
         };
         let mut cur = String::new();
         for ch in text.chars() {
+            if tabs && ch == '\t' {
+                if !cur.is_empty() {
+                    let width = face.width(&cur);
+                    out.push(Word { text: std::mem::take(&mut cur), face: face.clone(), width, link: run.link.clone() });
+                }
+                out.push(Word { text: String::new(), face: face.clone(), width: face.width(" "), link: None });
+                continue;
+            }
             cur.push(ch);
             if ch == ' ' {
                 let width = face.width(&cur);
@@ -264,7 +290,8 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     // Every paragraph's words first (the hang depends on the widest glyph), in order, so
     // embedded fields share one text budget as they did paragraph by paragraph.
     let mut embed_left = MAX_EMBEDDED;
-    let paragraphs: Vec<Vec<Word>> = rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left)).collect();
+    let paragraphs: Vec<Vec<Word>> =
+        rich.paragraphs.iter().map(|p| words(&p.runs, base, !para.tab_stops.is_empty(), embed, &mut embed_left)).collect();
     // A negative textIndent is a hanging indent: the first line starts left of the others. It
     // never starts left of the box, so the others move in to make room, as other viewers lay
     // such labels out; never so far that a line after the first has no room for the widest
@@ -279,7 +306,8 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         let mut line = Line { words: Vec::new(), width: 0.0, size: base.size, first: true };
         let mut first_in_para = true;
         let indent = |first: bool| if first { first_indent } else { 0.0 };
-        for w in ws {
+        for mut w in ws {
+            w.width = w.width_at(indent(line.first) + line.width, para);
             // A word fits when what it draws does: the spaces after it would end the line. Spaces
             // alone draw nothing, so they always stay on the line (keeping their width, so a word
             // after them still starts past them).
@@ -364,6 +392,14 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         // Words of one face and one link make one span, so a link's text is a span of its own.
         let mut run: Option<Span> = None;
         for w in line.words {
+            if w.text.is_empty() {
+                if let Some(s) = run.take() {
+                    x += s.face.width(&s.text);
+                    spans.push(s);
+                }
+                x += w.width;
+                continue;
+            }
             match &mut run {
                 Some(s) if s.face == w.face && s.link == w.link => s.text.push_str(&w.text),
                 _ => {
@@ -390,8 +426,15 @@ pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&
     // box will be as wide as this.
     let (margin_left, first_indent) = indents(para, -para.text_indent);
     let mut embed_left = MAX_EMBEDDED;
-    let widest =
-        rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left).iter().map(|w| w.width).sum::<f64>()).fold(0.0, f64::max);
+    let widest = rich
+        .paragraphs
+        .iter()
+        .map(|p| {
+            words(&p.runs, base, !para.tab_stops.is_empty(), embed, &mut embed_left)
+                .iter()
+                .fold(0.0, |width, w| width + w.width_at(first_indent + width, para))
+        })
+        .fold(0.0, f64::max);
     (margin_left + first_indent + widest + para.margin_right).max(0.0)
 }
 
