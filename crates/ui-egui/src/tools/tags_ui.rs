@@ -439,7 +439,11 @@ trailer << /Root 1 0 R >>
             assert_eq!(h.query_by_label("Figure · 7").is_some(), key == egui::Key::ArrowRight);
             h.key_press(egui::Key::Tab);
             h.run_steps(2);
-            assert!(h.query_by(|n| n.is_focused() && n.role() != Role::Tree).is_some());
+            // Focus must have left the tree and every row inside it, not merely the tree node itself.
+            let outside_tree = |n: &egui_kittest::kittest::AccessKitNode<'_>| {
+                !std::iter::successors(Some(*n), |n| n.parent()).any(|n| matches!(n.role(), Role::Tree | Role::TreeItem))
+            };
+            assert!(h.query_by(|n| n.is_focused() && outside_tree(n)).is_some());
         }
     }
 
