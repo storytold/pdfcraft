@@ -7,7 +7,7 @@ use crate::support::AppHarness as _;
 use craft::host::{InlineJobs, Picked, ScriptedFiles};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
+use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord, default_engine_available};
 use pdfcraft_engine::{AddedText, Edit, Session, export};
 use pdfcraft_ui_egui::PdfCraftApp;
 
@@ -75,7 +75,7 @@ fn recognize_text_dialog_adds_searchable_text() {
     h.get_by_label("Current page (1)");
     h.get_by_label("Document language");
     h.get_by_label("Output");
-    if !pdfcraft_engine::ocr::available() {
+    if !default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -91,7 +91,7 @@ fn recognize_text_dialog_adds_searchable_text() {
 
 #[test]
 fn recognize_text_in_multiple_files_writes_searchable_copies() {
-    if !pdfcraft_engine::ocr::available() {
+    if !default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -153,7 +153,7 @@ fn recognize_text_can_read_pictures_on_pages_with_text() {
     assert!(h.state().ocr_draft.settings().skip_text_pages, "pages with text are skipped by default");
     // The draft takes the dialog's values when it is confirmed.
     set_field(&mut h, "skip_text_pages", serde_json::json!(false));
-    if !pdfcraft_engine::ocr::available() {
+    if !default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -244,7 +244,7 @@ fn edit_harness(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
 /// is not undone again by the next frame.
 #[test]
 fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
-    if !pdfcraft_engine::ocr::available() {
+    if !default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -268,7 +268,7 @@ fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
 /// Edit won't read it again, so the notice says how to get it back.
 #[test]
 fn undoing_edits_own_recognition_says_how_to_get_the_text_back() {
-    if !pdfcraft_engine::ocr::available() {
+    if !default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -300,7 +300,7 @@ fn undoing_a_plain_step_says_only_what_it_undid() {
 /// conversion happens there too.
 #[test]
 fn the_edit_panel_recognizes_a_scanned_page_too() {
-    if !pdfcraft_engine::ocr::available() {
+    if !default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -317,7 +317,7 @@ fn the_edit_panel_recognizes_a_scanned_page_too() {
 /// comment's own words are not read into the layer, and it counts as no page text.
 #[test]
 fn editing_a_scan_with_a_comment_over_it_recognizes_the_picture() {
-    if !pdfcraft_engine::ocr::available() {
+    if !default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -374,7 +374,7 @@ fn editing_a_page_with_text_over_a_background_picture_changes_nothing() {
 /// so once).
 #[test]
 fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
-    if !pdfcraft_engine::ocr::available() {
+    if !default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -404,7 +404,7 @@ fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
 /// tool picked), and not beneath a dialog. The page is recognized once those are gone.
 #[test]
 fn edit_recognizes_a_scan_only_outside_read_mode_and_beneath_no_dialog() {
-    if !pdfcraft_engine::ocr::available() {
+    if !default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }

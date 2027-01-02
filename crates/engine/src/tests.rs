@@ -7399,7 +7399,7 @@ fn reading_a_page_at_a_time_finds_the_same_words() {
 /// `cargo xtask models`; skipped without them).
 #[test]
 fn recognize_text_reads_the_euro_sign() {
-    if !ocr::available() {
+    if !ocr::default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -7446,7 +7446,7 @@ fn synthetic_ocr_scan_keeps_the_original_page_size_without_models() {
 
 #[test]
 fn recognize_text_makes_a_scanned_page_searchable() {
-    if !ocr::available() {
+    if !ocr::default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -7479,7 +7479,7 @@ fn recognize_text_makes_a_scanned_page_searchable() {
 /// with `skip_text_pages: false` the picture is read and the page's own text is not added again.
 #[test]
 fn recognize_text_reads_a_picture_on_a_page_that_has_text() {
-    if !ocr::available() {
+    if !ocr::default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -7522,7 +7522,7 @@ fn recognize_text_reads_a_picture_on_a_page_that_has_text() {
 /// (`native_text_only`): a text box over the picture is not the page's text, page content is.
 #[test]
 fn native_text_only_ignores_comments_but_not_page_text() {
-    if !ocr::available() {
+    if !ocr::default_engine_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -8471,7 +8471,7 @@ fn detecting_fields_on_a_scanned_form() {
             assert!(r.iter().zip(w).zip(tol).all(|((a, b), t)| (a - b).abs() <= t), "{scan:?}: {r:?}, want {w:?}");
         }
         let names: Vec<&str> = found.iter().map(|(_, c)| c.name.as_str()).collect();
-        if ocr::available() {
+        if ocr::default_engine_available() {
             // (Askew, recognition may read "Haupt" and "Zweig" as one phrase.)
             assert!(names.contains(&"Name") && names.contains(&"Telefon") && names.iter().any(|n| n.starts_with("Haupt")), "{scan:?}: {names:?}");
         } else {

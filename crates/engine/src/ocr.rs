@@ -284,6 +284,12 @@ fn ocrs_loaded() -> bool {
     ENGINES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.ocrs.is_some())
 }
 
+/// Whether the default engine (ocrs) can run, which is what a test reading with default settings
+/// needs: [`available`] is also true with Tesseract alone. Never probes Tesseract.
+pub fn default_engine_available() -> bool {
+    ocrs_loaded() || Models::find().is_some()
+}
+
 /// How long a negative engine probe (no program there) is remembered. A short TTL, not
 /// forever: a tesseract installed while the app runs is found by the next job, without a
 /// restart. An engine that was found is remembered for the session.
@@ -1584,7 +1590,7 @@ mod tests {
     /// yields the same words, in the same places (needs the models).
     #[test]
     fn preprocessing_flags_flow_through_the_job() {
-        if !available() {
+        if !default_engine_available() {
             eprintln!("skipped: no OCR engine available");
             return;
         }
@@ -1714,7 +1720,7 @@ mod tests {
     /// edited document applies.
     #[test]
     fn stale_results_are_refused_end_to_end_through_the_recognition_flow() {
-        if !available() {
+        if !default_engine_available() {
             eprintln!("skipped: no OCR engine available");
             return;
         }
