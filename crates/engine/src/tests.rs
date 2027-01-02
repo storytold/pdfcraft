@@ -2008,6 +2008,39 @@ fn restricted_documents_refuse_changes_unless_opened_by_the_owner() {
     s.apply(oid, Edit::DeletePages { pages: vec![0] }).unwrap();
 }
 
+#[test]
+fn javascript_page_words_use_selection_boundaries_and_default_user_space() {
+    let mut s = Session::new();
+    let mut bytes = fixture_with_rotation_and_user_unit(90, 2.0);
+    let at = bytes.windows(6).position(|w| w == b"Page 1").unwrap();
+    bytes[at..at + 6].copy_from_slice(b"Hi! 42");
+    let id = s.open("words.pdf", None, Arc::new(bytes), None).unwrap();
+    let script = r#"
+        var q = this.getPageNthWordQuads()[0];
+        [getPageNumWords(), getPageNthWord(), getPageNthWord(0,0,false), getPageNthWord(0,1),
+         q.length, Math.round(q[0]), q[1] > 150, q[2] > q[0], q[5] < 150].join("/")
+    "#;
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("2/Hi/Hi!/42/8/20/true/true/true"));
+    for bad in ["getPageNumWords(-1)", "getPageNthWord(1)", "getPageNthWordQuads(0,2)", "getPageNthWord(0,0.5)"] {
+        assert!(s.run_javascript(id, bad, None).unwrap().error.is_some(), "{bad}");
+    }
+}
+
+#[test]
+fn javascript_page_words_require_copying_permission() {
+    let mut s = Session::new();
+    let bytes = protected("", "owner", -1 ^ 0b1_0000);
+    let id = s.open("words.pdf", None, bytes.clone(), None).unwrap();
+    for call in ["getPageNumWords()", "getPageNthWord()", "getPageNthWordQuads()"] {
+        let out = s.run_javascript(id, call, None).unwrap();
+        assert!(out.error.as_deref().is_some_and(|e| e.contains("copying")), "{out:?}");
+    }
+    let owner = s.open("words.pdf", None, bytes, Some("owner")).unwrap();
+    assert_eq!(s.run_javascript(owner, "getPageNthWord()", None).unwrap().result.as_deref(), Some("Page"));
+}
+
 /// Table 22, bit 5: "Copy or otherwise extract text and graphics" (#568). Snapshots, exports and
 /// Save Image As are refused, other permissions are untouched, and the owner password lifts it.
 #[test]
