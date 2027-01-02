@@ -109,6 +109,27 @@ If a client reports `ENOENT` or "Executable not found", check the path in its co
 (`ls -l /home/me/.cargo/bin/pdfcraft-cli`; PowerShell: `Get-Item C:\Users\me\.cargo\bin\pdfcraft-cli.exe`).
 A source build alone does not install the CLI; run the install command above.
 
+### Check a native CLI and generate a client entry
+
+From this checkout, use Python 3.11 or newer and the absolute path of a **trusted**
+native executable. The selected folder must already exist. Choose a dedicated project
+folder as the generated entry grants both read and write access to it.
+
+```sh
+python3 packaging/mcp_config.py "/opt/PdfCraft/bin/pdfcraft-cli" --root "/work/My project" --compact
+```
+
+Omit `--compact` for the full tool list. The helper checks the CLI’s advertised options,
+starts an empty headless session, initializes it, lists tools and closes it. It makes no
+tool calls. If the check times out after ten seconds or the CLI lacks a required option,
+the helper prints no configuration. Use a current MCP-enabled native build for this
+check. Launchers such as Flatpak need their own command and arguments.
+
+On success, copy the `pdfcraft` entry from the printed JSON into your client’s
+`mcpServers` map, preserving any other entries. The check is local. It does not
+register the server or verify your client connection. Restart the client and confirm
+that it can list the PdfCraft tools.
+
 ## Confining file access
 
 ```sh
