@@ -19375,3 +19375,26 @@ fn planning_unembed_fonts_on_a_signed_document_is_refused() {
     assert!(s.apply(id, Edit::UnembedFonts { fonts: None, keep_subset_tag: false }).is_err());
     assert!(!s.get(id).expect("open").dirty);
 }
+
+#[test]
+fn preview_keystroke_rejects_split_pairs_and_discards_script_edits() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let script = "event.target.value = 'ignored'; if (event.change == '!') event.change = String.fromCharCode(0xd800);";
+    s.apply(id, Edit::SetFieldScript { name: "price".into(), event: "keystroke".into(), script: Some(script.into()) }).unwrap();
+    let doc = s.get(id).unwrap();
+    let field = doc.form.iter().find(|f| f.name == "price").unwrap();
+    let object = js::field_object_id(field.obj);
+    let before = s.save_bytes(id).unwrap();
+    let good = s.preview_keystroke(id, object, "😀ab", "🙂", (0, 2)).unwrap();
+    assert!(good.accepted);
+    assert_eq!(good.draft, "🙂ab");
+    assert!(s.preview_keystroke(id, object, "😀ab", "", (1, 2)).is_err());
+    let bad = s.preview_keystroke(id, object, "😀ab", "!", (2, 3)).unwrap();
+    assert!(!bad.accepted);
+    assert_eq!(bad.draft, "😀ab");
+    assert!(bad.output.errors.iter().any(|e| e.contains("surrogate")));
+    assert_eq!(s.save_bytes(id).unwrap(), before);
+    s.set_javascript(false);
+    assert!(s.preview_keystroke(id, object, "", "a", (0, 0)).is_err());
+}

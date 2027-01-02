@@ -228,11 +228,9 @@ impl Automation {
     /// `js_event`: run the JavaScript widget `widget` (1-based) of field `field` has for `event`
     /// (a trigger id: mouse_enter, mouse_exit, mouse_down, mouse_up, on_focus, on_blur); returns
     /// whether the form changed and what the script showed or asked for.
+    /// A keystroke instead previews a draft in an isolated runtime.
     pub(crate) fn js_event(&mut self, a: &Args) -> Result<Value> {
         let event = a.str("event")?;
-        let trigger = pdfcraft_engine::FieldTrigger::from_id(event).ok_or_else(|| {
-            ToolError::InvalidArgs(format!("event must be mouse_enter, mouse_exit, mouse_down, mouse_up, on_focus or on_blur, not {event:?}"))
-        })?;
         let name = a.str("field")?;
         let identity = field_id(a)?;
         let doc = self.doc(a)?;
@@ -243,13 +241,28 @@ impl Automation {
                     None => failed(format!("there is no field named {name:?} (see form_fields)")),
                 },
             )?;
+        let (id, object) = (doc.id, pdfcraft_engine::js::field_object_id(field.obj));
+        if event == "keystroke" {
+            let offset = |key| u32::try_from(a.int(key)?).map_err(|_| ToolError::InvalidArgs(format!("{key} must be a nonnegative UTF-16 offset")));
+            let selection = (offset("sel_start")?, offset("sel_end")?);
+            let preview = self.session.preview_keystroke(id, object, a.str("value")?, a.str("change")?, selection).map_err(failed)?;
+            let mut result = js_output_json(&preview.output);
+            result["changed"] = json!(false);
+            result["accepted"] = json!(preview.accepted);
+            result["draft"] = json!(preview.draft);
+            return Ok(result);
+        }
         let widgets = field.widgets.len();
         let widget = a.opt_int("widget")?.unwrap_or(1);
         let widget = usize::try_from(widget).ok().and_then(|w| w.checked_sub(1)).filter(|w| *w < widgets).ok_or_else(|| match widgets {
             0 => ToolError::InvalidArgs(format!("{name:?} has no widget")),
             n => ToolError::InvalidArgs(format!("widget must be 1 to {n} for {name:?}")),
         })?;
-        let (id, object) = (doc.id, pdfcraft_engine::js::field_object_id(field.obj));
+        let trigger = pdfcraft_engine::FieldTrigger::from_id(event).ok_or_else(|| {
+            ToolError::InvalidArgs(format!(
+                "event must be keystroke, mouse_enter, mouse_exit, mouse_down, mouse_up, on_focus or on_blur, not {event:?}"
+            ))
+        })?;
         // Only this event's output: what opening or an earlier tool left waiting stays.
         let (changed, out) =
             self.session.with_own_js_output(id, |s| s.field_trigger_target(id, name, Some(object), widget, trigger)).map_err(failed)?;

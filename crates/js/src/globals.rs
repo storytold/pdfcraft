@@ -772,18 +772,20 @@ pub(crate) fn event_object(ctx: &mut Context, e: &Event) -> JsResult<(JsObject, 
     };
     // Not enumerable there, so `JSON.stringify(event)` doesn't walk back into the document.
     let target_attributes = if document_target { Attribute::WRITABLE | Attribute::CONFIGURABLE } else { Attribute::all() };
+    let (start, end) = e.selection.unwrap_or_default();
     let event = ObjectInitializer::new(ctx)
         .property(js_string!("name"), s(&e.name), Attribute::all())
         .property(js_string!("type"), s(&e.kind), Attribute::all())
         .accessor(js_string!("value"), Some(value_get), Some(value_set), Attribute::CONFIGURABLE | Attribute::ENUMERABLE)
         .property(js_string!("change"), s(&e.change), Attribute::all())
-        .property(js_string!("changeEx"), s(&e.change), Attribute::all())
+        .property(js_string!("changeEx"), s(e.full_change.as_deref().unwrap_or(&e.change)), Attribute::all())
+        .property(js_string!("fieldFull"), e.full_change.is_some(), Attribute::all())
         .property(js_string!("willCommit"), e.will_commit, Attribute::all())
         .property(js_string!("rc"), true, Attribute::all())
         .property(js_string!("target"), target, target_attributes)
         .property(js_string!("targetName"), s(e.target.as_deref().unwrap_or("")), Attribute::all())
-        .property(js_string!("selStart"), 0, Attribute::all())
-        .property(js_string!("selEnd"), 0, Attribute::all())
+        .property(js_string!("selStart"), start, Attribute::all())
+        .property(js_string!("selEnd"), end, Attribute::all())
         .property(js_string!("commitKey"), 0, Attribute::all())
         .property(js_string!("modifier"), false, Attribute::all())
         .property(js_string!("shift"), false, Attribute::all())

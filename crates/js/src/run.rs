@@ -331,7 +331,17 @@ pub(crate) fn run_in_context(
         out.value = text(&v, ctx)?;
         out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
         let c = ev.get(js_string!("change"), ctx)?;
-        out.change = text(&c, ctx)?;
+        // Preview edits splice Unicode text. Escaping an unpaired UTF-16
+        // surrogate here would insert its escape sequence into the draft.
+        out.change = if event.selection.is_some() && out.rc && !c.is_null() && !c.is_undefined() {
+            c.to_string(ctx)?.to_std_string().map_err(|_| super::host::error("Keystroke change contains an unpaired surrogate"))?
+        } else {
+            text(&c, ctx)?
+        };
+        if event.selection.is_some() && out.rc {
+            let offset = |v: JsValue| v.as_number().filter(|n| n.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(n)).map(|n| n as u32);
+            out.selection = offset(ev.get(js_string!("selStart"), ctx)?).zip(offset(ev.get(js_string!("selEnd"), ctx)?));
+        }
         Ok(())
     })();
     if let Err(e) = result {
