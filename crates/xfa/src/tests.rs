@@ -2659,6 +2659,35 @@ fn huge_som_indices_are_capped_not_built() {
     assert!(d.get(&som_to_path("form1[0].row[2]")).is_some(), "the instances in between exist, empty");
 }
 
+#[test]
+fn description_supplies_initial_rows_without_replacing_existing_records() {
+    let count = |description: &str, data: &str| {
+        let xml = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="order" layout="tb">
+<subform name="row" layout="tb"><occur initial="1" max="4"/><field name="item" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xmlns:s="http://ns.adobe.com/data-description/">
+<s:dataDescription name="other"><order><row s:minOccur="4"/></order></s:dataDescription>
+<s:dataDescription name="order"><order>{description}</order></s:dataDescription>
+<xfa:data><order>{data}</order></xfa:data></xfa:datasets></xdp:xdp>"#
+        );
+        let (tpl, _) = parse(&xml).unwrap();
+        let data = crate::parse_datasets(&xml);
+        let live = form_tree(&tpl, data.as_ref(), &Overrides::default());
+        let form = layout_xml(&xml).unwrap();
+        assert_eq!(live.root.children.len(), form.fields);
+        form.fields
+    };
+    let rows = r#"<row s:minOccur="2" s:maxOccur="3"/>"#;
+    assert_eq!(count(rows, ""), 2);
+    assert_eq!(count(rows, "<row/>"), 1);
+    assert_eq!(count(rows, "<row/><row/><row/><row/>"), 4);
+    assert_eq!(count(r#"<row minOccur="3"/>"#, ""), 1);
+    assert_eq!(count(r#"<row s:minOccur="5"/>"#, ""), 4);
+    assert_eq!(count(&rows.repeat(2), ""), 1);
+}
+
 /// The live form tree carries each object's SOM path, value, presence and access, one instance of
 /// a repeating row without data, and the template's event, calculate and validate scripts (FormCalc
 /// when no content type is given). Data adds rows and values, and an override changes presence.
