@@ -222,6 +222,67 @@ fn myers(a: &[u64], b: &[u64]) -> Vec<Op> {
     ops
 }
 
+/// A character of Chinese or Japanese, which are written without spaces between words.
+/// Fullwidth digits and Latin letters stay grouped into space-separated words.
+fn spaceless(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x2E80..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF01..=0xFF0F
+            | 0xFF1A..=0xFF20
+            | 0xFF3B..=0xFF40
+            | 0xFF5B..=0xFF9F
+            | 0x20000..=0x3FFFF
+    )
+}
+
+/// A mark that belongs to the character before it: a variation selector or a kana voicing mark.
+fn rides(c: char) -> bool {
+    matches!(u32::from(c), 0x3099 | 0x309A | 0xFE00..=0xFE0F | 0xFF9E | 0xFF9F | 0xE0100..=0xE01EF)
+}
+
+/// Whether a word ends between `before` and `after` though no space does: each Chinese or Japanese
+/// character is a word of its own, so a changed one does not take its whole line along.
+pub fn ends_word(before: &str, after: &str) -> bool {
+    let Some(next) = after.chars().next() else {
+        return false;
+    };
+    if rides(next) {
+        return false;
+    }
+    spaceless(next) || before.chars().rev().find(|c| !rides(*c)).is_some_and(spaceless)
+}
+
+/// The words of `text`: what [`Side::text`] joined, taken apart again.
+pub fn split_words(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for run in text.split_whitespace() {
+        let mut start = 0;
+        for (at, _) in run.char_indices().skip(1) {
+            if ends_word(&run[start..at], &run[at..]) {
+                out.push(&run[start..at]);
+                start = at;
+            }
+        }
+        out.push(&run[start..]);
+    }
+    out
+}
+
+/// The text of `words`, with spaces where the script has them.
+fn join(words: &[&Word]) -> String {
+    let mut out = String::new();
+    for w in words {
+        if !out.is_empty() && !ends_word(&out, &w.text) {
+            out.push(' ');
+        }
+        out.push_str(&w.text);
+    }
+    out
+}
+
 fn hash(s: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -249,7 +310,7 @@ fn rects(words: &[&Word]) -> Vec<[f64; 4]> {
 
 fn side(words: &[&Word], neighbour: Option<&Word>) -> Side {
     Side {
-        text: words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
+        text: join(words),
         page: words.first().or(neighbour.as_ref()).map_or(0, |w| w.page),
         last_page: words.last().or(neighbour.as_ref()).map_or(0, |w| w.page),
         rects: rects(words),
@@ -340,6 +401,43 @@ mod tests {
     fn identical_text_has_no_changes() {
         let c = compare(&words("the same words here", 0), &words("the same words here", 0));
         assert!(c.identical());
+    }
+
+    #[test]
+    fn chinese_and_japanese_words_are_single_characters() {
+        // The last one is written with a voicing mark of its own.
+        let text = "PDF文件第3版 new か\u{3099}";
+        let split = split_words(text);
+        assert_eq!(split, ["PDF", "文", "件", "第", "3", "版", "new", "か\u{3099}"]);
+        let words: Vec<Word> = split.iter().map(|t| Word { text: (*t).into(), page: 0, rect: [0.0; 4] }).collect();
+        let joined = compare(&[], &words).changes[0].new.text.clone();
+        assert_eq!(split_words(&joined), split, "{joined}");
+    }
+
+    #[test]
+    fn fullwidth_latin_and_digits_stay_word_grouped() {
+        let to_words =
+            |text: &str| -> Vec<Word> { split_words(text).into_iter().map(|t| Word { text: t.into(), page: 0, rect: [0.0; 4] }).collect() };
+
+        assert_eq!(split_words("ＣＡＮ ＮＯＴ"), ["ＣＡＮ", "ＮＯＴ"]);
+        assert_eq!(split_words("ＣＡＮＮＯＴ"), ["ＣＡＮＮＯＴ"]);
+        let c = compare(&to_words("ＣＡＮ ＮＯＴ"), &to_words("ＣＡＮＮＯＴ"));
+        assert!(!c.identical());
+        assert_eq!(c.changes.len(), 1);
+        assert_eq!(c.changes[0].kind, Kind::Replaced);
+        assert_eq!(c.changes[0].old.text, "ＣＡＮ ＮＯＴ");
+        assert_eq!(c.changes[0].new.text, "ＣＡＮＮＯＴ");
+
+        assert_eq!(split_words("ｈｅｌｌｏ ｗｏｒｌｄ"), ["ｈｅｌｌｏ", "ｗｏｒｌｄ"]);
+        let greeting = to_words("ｈｅｌｌｏ ｗｏｒｌｄ");
+        let refs: Vec<&Word> = greeting.iter().collect();
+        assert_eq!(join(&refs), "ｈｅｌｌｏ ｗｏｒｌｄ");
+
+        assert_eq!(split_words("２０２６"), ["２０２６"]);
+        assert_eq!(split_words("ＡＺａｚ０９"), ["ＡＺａｚ０９"]);
+        assert_eq!(split_words("ｶﾀｶﾅ"), ["ｶ", "ﾀ", "ｶ", "ﾅ"]);
+        assert_eq!(split_words("（テスト）"), ["（", "テ", "ス", "ト", "）"]);
+        assert_eq!(split_words("Ａ：［｛０｝］"), ["Ａ", "：", "［", "｛", "０", "｝", "］"]);
     }
 
     #[test]

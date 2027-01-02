@@ -75,7 +75,7 @@ fn rects_overlap(a: [f64; 4], b: [f64; 4]) -> bool {
 /// with a position, sits where the change was found: on its page and inside its rectangles (or
 /// its anchor). `None` when the document holds no such run.
 fn find_run(words: &[pdfcraft_compare::Word], text: &str, from: usize, page: usize, rects: &[[f64; 4]], near: Option<[f64; 4]>) -> Option<usize> {
-    let wanted: Vec<&str> = text.split_whitespace().collect();
+    let wanted = pdfcraft_compare::split_words(text);
     let count = wanted.len();
     if count == 0 || count > words.len() || from > words.len() - count {
         return None;
@@ -125,7 +125,8 @@ impl crate::Document {
         [pdfa, pdfua, pdfx].into_iter().flatten().collect()
     }
 
-    /// Every word of the document in reading order, with page and box.
+    /// Every word of the document in reading order, with page and box. Each Chinese or Japanese
+    /// character is a word.
     pub fn words(&self) -> Vec<pdfcraft_compare::Word> {
         self.words_on_pages(&[])
     }
@@ -142,7 +143,12 @@ impl crate::Document {
             }
             let res = r.render(pdfcraft_render::RenderRequest { page, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() });
             if let Some(t) = res.text {
-                out.extend(crate::js::page_words(&t, info).into_iter().map(|(text, rect)| pdfcraft_compare::Word { text, page, rect }));
+                let words = crate::js::words_ending(&t, |x, y| info.view_to_user(x, y), pdfcraft_compare::ends_word);
+                for (text, rect) in words {
+                    // A glyph can hold several characters (an /ActualText), which then share its box.
+                    let parts = pdfcraft_compare::split_words(&text);
+                    out.extend(parts.into_iter().map(|t| pdfcraft_compare::Word { text: t.to_string(), page, rect: rect.map(f64::from) }));
+                }
             }
         }
         out
@@ -297,7 +303,7 @@ impl Session {
                 .or_else(|| find_run(&new_words, &ch.new.text, 0, ch.new.page, &ch.new.rects, ch.new.near))
             {
                 Some(start) => {
-                    let count = ch.new.text.split_whitespace().count();
+                    let count = pdfcraft_compare::split_words(&ch.new.text).len();
                     new_search_from = (start + count).min(new_words.len());
                     &new_words[start..start + count]
                 }
@@ -306,7 +312,7 @@ impl Session {
                 None => &new_words[0..0],
             };
 
-            let old_word_count = ch.old.text.split_whitespace().count();
+            let old_word_count = pdfcraft_compare::split_words(&ch.old.text).len();
             let mut old_slice = None;
             if old_word_count > 0 && old_word_count <= old_words.len() {
                 let found = find_run(&old_words, &ch.old.text, old_search_from, ch.old.page, &ch.old.rects, ch.old.near)
@@ -664,5 +670,37 @@ mod tests {
         let doc = session.get(new).unwrap();
         assert!((0..2).any(|i| doc.comment_props(1, i).is_some()));
         assert!((0..2).all(|i| doc.comment_props(0, i).is_none()));
+    }
+    /// A Chinese paragraph is compared by character: one added near its start is the only change,
+    /// though it moves the line breaks after it, and though one of the files holds each line's text
+    /// in one piece.
+    #[test]
+    fn a_character_added_to_a_chinese_paragraph_is_the_only_change() {
+        let pdf = |text: &str, pieces: bool| {
+            let chars: Vec<char> = text.chars().collect();
+            let hex = |line: &[char]| line.iter().map(|c| format!("{:04X}", u32::from(*c))).collect::<String>();
+            let lines: Vec<String> = chars.chunks(8).map(hex).collect();
+            let whole = |line: &String| format!("/Span << /ActualText <FEFF{line}> >> BDC <{line}> Tj EMC T*");
+            let lines: Vec<String> = lines.iter().map(|line| if pieces { whole(line) } else { format!("<{line}> Tj T*") }).collect();
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+                .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+                .stream("", format!("BT /F1 20 Tf 24 TL 20 150 Td {} ET", lines.join(" ")))
+                .obj("<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [6 0 R] >>")
+                .obj("<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /DW 1000 >>")
+                .build()
+        };
+        for pieces in [false, true] {
+            let mut session = Session::new();
+            let old = session.open("old.pdf", None, Arc::new(pdf("我们明天去北京看朋友然后坐火车回家", pieces)), None).unwrap();
+            let new = session.open("new.pdf", None, Arc::new(pdf("我们都明天去北京看朋友然后坐火车回家", false)), None).unwrap();
+            let changes = session.compare(old, new).unwrap().changes;
+            let found: Vec<_> = changes.iter().map(|c| (c.kind, c.old.text.as_str(), c.new.text.as_str())).collect();
+            assert_eq!(found, [(Kind::Inserted, "", "都")], "in pieces: {pieces}");
+            let rect = changes[0].new.rects[0];
+            assert!(rect[2] - rect[0] < 40.0, "one character, not its line: {rect:?}");
+            assert_eq!(session.mark_differences(old, new).unwrap(), 1);
+        }
     }
 }
