@@ -67,7 +67,9 @@ Missing or unusable appearance streams still cannot be printed.
 
 The GUI Print dialog remembers its last selected paper size across application sessions,
 including when Print is cancelled. The preference stores a canonical name such as `A4`;
-unrecognized saved values retain the current selection (US Letter on a fresh app).
+unrecognized saved values retain the current selection. A fresh app starts on the system region's
+paper (A4 or US Letter), and so does one whose saved US Letter was never picked; the printer's own
+default, when it names one, replaces it.
 This change does not alter persistence of other print preferences.
 Headless `doc_print` defaults are unchanged.
 
