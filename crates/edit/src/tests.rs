@@ -5222,6 +5222,92 @@ fn a_repeated_step_without_tl_is_the_paragraph_leading() {
     assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>());
 }
 
+#[test]
+fn styling_around_a_stroked_row_preserves_its_graphics_transform_dash_and_cap() {
+    // All transforms in this fixture are translations or uniform scales.
+    let middle = |doc: &Document| {
+        let mut state = (1.0, String::from("[] 0 d"), 0, 0, 10.0);
+        let mut stack = Vec::new();
+        for op in joined_ops(doc).1 {
+            match op.op.as_slice() {
+                b"q" => stack.push(state.clone()),
+                b"Q" => state = stack.pop().unwrap(),
+                b"cm" => state.0 *= op.num(0).unwrap(),
+                b"d" => state.1 = String::from_utf8_lossy(&pdfcraft_content::serialize_ops(&[op])).trim().to_owned(),
+                b"J" => state.2 = op.operands[0].as_int().unwrap(),
+                b"j" => state.3 = op.operands[0].as_int().unwrap(),
+                b"M" => state.4 = op.num(0).unwrap(),
+                b"gs" if op.name(0) == Some(b"Round") => {
+                    state.3 = 1;
+                    state.4 = 4.5;
+                }
+                b"Tj" if op.operands[0].as_string().is_some_and(|s| matches!(s.to_text().as_str(), "Middle" | "Mid")) => return state,
+                _ => {}
+            }
+        }
+        panic!("no middle row");
+    };
+    let round = "[3 1] 0 d 2 J 1 j 4.5 M";
+    let plain = "[] 0 d 0 J 0 j 10 M";
+    let single = "(Middle) Tj";
+    let multiple = "(Mid) Tj (dle) Tj";
+    for (inner, outer, show) in
+        [(round, plain, single), (plain, round, single), ("/Round gs", plain, single), (round, plain, multiple), (plain, round, multiple)]
+    {
+        let mut doc = text_page(&format!(
+            "1 Tr 1 w {outer} BT /F1 10 Tf 72 700 Td (First) Tj ET
+            q 2 0 0 2 0 0 cm {inner} BT /F1 5 Tf 36 345.5 Td {show} ET Q
+            BT /F1 10 Tf 72 682 Td (Third) Tj ET"
+        ));
+        if inner == "/Round gs" {
+            let page = pdfcraft_model::pages(&doc)[0].obj;
+            doc.update_dict(page, |d| {
+                let mut resources = d.get(b"Resources").and_then(Object::as_dict).cloned().unwrap();
+                let round = Dict::from_iter([(b"LJ".to_vec(), Object::Int(1)), (b"ML".to_vec(), Object::Real(4.5))]);
+                resources.set(b"ExtGState".to_vec(), Object::Dict(Dict::from_iter([(b"Round".to_vec(), Object::Dict(round))])));
+                d.set(b"Resources".to_vec(), Object::Dict(resources));
+            })
+            .unwrap();
+        }
+        let before = middle(&doc);
+        let rect = text::text_lines(&doc, 0).unwrap()[1].rect;
+        let red = |range| RangeStyle { range, color: Some([1.0, 0.0, 0.0]), ..weight_range(None, None, None) };
+        let style = BlockStyle { ranges: vec![red(0..5), red(13..18)], ..Default::default() };
+        let draft = "First\nMiddle\nThird";
+        assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].editor_text, draft);
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+        let saved = reopen(&doc);
+        assert_eq!(text::text_blocks(&saved, 0).unwrap()[0].editor_text, draft);
+        assert_eq!(middle(&saved), before, "{show} with {inner}");
+        assert!(close(text::text_lines(&saved, 0).unwrap()[1].rect, rect));
+    }
+}
+
+#[test]
+fn styling_rows_around_a_kept_line_preserves_reading_order_on_reopen() {
+    let mut doc = text_page(
+        "BT /F1 10 Tf 9 TL 72 700 Td (First) Tj T* [(Mid) 75 (dle)] TJ T* (Third) Tj ET \
+                             BT /F1 10 Tf 72 620 Td (Neighbour) Tj ET",
+    );
+    let draft = "First\nMiddle\nThird";
+    let before = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].editor_text, draft);
+    let red = |range| RangeStyle { range, color: Some([1.0, 0.0, 0.0]), ..weight_range(None, None, None) };
+    let style = BlockStyle { ranges: vec![red(0..5), red(13..18)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+    let mut saved = reopen(&doc);
+    let blocks = text::text_blocks(&saved, 0).unwrap();
+    assert_eq!(blocks.iter().map(|b| b.editor_text.as_str()).collect::<Vec<_>>(), [draft, "Neighbour"]);
+    let after = text::text_lines(&saved, 0).unwrap();
+    assert_eq!(after[0].color, after[2].color);
+    assert_ne!(after[0].color, after[1].color);
+    assert_eq!(after[1].color, before[1].color);
+    assert!(close(after[1].rect, before[1].rect));
+    text::replace_block(&mut saved, 0, 0, "First\nUpdated\nThird").unwrap();
+    let again = text::text_blocks(&reopen(&saved), 0).unwrap();
+    assert_eq!(again.iter().map(|b| b.editor_text.as_str()).collect::<Vec<_>>(), ["First\nUpdated\nThird", "Neighbour"]);
+}
+
 /// The first row is unchanged, so the rewrite leaves it in the source stream and skips the
 /// paragraph marker. The added row then sits one leading above the neighbour.
 #[test]
