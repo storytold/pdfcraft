@@ -758,22 +758,63 @@ fn are_a_scan(images: &[pdfcraft_edit::PageImage], crop: [f32; 4]) -> bool {
         .map(|r| [r[0].min(r[2]).max(left), r[1].min(r[3]).max(bottom), r[0].max(r[2]).min(right), r[1].max(r[3]).min(top)])
         .filter(|r| r[0] < r[2] && r[1] < r[3])
         .collect();
-    let mut xs: Vec<f64> = rects.iter().flat_map(|r| [r[0], r[2]]).collect();
-    xs.sort_by(f64::total_cmp);
-    xs.dedup();
-    let mut covered = 0.0;
-    for slab in xs.windows(2) {
-        let mut spans: Vec<[f64; 2]> = rects.iter().filter(|r| r[0] <= slab[0] && slab[1] <= r[2]).map(|r| [r[1], r[3]]).collect();
-        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        let mut height = 0.0;
-        let mut reached = f64::NEG_INFINITY;
-        for [from, to] in spans {
-            height += (to - from.max(reached)).max(0.0);
-            reached = reached.max(to);
-        }
-        covered += height * (slab[1] - slab[0]);
+    let mut ys: Vec<f64> = rects.iter().flat_map(|r| [r[1], r[3]]).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup();
+    if ys.len() < 2 {
+        return false;
     }
-    covered * 4.0 >= page
+    // Sweep from left to right: each rectangle enters at its left edge and leaves at its right one,
+    // while a tree over the vertical edges keeps the length covered at the moment.
+    let row = |y: f64| ys.partition_point(|&v| v < y);
+    let mut events: Vec<(f64, i32, usize, usize)> =
+        rects.iter().flat_map(|r| [(r[0], 1, row(r[1]), row(r[3])), (r[2], -1, row(r[1]), row(r[3]))]).collect();
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut tree = CoveredLength { count: vec![0; 4 * ys.len()], length: vec![0.0; 4 * ys.len()], ys: &ys };
+    let mut covered = 0.0;
+    let mut at = events[0].0;
+    for (x, change, from, to) in events {
+        covered += tree.length[1] * (x - at);
+        at = x;
+        tree.change(1, 0, ys.len() - 1, from, to, change);
+        // Rounding of the sum must not push a page covered by exactly a quarter below it.
+        if covered * 4.0 >= page * (1.0 - 1e-9) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The length of a line covered by the intervals added to it, kept as they come and go: a segment
+/// tree over the gaps between the sorted edges `ys`.
+struct CoveredLength<'a> {
+    count: Vec<i32>,
+    length: Vec<f64>,
+    ys: &'a [f64],
+}
+
+impl CoveredLength<'_> {
+    /// Adds (`change` 1) or removes (-1) the interval from edge `from` to edge `to` to the gaps
+    /// `lo..hi` that the tree node `node` spans.
+    fn change(&mut self, node: usize, lo: usize, hi: usize, from: usize, to: usize, change: i32) {
+        if to <= lo || hi <= from {
+            return;
+        }
+        if from <= lo && hi <= to {
+            self.count[node] += change;
+        } else {
+            let middle = usize::midpoint(lo, hi);
+            self.change(2 * node, lo, middle, from, to, change);
+            self.change(2 * node + 1, middle, hi, from, to, change);
+        }
+        self.length[node] = if self.count[node] > 0 {
+            self.ys[hi] - self.ys[lo]
+        } else if hi - lo == 1 {
+            0.0
+        } else {
+            self.length[2 * node] + self.length[2 * node + 1]
+        };
+    }
 }
 
 impl OcrJob {
@@ -2526,6 +2567,9 @@ mod tests {
         // Strips that sit between any evenly spread measuring points still cover 40% of the page.
         let strips: String = (0..16).map(|i| format!("q 600 0 0 20 0 {} cm /Im Do Q ", 15 + 50 * i)).collect();
         assert!(scale(&strips) < alone, "strips with gaps between them");
+        // Exactly a quarter counts, also when a picture inside another adds rounding to the sum.
+        let quarter = "q 600 0 0 200 0 0 cm /Im Do Q q 50.1 0 0 200 0.1 0 cm /Im Do Q";
+        assert!(scale(quarter) < alone, "exactly a quarter");
     }
 
     /// Scans whose page box is their pixel size (one point per pixel, #1848) are read with
