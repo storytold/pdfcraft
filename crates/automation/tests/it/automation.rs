@@ -948,6 +948,14 @@ fn err(a: &mut Automation, tool: &str, args: Value) -> ToolError {
     a.call(tool, &args).unwrap_err()
 }
 
+/// `bytes` without the trailer's `/ID` value. A redacted copy gets a random identifier written as hex
+/// digits, which can hold any short run of digits a test looks for.
+fn without_file_id(bytes: &[u8]) -> Vec<u8> {
+    let start = bytes.windows(5).rposition(|w| w == b"/ID [").expect("the file has an identifier");
+    let len = bytes[start..].iter().position(|&b| b == b']').expect("the identifier ends");
+    [&bytes[..start], &bytes[start + len + 1..]].concat()
+}
+
 fn page_text(a: &mut Automation, doc: u64) -> Vec<String> {
     ok(a, "text_extract", json!({ "doc": doc }))["pages"].as_array().unwrap().iter().map(|p| p["text"].as_str().unwrap().trim().to_string()).collect()
 }
@@ -2128,6 +2136,37 @@ fn the_advertised_redact_mark_schema_offers_every_pattern() {
     }
 }
 
+#[test]
+fn the_advertised_redact_mark_schema_offers_every_pattern_review_regression_1() {
+    let def = tools().into_iter().find(|t| t.name == "redact_mark").unwrap();
+    let description = def.description;
+    assert!(description.contains("ipv4"), "the description must name ipv4: {description}");
+    assert!(description.contains("ipv6"), "the description must name ipv6: {description}");
+    let advertised: Vec<&str> = def.input_schema["properties"]["pattern"]["enum"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(advertised.contains(&"ipv4"), "the advertised pattern enum must offer ipv4: {advertised:?}");
+    assert!(advertised.contains(&"ipv6"), "the advertised pattern enum must offer ipv6: {advertised:?}");
+
+    let dir = workdir("redact-ipv6-regression-1");
+    std::fs::write(
+        dir.join("addresses.txt"),
+        "valid ::1\nvalid ::\nvalid ::ffff:192.168.0.1\nvalid 1:2:3:4:5:6:7:8\nvalid ::1:2:3:4:5:6:7\nembedded xfe80::1\nembedded fe80::1é\ntoomany ::1:2:3:4:5:6:7:8\ntoomany 1:2:3:4:5:6:7:8::\n",
+    )
+    .unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "text", "path": "addresses.txt" }))["doc"].as_u64().unwrap();
+    let marked = ok(&mut a, "redact_mark", json!({ "doc": doc, "pattern": "ipv6" }));
+    assert_eq!(marked["marked"], 5, "only the five valid addresses are marked: {marked}");
+    assert_eq!(ok(&mut a, "redact_apply", json!({ "doc": doc }))["applied"], 5);
+    let text = page_text(&mut a, doc)[0].clone();
+    assert!(text.contains("xfe80::1"), "an address embedded after a word character stays: {text:?}");
+    assert!(text.contains("fe80::1é"), "an address embedded before a word character stays: {text:?}");
+    assert!(text.contains("::1:2:3:4:5:6:7:8"), "eight groups with a leading :: stays: {text:?}");
+    assert!(text.contains("1:2:3:4:5:6:7:8::"), "eight groups with a trailing :: stays: {text:?}");
+    assert!(!text.contains("192.168.0.1"), "the IPv4 tail is removed with its IPv6 address: {text:?}");
+    assert!(!text.contains("168.0.1"), "no part of the IPv4 tail is left behind: {text:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(feature = "mcp")]
 #[test]
 fn mcp_compact_lists_the_core_tools_and_two_meta_tools() {
@@ -3023,6 +3062,149 @@ fn text_borders_take_an_oval_or_a_circle_through_the_tools() {
         a.call("comment_edit", &json!({ "doc": doc, "page": 1, "index": callout["comment"]["index"], "border_shape": "oval" })),
         Err(ToolError::Failed(_))
     ));
+}
+
+/// A comment's `font_size` is in displayed points, like its rectangle: on a `/UserUnit` page the
+/// text is written in user units, so it stays the requested physical size (#7277). A size that
+/// isn't positive, or is left out, takes the default in points too, and a page less than a point
+/// wide (which is shown a point wide) still takes 1 pt.
+#[test]
+fn comment_font_sizes_are_points_on_a_user_unit_page() {
+    use pdfcraft_cos::Object;
+    /// One blank page `width` × `height` user units.
+    fn page(width: f64, height: f64, unit: f64) -> Vec<u8> {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /UserUnit {unit} >>"),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+    /// The `Tf` size in the `/DA` of each FreeText comment on the first page of the saved `name`.
+    fn sizes(dir: &Path, name: &str) -> Vec<f64> {
+        let d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+        let pages = d.get(d.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+        let kids = d.get(pages).as_dict().unwrap().get(b"Kids").unwrap().clone();
+        let kid = d.resolve(&kids).as_array().unwrap()[0].clone();
+        let annots = d.resolve(&kid).as_dict().unwrap().get(b"Annots").unwrap().clone();
+        let annots = d.resolve(&annots).as_array().unwrap().to_vec();
+        annots
+            .iter()
+            .filter_map(|r| {
+                let annot = d.resolve(r);
+                let annot = annot.as_dict()?;
+                (annot.name(b"Subtype") == Some(&b"FreeText"[..])).then_some(())?;
+                let Object::String(da) = &*d.resolve(annot.get(b"DA")?) else { return None };
+                let da = String::from_utf8_lossy(&da.bytes).into_owned();
+                let words: Vec<&str> = da.split_whitespace().collect();
+                let tf = words.iter().position(|w| *w == "Tf")?;
+                words.get(tf.checked_sub(1)?)?.parse().ok()
+            })
+            .collect()
+    }
+    let close = |got: &[f64], want: &[f64]| got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01);
+    for unit in [1.0, 2.0, 2.5] {
+        let dir = workdir("comment-font-user-unit");
+        // Shown as 400×400 pt.
+        std::fs::write(dir.join("u.pdf"), page(400.0 / unit, 400.0 / unit, unit)).unwrap();
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({ "path": "u.pdf" }))["doc"].as_u64().unwrap();
+        let text_box = ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 50, 300, 100], "font_size": 12, "contents": "UNITS TEST" }),
+        );
+        ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "callout", "rect": [40, 200, 300, 250], "to": [20, 350], "font_size": 14, "contents": "Look" }),
+        );
+        // 2 pt is 0.8 user units on a /UserUnit 2.5 page, above the creator's 1 pt floor (0.4 units).
+        ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 300, 300, 350], "font_size": 2, "contents": "Tiny" }),
+        );
+        let grow = ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 370, 300, 400], "font_size": 3, "contents": "Grow" }),
+        );
+        // A size of 0 takes the 12 pt default, not 12 user units.
+        ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 120, 300, 160], "font_size": 0, "contents": "Zero" }),
+        );
+        // So does a text box with no size at all.
+        ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 165, 300, 195], "contents": "Unsized" }));
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": "added.pdf" }));
+        let got = sizes(&dir, "added.pdf");
+        assert!(close(&got, &[12.0 / unit, 14.0 / unit, 2.0 / unit, 3.0 / unit, 12.0 / unit, 12.0 / unit]), "UserUnit {unit}: added at {got:?}");
+        ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": text_box["comment"]["index"], "font_size": 16 }));
+        // Editing to 2 pt (0.8 user units on the 2.5 page) passes the writer's 1 pt check.
+        ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": grow["comment"]["index"], "font_size": 2 }));
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": "edited.pdf" }));
+        let got = sizes(&dir, "edited.pdf");
+        assert!(close(&got, &[16.0 / unit, 14.0 / unit, 2.0 / unit, 2.0 / unit, 12.0 / unit, 12.0 / unit]), "UserUnit {unit}: edited to {got:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    for unit in [1.0, 2.5] {
+        let dir = workdir("comment-font-narrow-page");
+        std::fs::write(dir.join("n.pdf"), page(0.5 / unit, 400.0 / unit, unit)).unwrap();
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({ "path": "n.pdf" }))["doc"].as_u64().unwrap();
+        let text_box =
+            ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [0, 10, 60, 40], "font_size": 1, "contents": "N" }));
+        let index = &text_box["comment"]["index"];
+        for size in [1.5, 1.0] {
+            ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": index, "font_size": size }));
+        }
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": "narrow.pdf" }));
+        let got = sizes(&dir, "narrow.pdf");
+        assert!(close(&got, &[1.0 / unit]), "UserUnit {unit}, narrow page: {got:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // On a /UserUnit 4096 page 1 pt is 0.000244 user units: `/DA` and `/DS` keep it rather than
+    // rounding it to 0 (which readers take as no size, so a later edit would restyle at 12 units).
+    let unit = 4096.0;
+    let dir = workdir("comment-font-huge-unit");
+    // Shown as 8192×8192 pt; a text box is at least 1 user unit (4096 pt) each way.
+    std::fs::write(dir.join("h.pdf"), page(2.0, 2.0, unit)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "h.pdf" }))["doc"].as_u64().unwrap();
+    let text_box = ok(
+        &mut a,
+        "comment_add",
+        json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [100, 100, 7000, 7000], "font_size": 1, "contents": "H" }),
+    );
+    let index = &text_box["comment"]["index"];
+    let near = |got: &[f64], want: f64| got.len() == 1 && ((got[0] - want) / want).abs() < 1e-3;
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "added.pdf" }));
+    let got = sizes(&dir, "added.pdf");
+    assert!(near(&got, 1.0 / unit), "added at {got:?}");
+    // A later edit that keeps the size reads it back from the comment.
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": index, "border_color": "#ff0000" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "restyled.pdf" }));
+    let got = sizes(&dir, "restyled.pdf");
+    assert!(near(&got, 1.0 / unit), "kept by a border edit at {got:?}");
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": index, "font_size": 3 }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "edited.pdf" }));
+    let got = sizes(&dir, "edited.pdf");
+    assert!(near(&got, 3.0 / unit), "edited to {got:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A rectangle's fill and a text box's text each take an opacity of their own through the tools
@@ -6902,6 +7084,86 @@ fn inserting_a_file_brings_its_bookmarks() {
     assert_eq!(kids, [("Annex intro", json!(2)), ("Annex table", json!(3))], "{list}");
 }
 
+/// One page with a text field `field` whose `/DA` names the form's `/DR` font `alias`, the
+/// standard-14 face `face`; its appearance names the same font.
+fn field_font_pdf(face: &str, field: &str, alias: &str) -> Vec<u8> {
+    let ap = format!("BT /{alias} 18 Tf 2 14 Td (INITIAL) Tj ET");
+    let objs = [
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DR << /Font << /{alias} 4 0 R >> >> /DA (/{alias} 18 Tf 0 g) >> >>"),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 160] /Resources << >> /Annots [5 0 R] >>".into(),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{face} >>"),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({field}) /V (INITIAL) /DA (/{alias} 18 Tf 0 g) /Rect [25 70 275 110] /P 3 0 R /AP << /N 6 0 R >> >>"
+        ),
+        format!(
+            "<< /Length {} /Type /XObject /Subtype /Form /BBox [0 0 250 40] /Resources << /Font << /{alias} 4 0 R >> >> >>\nstream\n{ap}\nendstream",
+            ap.len()
+        ),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// The base fonts the normal appearance of the widget of field `name` draws with, in `pdf`.
+fn appearance_fonts(pdf: Vec<u8>, name: &str) -> Vec<String> {
+    let doc = pdfcraft_cos::Document::open(std::sync::Arc::new(pdf)).unwrap();
+    let mut fonts = Vec::new();
+    for n in doc.object_numbers() {
+        let obj = doc.get(pdfcraft_cos::ObjRef::new(n, doc.generation(n)));
+        let Some(w) = obj.as_dict().filter(|w| w.name(b"Subtype") == Some(b"Widget")) else { continue };
+        // A widget that is its own field, or the widget child the insert split it into.
+        let field = w.get(b"Parent").map_or_else(|| obj.clone(), |p| doc.resolve(p));
+        if field.as_dict().and_then(|f| f.get(b"T")).and_then(|t| doc.resolve(t).as_string().map(|s| s.to_text())).as_deref() != Some(name) {
+            continue;
+        }
+        let ap = doc.resolve(w.get(b"AP").unwrap());
+        let normal = doc.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+        let pdfcraft_cos::Object::Stream(stream) = normal.as_ref() else { continue };
+        let res = doc.resolve(stream.dict.get(b"Resources").unwrap());
+        let list = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap());
+        for (_, font) in list.as_dict().unwrap().iter() {
+            let font = doc.resolve(font);
+            fonts.push(String::from_utf8_lossy(font.as_dict().unwrap().name(b"BaseFont").unwrap()).into_owned());
+        }
+    }
+    fonts
+}
+
+/// #7279: a form field inserted from another file keeps its font when its value is edited, also
+/// when the destination's form gives the font's name to another font, and when it lacks the name.
+#[test]
+fn an_inserted_field_keeps_its_font_when_filled() {
+    let dir = workdir("insert-field-font");
+    std::fs::write(dir.join("dest.pdf"), field_font_pdf("Helvetica", "destination", "F1")).unwrap();
+    std::fs::write(dir.join("same-alias.pdf"), field_font_pdf("Courier", "imported", "F1")).unwrap();
+    std::fs::write(dir.join("own-alias.pdf"), field_font_pdf("Courier", "imported", "F2")).unwrap();
+    let mut a = auto(&dir);
+    for source in ["same-alias.pdf", "own-alias.pdf"] {
+        let doc = ok(&mut a, "doc_open", json!({ "path": "dest.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "page_insert_file", json!({ "doc": doc, "path": source, "at": 2 }));
+        // Both are filled, so both appearances are redrawn from the saved form's fonts.
+        ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "imported": "MMMM iii 123", "destination": "MMMM iii 123" } }));
+        let out = format!("out/{source}");
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": out }));
+        let saved = std::fs::read(dir.join(&out)).unwrap();
+        assert_eq!(appearance_fonts(saved.clone(), "imported"), ["Courier"], "{source}");
+        assert_eq!(appearance_fonts(saved, "destination"), ["Helvetica"], "{source}");
+        ok(&mut a, "doc_close", json!({ "doc": doc }));
+    }
+}
+
 #[test]
 fn replacing_pages_through_tools() {
     let dir = workdir("replace");
@@ -7205,6 +7467,12 @@ fn redact_mark_respects_single_page_and_rejects_conflicting_selectors() {
 }
 
 #[test]
+fn only_the_file_id_is_left_out_of_a_digit_search() {
+    let file = b"(4567) Tj trailer <</Root 1 0 R/ID [<D104F400189430D6456705AD> <D104F400189430D6456705AD>]/Size 4567>>";
+    assert_eq!(without_file_id(file), b"(4567) Tj trailer <</Root 1 0 R/Size 4567>>");
+}
+
+#[test]
 fn redacting_through_tools() {
     let dir = workdir("redact");
     std::fs::write(dir.join("memo.txt"), "Call 555-123-4567 today\nSSN 123-45-6789 is private\nPublic line").unwrap();
@@ -7222,7 +7490,7 @@ fn redacting_through_tools() {
     assert!(text.contains("Call") && text.contains("today") && text.contains("Public line"), "{text}");
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "memo.pdf" }));
     let bytes = std::fs::read(dir.join("memo.pdf")).unwrap();
-    assert!(!bytes.windows(4).any(|w| w == b"4567"), "the saved file has no trace of the number");
+    assert!(!without_file_id(&bytes).windows(4).any(|w| w == b"4567"), "the saved file has no trace of the number");
     assert!(matches!(a.call("redact_apply", &json!({ "doc": doc })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc, "find": "nowhere to be found" })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc })), Err(ToolError::InvalidArgs(_))));
@@ -7385,7 +7653,7 @@ fn applying_redactions_proposes_the_name_with_redacted() {
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": r["save_as"] }));
     assert_eq!(std::fs::read(dir.join("contract.pdf")).unwrap(), original, "the opened file is left as it was");
     let bytes = std::fs::read(dir.join("contract_Redacted.pdf")).unwrap();
-    assert!(!bytes.windows(4).any(|w| w == b"4567"), "the copy has no trace of the number");
+    assert!(!without_file_id(&bytes).windows(4).any(|w| w == b"4567"), "the copy has no trace of the number");
     // Redacting the redacted copy again proposes the same name, with one suffix.
     let copy = ok(&mut a, "doc_open", json!({ "path": "contract_Redacted.pdf" }))["doc"].as_u64().unwrap();
     ok(&mut a, "redact_mark", json!({ "doc": copy, "find": "today" }));
@@ -12795,6 +13063,219 @@ fn measurement_groups_are_saved_with_their_members() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A group's scale, set from a known length and then a unit change, measures its members again
+/// as one undo step each, and the value is in the saved file.
+#[test]
+fn a_group_scale_measures_its_members_again_in_one_undo_step() {
+    let dir = workdir("measure-group-scale");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for x in [10, 40] {
+        ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[x,20],[x,100]]}));
+    }
+    let value =
+        |a: &mut Automation, doc: u64, i: usize| ok(a, "measure_list", json!({"doc":doc}))["measurements"][i]["reading"]["value"].as_f64().unwrap();
+    let (first, other) = (value(&mut a, doc, 0), value(&mut a, doc, 1));
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let member = json!({"page": list["measurements"][0]["page"], "index": list["measurements"][0]["index"]});
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[member]}));
+    // The member is 80 points long; a 40-point line is stated to be 2 m.
+    let set = ok(&mut a, "measure_group_calibrate", json!({"doc":doc,"group":group,"page":1,"points":[[100,20],[100,60]],"distance":2,"unit":"m"}));
+    assert_eq!(set["kept"], 0);
+    let metres = value(&mut a, doc, 0);
+    assert!((metres - 4.0).abs() < 1e-9, "{metres}");
+    assert_ne!(metres, first);
+    assert_eq!(value(&mut a, doc, 1), other, "a measurement outside the group keeps its value");
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"unit":"mm"}));
+    assert!((value(&mut a, doc, 0) - metres * 1000.0).abs() < 1e-6, "a unit change keeps the length");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert!((value(&mut a, doc, 0) - metres).abs() < 1e-9, "undo took back the unit change alone");
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"scaled.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"scaled.pdf"}))["doc"].as_u64().unwrap();
+    assert!((value(&mut a, reopened, 0) - metres).abs() < 1e-9);
+    let groups = ok(&mut a, "measure_groups", json!({"doc":reopened}));
+    let site = groups["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+    assert_eq!(site["scale"]["state"], "calibrated");
+    assert_eq!(site["scale"]["unit"], "m");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Out-of-range and malformed scale arguments are refused and leave the group, its scale and its
+/// member's value as they were.
+#[test]
+fn hostile_group_scale_arguments_are_refused_and_change_nothing() {
+    let dir = workdir("measure-group-hostile");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[10,20],[10,100]]}));
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let member = json!({"page": list["measurements"][0]["page"], "index": list["measurements"][0]["index"]});
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[member]}));
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"units_per_point":2.0,"unit":"m"}));
+    let state = |a: &mut Automation| (ok(a, "measure_groups", json!({"doc":doc})), ok(a, "measure_list", json!({"doc":doc}))["measurements"].clone());
+    let before = state(&mut a);
+    let scale = |extra: Value| {
+        let mut args = json!({"doc":doc,"group":group});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        args
+    };
+    let hostile = [
+        ("measure_group_scale", scale(json!({"places":7}))),
+        ("measure_group_scale", scale(json!({"places":-1}))),
+        ("measure_group_scale", scale(json!({"places":u64::MAX}))),
+        ("measure_group_scale", scale(json!({"denominator":0}))),
+        ("measure_group_scale", scale(json!({"denominator":65537}))),
+        ("measure_group_scale", scale(json!({"denominator":i64::MIN}))),
+        ("measure_group_scale", scale(json!({"places":2,"denominator":8}))),
+        ("measure_group_scale", scale(json!({"units_per_point":0}))),
+        ("measure_group_scale", scale(json!({"units_per_point":-1}))),
+        ("measure_group_scale", scale(json!({"units_per_point":1e13}))),
+        ("measure_group_scale", scale(json!({"units_per_point":1e-13}))),
+        ("measure_group_scale", scale(json!({"units_per_point":f64::MAX}))),
+        ("measure_group_scale", scale(json!({"units_per_point":"NaN"}))),
+        ("measure_group_scale", scale(json!({"state":"never","units_per_point":2}))),
+        ("measure_group_scale", scale(json!({"state":"sideways"}))),
+        ("measure_group_scale", scale(json!({"unit":"furlong"}))),
+        ("measure_group_scale", scale(json!({"reduce":true,"places":2}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":0,"real":100}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":-1,"real":100}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":1,"real":"Infinity"}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":1e-300,"real":1e300}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":f64::MAX,"real":f64::MIN_POSITIVE}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":1,"points":[[1,1],[1,1]],"distance":5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":1,"points":[[1,1],[1,9]],"distance":-5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":9,"points":[[1,1],[1,9]],"distance":5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":1,"points":[[1,1],[1,9],[3,3]],"distance":5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m"}))),
+        // A misspelt member key must not leave page alone to pick the measurement.
+        ("measure_group_assign", json!({"doc":doc,"group":0,"members":[{"page":1,"index":1,"indx":1}]})),
+    ];
+    for (tool, args) in hostile {
+        assert!(a.call(tool, &args).is_err(), "{tool} {args} was accepted");
+        assert_eq!(state(&mut a), before, "{tool} {args} changed the document");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A group saved with a stored scale this build can't read lists `scale: null`.
+fn group_with_unreadable_scale(dir: &Path) -> (Automation, u64, u64) {
+    let mut a = auto(dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"units_per_point":2.0,"unit":"m"}));
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"scaled.pdf"}));
+    let mut saved = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("scaled.pdf")).unwrap())).unwrap();
+    let record = saved.scan_objects().find_map(|(r, o)| o.as_dict().is_some_and(|d| d.get(b"Private").is_some()).then_some(r)).expect("the record");
+    // A state this build doesn't know.
+    saved
+        .update_dict(record, |d| {
+            let Some(pdfcraft_cos::Object::Dict(private)) = d.get(b"Private").cloned() else { panic!("private") };
+            let mut private = private;
+            let Some(pdfcraft_cos::Object::Array(groups)) = private.get(b"Groups").cloned() else { panic!("groups") };
+            let groups = groups
+                .into_iter()
+                .map(|g| match g {
+                    pdfcraft_cos::Object::Dict(mut g) if g.get(b"Id").is_some_and(|id| id.as_int() == Some(i64::try_from(group).unwrap())) => {
+                        g.set(b"Scale".to_vec(), pdfcraft_cos::Object::name("sometimes"));
+                        pdfcraft_cos::Object::Dict(g)
+                    }
+                    other => other,
+                })
+                .collect();
+            private.set(b"Groups".to_vec(), pdfcraft_cos::Object::Array(groups));
+            d.set(b"Private".to_vec(), pdfcraft_cos::Object::Dict(private));
+        })
+        .unwrap();
+    std::fs::write(dir.join("unreadable.pdf"), pdfcraft_cos::write_full(&saved, &Default::default()).unwrap()).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"unreadable.pdf"}))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "measure_groups", json!({"doc":doc}));
+    let site = listed["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+    assert!(site["scale"].is_null(), "{site}");
+    (a, doc, group)
+}
+
+/// A formatting-only edit of a group whose stored scale can't be read is refused and the saved
+/// scale is untouched; stating the unit and the state replaces it whole.
+#[test]
+fn a_formatting_only_edit_of_an_unreadable_group_scale_is_refused() {
+    let dir = workdir("measure-group-unreadable");
+    let (mut a, doc, group) = group_with_unreadable_scale(&dir);
+    let stored = |a: &mut Automation| {
+        let listed = ok(a, "measure_groups", json!({"doc":doc}));
+        listed["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap().clone()
+    };
+    let before = stored(&mut a);
+    for partial in [
+        json!({"comma":true}),
+        json!({"places":3}),
+        json!({"denominator":8}),
+        json!({"unit":"mm"}),
+        json!({"state":"never"}),
+        json!({"units_per_point":2.0}),
+    ] {
+        let mut args = json!({"doc":doc,"group":group});
+        args.as_object_mut().unwrap().extend(partial.as_object().unwrap().clone());
+        let refused = err(&mut a, "measure_group_scale", args);
+        assert!(refused.to_string().contains("can't be read"), "{partial}: {refused}");
+        assert_eq!(stored(&mut a), before, "{partial}");
+    }
+    assert_eq!(ok(&mut a, "doc_info", json!({"doc":doc}))["document"]["dirty"], false, "nothing was changed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_explicit_replacement_recovers_an_unreadable_group_scale() {
+    let dir = workdir("measure-group-recover");
+    let (mut a, doc, group) = group_with_unreadable_scale(&dir);
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"unit":"ft","units_per_point":0.5,"comma":true}));
+    let listed = ok(&mut a, "measure_groups", json!({"doc":doc}));
+    let site = listed["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+    assert_eq!(site["scale"]["state"], "calibrated", "{site}");
+    assert_eq!(site["scale"]["unit"], "ft");
+    assert_eq!(site["scale"]["comma"], true);
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"unit":"mm","state":"never"}));
+    let listed = ok(&mut a, "measure_groups", json!({"doc":doc}));
+    let site = listed["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+    assert_eq!(site["scale"]["state"], "never", "a reset recovers it too: {site}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A locked member refuses its group's scale change as a whole: the member measured before it and
+/// the group's stored scale are as they were.
+#[test]
+fn a_scale_refused_by_a_locked_second_member_changes_nothing_before_it() {
+    let dir = workdir("measure-group-locked");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for x in [10, 40] {
+        ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[x,20],[x,100]]}));
+    }
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let at = |i: usize| json!({"page": list["measurements"][i]["page"], "index": list["measurements"][i]["index"]});
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[at(0), at(1)]}));
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"units_per_point":2.0,"unit":"m"}));
+    let mut lock = at(1);
+    lock["doc"] = json!(doc);
+    ok(&mut a, "comment_lock", lock);
+    let state = |a: &mut Automation| (ok(a, "measure_groups", json!({"doc":doc})), ok(a, "measure_list", json!({"doc":doc}))["measurements"].clone());
+    let before = state(&mut a);
+    assert_eq!(before.0["kept_incomplete"], false, "{}", before.0);
+    let refused = a.call("measure_group_scale", &json!({"doc":doc,"group":group,"units_per_point":3.0,"unit":"m"}));
+    let why = match refused {
+        Err(e) => format!("{e:?}"),
+        Ok(v) => panic!("a locked member let the scale through: {v:?}"),
+    };
+    assert!(why.contains("measurement 2 on page 1 is locked"), "{why}");
+    let after = state(&mut a);
+    assert_eq!(after.1[0], before.1[0], "the first member was measured again");
+    assert_eq!(after.0, before.0, "the group's stored scale changed");
+    assert_eq!(after, before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn radius_and_diameter_fit_picked_points_and_survive_save_and_undo() {
     let dir = workdir("measure-circle");
@@ -13353,6 +13834,48 @@ fn repeated_xfa_print_buttons_work_through_tools_and_after_reopen() {
             assert_eq!(out["requests"], json!([{ "print": true }]), "{out}");
             assert_eq!(out["alerts"], json!([]));
         }
+    };
+    check(&mut a, doc);
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "saved.pdf" }));
+    ok(&mut a, "doc_close", json!({ "doc": doc }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "saved.pdf" }))["doc"].as_u64().unwrap();
+    check(&mut a, doc);
+}
+
+/// A globally bound field (`<bind match="global"/>`) a master page repeats on every page shows
+/// one value: form_fill into one copy fills them all, on the pages and after saving and
+/// reopening (#5485).
+#[test]
+fn filling_one_copy_of_a_global_xfa_field_fills_every_copy_through_tools() {
+    let dir = workdir("xfa-global-copies");
+    let template = pdfcraft_xfa::fixtures::repeated_print_button_template().replace(
+        "</pageArea>",
+        r#"<field name="client" x="200pt" y="24pt" w="200pt" h="25pt"><ui><textEdit/></ui><bind match="global"/></field></pageArea>"#,
+    );
+    std::fs::write(dir.join("global.pdf"), pdfcraft_xfa::fixtures::shell(&template)).unwrap();
+    let mut a = auto(&dir).with_xfa_time_scale(100);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "global.pdf" }))["doc"].as_u64().unwrap();
+    // The copies: the text fields that aren't a page's own note.
+    let copies = |a: &mut Automation, doc| -> Vec<serde_json::Value> {
+        let fields = ok(a, "form_fields", json!({ "doc": doc }));
+        fields["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "text" && !f["name"].as_str().unwrap().starts_with("note"))
+            .cloned()
+            .collect()
+    };
+    let before = copies(&mut a, doc);
+    assert_eq!(before.iter().map(|f| f["page"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2, 3], "{before:?}");
+    let mut values = serde_json::Map::new();
+    values.insert(before[1]["name"].as_str().unwrap().into(), json!("Ada Lovelace"));
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": values }));
+    let check = |a: &mut Automation, doc| {
+        let after = copies(a, doc);
+        assert!(after.iter().all(|f| f["value"] == "Ada Lovelace"), "{after:?}");
+        let found = ok(a, "text_find", json!({ "doc": doc, "query": "Ada Lovelace" }));
+        assert_eq!(found["count"], 3, "every page shows it: {found}");
     };
     check(&mut a, doc);
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "saved.pdf" }));
@@ -18367,6 +18890,36 @@ fn extract_page_ranges_refuse_invalid_selections_before_output() {
         assert!(std::sync::Arc::ptr_eq(&bytes, &a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes));
         assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty);
     }
+}
+
+/// Once page 1 is extracted and deleted, the next page is page 1: its file must not replace the
+/// first one, the only copy left. If a page can't be written, no page is deleted and no file is left.
+#[test]
+fn separate_extraction_with_delete_never_replaces_an_earlier_file() {
+    let dir = workdir("extract-separate-again");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let args = json!({ "doc": doc, "pages": [1], "separate": true, "delete": true, "out_dir": "parts" });
+    for text in ["Page 1", "Page 2"] {
+        let written = ok(&mut a, "page_extract", args.clone())["files"][0].as_str().unwrap().to_string();
+        let part = ok(&mut a, "doc_open", json!({ "path": written }))["doc"].as_u64().unwrap();
+        assert_eq!(page_text(&mut a, part), [text], "the result names the file that was written");
+    }
+    assert_eq!(std::fs::read_dir(dir.join("parts")).unwrap().count(), 2, "both files are kept");
+
+    // The second page has no free name left.
+    let doc = ok(&mut a, "doc_open", json!({ "path": "b.pdf" }))["doc"].as_u64().unwrap();
+    let full = dir.join("full");
+    std::fs::create_dir(&full).unwrap();
+    std::fs::write(full.join("b-page2.pdf"), "keep").unwrap();
+    for n in 2..10_000 {
+        std::fs::write(full.join(format!("b-page2 ({n}).pdf")), "").unwrap();
+    }
+    let args = json!({ "doc": doc, "subset": "all", "separate": true, "delete": true, "out_dir": "full" });
+    assert!(matches!(a.call("page_extract", &args), Err(ToolError::Failed(ref message)) if message.contains("no unused output name")));
+    assert!(!full.join("b-page1.pdf").exists(), "the file of the first page is removed");
+    assert_eq!(std::fs::read_to_string(full.join("b-page2.pdf")).unwrap(), "keep");
+    assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty, "no page is deleted");
 }
 
 /// Deleting pages must keep the extracted copy, regardless of how the pages were selected.

@@ -175,6 +175,24 @@ fn numbers_with_leading_zeros_stay_text() {
     assert_eq!(o.value, "string:number");
 }
 
+/// A scripted range check rejects only values outside the inclusive limits (#8691).
+#[test]
+fn af_range_validate_uses_the_live_event() {
+    let script = "AFRange_Validate(true, 1, true, 3); event.rc";
+    for value in ["1", "3", "2,5", "", "not numeric"] {
+        let o = go(script, &Event::field("Validate", "qty", value));
+        assert_eq!(o.error, None);
+        assert!(o.rc && o.alerts.is_empty());
+    }
+    let o = go(script, &Event::field("Validate", "qty", "3.5"));
+    assert_eq!(o.error, None);
+    assert!(!o.rc);
+    assert_eq!(o.alerts[0].text, "Invalid value: must be greater than or equal to 1 and less than or equal to 3.");
+    let o = go("event.value = 0; AFRange_Validate(true,1,false,0)", &Event::field("Validate", "qty", "2"));
+    assert!(!o.rc);
+    assert_eq!(o.alerts[0].text, "Invalid value: must be greater than or equal to 1.");
+}
+
 /// A validate script refuses a value with `event.rc = false` and says why in a message.
 #[test]
 fn validate_scripts_reject_with_rc_and_alert() {

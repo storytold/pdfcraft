@@ -356,8 +356,12 @@ pub fn props(doc: &Document, page: usize, index: usize) -> Option<Props> {
     let width = matches!(subtype.as_str(), "Square" | "Circle" | "Line" | "Ink" | "Polygon" | "PolyLine" | "FreeText").then(|| {
         if subtype == "FreeText" {
             appearance::border_width(d)
+        } else if let Some(bs) = d.get(b"BS").and_then(Object::as_dict) {
+            // Preserve the properties API's existing raw /BS /W read, even for foreign negative widths.
+            bs.get(b"W").and_then(Object::as_f64).unwrap_or(1.0)
         } else {
-            d.get(b"BS").and_then(|b| b.as_dict()).and_then(|b| b.get(b"W")).and_then(|w| w.as_f64()).unwrap_or(1.0)
+            // Without a border style, the legacy /Border gives the width as drawn (Table 166).
+            appearance::border_width(d)
         }
     });
     Some(Props {
