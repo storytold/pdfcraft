@@ -6,6 +6,68 @@ use super::{
 };
 
 impl Layouter<'_> {
+    /// Charge each pass before copying any text. One large default can be
+    /// measured under many different instance paths before anything is drawn.
+    fn charge_inline(&self, bytes: usize) -> Option<()> {
+        let spent = self.inline_bytes.get().saturating_add(bytes);
+        self.inline_bytes.set(spent);
+        (spent <= super::MAX_DRAW_CHARS).then_some(())
+    }
+
+    /// A non-interactive text field can lay its caption and value out as a
+    /// single paragraph (XFA 3.3 pp. 643–645). Keep the separate label box
+    /// for content or font properties a text run cannot represent.
+    pub(super) fn inline_text(&self, f: &Field, ctx: &Ctx, som: impl FnOnce() -> String) -> Option<Value> {
+        let cap = f.caption.as_ref()?;
+        if f.access != Access::NonInteractive
+            || f.ui != Ui::TextEdit
+            || cap.placement != Placement::Inline
+            || cap.presence != Presence::Visible
+            || cap.para != Default::default()
+            || cap.font.typeface.as_ref().is_some_and(|family| family != &ctx.font.typeface)
+            || cap.font.color.is_some_and(|color| color != ctx.font.color)
+            || !matches!(f.value, Value::Text(_) | Value::Empty)
+        {
+            return None;
+        }
+        let Value::Text(label) = &cap.value else { return None };
+        self.charge_inline(label.len())?;
+        let node = self.data.filter(|_| f.binds_data()).and_then(|d| d.get(&data_path(self.tpl, &som())));
+        if let Some(n) = node {
+            // value_at can also join a list of picks. Bound the scan and the
+            // strings it might copy before constructing that list.
+            self.charge_inline(n.text.len().saturating_add(n.children.len()))?;
+            if n.holds_picks() {
+                for child in &n.children {
+                    self.charge_inline(child.text.len())?;
+                }
+            }
+        }
+        let data = node.and_then(|n| n.value_at(&[]));
+        let value = match data.as_deref().filter(|v| !v.trim().is_empty()) {
+            Some(v) => v,
+            None => match &f.value {
+                Value::Text(t) => {
+                    self.charge_inline(t.len())?;
+                    t.as_str()
+                }
+                _ => "",
+            },
+        };
+        let mut joined = text::plain(label);
+        for run in joined.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+            run.bold = cap.font.bold;
+            run.italic = cap.font.italic;
+            run.underline = cap.font.underline;
+            run.size = cap.font.size;
+            run.h_scale = cap.font.h_scale;
+        }
+        let mut paragraphs = text::plain(value).paragraphs.into_iter();
+        joined.paragraphs.last_mut()?.runs.extend(paragraphs.next()?.runs);
+        joined.paragraphs.extend(paragraphs);
+        Some(Value::Rich(joined))
+    }
+
     /// Draw field `f` at `rect`: its border (a button's is its widget's box), its caption, then its
     /// widget, or its value as plain text when it is non-interactive, a barcode, or a text field
     /// taller than its content area. `radio` is set for a group's radio button; `sib` is its SOM index.
@@ -26,6 +88,17 @@ impl Layouter<'_> {
         }
         let fctx = ctx.child(&f.common);
         let inner = rect.inset(&f.common.margin);
+        let som_path = || {
+            if fctx.som.is_empty() {
+                format!("{}[{sib}]", f.common.name.as_deref().unwrap_or("field"))
+            } else {
+                format!("{}.{}[{sib}]", fctx.som, f.common.name.as_deref().unwrap_or("field"))
+            }
+        };
+        if let Some(joined) = self.inline_text(f, &fctx, som_path) {
+            return self.draw_value_text(&joined, inner.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+        }
+        self.check_measures()?;
         let (mut ui, mut cap_rect) = (inner, None);
         // A caption without a font of its own is drawn in the field's (XFA 3.3, "Formatting Text
         // That Appears as Fixed or Variable Content", p. 43), in the paragraph around the field,
@@ -59,13 +132,6 @@ impl Layouter<'_> {
             let para = ctx.para.apply(&cap.para);
             self.draw_value_text(&cap.value, cr, &font, &para, &ctx.som)?;
         }
-        let som_path = || {
-            if fctx.som.is_empty() {
-                format!("{}[{sib}]", f.common.name.as_deref().unwrap_or("field"))
-            } else {
-                format!("{}.{}[{sib}]", fctx.som, f.common.name.as_deref().unwrap_or("field"))
-            }
-        };
         match f.ui {
             Ui::Unknown => {
                 self.warn_once("a field of an unknown kind is left blank");

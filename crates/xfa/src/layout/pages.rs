@@ -128,6 +128,9 @@ impl Layouter<'_> {
 
     /// `TooLarge` once the measurement budget is spent (sizes measured after that are guesses).
     pub(super) fn check_measures(&self) -> Result<(), XfaError> {
+        if self.inline_bytes.get() > MAX_DRAW_CHARS {
+            return Err(XfaError::TooLarge("the form has too much inline text to lay out".into()));
+        }
         if self.measures.get() > MAX_MEASURES {
             return Err(XfaError::TooLarge("the form is nested too deeply to lay out".into()));
         }
