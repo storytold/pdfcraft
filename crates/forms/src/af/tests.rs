@@ -455,6 +455,21 @@ fn an_xfa_date_field_splits_a_two_digit_years_century_at_30() {
     assert_eq!(format_value(&Format::Date("mmmm d, yyyy".into()), "10/18/45"), "October 18, 2045", "an ordinary date field");
 }
 
+/// 0.3 - 0.1 - 0.2 is a tiny fraction below zero: a balance that rounds to zero has no minus sign.
+#[test]
+fn an_amount_that_rounds_to_zero_is_not_negative() {
+    let balance = (0.3_f64 - 0.1 - 0.2).to_string();
+    assert!(balance.starts_with('-'), "{balance}");
+    let number = |neg| Format::Number { decimals: 2, sep: 0, neg, currency: "$".into(), prepend: true };
+    for neg in 0..4 {
+        assert_eq!(format_value(&number(neg), &balance), "$0.00", "style {neg}");
+    }
+    assert_eq!(format_value(&Format::Percent { decimals: 2, sep: 0 }, &balance), "0.00%");
+    assert_eq!((format_value(&number(0), "-0.01"), format_value(&number(2), "-0.01")), ("-$0.01".into(), "($0.01)".into()));
+    assert_eq!(format_value(&Format::Percent { decimals: 2, sep: 0 }, "-0.0001"), "-0.01%");
+    assert!(format_value(&Format::Percent { decimals: 2, sep: 1 }, "-1e307").starts_with('-'), "too large to show, but not zero");
+}
+
 /// Date, time and mask formats show values in their pattern and refuse what doesn't fit.
 #[test]
 fn dates_times_and_masks() {

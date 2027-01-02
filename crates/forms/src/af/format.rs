@@ -637,6 +637,13 @@ fn apply_mask(mask: &str, text: &str) -> Option<String> {
     src.next().is_none().then_some(out)
 }
 
+/// Whether `v`, shown as the digits `body`, is negative. An amount that rounds to zero is not: a
+/// calculated balance of zero is often a tiny fraction below it.
+fn shows_negative(v: f64, body: &str) -> bool {
+    // "inf", from an amount too large to show, is no zero.
+    v < 0.0 && body.contains(|c: char| c.is_alphanumeric() && c != '0')
+}
+
 /// The text shown for a value (the Format event).
 pub fn format_value(f: &Format, value: &str) -> String {
     format_value_in(f, value, &date_names())
@@ -652,12 +659,13 @@ pub fn format_value_in(f: &Format, value: &str, names: &DateNames) -> String {
         Format::Number { decimals, sep, neg, currency, prepend } => {
             let Some(v) = make_number(value) else { return value.to_string() };
             let body = number_text(v, *decimals, *sep);
+            let negative = shows_negative(v, &body);
             let body = match (currency.is_empty(), *prepend) {
                 (true, _) => body,
                 (false, true) => format!("{currency}{body}"),
                 (false, false) => format!("{body}{currency}"),
             };
-            match (v < 0.0, neg) {
+            match (negative, neg) {
                 (false, _) => body,
                 // Styles 2 and 3 use parentheses (3 is also red, which the appearance can't
                 // know here); 0 and 1 a minus sign.
@@ -666,10 +674,10 @@ pub fn format_value_in(f: &Format, value: &str, names: &DateNames) -> String {
             }
         }
         Format::Percent { decimals, sep } => match make_number(value) {
-            Some(v) => format!(
-                "{}%",
-                if v < 0.0 { format!("-{}", number_text(v * 100.0, *decimals, *sep)) } else { number_text(v * 100.0, *decimals, *sep) }
-            ),
+            Some(v) => {
+                let body = number_text(v * 100.0, *decimals, *sep);
+                format!("{}{body}%", if shows_negative(v, &body) { "-" } else { "" })
+            }
             None => value.to_string(),
         },
         Format::Date(fmt) | Format::Time(fmt) => parse_date(value, fmt).map_or_else(|| value.to_string(), |dt| format_date_in(dt, fmt, names)),
