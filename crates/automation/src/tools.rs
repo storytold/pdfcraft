@@ -212,6 +212,13 @@ pub fn tools() -> Vec<ToolDef> {
             .cmd("file.open")
             .with(schema(json!({ "path": { "type": "string" }, "password": { "type": "string", "description": "User or owner password for encrypted files." } }), &["path"])),
         t("doc_list", "List open documents", "List the open documents with their ids, page counts and unsaved state.").ro().with(schema(json!({}), &[])),
+        #[cfg(not(target_arch = "wasm32"))]
+        t("update_release_info", "Evaluate release metadata", "Check supplied PdfCraft GitHub release JSON and select a compatible stable package without network, download or installation.").ro().with(schema(json!({
+            "metadata_json":{"type":"string","maxLength":1048576}, "installed_version":{"type":"string","maxLength":128},
+            "platform":{"type":"string","enum":crate::updates::PLATFORMS},
+            "architecture":{"type":"string","enum":crate::updates::ARCHITECTURES},
+            "installation":{"type":"string","enum":crate::updates::INSTALLATIONS}
+        }), &["metadata_json","installed_version","platform","architecture","installation"])),
         t("doc_info", "Inspect a document", "Metadata, page sizes and labels, page boxes for the pages listed in box_pages (media, crop, bleed, trim, art, normalized and clipped as displayed: `boxes` as points from the top-left of the displayed page, the same rect page_set_box takes; `boxes_user` in PDF user space), bookmarks, annotations, form fields, links, layers and the Layers panel's tree (layer_order), page transitions and display times, the destination it opens at, attachments (a size counted from the bytes when the file is stored uncompressed, and a declared_size when the size the file declares is not that; and, for a PDF portfolio, the one it presents first), fonts, security, repair notes, the objects that could not be read, and whether doc_save without a path may write it back (save_in_place, with save_in_place_refused saying why not).")
             .ro()
             .cmd("file.properties")

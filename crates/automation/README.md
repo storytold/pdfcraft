@@ -397,3 +397,12 @@ updates the same one-word-per-UTF-8-line format OCR Verify uses. Omit add/remove
 The explicit path honors `--root`, including symlink confinement; choose the appropriate
 per-language file used by the UI. Entries are case-insensitive and duplicate-free. Invalid
 or oversized inputs fail before writing (65,536 words, 4 MiB, at most 1,024 bytes per word).
+
+### Offline update information
+
+On desktop platforms, `update_release_info` accepts a GitHub release object as a
+`metadata_json` string, `installed_version`, `platform`, `architecture` and
+`installation` (for example `windows`, `x64`, `windows_msi`). It returns notes,
+a version comparison and any compatible stable package. It reads no local
+installation data and performs no download. See the tool schema for supported
+installation formats.

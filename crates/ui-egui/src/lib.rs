@@ -442,6 +442,9 @@ pub struct PdfCraftApp {
     /// The update check, its prompt and the self-update.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) updater: craft::update::updater::Updater,
+    /// Package details are probed in the background for direct manual download links.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) manual_download_context: platform::updates::ManualDownloadContext,
     /// The desktop app asks for a newer release once it has started (Preferences permitting).
     pub(crate) startup_check: bool,
     /// Lists the Print dialog's printers in the background (the desktop app sets it; see

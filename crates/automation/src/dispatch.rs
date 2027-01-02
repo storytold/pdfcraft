@@ -67,6 +67,8 @@ impl Automation {
             // The listing reads session state only: whether a document may be saved in place
             // is a filesystem check, so doc_open and doc_info report it, one document at a time.
             "doc_list" => json!({ "documents": self.session.docs().iter().map(summary).collect::<Vec<_>>() }),
+            #[cfg(not(target_arch = "wasm32"))]
+            "update_release_info" => crate::updates::update_release_info(&a)?,
             "doc_info" => {
                 let id = self.doc(&a)?.id;
                 let box_pages = if a.get("box_pages").is_some() { self.pages(&a, "box_pages")? } else { Vec::new() };
