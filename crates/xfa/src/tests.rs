@@ -374,6 +374,32 @@ fn embedded_fields_are_known_by_the_data_paths_scripts_write() {
 }
 
 #[test]
+fn cleared_single_choice_stays_empty_without_losing_the_missing_value_default() {
+    for (record, expected) in [("<pick/>", ""), ("", "B"), (r#"<pick xfa:dataNode="dataGroup"/>"#, "B")] {
+        let xml = format!(
+            r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><field name="pick" id="pick" w="2in" h="1in"><ui><choiceList/></ui>
+<items><text>Blue</text></items><items save="1"><text>B</text></items><value><text>B</text></value></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/></p>
+</body></exData></value></draw></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>{record}</form></xfa:data></xfa:datasets></xdp:xdp>"##
+        );
+        let (tpl, _) = parse(&xml).unwrap();
+        let data = parse_datasets(&xml).unwrap();
+        let page = &crate::layout::layout(&tpl, Some(&data)).unwrap().pages[0];
+        assert_eq!(widgets(page)[0].value.as_deref(), Some(expected));
+        assert_eq!(texts(page).join("").contains("Blue"), expected == "B");
+        let drawn = layout_xml(&xml.replace("<field ", "<field access=\"nonInteractive\" ")).unwrap();
+        assert_eq!(texts(&drawn.pages[0]).join("").matches("Blue").count(), if expected == "B" { 2 } else { 0 });
+        let mut live = form_tree(&tpl, Some(&data), &Overrides::default());
+        let path = "form[0].pick[0]";
+        assert_eq!(node_at(&live.root, path).unwrap().value, expected);
+        assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&data), path), Some(false));
+    }
+}
+
+#[test]
 fn embedded_choices_show_labels_for_each_row_and_the_template_default() {
     let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
 <subform name="form" layout="tb"><subform name="row" layout="tb"><occur min="1" max="-1" initial="3"/>

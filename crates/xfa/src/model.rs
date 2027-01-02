@@ -736,7 +736,7 @@ impl Field {
     /// value (an editable list keeps typed text); several values stay on separate lines.
     /// Other fields keep `v`.
     pub fn saved_value(&self, v: &str) -> String {
-        if self.ui != Ui::ChoiceList {
+        if self.ui != Ui::ChoiceList || v.is_empty() {
             return v.to_string();
         }
         // The data holds saved values: one of those is itself, even when another item shows

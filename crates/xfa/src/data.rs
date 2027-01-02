@@ -114,6 +114,19 @@ impl DataNode {
         self.get(path).map(|n| n.text.as_str())
     }
 
+    /// Data that overrides a field's default, before trimming or looking up labels.
+    /// A single choice can be cleared with an empty leaf. A group is not a cleared pick.
+    pub(crate) fn field_value_at(&self, path: &DataPath, f: &Field) -> Option<String> {
+        self.value_at(path).filter(|v| {
+            !v.trim().is_empty()
+                || (v.is_empty()
+                    && f.ui == Ui::ChoiceList
+                    && !f.choice.multi
+                    && f.binds_data()
+                    && self.get(path).is_some_and(|node| !node.group && node.children.is_empty()))
+        })
+    }
+
     /// The value at `path`: its text, or, for a container whose children are all `value`
     /// elements (one way a multi-select list's picks are stored), those on separate lines.
     pub fn value_at(&self, path: &[(String, usize)]) -> Option<String> {
