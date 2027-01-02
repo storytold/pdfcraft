@@ -215,7 +215,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
             // The config packet can use prefixes declared by the XDP preamble.
             // Use the reader's bounded assembly so it sees the same namespaces.
             let groups = if ops.iter().any(|op| matches!(op, Op::Values(_)))
-                && items.chunks_exact(2).any(|p| p[0].as_string().is_some_and(|s| s.to_text() == "config"))
+                && items.as_chunks::<2>().0.iter().any(|[name, _]| name.as_string().is_some_and(|s| s.to_text() == "config"))
             {
                 crate::read_packets(doc)
                     .ok()
