@@ -257,6 +257,7 @@ impl PdfCraftApp {
                 self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).cloned().collect(),
             ),
             trusted: Some(trusted),
+            tsa_url: (!self.tsa_url.is_empty()).then(|| self.tsa_url.clone()),
             custom_stamps: json_text(&stamps_ui::encode(&self.custom_stamps)),
             actions: json_text(&actions_ui::encode(&self.custom_actions)),
             javascript: Some(self.session.javascript()),
@@ -690,6 +691,12 @@ impl PdfCraftApp {
         if let Some(pems) = &s.trusted {
             let certs = pems.iter().filter_map(|p| pdfcraft_engine::sign::x509::load_certificates(p.as_bytes()).ok()).flatten().collect();
             self.apply_trusted_certificates(certs);
+        }
+        // Settings are untrusted: a URL that is not http(s) is ignored, not kept.
+        if let Some(url) = &s.tsa_url
+            && (url.starts_with("https://") || url.starts_with("http://"))
+        {
+            self.tsa_url = url.clone();
         }
     }
 }

@@ -549,5 +549,16 @@ fn sign_as(
             }
         });
     }
+    // Optional RFC 3161 timestamp (owner decision on #3375): naming an authority is what sends
+    // the request; nothing here happens unless the box is ticked and a URL given.
+    #[cfg(not(target_arch = "wasm32"))]
+    Field::new(tl!("Timestamp")).show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut d.tsa)).label(tl!("Add a timestamp from a TSA")).show(ui);
+        if d.tsa {
+            TextField::new(tl!("Timestamp authority URL"), Bind::bound(&mut d.tsa_url))
+                .placeholder("http://tsa.sinpe.fi.cr/tsa/SellarTiempo.asmx")
+                .show(ui);
+        }
+    });
     error(ui, &d.error);
 }

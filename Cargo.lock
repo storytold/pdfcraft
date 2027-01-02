@@ -6731,6 +6731,7 @@ dependencies = [
  "pdfcraft-prc-render",
  "pdfcraft-render",
  "pdfcraft-testkit",
+ "pdfcraft-tsa",
  "pdfcraft-xfa",
  "rustix 1.1.6",
  "serde_json",
@@ -7183,6 +7184,15 @@ name = "pdfcraft-testkit"
 version = "0.24.0"
 
 [[package]]
+name = "pdfcraft-tsa"
+version = "0.24.0"
+dependencies = [
+ "base64 0.23.1",
+ "pdfcraft-sign",
+ "ureq",
+]
+
+[[package]]
 name = "pdfcraft-ui-egui"
 version = "0.24.0"
 dependencies = [
@@ -7221,6 +7231,7 @@ dependencies = [
  "pdfcraft-platform",
  "pdfcraft-render",
  "pdfcraft-testkit",
+ "pdfcraft-tsa",
  "pdfcraft-xfa",
  "plist",
  "proptest",

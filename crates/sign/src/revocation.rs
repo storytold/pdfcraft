@@ -307,6 +307,16 @@ impl CertId {
             serial: cert.serial.clone(),
         }
     }
+
+    /// The DER `CertID` (RFC 6960 §4.1.1), as an OCSP request carries it.
+    pub fn encode(&self) -> Vec<u8> {
+        crate::der::seq(&[
+            &self.hash_alg.algorithm(),
+            &crate::der::octets(&self.issuer_name_hash),
+            &crate::der::octets(&self.issuer_key_hash),
+            &crate::der::uint(&self.serial),
+        ])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -559,6 +569,29 @@ impl OcspResponse {
             CertStatus::Revoked(at) => RevocationStatus::Revoked { at },
             CertStatus::Unknown => RevocationStatus::Unknown,
         }
+    }
+
+    /// What this response states about `cert` (issued by `issuer`), without verifying the
+    /// responder's signature: for a document security store, where the evidence is embedded for
+    /// a validator that brings its own trust and verifies the responder itself. A delegated
+    /// responder whose certificate the authority does not embed cannot be checked here, so a
+    /// caller that needs verified evidence uses [`OcspResponse::check`] instead.
+    pub fn stated_status(&self, cert: &Certificate, issuer: &Certificate, at: Time) -> Option<RevocationStatus> {
+        let single = self.responses.iter().find(|r| {
+            let name_hash = r.cert_id.hash_alg.digest(&[&cert.issuer.raw]);
+            let key_hash = r.cert_id.hash_alg.digest(&[&issuer.public_key.key_bits()]);
+            name_hash == r.cert_id.issuer_name_hash && key_hash == r.cert_id.issuer_key_hash && strip(&r.cert_id.serial) == strip(&cert.serial)
+        })?;
+        // A response whose nextUpdate is already behind `at` is stale evidence whatever it
+        // states: never let it stand, so a caller falls back to a CRL that still covers `at`.
+        if single.next_update.is_some_and(|n| at > n) {
+            return None;
+        }
+        Some(match single.status {
+            CertStatus::Good => RevocationStatus::Good,
+            CertStatus::Revoked(at) => RevocationStatus::Revoked { at },
+            CertStatus::Unknown => RevocationStatus::Unknown,
+        })
     }
 }
 

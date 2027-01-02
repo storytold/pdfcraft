@@ -54,6 +54,10 @@ pub enum SignError {
     Malformed(String),
     #[error("not supported: {0}")]
     Unsupported(String),
+    /// A timestamp authority the caller supplied failed: unreachable, refused, or not an
+    /// RFC 3161 reply. The transport lives outside this crate, so only it can explain why.
+    #[error("timestamp authority: {0}")]
+    Authority(String),
     #[error("the password is incorrect")]
     WrongPassword,
     #[error("{0}")]

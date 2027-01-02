@@ -643,6 +643,8 @@ pub struct PdfCraftApp {
     pub(crate) presign: Option<(DocId, usize)>,
     /// Digital ID files the user has created or added.
     pub digital_ids: Vec<DigitalIdEntry>,
+    /// The RFC 3161 timestamp authority the signing dialog remembers (opt-in, #3375).
+    pub tsa_url: String,
     /// Signatures panel: expanded entries (field names).
     pub sig_open: craft::ui::list::OpenSet<String>,
     /// Accessibility Checker: options, the last check, and rules skipped by hand.

@@ -64,6 +64,9 @@ skrifa = "0.44"
 craft = { workspace = true, features = ["update", "platform-clipboard-system", "dialogs", "automation-agents", "control-agents"] }
 # Control-channel tokens.
 getrandom = "0.4"
+# The RFC 3161 transport behind the signing dialog's timestamp option (PAdES B-T / B-LT), opt-in
+# per signature (#3375); native only, the web build has no socket.
+pdfcraft-tsa = { workspace = true }
 # Create ▸ Clipboard (images; already in the tree through egui-winit).
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 
