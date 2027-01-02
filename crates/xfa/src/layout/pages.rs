@@ -74,7 +74,7 @@ pub(super) enum Dest {
 impl Layouter<'_> {
     pub(super) fn warn_once(&mut self, msg: impl Into<String>) {
         let m = msg.into();
-        if self.warned.insert(m.clone()) && self.warnings.len() < 100 {
+        if self.warnings.len() < 100 && self.warned.insert(m.clone()) {
             self.warnings.push(m);
         }
     }

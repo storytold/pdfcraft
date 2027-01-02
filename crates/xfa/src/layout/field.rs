@@ -108,16 +108,31 @@ impl Layouter<'_> {
             Ui::Barcode => {
                 // The value as text, where the bars would be.
                 self.warn_once("barcode fields show their value as text, not as bars");
-                let value = self
+                let mut value = self
                     .data
                     .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
                     .map(str::to_string)
                     .or_else(|| f.value.plain())
                     .unwrap_or_default();
                 if !value.trim().is_empty() {
+                    // Report invalid content at the field (XFA 3.3 p. 422), without
+                    // changing the stored value or including it in the warning.
+                    let area = ui.inset(&f.ui_margin);
+                    let mut font = fctx.font.clone();
                     let mut para = fctx.para.clone();
                     para.h_align = HAlign::Center;
-                    self.draw_value_text(&Value::Text(value), ui.inset(&f.ui_margin), &fctx.font, &para, &fctx.som)?;
+                    if f.retail_barcode && !value.trim().bytes().all(|b| b.is_ascii_digit()) {
+                        self.warn_once(format!("{}: EAN and UPC barcodes require digits 0 through 9", som_path()));
+                        value.insert_str(0, "[!] ");
+                        // Keep the marker and a single-line value together in a tight box.
+                        let face = Face::of(&font);
+                        let available = (area.w - para.margin_left - para.margin_right - para.text_indent).max(0.0);
+                        let width = face.width(&value);
+                        if width > available {
+                            font.h_scale = face.h_scale * available / width;
+                        }
+                    }
+                    self.draw_value_text(&Value::Text(value), area, &font, &para, &fctx.som)?;
                 }
                 return Ok(());
             }
