@@ -133,17 +133,14 @@ impl Layouter<'_> {
             // template's.
             // A list's saved values, one per line, shown as the labels of the items they name.
             let labels = |v: &str| super::common::ChoiceLabels::new(f).lines(v, usize::MAX);
-            // A time's pattern, as its widget would show it: the display picture's, else the one
-            // it is typed in.
-            let time = crate::data::is_time_field(f)
-                .then(|| f.display_picture.as_deref().and_then(crate::data::time_letters).unwrap_or_else(|| crate::data::time_pattern(f)));
+            let time = crate::data::is_time_field(f).then(|| crate::data::DisplayTime::for_field(f));
             let data_value = f
                 .draws_data_as_text()
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
                 .flatten()
                 .filter(|t| !t.trim().is_empty())
                 .map(|v| match f.ui {
-                    Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
+                    Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(pattern.show(&v)),
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
                     Ui::DateTimeEdit => Value::Text(iso_to_pattern(
@@ -158,7 +155,7 @@ impl Layouter<'_> {
             // so it takes the display picture directly, without the data picture.
             let shown_default = match (&data_value, &f.value) {
                 (None, Value::Text(v)) if f.ui == Ui::ChoiceList => Some(Value::Text(labels(v))),
-                (None, Value::Text(v)) if let Some(pattern) = &time => Some(Value::Text(crate::data::canonical_to_pattern(v, pattern))),
+                (None, Value::Text(v)) if let Some(pattern) = &time => Some(Value::Text(pattern.show(v))),
                 (None, Value::Text(v)) if f.ui == Ui::DateTimeEdit => f
                     .display_picture
                     .as_deref()

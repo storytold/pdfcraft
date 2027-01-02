@@ -488,6 +488,31 @@ fn embedded_choice_keeps_the_line_endings_of_unknown_picks() {
 }
 
 #[test]
+fn alternate_time_hours_keep_noon_distinct_from_midnight() {
+    let xml = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="noon" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/></ui>
+ <value><time>12:05:00</time></value><format><picture>time{kk:MM A}</picture></format></field>
+<field name="night" id="at" presence="hidden"><ui><dateTimeEdit/></ui>
+ <value><time>00:05:00</time></value><format><picture>time{K:MM}</picture></format></field>
+<draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+ <p>Start <span xfa:embed="#at"/></p></body></exData></value></draw>
+</subform></template>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let form = layout(&tpl, None).unwrap();
+    assert_eq!(texts(&form.pages[0]), ["00:05 PM", "Start 24:05"]);
+    let root = form_tree(&tpl, None, &Overrides::default()).root;
+    let picture = root.children[0].display_picture.as_deref().unwrap();
+    assert_eq!(formatted_value(picture, "00:05:00").as_deref(), Some("00:05 AM"));
+    assert_eq!(formatted_value("time{KK:MM}", "03:08:00").as_deref(), Some("03:08"));
+    assert_eq!(formatted_value("time{k:MM A}", "14:30:00").as_deref(), Some("2:30 PM"));
+    assert_eq!(formatted_value("time{K:MM}", "later"), None);
+    assert_eq!(formatted_value("time{H:k:MM}", "00:05:00"), None);
+    assert_eq!(formatted_value("time{K:MM h A}", "14:05:00"), None);
+    assert_eq!(formatted_value("time{H:MM h A}", "14:05:00").as_deref(), Some("14:05 2 PM"));
+}
+
+#[test]
 fn embedded_times_use_the_display_picture_for_data_and_defaults() {
     let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
