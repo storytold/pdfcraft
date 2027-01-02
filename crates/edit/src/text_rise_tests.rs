@@ -38,6 +38,19 @@ fn a_raised_range_keeps_the_line_baseline_around_it() {
     }
 }
 
+/// A run another program raised without shrinking it (`Ts` inside one text object, same size
+/// as its neighbours) reads back with its rise, not as part of the plain line around it (#10456).
+#[test]
+fn a_raised_run_of_the_same_size_is_not_joined_into_the_plain_line() {
+    let doc = page("BT /F1 12 Tf 72 700 Td (Say ) Tj 2 Ts (hello) Tj 0 Ts ( world) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let find = |word: &str| lines.iter().find(|l| l.text.contains(word)).unwrap_or_else(|| panic!("no run shows {word:?}: {lines:?}"));
+    assert!((find("hello").rise() - 2.0).abs() < 1e-3, "rise {}", find("hello").rise());
+    for word in ["Say", "world"] {
+        assert!(find(word).rise().abs() < 1e-6, "{word}: rise {}", find(word).rise());
+    }
+}
+
 /// A rise that is not finite or is beyond the size limit is refused, and the page is unchanged.
 #[test]
 fn a_rise_that_is_not_finite_or_too_large_is_refused() {
