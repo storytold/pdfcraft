@@ -181,6 +181,8 @@ fn format_text_font_picker_applies_document_font_to_added_text() {
     let mut h = harness();
     let id = h.state().views[0].id;
     let (resource, face) = register_inter(&mut h);
+    // Format text in the Edit panel, where its font field is (the format bar opens it as All text formatting).
+    h.set_option("format-bar", "false").unwrap();
 
     // Add standard text, select it, and pick the registered document font in Format text.
     let ctx = h.ctx.clone();

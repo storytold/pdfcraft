@@ -57,6 +57,8 @@ fn script_buttons_with_nothing_to_raise_leave_hidden_text_bytes_history_and_save
                 app
             }
         });
+        // Format text in the Edit panel: this tests the panel's own controls, which the format bar also shows.
+        h.set_option("format-bar", "false").unwrap();
         h.run_steps(4);
         assert!(h.execute("edit.edit_text"));
         h.run_steps(3);
@@ -105,6 +107,8 @@ fn open_editor(body: &str) -> (Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, 
         app.open_bytes(&egui::Context::default(), "page.pdf", None, bytes.clone()).unwrap();
         app
     });
+    // Format text in the Edit panel: Superscript is the panel's, and on the format bar only through All text formatting.
+    h.set_option("format-bar", "false").unwrap();
     h.run_steps(4);
     assert!(h.execute("edit.edit_text"));
     h.run_steps(3);

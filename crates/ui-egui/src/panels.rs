@@ -10,7 +10,7 @@ mod attachments;
 pub(crate) mod bookmarks;
 pub(super) mod comments_panel;
 mod dock_room;
-mod edit;
+pub(crate) mod edit;
 mod fields;
 pub(super) mod format_text_ui;
 mod layers;

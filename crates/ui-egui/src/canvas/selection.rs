@@ -580,23 +580,26 @@ pub(super) fn selection_bar(
     // A comment or a replacement sits on one page: across pages, only markup and Copy.
     let across_pages = selection.pages().start() != selection.pages().end();
     let mut chosen = None;
-    TaskBar::fixed(tl!("Selection"), &anchor).compact(true).show(ui, body.rect, |ui, _| {
-        for (icon, label, action) in [
-            (comments::CommentTool::Note.icon(), tl!("Add comment"), SelectionAction::Note),
-            (comments::CommentTool::Highlight.icon(), tl!("Highlight"), SelectionAction::Markup(comments::CommentTool::Highlight)),
-            (comments::CommentTool::Underline.icon(), tl!("Underline"), SelectionAction::Markup(comments::CommentTool::Underline)),
-            (comments::CommentTool::StrikeOut.icon(), tl!("Strikethrough"), SelectionAction::Markup(comments::CommentTool::StrikeOut)),
-            (comments::CommentTool::ReplaceText.icon(), tl!("Replace text"), SelectionAction::Replace),
-        ] {
-            let one_page_only = matches!(action, SelectionAction::Note | SelectionAction::Replace);
-            let enabled = can_comment && !(across_pages && one_page_only);
-            if IconButton::new(IconId::new(icon)).label(label).enabled(enabled).show(ui).clicked() {
-                chosen = Some(action);
+    // craft salts every fixed bar "task-bar": its own scope keeps it apart from the others in this body.
+    ui.push_id("selection-bar", |ui| {
+        TaskBar::fixed(tl!("Selection"), &anchor).compact(true).show(ui, body.rect, |ui, _| {
+            for (icon, label, action) in [
+                (comments::CommentTool::Note.icon(), tl!("Add comment"), SelectionAction::Note),
+                (comments::CommentTool::Highlight.icon(), tl!("Highlight"), SelectionAction::Markup(comments::CommentTool::Highlight)),
+                (comments::CommentTool::Underline.icon(), tl!("Underline"), SelectionAction::Markup(comments::CommentTool::Underline)),
+                (comments::CommentTool::StrikeOut.icon(), tl!("Strikethrough"), SelectionAction::Markup(comments::CommentTool::StrikeOut)),
+                (comments::CommentTool::ReplaceText.icon(), tl!("Replace text"), SelectionAction::Replace),
+            ] {
+                let one_page_only = matches!(action, SelectionAction::Note | SelectionAction::Replace);
+                let enabled = can_comment && !(across_pages && one_page_only);
+                if IconButton::new(IconId::new(icon)).label(label).enabled(enabled).show(ui).clicked() {
+                    chosen = Some(action);
+                }
             }
-        }
-        if IconButton::new(IconId::new("copy")).label(tl!("Copy")).enabled(can_copy).show(ui).clicked() {
-            chosen = Some(SelectionAction::Copy);
-        }
+            if IconButton::new(IconId::new("copy")).label(tl!("Copy")).enabled(can_copy).show(ui).clicked() {
+                chosen = Some(SelectionAction::Copy);
+            }
+        });
     });
     let Some(action) = chosen else { return false };
     if let SelectionAction::Copy = action {

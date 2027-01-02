@@ -344,6 +344,7 @@ impl PdfCraftApp {
             reading_colors: Default::default(),
             custom_reading_colors: None,
             show_page_edge_shadows: true,
+            format_bar: Default::default(),
             show_rulers: false,
             scroll_speed: scroll_speed::ScrollSpeed::default(),
             invert_middle_drag: false,
