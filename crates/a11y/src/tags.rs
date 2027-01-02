@@ -214,17 +214,33 @@ pub fn tags(doc: &Document) -> Vec<TagInfo> {
 /// List reachable, indirect tags in structure-tree order, and whether the tree was too large to
 /// read whole.
 pub fn tag_listing(doc: &Document) -> alt::Listing<TagInfo> {
-    tags_where(doc, |_| true)
+    tags_where(doc, |_, _| true)
 }
 
-/// [`tag_listing`] for the tags of the given `/S` kinds, chosen before any text is read: a request
-/// for some types spends its text allowance only on the tags it can return, so an excluded tag
-/// can't starve a later one of the text the caller asked for.
-pub fn tags_of(doc: &Document, kinds: &[&str]) -> alt::Listing<TagInfo> {
-    tags_where(doc, |d| tag_type_name(doc, d).is_some_and(|s| kinds.iter().any(|k| k.as_bytes() == s)))
+/// Which tags [`tags_of`] lists: each given field keeps only the tags that match it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TagFilter<'a> {
+    /// `/S` kinds, as the tags' own names (before the role map).
+    pub kinds: Option<&'a [&'a str]>,
+    /// Zero-based pages.
+    pub pages: Option<&'a [usize]>,
+    /// The deepest level ([`TagInfo::depth`]) kept.
+    pub max_depth: Option<usize>,
 }
 
-fn tags_where(doc: &Document, keep: impl Fn(&Dict) -> bool) -> alt::Listing<TagInfo> {
+/// [`tag_listing`] for the tags `filter` keeps, chosen before any text is read: a filtered request
+/// spends its text allowance only on the tags it can return, so an excluded tag can't starve a
+/// later one of the text the caller asked for.
+pub fn tags_of(doc: &Document, filter: &TagFilter) -> alt::Listing<TagInfo> {
+    tags_where(doc, |e, page| {
+        filter.kinds.is_none_or(|kinds| tag_type_name(doc, &e.dict).is_some_and(|s| kinds.iter().any(|k| k.as_bytes() == s)))
+            && filter.pages.is_none_or(|pages| page.is_some_and(|p| pages.contains(&p)))
+            && filter.max_depth.is_none_or(|d| e.depth <= d)
+    })
+}
+
+/// The tags `keep` accepts (given the element and its page index), each with its text.
+fn tags_where(doc: &Document, keep: impl Fn(&alt::Element, Option<usize>) -> bool) -> alt::Listing<TagInfo> {
     let pages = pdfcraft_model::pages(doc);
     let page_index: std::collections::HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let class_map = alt::tree_root(doc).and_then(|root| root.get(b"ClassMap").map(|o| doc.resolve(o)));
@@ -235,8 +251,14 @@ fn tags_where(doc: &Document, keep: impl Fn(&Dict) -> bool) -> alt::Listing<TagI
     let items = walked
         .list
         .into_iter()
-        .filter(|e| keep(&e.dict))
         .filter_map(|e| {
+            let page = e.page.and_then(|p| page_index.get(&p).copied());
+            if !keep(&e, page) {
+                return None;
+            }
+            // An element whose `/S` is not a name is no tag: it is dropped before it can spend
+            // the allowance later tags need.
+            let kind = tag_type_name(doc, &e.dict)?;
             // Each read's own answer, taken before the next read resets it: a property the
             // allowance dropped reads as left out, not as absent, whichever property it was.
             let title = budget.text(doc, &e.dict, b"T");
@@ -247,26 +269,26 @@ fn tags_where(doc: &Document, keep: impl Fn(&Dict) -> bool) -> alt::Listing<TagI
             let alt_dropped = budget.refused();
             let language = budget.text(doc, &e.dict, b"Lang");
             let language_dropped = budget.refused();
-            // A `/Summary` may be an indirect string: it is resolved before the allowance sees it,
-            // or the listing drops the summary and reports nothing as left out.
-            let summary =
-                table_attribute(doc, &e.dict, class_map, b"Summary").and_then(|o| doc.resolve(&o).as_string().and_then(|s| budget.string(s)));
+            let summary = table_attribute(doc, &e.dict, class_map, b"Summary").and_then(|o| o.as_string().and_then(|s| budget.string(s)));
             // A missing attribute leaves `refused` from the read before it; that one is counted
             // already, so a stale answer here can only keep `truncated` true.
             let summary_dropped = budget.refused();
-            let text_left_out = title_dropped || actual_dropped || alt_dropped || language_dropped || summary_dropped;
+            // A name shared by many tags is copied for each, so it is charged like a string.
+            let scope = table_attribute(doc, &e.dict, class_map, b"Scope").and_then(|o| o.as_name().and_then(|n| budget.name(n)));
+            let scope_dropped = budget.refused();
+            let text_left_out = title_dropped || actual_dropped || alt_dropped || language_dropped || summary_dropped || scope_dropped;
             Some(TagInfo {
                 object: e.object,
                 parent: e.parent,
                 depth: e.depth,
-                kind: String::from_utf8_lossy(&tag_type_name(doc, &e.dict)?).into_owned(),
+                kind: String::from_utf8_lossy(&kind).into_owned(),
                 title,
                 actual_text,
                 alt,
                 language,
                 summary,
-                scope: table_attribute(doc, &e.dict, class_map, b"Scope").and_then(|o| o.as_name().map(|n| String::from_utf8_lossy(n).into_owned())),
-                page: e.page.and_then(|p| page_index.get(&p).copied()),
+                scope,
+                page,
                 truncated: text_left_out,
             })
         })
@@ -414,14 +436,14 @@ fn is_table_attributes(doc: &Document, o: &Object) -> bool {
 
 /// The first Table attribute value for `key`: direct /A attributes take precedence, then
 /// the attributes from each class in /C order.
-fn table_attribute(doc: &Document, d: &Dict, class_map: Option<&Dict>, key: &[u8]) -> Option<Object> {
+fn table_attribute(doc: &Document, d: &Dict, class_map: Option<&Dict>, key: &[u8]) -> Option<std::sync::Arc<Object>> {
     let value_in = |attribute: &Object| {
         let attribute = doc.resolve(attribute);
         if !is_table_attributes(doc, &attribute) {
             return None;
         }
         let value = doc.resolve(attribute.as_dict()?.get(key)?);
-        (!matches!(*value, Object::Null)).then(|| (*value).clone())
+        (!matches!(*value, Object::Null)).then_some(value)
     };
     attribute_entries(doc, d).0.iter().find_map(|(attribute, _)| value_in(attribute)).or_else(|| {
         let class_map = class_map?;

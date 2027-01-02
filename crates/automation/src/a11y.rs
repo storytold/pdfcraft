@@ -509,18 +509,11 @@ impl Automation {
             .map(|d| usize::try_from(d).map_err(|_| ToolError::InvalidArgs("max_depth must be 0 or more".into())))
             .transpose()?;
         let doc = self.doc(a)?;
-        let listing = match &types {
-            // Chosen before any text is read, so tags the request excludes don't spend the
-            // allowance the returned ones need.
-            Some(ty) => doc.tags_of(ty),
-            None => doc.tag_listing(),
-        };
-        let matching: Vec<_> = listing
-            .items
-            .into_iter()
-            .filter(|t| pages.as_ref().is_none_or(|p| t.page.is_some_and(|page| p.contains(&page))))
-            .filter(|t| max_depth.is_none_or(|d| t.depth <= d))
-            .collect();
+        // Every filter is applied before any text is read, so tags the request excludes don't
+        // spend the allowance the returned ones need. (`offset` and `limit` page the result
+        // afterwards: the tags before the page have been read.)
+        let listing = doc.tags_of(&pdfcraft_engine::a11y::TagFilter { kinds: types.as_deref(), pages: pages.as_deref(), max_depth });
+        let matching = listing.items;
         let count = matching.len();
         let next = offset.checked_add(limit).filter(|n| *n < count);
         let tags: Vec<Value> = matching

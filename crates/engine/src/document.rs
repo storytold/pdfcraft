@@ -588,10 +588,10 @@ impl Document {
         self.editor.as_ref().map_or(a11y::Listing { items: Vec::new(), truncated: false }, |e| a11y::tag_listing(&e.cos))
     }
 
-    /// [`Self::tag_listing`] for the tags of the given `/S` kinds. A filtered listing spends its
-    /// text allowance only on the tags it can return.
-    pub fn tags_of(&self, kinds: &[&str]) -> a11y::Listing<a11y::TagInfo> {
-        self.editor.as_ref().map_or(a11y::Listing { items: Vec::new(), truncated: false }, |e| a11y::tags_of(&e.cos, kinds))
+    /// [`Self::tag_listing`] for the tags `filter` keeps (by `/S` kind, page and depth). A filtered
+    /// listing spends its text allowance only on the tags it can return.
+    pub fn tags_of(&self, filter: &a11y::TagFilter) -> a11y::Listing<a11y::TagInfo> {
+        self.editor.as_ref().map_or(a11y::Listing { items: Vec::new(), truncated: false }, |e| a11y::tags_of(&e.cos, filter))
     }
 
     /// Marked-content items directly owned by one reachable indirect structure tag.

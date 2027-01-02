@@ -650,10 +650,13 @@ impl TextBudget {
         TextBudget { left: MAX_LISTED_TEXT, refused: false }
     }
 
-    /// Spend `n` bytes: `false`, spending what is left, when they don't fit.
+    /// Spend `n` bytes: `false`, spending nothing, when they don't fit, so one read that is too
+    /// large leaves the allowance for the smaller ones after it.
     pub(crate) fn charge(&mut self, n: usize) -> bool {
         let fits = n <= self.left;
-        self.left = self.left.saturating_sub(n);
+        if fits {
+            self.left -= n;
+        }
         fits
     }
 
@@ -663,7 +666,8 @@ impl TextBudget {
     }
 
     /// The text of the string `key` holds, charged by the longer of its raw and decoded sizes
-    /// (nothing is decoded once the raw bytes alone don't fit). `None` past the allowance.
+    /// (nothing is decoded unless its worst case, three bytes per raw byte, fits). `None` past the
+    /// allowance.
     pub(crate) fn text(&mut self, doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {
         self.refused = false;
         let o = doc.resolve(d.get(key)?);
@@ -673,12 +677,27 @@ impl TextBudget {
 
     /// [`Self::text`] for a string already in hand.
     pub(crate) fn string(&mut self, s: &PdfString) -> Option<String> {
-        if s.bytes.len() > self.left {
+        // A text string decodes to at most three bytes per raw byte, so one whose worst case does
+        // not fit is refused before it is decoded (and not decoded again for each element naming
+        // it); a decode that happens always fits its charge.
+        if s.bytes.len().saturating_mul(3) > self.left {
             self.refused = true;
             return None;
         }
         let text = s.to_text();
         let fits = self.charge(text.len().max(s.bytes.len()));
+        self.refused = !fits;
+        fits.then_some(text)
+    }
+
+    /// [`Self::string`] for a name in hand: its lossy UTF-8 text, at most three bytes per raw byte.
+    pub(crate) fn name(&mut self, n: &[u8]) -> Option<String> {
+        if n.len().saturating_mul(3) > self.left {
+            self.refused = true;
+            return None;
+        }
+        let text = String::from_utf8_lossy(n).into_owned();
+        let fits = self.charge(text.len().max(n.len()));
         self.refused = !fits;
         fits.then_some(text)
     }

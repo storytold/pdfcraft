@@ -188,15 +188,19 @@ impl DisplayOrder<usize> for Positions {
 
 impl ItemSource<usize> for Positions {}
 
-/// The label of a marked-content row.
+/// The label of a marked-content row. A mark whose text was left out for its size says so, so it
+/// is not read as a mark with no text.
 fn content_label(item: &TagContentItem) -> String {
     let page_label = item.page.map(|p| crate::i18n::fmt(tl!("Go to page {p}"), &[("p", &(p + 1).to_string())]));
-    match (&page_label, item.text.trim()) {
-        (Some(page), text) if !text.is_empty() => format!("MCID {} · {page} · {text}", item.mcid),
-        (Some(page), _) => format!("MCID {} · {page}", item.mcid),
-        (_, text) if !text.is_empty() => format!("MCID {} · {text}", item.mcid),
-        _ => format!("MCID {}", item.mcid),
+    let left_out = item.truncated.then(|| tl!("text too long to show").to_string());
+    let text = if left_out.is_some() { "" } else { item.text.trim() };
+    let mut parts = vec![format!("MCID {}", item.mcid)];
+    parts.extend(page_label);
+    parts.extend(left_out);
+    if !text.is_empty() {
+        parts.push(text.to_string());
     }
+    parts.join(" · ")
 }
 
 /// The chosen page and an edit to apply after the panel releases its document borrow.
@@ -452,6 +456,8 @@ trailer << /Root 1 0 R >>
 
 #[cfg(test)]
 mod left_out_text_tests {
+    use pdfcraft_engine::a11y::ContentSource;
+
     use super::*;
 
     fn tag(truncated: bool) -> TagInfo {
@@ -477,5 +483,12 @@ mod left_out_text_tests {
         shown.alt = "new".into();
         assert!(shown.edit(&tag(false)).is_some());
         assert!(shown.edit(&tag(true)).is_none(), "the unseen text would be overwritten");
+    }
+
+    #[test]
+    fn a_mark_with_text_left_out_is_not_labelled_like_a_textless_one() {
+        let mark = |text: &str, truncated| TagContentItem { page: Some(0), stream: ContentSource::Page, mcid: 3, text: text.into(), truncated };
+        assert_ne!(content_label(&mark("", true)), content_label(&mark("", false)));
+        assert!(content_label(&mark("", true)).starts_with(&content_label(&mark("", false))));
     }
 }
