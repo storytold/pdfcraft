@@ -56,13 +56,13 @@ pub fn html_simple(pages: &[Page], title: &str) -> String {
 /// it), which the page names (`<html lang>`) for spell checking, speech and hyphenation. A
 /// language that is not a well formed tag is left out.
 pub fn html_with_language(pages: &[Page], title: &str, language: Option<&str>) -> String {
-    html_with_mode(pages, title, false, language)
+    html_with_mode_checked(pages, title, false, language).0
 }
 
 /// [`html_simple`] for a document in `language`, named as [`html_with_language`] names it: a
 /// language is not styling, so the simple export keeps it.
 pub fn html_simple_with_language(pages: &[Page], title: &str, language: Option<&str>) -> String {
-    html_with_mode(pages, title, true, language)
+    html_with_mode_checked(pages, title, true, language).0
 }
 
 #[cfg(test)]
@@ -84,7 +84,10 @@ fn table_html(t: &Table, simple: bool) -> String {
     html::render_table(&table, simple)
 }
 
-fn html_with_mode(pages: &[Page], title: &str, simple: bool, language: Option<&str>) -> String {
+/// Rich or simple HTML and the zero-based pages that lost pictures to the writer's limits.
+pub fn html_with_mode_checked(pages: &[Page], title: &str, simple: bool, language: Option<&str>) -> (String, Vec<usize>) {
+    let mut page = 0usize;
+    let mut omitted = Vec::new();
     let mut embedded: Vec<(String, &Image)> = Vec::new();
     let mut blocks: Vec<HtmlBlock<'_>> = Vec::new();
     let items: Vec<Item<'_>> = items(pages);
@@ -118,11 +121,18 @@ fn html_with_mode(pages: &[Page], title: &str, simple: bool, language: Option<&s
                 blocks.push(HtmlBlock::Image { mime, bytes: &im.bytes });
                 embedded.push((String::new(), im));
             }
-            Item::Img(_) => {}
-            Item::PageBreak => blocks.push(HtmlBlock::PageBreak),
+            Item::Img(im) => {
+                if !im.bytes.is_empty() && omitted.last() != Some(&page) {
+                    omitted.push(page);
+                }
+            }
+            Item::PageBreak => {
+                page += 1;
+                blocks.push(HtmlBlock::PageBreak);
+            }
         }
     }
-    html::render(&blocks, title, simple, language_tag(language))
+    (html::render(&blocks, title, simple, language_tag(language)), omitted)
 }
 
 #[cfg(test)]

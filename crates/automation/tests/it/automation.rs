@@ -12277,6 +12277,79 @@ fn nested_forms_pdf(depths: &[usize]) -> Vec<u8> {
     out
 }
 
+// A shared picture is one media item in PowerPoint. HTML charges each placement.
+fn picture_limit_pdf(per_page: usize, shared: bool) -> Vec<u8> {
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>".into(),
+        String::new(),
+        String::new(),
+    ];
+    for page in 0..2 {
+        let mut names = String::new();
+        let mut content = String::new();
+        for i in 0..per_page {
+            let color = page * per_page + i;
+            if !shared || color == 0 {
+                objects.push(format!(
+                    "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /ASCIIHexDecode /Length 7 >>\nstream\n{color:06X}>\nendstream"
+                ));
+            }
+            let id = if shared { 5 } else { objects.len() };
+            names.push_str(&format!("/I{i} {id} 0 R "));
+            content.push_str(&format!("q 10 0 0 10 {} {} cm /I{i} Do Q\n", i % 25 * 20, i / 25 * 25));
+        }
+        objects.push(format!("<< /Length {} >>\nstream\n{content}endstream", content.len()));
+        objects[page + 2] = format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /XObject << {names}>> >> >>", objects.len());
+    }
+    pdf_of(&objects.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+#[test]
+fn office_writer_limits_list_only_the_pages_that_lost_pictures() {
+    let dir = workdir("office-picture-limits");
+    let mut a = auto(&dir);
+    for (name, per_page, shared) in [("full", 500, false), ("different", 505, false), ("shared", 505, true)] {
+        let input = format!("{name}.pdf");
+        std::fs::write(dir.join(&input), picture_limit_pdf(per_page, shared)).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": input }))["doc"].as_u64().unwrap();
+        for ext in ["docx", "html", "simple.html", "pptx", "rtf"] {
+            let mut args = json!({ "doc": doc, "path": format!("{name}.{ext}") });
+            if ext == "simple.html" {
+                args["html_mode"] = json!("simple");
+            }
+            let r = ok(&mut a, "doc_export_office", args);
+            let lost = match ext {
+                "pptx" if shared => false,
+                // #11719 lets Word reuse shared pictures. Check the warning against
+                // the saved file so the test also holds when that change lands.
+                "docx" if shared => {
+                    use craft_wordmodel::{Block, InlineObject};
+                    let word = craft_docx::read(&std::fs::read(dir.join("shared.docx")).unwrap()).unwrap();
+                    let placed = word
+                        .body
+                        .iter()
+                        .filter_map(|b| match &**b {
+                            Block::Para(p) => Some(&p.objects),
+                            _ => None,
+                        })
+                        .flatten()
+                        .filter(|o| matches!(o, InlineObject::Image { .. }))
+                        .count();
+                    assert!(matches!(placed, 1000 | 1010), "{placed}");
+                    placed == 1000
+                }
+                _ => per_page > 500,
+            };
+            assert_eq!(r["truncated_pages"], if lost { json!([2]) } else { json!([]) }, "{name}.{ext}: {r}");
+            assert_eq!(r["truncated"], lost);
+            if lost {
+                assert!(r["warnings"][0].as_str().unwrap().contains("picture count"), "{r}");
+            }
+        }
+    }
+}
+
 /// #3120: export reads forms as deeply nested as the renderer draws them (13 used to lose their
 /// text), and its result says which pages draw forms past that, whose text is missing.
 #[test]

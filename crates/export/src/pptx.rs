@@ -129,6 +129,12 @@ fn pptx_table(shape_id: u32, t: &Table, x: f64, y: f64, content_w: f64) -> (Shap
 /// When `pages` is empty, produces a presentation with a single blank slide so the resulting
 /// `.pptx` file is a valid OpenXML package that PowerPoint can open without repair warnings.
 pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
+    pptx_checked(pages, title).0
+}
+
+/// [`pptx`] and the zero-based pages that lost pictures to the writer's limits.
+pub fn pptx_checked(pages: &[Page], title: &str) -> (Vec<u8>, Vec<usize>) {
+    let mut omitted = Vec::new();
     let dummy = [Page::default()];
     let pages = if pages.is_empty() { &dummy[..] } else { pages };
 
@@ -231,6 +237,9 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
                             n
                         }
                         None => {
+                            if !im.bytes.is_empty() && omitted.last() != Some(&slide_idx) {
+                                omitted.push(slide_idx);
+                            }
                             i += 1;
                             continue;
                         }
@@ -283,7 +292,7 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
     let mut pres = Presentation { slide_size: Size::new(sw, sh), slides, media, ..Default::default() };
     pres.props.title = title.to_string();
 
-    craft_pptx::export(&pres, &Plain).unwrap_or_default()
+    (craft_pptx::export(&pres, &Plain).unwrap_or_default(), omitted)
 }
 
 #[cfg(test)]

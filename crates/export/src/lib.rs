@@ -13,7 +13,7 @@
 mod pptx;
 mod zip;
 
-pub use pptx::pptx;
+pub use pptx::{pptx, pptx_checked};
 pub use zip::Zip;
 
 mod as_docx;
@@ -28,8 +28,8 @@ mod layout;
 #[cfg(test)]
 use as_docx::MAX_MEDIA;
 pub(crate) use as_docx::hex;
-pub use as_docx::{docx, docx_with_language};
-pub use as_html::{html, html_simple, html_simple_with_language, html_with_language};
+pub use as_docx::{docx, docx_with_language, docx_with_language_checked};
+pub use as_html::{html, html_simple, html_simple_with_language, html_with_language, html_with_mode_checked};
 pub use as_markdown::markdown;
 #[cfg(test)]
 use as_markdown::{emphasis, paragraph};
