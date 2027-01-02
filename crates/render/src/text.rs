@@ -291,6 +291,8 @@ impl PageText {
             (Some((r, _, _)), Some((i, _, _))) if r != i => {
                 let (Some(g), Some(n)) = (self.glyphs.get(r), self.glyphs.get(i)) else { return Some(r) };
                 let beside = (n.rect[1] - y).max(y - n.rect[3]) <= (n.rect[3] - n.rect[1]) * 0.5;
+                // Just past the end of a vertical line, its last glyph wins over a horizontal row beside it.
+                let along_vertical = n.direction[1].abs() > n.direction[0].abs() && (n.rect[0]..=n.rect[2]).contains(&x);
                 let h = g.rect[3] - g.rect[1];
                 // From the far end of the row's line, so its column's shorter lines count too.
                 let toward_right = x > g.rect[2];
@@ -300,7 +302,7 @@ impl PageText {
                 // on one of them when it is over the code.
                 let off_barcode = self.line_span(r).is_some_and(|(r0, r1)| !(r0..=r1).contains(&x))
                     && self.line_of.get(r).is_some_and(|l| self.barcode_lines().contains(l));
-                Some(if off_barcode || (beside && self.gutter_between(from, x, y - reach, y + reach, h)) { i } else { r })
+                Some(if off_barcode || (beside && (along_vertical || self.gutter_between(from, x, y - reach, y + reach, h))) { i } else { r })
             }
             (on_row, any) => on_row.or(any).map(|(i, _, _)| i),
         }
