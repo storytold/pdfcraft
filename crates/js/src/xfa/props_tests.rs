@@ -1024,3 +1024,21 @@ fn assist_speak_reads_its_text_and_attributes() {
     assert_eq!(eval_on(&root, expr, "spoken"), "Say this|toolTip|1|speak");
     assert_eq!(eval_on(&root, "this.assist.speak.value + '|' + this.assist.isPropertySpecified('speak')", "plain"), "|false");
 }
+
+#[test]
+fn formcalc_reads_node_attributes_and_specified_properties_like_javascript() {
+    let ev = XfaEvent { activity: "click".into(), target: "form1[0].styled[0]".into(), ..Default::default() };
+    let root = form();
+    let calc = |script: &str| {
+        let o = crate::formcalc::run_formcalc(script, &ev, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!(o.error, None, "{script}");
+        o.result.unwrap_or_default()
+    };
+    for name in ["name", "w", "access", "missing"] {
+        assert_eq!(calc(&format!(r#"$.getAttribute("{name}")"#)), eval(&format!("this.getAttribute('{name}')"), "styled"));
+    }
+    for name in ["w", "font", "missing"] {
+        assert_eq!(calc(&format!(r#"$.isPropertySpecified("{name}")"#)), eval(&format!("Number(this.isPropertySpecified('{name}'))"), "styled"));
+    }
+    assert_eq!(calc(r#"$.presence = "hidden" $.getAttribute("presence")"#), "hidden");
+}
