@@ -251,14 +251,24 @@ pub(crate) struct BegunEdit {
 impl Session {
     /// Apply an edit. On success the previous state is undoable and the view data is refreshed.
     pub fn apply(&mut self, id: DocId, edit: Edit) -> Result<(), EditError> {
-        self.apply_reporting(id, edit).map(|_| ())
+        self.apply_reporting(id, edit, None).map(|_| ())
+    }
+
+    /// Like [`Session::apply`], with repeatable annotation names (`/NM`). Replaying an edit
+    /// that creates the same annotations in the same order uses the same names across copies,
+    /// including replies and edits in a batch. Dates still come from the session clock.
+    ///
+    /// Use a fresh seed for each distinct edit in a document. Reusing a seed can produce
+    /// duplicate names, which are not checked against existing annotations.
+    pub fn apply_seeded(&mut self, id: DocId, edit: Edit, seed: u64) -> Result<(), EditError> {
+        self.apply_reporting(id, edit, Some(seed)).map(|_| ())
     }
 
     /// Edit a PDF ▸ Edit text: make the grouped text on `page` (0-based) editable, as one undoable
     /// [`Edit::PrepareText`], and say what it prepared, which fonts' maps it repaired and which
     /// groups it left as they were (and why). The counts are this edit's own, not a preview's.
     pub fn prepare_text(&mut self, id: DocId, page: usize) -> Result<pdfcraft_edit::text::forms::Preparation, EditError> {
-        self.apply_reporting(id, Edit::PrepareText { page })?
+        self.apply_reporting(id, Edit::PrepareText { page }, None)?
             .ok_or_else(|| EditError::Invalid("preparing grouped text gave no result; the document was not changed".into()))
     }
 
@@ -279,8 +289,16 @@ impl Session {
     }
 
     /// [`Session::apply`], giving back what an [`Edit::PrepareText`] did (`None` for other edits).
-    fn apply_reporting(&mut self, id: DocId, edit: Edit) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
+    fn apply_reporting(
+        &mut self,
+        id: DocId,
+        edit: Edit,
+        comment_seed: Option<u64>,
+    ) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
         let Some(mut begun) = self.begin_edit(id, edit)? else { return Ok(None) };
+        if let Some(seed) = comment_seed {
+            begun.cx.seed = seed;
+        }
         // `next` is a copy: if the edit fails or crashes, the document is unchanged.
         let checked = run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx);
         self.finish_edit(id, begun, checked)

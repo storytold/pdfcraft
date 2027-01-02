@@ -15708,6 +15708,34 @@ fn need_appearances_buttons_are_displayed_from_their_captions() {
     }
 }
 
+#[test]
+fn seeded_edit_repeats_comment_names_across_copies_and_keeps_replies_linked() {
+    let (mut s, first) = session_with(1);
+    let second = s.open("copy.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    let batch = || Edit::Batch {
+        label: "Review".into(),
+        edits: vec![
+            rect_comment(0, [80.0, 80.0, 120.0, 120.0]),
+            Edit::ReplyToAnnotation { page: 0, index: 0, text: "Done".into(), author: "Reviewer".into() },
+        ],
+    };
+    let names = |s: &Session, id| {
+        let entries = &s.get(id).unwrap().info.annotations;
+        let parent = entries[0].name.clone().unwrap();
+        let reply = entries[1].name.clone().unwrap();
+        assert_ne!(parent, reply);
+        assert_eq!(entries[1].in_reply_to.as_ref(), Some(&parent));
+        (parent, reply)
+    };
+    s.apply_seeded(first, batch(), 0).unwrap();
+    s.apply_seeded(second, batch(), 0).unwrap();
+    assert_eq!(names(&s, first), names(&s, second));
+    s.undo(second).unwrap();
+    assert!(s.get(second).unwrap().info.annotations.is_empty());
+    s.apply_seeded(second, batch(), 1).unwrap();
+    assert_ne!(names(&s, first), names(&s, second));
+}
+
 /// Copy and paste: the copies of a comment and its reply land on the asked-for page of another
 /// document under names of their own (nothing replaced; a second paste gives a second set),
 /// undo takes a paste away as one step, and a clipboard without comments is refused.
