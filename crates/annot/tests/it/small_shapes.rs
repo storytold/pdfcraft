@@ -229,3 +229,32 @@ fn a_callout_whose_rect_names_its_corners_the_other_way_is_redrawn() {
     pdfcraft_annot::set_appearance(&mut doc, r).expect("its text box is 30 points across");
     assert_no_inverted_rectangle("callout", &appearance(&doc, &first(&doc)));
 }
+
+#[test]
+fn new_text_in_a_box_too_narrow_for_any_leaves_the_box_as_it_was() {
+    for side in [0.5, 3.0] {
+        let mut doc = blank(1);
+        let shape = Shape::TextBox { rect: square(side), font_size: 12.0 };
+        add_annotation(&mut doc, &new(shape, 1.0), &meta()).expect("adds");
+        let before = nums(&doc, &first(&doc), b"Rect").expect("a /Rect");
+        pdfcraft_annot::set_contents(&mut doc, 0, 0, "Hello world", &meta()).expect("sets the text");
+        assert_eq!(nums(&doc, &first(&doc), b"Rect").expect("a /Rect"), before, "{side} pt box");
+    }
+}
+
+#[test]
+fn a_callout_is_listed_with_a_text_box_only_when_a_reader_keeps_it() {
+    let mut doc = blank(1);
+    let shape = Shape::Callout { rect: square(40.0), knee: [90.0, 90.0], point: [80.0, 80.0], font_size: 12.0, ending: LineEnding::None };
+    add_annotation(&mut doc, &new(shape, 1.0), &meta()).expect("adds");
+    let listed = |doc: &Document| pdfcraft_annot::summaries(doc)[0].text_box.is_some();
+    assert!(listed(&doc), "an ordinary callout has a text box");
+    let Object::Ref(r) = annot_entries(&doc, 0)[0] else { panic!("the comment is not a reference") };
+    let mut d = first(&doc);
+    let array = |v: &[f64]| Object::Array(v.iter().map(|n| Object::Real(*n)).collect());
+    // 0.0011 points wide as written, less than a thousandth of a point as `f32`.
+    d.set(b"Rect".to_vec(), array(&[10000.0, 10000.0, 10010.0, 10010.0]));
+    d.set(b"RD".to_vec(), array(&[0.0, 0.0, 9.9989, 0.0]));
+    doc.set(r, Object::Dict(d));
+    assert!(!listed(&doc), "a box a reader loses is not listed");
+}

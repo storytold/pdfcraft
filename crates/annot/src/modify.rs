@@ -380,6 +380,9 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
     Ok(())
 }
 
+/// The narrowest line, in points, that text is wrapped to when its box is fitted to it.
+const MIN_WRAP_WIDTH: f64 = 1.0;
+
 /// Fit `text` in the appearance's own axes, preserving the wrap width and top-left corner.
 /// Existing circles and font-size changes can grow the box without shrinking it.
 /// `None` keeps the old rectangle, so only the appearance is redrawn.
@@ -407,13 +410,17 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
     let turn = if callout { 0 } else { appearance::text_turn(&d) };
     let w = if matches!(turn, 90 | 270) { tb[3] - tb[1] } else { tb[2] - tb[0] };
     let w = if w.is_finite() && w >= MIN_SPAN {
+        // Too narrow for any text: wrapping would put each character on its own line.
+        if w - 2.0 * pad < MIN_WRAP_WIDTH {
+            return None;
+        }
         w
     } else {
         // No usable old width: fall back to the creation-time width (at most 300 pt).
         let longest = text.lines().map(|l| measure(l, size)).fold(0.0, f64::max);
         (longest + 2.0 * pad + 4.0).clamp(40.0, 300.0)
     };
-    let lines = pdfcraft_fonts::wrap_with(text, size, (w - 2.0 * pad).max(1.0), measure);
+    let lines = pdfcraft_fonts::wrap_with(text, size, (w - 2.0 * pad).max(MIN_WRAP_WIDTH), measure);
     let h = appearance::text_lines_height(&lines, size) + 2.0 * pad + 2.0;
     let h = match existing {
         Some(old) if grow_only || BorderShape::of(&d) == BorderShape::Circle => h.max(displayed_sides(&d, old).1),
@@ -1180,7 +1187,8 @@ pub(crate) fn callout_text_box(doc: &Document, d: &Dict) -> Option<[f64; 4]> {
     let rd = nums(b"RD").filter(|v| v.len() == 4 && finite(v) && v.iter().all(|x| *x >= 0.0))?;
     let r = normalize([r[0], r[1], r[2], r[3]]);
     let tb = [r[0] + rd[0], r[1] + rd[1], r[2] - rd[2], r[3] - rd[3]];
-    boxed(tb).then_some(tb)
+    // The inspector's rule, so both list the same callouts as having a text box.
+    pdfcraft_geom::inset_box(r, [rd[0], rd[1], rd[2], rd[3]]).map(|_| tb)
 }
 
 /// As [`apply_text_box`]. For a callout, `lead` (its arrow point and optional knee, dragged by
