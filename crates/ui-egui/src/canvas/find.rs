@@ -48,8 +48,18 @@ pub struct Revealed {
     pub query: String,
     pub whole_word: bool,
     pub match_case: bool,
+    /// Preferences ▸ Search ▸ Ignore Asian character width: changing it searches again, so it is part of the search.
+    pub ignore_width: bool,
     /// The match itself, not its index, which moves when an earlier page's matches arrive.
     pub current: Option<FindMatch>,
+}
+
+impl Revealed {
+    /// Whether `other` is the same search (query and every option), whatever its current match: a different search
+    /// shows the list's first row when it has no listed current match.
+    pub fn same_search(&self, other: &Revealed) -> bool {
+        (&self.query, self.whole_word, self.match_case, self.ignore_width) == (&other.query, other.whole_word, other.match_case, other.ignore_width)
+    }
 }
 
 impl Find {
@@ -87,6 +97,33 @@ impl DocView {
         f.in_panel = false;
         f.replacing = true;
         f.bar.open_replace();
+    }
+
+    /// Whether find ignores character width here (Preferences ▸ Search).
+    pub(crate) fn find_ignore_width(&self) -> bool {
+        self.find_ignore_width
+    }
+
+    /// Set Preferences ▸ Search ▸ Ignore Asian character width for this view. A change searches
+    /// again, as changing a find option does.
+    pub(crate) fn set_find_ignore_width(&mut self, ignore: bool) {
+        if self.find_ignore_width == ignore {
+            return;
+        }
+        self.find_ignore_width = ignore;
+        if self.find.as_ref().is_some_and(|f| !f.case_query.trim().is_empty()) {
+            self.rerun_find();
+        }
+    }
+
+    /// The options this view's search uses.
+    fn find_options(&self) -> Option<pdfcraft_render::text::FindOptions> {
+        let f = self.find.as_ref()?;
+        Some(pdfcraft_render::text::FindOptions {
+            case_sensitive: f.options.match_case,
+            whole_words: f.options.whole_word,
+            ignore_width: self.find_ignore_width,
+        })
     }
 
     /// ⌘F: [`Self::open_find`], with the text selected in the document as the search, run at
@@ -130,6 +167,7 @@ impl DocView {
     /// current one when there is one, so a word that also occurs earlier on the page keeps the
     /// reader where the selection is.
     fn rerun_find_covering(&mut self, selected: Option<(usize, Range<usize>)>) {
+        let Some(opts) = self.find_options() else { return };
         let current = self.view.current;
         let Some(f) = self.find.as_mut() else { return };
         f.case_query = f.query.clone();
@@ -145,7 +183,7 @@ impl DocView {
         let mut reveal = false;
         for &p in &pages {
             if let Some(text) = self.session.texts.get(&p) {
-                reveal |= f.matches.set_page(p, text.find_opts(&f.case_query, f.options.match_case, f.options.whole_word));
+                reveal |= f.matches.set_page(p, text.find_with_options(&f.case_query, opts, usize::MAX));
             }
         }
         let covering = selected.and_then(|(page, glyphs)| {
@@ -162,11 +200,12 @@ impl DocView {
     }
 
     pub(super) fn refresh_find_page(&mut self, page: usize) {
+        let Some(opts) = self.find_options() else { return };
         let (Some(f), Some(text)) = (self.find.as_mut(), self.session.texts.get(&page)) else { return };
         if f.case_query.trim().is_empty() {
             return;
         }
-        let reveal = f.matches.set_page(page, text.find_opts(&f.case_query, f.options.match_case, f.options.whole_word));
+        let reveal = f.matches.set_page(page, text.find_with_options(&f.case_query, opts, usize::MAX));
         let target = f.matches.current_match().map(|m| m.page).filter(|_| reveal);
         if let Some(p) = target {
             self.flash_match(p);
@@ -314,5 +353,26 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
     if out.stepped {
         // The bar already stepped the matches.
         view.show_current_match();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Revealed;
+
+    fn shown(query: &str, whole_word: bool, match_case: bool, ignore_width: bool) -> Revealed {
+        Revealed { query: query.into(), whole_word, match_case, ignore_width, current: None }
+    }
+
+    /// Toggling Ignore Asian character width searches again, so the Search panel's list treats it as a new search
+    /// (and shows its first row) as it does for the query and the other options.
+    #[test]
+    fn every_find_option_makes_a_new_search() {
+        let last = shown("abc", false, false, true);
+        assert!(last.same_search(&shown("abc", false, false, true)));
+        assert!(!last.same_search(&shown("abd", false, false, true)), "the query");
+        assert!(!last.same_search(&shown("abc", true, false, true)), "whole words only");
+        assert!(!last.same_search(&shown("abc", false, true, true)), "case-sensitive");
+        assert!(!last.same_search(&shown("abc", false, false, false)), "ignore Asian character width");
     }
 }

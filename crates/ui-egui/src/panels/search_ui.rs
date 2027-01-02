@@ -136,12 +136,10 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         query: find.case_query.clone(),
         whole_word: find.options.whole_word,
         match_case: find.options.match_case,
+        ignore_width: view.find_ignore_width(),
         current: find.matches.current_match().cloned(),
     };
-    let new_search = find
-        .revealed
-        .as_ref()
-        .is_none_or(|last| (&last.query, last.whole_word, last.match_case) != (&shown.query, shown.whole_word, shown.match_case));
+    let new_search = find.revealed.as_ref().is_none_or(|last| !last.same_search(&shown));
     let reveal = (find.revealed.as_ref() != Some(&shown))
         .then(|| {
             let listed = find.matches.current().map(Hit::Match).filter(|key| results.index_of(key).is_some());

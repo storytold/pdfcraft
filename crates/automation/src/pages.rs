@@ -331,6 +331,7 @@ impl Automation {
         };
         let skip = usize::try_from(a.opt_int("skip")?.unwrap_or(0).max(0)).unwrap_or(usize::MAX);
         let stop_at_limit = a.opt_bool("stop_at_limit")?.unwrap_or(false);
+        let opts = pdfcraft_render::text::FindOptions { ignore_width: a.opt_bool("ignore_width")?.unwrap_or(true), ..Default::default() };
         let mut matches = Vec::new();
         let mut next = None;
         let mut stopped = false;
@@ -362,7 +363,7 @@ impl Automation {
                 // One extra match proves that the caller needs a continuation. Include skipped
                 // matches on the starting page when bounding the temporary per-page result.
                 let needed = limit.saturating_sub(matches.len()).saturating_add(skip_here).saturating_add(usize::from(!stop_at_limit));
-                for (k, r) in text.find_opts_limited(query, false, false, needed).into_iter().enumerate().skip(skip_here) {
+                for (k, r) in text.find_with_options(query, opts, needed).into_iter().enumerate().skip(skip_here) {
                     if matches.len() == limit {
                         next = Some(json!({ "start_page": p + 1, "skip": k }));
                         break 'search;
@@ -426,6 +427,7 @@ impl Automation {
             with: a.str("replace")?.to_owned(),
             case_sensitive: a.opt_bool("case_sensitive")?.unwrap_or(false),
             whole_words: a.opt_bool("whole_words")?.unwrap_or(false),
+            ignore_width: a.opt_bool("ignore_width")?.unwrap_or(true),
         };
         let all = a.opt_bool("all")?.unwrap_or(true);
         let mut pages = pages;
@@ -438,7 +440,7 @@ impl Automation {
             for (p, text) in self.page_text_results(id, &pages, &mut *extract)? {
                 match text {
                     Ok(text) => {
-                        let matches = text.find_opts(&query.find, query.case_sensitive, query.whole_words);
+                        let matches = text.find_with_options(&query.find, query.options(), usize::MAX);
                         found.insert(p, matches.iter().map(|m| pdfcraft_engine::find_replace::match_ends(&text, m)).collect());
                     }
                     Err(e) => unreadable.push((p, e)),
@@ -457,7 +459,7 @@ impl Automation {
                     self.page_text_results(id, &pages[start..end], &mut *extract)?.into_iter().collect();
                 for p in &pages[start..end] {
                     match results.remove(p) {
-                        Some(Ok(text)) if text.find_opts_limited(&query.find, query.case_sensitive, query.whole_words, 1).is_empty() => {}
+                        Some(Ok(text)) if text.find_with_options(&query.find, query.options(), 1).is_empty() => {}
                         Some(Ok(text)) => {
                             texts.push((*p, text));
                             break 'search;
