@@ -258,6 +258,19 @@ impl PageSession {
             .collect()
     }
 
+    /// The text selected on `page`, trimmed: what a new highlight there copies into its comment
+    /// when the preference asks for it (#2605). Empty when nothing there is selected or the page
+    /// is not read. The layers are shown turned by `rotation`, with `sizes` the pages' sizes in
+    /// view space, as [`Self::doc_texts`].
+    pub(crate) fn selected_text_on(&self, page: usize, rotation: u16, sizes: &[(f32, f32)]) -> String {
+        let (Some(s), Some(text)) = (self.text.selection, self.texts.get(&page)) else { return String::new() };
+        // The selection's other pages read as empty, so its text is this page's part alone.
+        let only = HashMap::from([(page, Arc::clone(text))]);
+        let others: HashSet<usize> = s.pages().filter(|&p| p != page).collect();
+        let texts = DocTexts::new(&only, &others, rotation, sizes, self.selection_footer_percent);
+        s.text(&texts).unwrap_or_default().trim().to_string()
+    }
+
     /// Drops the selection, with the bar and the marks that waited on it.
     pub(crate) fn clear_selection(&mut self) {
         self.text.selection = None;
@@ -369,6 +382,11 @@ impl DocView {
 
     pub(crate) fn clear_selection(&mut self) {
         self.session.clear_selection();
+    }
+
+    /// The text selected on `page`, trimmed ([`PageSession::selected_text_on`]).
+    pub(crate) fn selected_text_on(&self, page: usize) -> String {
+        self.session.selected_text_on(page, self.view.rotation, &self.page_sizes)
     }
 
     /// The text selection as markup quadrilaterals in user space when all of it is on `page` and
@@ -626,13 +644,19 @@ pub(super) fn selection_bar(
         SelectionAction::Markup(tool) => {
             // Every markup button carries a markup tool; anything else adds nothing.
             let Some(kind) = tool.markup() else { return false };
+            // Each page's highlight copies that page's part of the selection, read before it clears.
+            let sizes = page_sizes(info);
+            let marks: Vec<_> = marks
+                .into_iter()
+                .map(|(page, quads)| (page, quads, prefs.markup_contents(kind, can_copy, || session.selected_text_on(page, rotation, &sizes))))
+                .collect();
             session.clear_selection();
-            let edits = marks.into_iter().map(|(page, quads)| {
+            let edits = marks.into_iter().map(|(page, quads, contents)| {
                 Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
                     page,
                     shape: pdfcraft_engine::Shape::TextMarkup { kind, quads },
                     style: prefs.style(tool),
-                    contents: String::new(),
+                    contents,
                     author: prefs.author.clone(),
                 })
             });

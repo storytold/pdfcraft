@@ -147,13 +147,13 @@ fn select_after_edit(
                 view.session.comments.select_keys(&[(a.page, n)]);
             }
             view.session.comments.reveal = true;
-            // A new highlight opens its note for typing straight away, as in Acrobat,
-            // unless a note typed into another card is still unsaved.
+            // A new highlight opens its note for typing straight away, as in Acrobat, with the
+            // text it copied from the selection (#2605), unless a note typed into another card is
+            // still unsaved.
             if let (pdfcraft_engine::Shape::TextMarkup { kind: pdfcraft_engine::Markup::Highlight, .. }, Some(n)) = (&a.shape, newest)
-                && a.contents.is_empty()
                 && view.session.comments.panel.editing.is_none()
             {
-                view.session.comments.open_editor(a.page, n, String::new());
+                view.session.comments.open_editor(a.page, n, a.contents.clone());
             }
         }
         // Markup on a text selection across pages (marked so when it was made,
@@ -345,7 +345,7 @@ impl PdfCraftApp {
                     selection.settled_revision = Some(craft::pages::ui::PageRevision { document, page });
                 }
                 if matches!(edit, Edit::AddAnnotation(_)) || across_pages.is_some() {
-                    view.session.comments.comment_added();
+                    view.session.comments.comment_added(info);
                 }
                 // A deletion moves the pop-ups' state with its comments (`annotation_deleted`).
                 if !matches!(edit, Edit::DeleteAnnotation { .. }) {

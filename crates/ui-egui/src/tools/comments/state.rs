@@ -357,10 +357,20 @@ impl CommentView {
         self.panel.edit(bridge::thread_id(page, index), 0, text);
     }
 
-    /// A comment was just added. An empty editor open on another one closes; one holding text
-    /// stays open with it.
-    pub(crate) fn comment_added(&mut self) {
-        if self.panel.editing.as_ref().is_some_and(|(_, _, text)| text.is_empty()) {
+    /// A comment was just added to the document, now `info`. An editor open on another comment's
+    /// note closes when it holds only what that note says (an empty one on an empty note, or the
+    /// text a highlight copied, #2605); one with an unsaved change, even a cleared note, stays
+    /// open with it. An editor on a reply closes when it is empty.
+    pub(crate) fn comment_added(&mut self, info: &DocInfo) {
+        let saved = self.panel.editing.as_ref().is_some_and(|(thread, message, text)| {
+            if *message > 0 {
+                return text.is_empty();
+            }
+            let (page, index) = bridge::thread_key(*thread);
+            let note = info.annotations.iter().find(|a| a.page == page && a.index == index).and_then(|a| a.contents.as_deref());
+            note.unwrap_or_default() == text
+        });
+        if saved {
             self.panel.editing = None;
         }
     }

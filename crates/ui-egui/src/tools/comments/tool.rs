@@ -493,8 +493,9 @@ fn settled_points(a: &Marked, map: &PageMap<'_>) -> Vec<[f64; 2]> {
 /// After text selection ran: a markup tool turns a finished selection into a comment; Replace Text asks for the
 /// replacement. `finished` is true in the pass the selection's release came (a drag release or a double click); the
 /// call runs on every pass a markup tool is active, since a selection on pages still being read is marked later.
-/// `geo` places the pages of the pass.
-pub(crate) fn page_after_text(cx: &PageCx<'_>, tool: QuickTool, finished: bool, session: &mut PageSession, geo: PageGeometry<'_>) {
+/// `geo` places the pages of the pass. `can_copy` is whether the document allows copying its text, which a new
+/// highlight may copy into its comment (#2605).
+pub(crate) fn page_after_text(cx: &PageCx<'_>, tool: QuickTool, finished: bool, can_copy: bool, session: &mut PageSession, geo: PageGeometry<'_>) {
     let QuickTool::Comment(tool) = tool else { return };
     if tool == CommentTool::ReplaceText && cx.allowed && finished {
         // A replacement sits on one page: a selection across pages stays selected for the bar's
@@ -515,13 +516,18 @@ pub(crate) fn page_after_text(cx: &PageCx<'_>, tool: QuickTool, finished: bool, 
     // may be out of view. Every page it covers gets its own markup, in one undo step, once all
     // of them are read.
     if let crate::canvas::ToolMarks::Marks(marks, head) = session.tool_marks(QuickTool::Comment(tool), finished, Some(cx.page), false, cx.info, geo) {
+        // Each page's highlight copies that page's part of the selection, read before it clears.
+        let marks: Vec<_> = marks
+            .into_iter()
+            .map(|(page, quads)| (page, quads, cx.prefs.markup_contents(kind, can_copy, || session.selected_text_on(page, geo.rotation, geo.sizes))))
+            .collect();
         session.clear_selection();
-        let edits = marks.into_iter().map(|(page, quads)| {
+        let edits = marks.into_iter().map(|(page, quads, contents)| {
             Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
                 page,
                 shape: super::Shape::TextMarkup { kind, quads },
                 style: cx.prefs.style(tool),
-                contents: String::new(),
+                contents,
                 author: cx.prefs.author.clone(),
             })
         });
