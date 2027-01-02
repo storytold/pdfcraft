@@ -99,6 +99,22 @@ mod tests {
     }
 
     #[test]
+    fn typed_date_reads_quoted_separators_in_both_edit_patterns() {
+        let tpl = tpl_with_pictures(&[
+            ("dayFirst", "date{DD'/'MM'/'YYYY}|date{YYYY'.'MM'.'DD}"),
+            ("literal", "date{YYYYMMDD}|date{YYYY'M'DD}"),
+            ("unfinished", "date{YYYYMMDD}|date{DD'/'MM'/YYYY}"),
+            ("apostrophe", "date{YYYYMMDD}|date{DD''MM''YYYY}"),
+        ]);
+        let convert = |name: &str, input| typed_date(&tpl, &format!("form[0].{name}[0]"), input);
+        assert_eq!(convert("dayFirst", "2026.03.29").as_deref(), Some("29/03/2026"));
+        assert_eq!(convert("dayFirst", "2026-03-29"), None);
+        assert_eq!(convert("literal", "2026329"), None, "a quoted M is not a month");
+        assert_eq!(convert("unfinished", "29/03/2026"), None);
+        assert_eq!(convert("apostrophe", "29032026"), None, "an escaped apostrophe cannot disappear");
+    }
+
+    #[test]
     fn typed_date_reads_bare_first_alternative_instead_of_whole_picture_or_later_braces() {
         let tpl = tpl_with_pictures(&[("bare", "YYYYMMDD|YYMMDD"), ("mixed", "YYYYMMDD|date{YYMMDD}")]);
         assert_eq!(typed_date(&tpl, "form[0].bare[0]", "261018").as_deref(), Some("20261018"));

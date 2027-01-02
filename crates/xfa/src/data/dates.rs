@@ -13,10 +13,24 @@ pub(crate) fn date_letters(picture: &str) -> Option<String> {
         })
         .unwrap_or(picture)
         .trim();
-    if inner.is_empty() || inner.chars().any(|c| !"YMDEJ-/., :".contains(c)) {
+    // A quoted separator is literal. Only strip its delimiters when the
+    // target pattern can carry it unchanged. In particular, two adjacent
+    // quotes denote an apostrophe, and a quoted M is not a month.
+    if inner.is_empty() || inner.contains("''") {
         return None;
     }
-    Some(inner.replace('E', "d").to_ascii_lowercase())
+    let mut pattern = String::with_capacity(inner.len());
+    let mut quoted = false;
+    for c in inner.chars() {
+        match c {
+            '\'' => quoted = !quoted,
+            '-' | '/' | '.' | ',' | ' ' | ':' => pattern.push(c),
+            'E' if !quoted => pattern.push('d'),
+            'Y' | 'M' | 'D' | 'J' if !quoted => pattern.push(c.to_ascii_lowercase()),
+            _ => return None,
+        }
+    }
+    (!quoted).then_some(pattern)
 }
 
 /// The date letters of `f`'s data picture, when it holds a whole date. A data picture without a
