@@ -422,7 +422,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             };
             let built = added.get_mut(pos).and_then(|(_, b)| b.at(&rest, &mut budget));
             match built {
-                Some(b) => b.text = w.text.clone(),
+                Some(b) => b.stage(w),
                 None => {
                     skipped(warnings, TOO_MANY, &w.som);
                     continue;

@@ -199,11 +199,26 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
     }
 }
 
+/// Only a normally bound, named exclusion group needs an empty element at its
+/// own SOM path. Other binding modes can store the selection elsewhere.
+fn normal_radio_group(tpl: &Template, som: &str) -> bool {
+    let Some(super::Node::ExclGroup(group)) = super::template_object(tpl, som) else { return false };
+    !tpl.preserve_data_structure
+        && group.common.name.is_some()
+        && group
+            .common
+            .props
+            .elements
+            .iter()
+            .filter(|p| p.tag == "bind")
+            .all(|p| p.attrs.iter().all(|(k, v)| k != "ref" && (k != "match" || v == "once")))
+}
+
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // Read the current datasets at most once for time fields and blank radio groups.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
@@ -234,7 +249,13 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             FieldData::Radio(sel) => radio_dataset_value(doc, f, sel),
             FieldData::None => continue,
         };
-        out.push(Want { som, path, text, ensure: false });
+        // An existing selection must still be cleared. Only a missing group needs
+        // the create-only mode, which would otherwise leave its old selection in place.
+        let ensure = matches!(f.data, FieldData::Radio(_))
+            && text.is_empty()
+            && tpl.is_some_and(|t| normal_radio_group(t, &som))
+            && data().as_ref().is_some_and(|d| d.get(&path).is_none());
+        out.push(Want { som, path, text, ensure });
     }
     out
 }
