@@ -86,3 +86,14 @@ For the crates you changed: `cargo fmt --check`, `cargo clippy -p <crate> -- -D 
 - Page modules register `PagePart`s (`canvas/page_parts.rs`) and act through the tool host (`canvas/page_tools.rs`). Keys and clipboard events are commands and tool claims, and the framework blocks both while a modal is open.
 - Large binary test oracles live in storytold/photocraft-corpus, not here; `cargo xtask corpus` fetches the pdf.js corpus pinned by commit and SHA-256.
 - Screenshots: `cargo xtask screenshots`; contributor credits: `docs/contributors.md`.
+
+## How to write and test a change
+
+`docs/developing.md` is the procedure for a change. The rules below are the ones that bind.
+
+- Reproduce the bug with a small synthetic input before changing code.
+- A new behaviour and a bug fix each get a unit test. A command or a saved file also gets a tool or crate integration test. A click, typed edit, or drag gets a session in `crates/ui-egui/tests/play/`.
+- Watch the new test fail on the code without the fix, and keep that failure. Then make it pass. A test that was never seen to fail does not prove the fix.
+- Run the older tests in the same area in the same run.
+- `cargo xtask cover -p <crate>` must report at least 80% line coverage for the crate you changed. If the crate is already below that, do not lower it, and cover the lines the change adds.
+- Run another open issue's steps before saying this change closes it. A similar title is not enough.
