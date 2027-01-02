@@ -367,12 +367,14 @@ impl PdfCraftApp {
 
     /// Tabs `closing` and `other` show the same document and one of them is enough: `closing`
     /// closes, or `other` when only `closing` holds typing that isn't in the document yet, which
-    /// would go with it. When both hold some, both stay.
+    /// would go with it. The tab that is left then takes the closed one's place in the strip. When
+    /// both hold some, both stay.
     fn close_one_view(&mut self, closing: usize, other: usize) {
         if !self.has_unsaved_typing(closing) {
             self.drop_view(closing);
         } else if !self.has_unsaved_typing(other) {
-            self.drop_view(other);
+            self.views.swap(closing, other);
+            self.drop_view(closing);
         }
     }
 
