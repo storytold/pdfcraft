@@ -7,12 +7,13 @@ use crate::json::summary;
 use crate::{Args, Automation, Result, ToolError, failed};
 
 /// The counts and disclosures of a conversion, as the tool returns them.
-fn report(done: &SpotsConverted) -> Value {
+pub(crate) fn report(done: &SpotsConverted) -> Value {
     let refused: Vec<Value> =
         done.refused.iter().map(|r| json!({ "ink": r.ink, "object": r.object.map(|o| o.to_string()), "reason": r.reason })).collect();
     json!({
         "converted": done.converted(),
         "spaces": done.spaces,
+        "inks": done.inks,
         "paints": done.paints,
         "images": done.images,
         "lookups": done.lookups,

@@ -103,11 +103,36 @@ fn a_spot_colour_becomes_the_cmyk_its_tint_transform_gives() {
 }
 
 #[test]
+fn the_report_lists_the_chosen_inks_actually_converted() {
+    let spaces = "/ColorSpace << /G [/Separation /Gold /DeviceCMYK 5 0 R] /S [/Separation /Silver /DeviceCMYK 5 0 R] >>";
+    let mut doc = page(spaces, "/G cs 0.5 scn 0 0 10 10 re f", &[]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into(), "Silver".into()]).unwrap();
+    assert_eq!(done.inks, vec!["Gold".to_owned()], "Silver is chosen but no colour of it is set: {done:?}");
+}
+
+#[test]
+fn an_ink_selected_but_never_painted_counts_as_converted_because_its_colour_setting_was() {
+    let spaces = "/ColorSpace << /G [/Separation /Gold /DeviceCMYK 5 0 R] /S [/Separation /Silver /DeviceCMYK 5 0 R] >>";
+    let mut doc = page(spaces, "q /S cs 1 scn Q /G cs 1 scn 0 0 10 10 re f", &[]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into(), "Silver".into()]).unwrap();
+    assert_eq!(done.inks, vec!["Gold".to_owned(), "Silver".to_owned()], "the selection of Silver was rewritten: {done:?}");
+    assert!(operands(&doc, r(4), "cs").is_empty() && operands(&doc, r(4), "scn").is_empty(), "no spot operator is left, painted or not");
+}
+
+#[test]
+fn a_stroke_space_selected_alone_counts_its_ink_too() {
+    let mut doc = page(GOLD_SPACE, "/G CS", &[]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert_eq!(done.inks, vec!["Gold".to_owned()], "{done:?}");
+}
+
+#[test]
 fn a_devicen_that_also_names_a_spot_not_chosen_is_left_and_reported() {
     let more = ["<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] >>stream:{ 0 0 }"];
     let mut doc = page("/ColorSpace << /N [/DeviceN [/Gold /Silver] /DeviceCMYK 6 0 R] >>", "/N cs 0.5 0.5 scn 0 0 10 10 re f", &more);
     let before = stream(&doc, r(4)).decoded().unwrap();
     let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(done.inks.is_empty(), "a refused space converts no ink: {done:?}");
     assert_eq!(done.converted(), 0, "{done:?}");
     assert!(done.refused.iter().any(|x| x.ink == "Gold" && x.reason.contains("Silver")), "{:?}", done.refused);
     assert_eq!(stream(&doc, r(4)).decoded().unwrap(), before, "the content is unchanged");
@@ -314,6 +339,23 @@ fn a_page_with_unreadable_content_converts_none_of_its_forms() {
     let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
     assert!(operands(&doc, r(7), "k").is_empty() && operands(&doc, r(4), "k").is_empty(), "nothing on the page changes: {done:?}");
     assert!(done.refused.iter().any(|f| f.reason.contains("none of its page")), "{done:?}");
+}
+
+#[test]
+fn a_page_whose_only_content_cannot_be_read_is_reported_as_incomplete() {
+    let page = |contents: &str| format!("<< /Type /Page /Parent 2 0 R /Resources << {GOLD_SPACE} >> /Contents {contents} >>");
+    // Object 6 is a second page whose only stream names a filter it can't be decoded with.
+    let pages = "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 200 200] >>";
+    let (first, second) = (page("4 0 R"), page("7 0 R"));
+    let broken = "<< /Filter /NoSuchFilter >>stream:garbage";
+    let mut doc = pdf(&[CATALOG, pages, &first, "<< >>stream:/G cs 0.5 scn 0 0 10 10 re f", GOLD_TINT, &second, broken]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(done.converted() > 0 && done.refused.is_empty(), "the readable page converts: {done:?}");
+    assert!(!done.incomplete.is_empty(), "and the page that could not be read is not forgotten: {done:?}");
+    let mut whole =
+        pdf(&[CATALOG, pages, &first, "<< >>stream:/G cs 0.5 scn 0 0 10 10 re f", GOLD_TINT, &second, "<< >>stream:/G cs 0.5 scn 0 0 10 10 re f"]);
+    let done = convert_spots_to_process(&mut whole, &["Gold".into()]).unwrap();
+    assert!(done.incomplete.is_empty(), "a document that reads through reports nothing: {done:?}");
 }
 
 const SILVER: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 0.3] /N 1 >>";

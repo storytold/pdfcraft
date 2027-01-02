@@ -415,6 +415,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                 item("Set page boxes", "square-dashed-mouse-pointer", "page.boxes", Ready),
                 item("Add printer marks", "ruler", "prepress.marks", Ready),
                 item("Fix hairlines", "minus", "prepress.hairlines", Ready),
+                item("Ink Manager", "palette", "prepress.ink_manager", Ready),
             ],
         }],
     },

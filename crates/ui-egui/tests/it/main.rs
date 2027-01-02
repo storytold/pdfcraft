@@ -56,6 +56,7 @@ mod form_reminder;
 mod forms;
 mod identity;
 mod image_opacity;
+mod ink_manager;
 mod javascript;
 mod layer_actions;
 mod legacy_settings;
