@@ -125,6 +125,10 @@ pub enum XfaEffect {
     },
     /// `app.execMenuItem("ShowHide…")`: show or hide a side panel.
     ShowPanel(crate::Panel),
+    /// One step in the same zoom scheme as the viewer commands.
+    ZoomStep {
+        zoom_in: bool,
+    },
     Print,
     SaveAs,
     LaunchUrl(String),
@@ -252,6 +256,7 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         | XfaEffect::Recalculate
         | XfaEffect::Relayout
         | XfaEffect::Highlight(_)
+        | XfaEffect::ZoomStep { .. }
         | XfaEffect::ShowPanel(_) => 0,
     }
 }

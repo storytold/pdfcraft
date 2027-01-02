@@ -11601,6 +11601,9 @@ fn javascript_through_tools() {
         ])
     );
     assert_eq!(r["requests"][0]["page"], 2);
+    let r =
+        ok(&mut a, "js_run", json!({ "doc": doc, "script": "app.execMenuItem('ZoomViewOut'); this.zoom = 150; app.execMenuItem('ZoomViewIn');" }));
+    assert_eq!(r["requests"], json!([{"zoom_step":"out"}, {"zoom":150.0}, {"zoom_step":"in"}]));
     let r = ok(&mut a, "js_run", json!({ "doc": doc, "script": "JSON.stringify(this.getPageBox())" }));
     assert_eq!(r["result"], "[0,300,200,0]");
     ok(&mut a, "page_set_box", json!({ "doc":doc, "pages":[1], "box":"crop", "margins":[10,20,30,40] }));

@@ -60,6 +60,26 @@ fn value(h: &Harness<'static, PdfCraftApp>, name: &str) -> Vec<String> {
 }
 
 #[test]
+fn console_zoom_menu_steps_follow_the_view_commands() {
+    let mut h = harness();
+    assert!(h.execute("view.zoom.actual_size"));
+    let start = h.state().views[0].zoom();
+    assert!(h.execute("view.zoom.in"));
+    let larger = h.state().views[0].zoom();
+    assert!(larger > start);
+    assert!(h.execute("view.zoom.actual_size"));
+    assert!(h.execute("tools.js_console"));
+    h.run_steps(2);
+    for (name, expected) in [("ZoomViewIn", larger), ("ZoomViewOut", start)] {
+        h.state_mut().js_console.input = format!("app.execMenuItem('{name}')");
+        h.run_steps(2);
+        h.get_by_label("Run").click();
+        h.run_steps(3);
+        assert_eq!(h.state().views[0].zoom(), expected, "{name}");
+    }
+}
+
+#[test]
 fn console_runs_scripts_against_the_document() {
     let mut h = harness();
     assert!(h.execute("tools.js_console"));

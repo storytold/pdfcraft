@@ -14902,9 +14902,9 @@ fn an_xfa_button_may_show_a_side_panel_and_other_events_may_not() {
 <subform name="form" layout="tb">
  <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
  <field name="files" w="2in" h="0.3in"><ui><button/></ui><caption><value><text>Attachments</text></value></caption>
-  <event activity="click"><script contentType="application/x-javascript">app.execMenuItem("ShowHideFileAttachment");</script></event></field>
+  <event activity="click"><script contentType="application/x-javascript">app.execMenuItem("ShowHideFileAttachment"); app.execMenuItem("ZoomViewIn");</script></event></field>
  <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui>
-  <event activity="exit"><script contentType="application/x-javascript">app.execMenuItem("ShowHideFileAttachment");</script></event></field>
+  <event activity="exit"><script contentType="application/x-javascript">app.execMenuItem("ShowHideFileAttachment"); app.execMenuItem("ZoomViewIn");</script></event></field>
 </subform>
 </template>
 </xdp:xdp>
@@ -14914,11 +14914,16 @@ fn an_xfa_button_may_show_a_side_panel_and_other_events_may_not() {
     s.take_js_output(id);
     s.apply(id, Edit::XfaEvent { som: "form[0].files[0]".into(), activity: "click".into() }).unwrap();
     let out = s.take_js_output(id);
-    assert_eq!(out.requests, [pdfcraft_js::Request::ShowPanel(pdfcraft_js::Panel::Attachments)], "{out:?}");
+    assert_eq!(
+        out.requests,
+        [pdfcraft_js::Request::ShowPanel(pdfcraft_js::Panel::Attachments), pdfcraft_js::Request::ZoomStep { zoom_in: true }],
+        "{out:?}"
+    );
     s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("x".into()) }).unwrap();
     let out = s.take_js_output(id);
     assert!(out.requests.is_empty(), "only a click shows a panel: {out:?}");
     assert!(out.console.iter().any(|c| c.contains("show a side panel")), "{:?}", out.console);
+    assert!(out.console.iter().any(|c| c.contains("step the zoom")), "{:?}", out.console);
 }
 
 /// A validate script that asks for Save As and a side panel gets neither, with a console note
@@ -14932,7 +14937,7 @@ fn a_fields_own_script_may_not_save_as_or_show_a_panel() {
         Edit::SetFieldScript {
             name: "qty".into(),
             event: "validate".into(),
-            script: Some("app.execMenuItem('SaveAs'); app.execMenuItem('ShowHideFileAttachment');".into()),
+            script: Some("app.execMenuItem('SaveAs'); app.execMenuItem('ShowHideFileAttachment'); app.execMenuItem('ZoomViewOut');".into()),
         },
     )
     .unwrap();
@@ -14941,6 +14946,7 @@ fn a_fields_own_script_may_not_save_as_or_show_a_panel() {
     let out = s.take_js_output(id);
     assert!(out.requests.is_empty(), "a validate script runs unasked: {out:?}");
     assert_eq!(out.console.iter().filter(|c| c.contains("only a button may")).count(), 2, "{:?}", out.console);
+    assert!(out.console.iter().any(|line| line.contains("Zoom step")), "{out:?}");
     // A button's script may.
     let o = s.run_javascript(id, "app.execMenuItem('SaveAs');", Some("go")).unwrap();
     assert_eq!(o.requests, [js::Request::SaveAs]);
