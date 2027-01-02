@@ -1540,6 +1540,43 @@ fn props_cost(props: &Props) -> (usize, usize) {
     total
 }
 
+fn property<'a>(list: &'a mut Vec<Prop>, tag: &str) -> &'a mut Prop {
+    let i = list.iter().position(|p| p.tag == tag).unwrap_or_else(|| {
+        list.push(Prop { tag: tag.into(), ..Default::default() });
+        list.len() - 1
+    });
+    &mut list[i]
+}
+
+/// Merge the saved axes independently. Commit both the layout and the script
+/// properties only if the resulting paragraph fits the object's property limits.
+fn saved_alignment(saved: XmlNode, common: &mut Common) {
+    let Some(para) = child(saved, "para") else { return };
+    let h = para.attribute("hAlign").map(str::trim).filter(|v| HAlign::parse(Some(v)).is_some());
+    let v = para.attribute("vAlign").map(str::trim).filter(|v| VAlign::parse(Some(v)).is_some());
+    if h.is_none() && v.is_none() {
+        return;
+    }
+    let mut props = (*common.props).clone();
+    let attrs = &mut property(&mut props.elements, "para").attrs;
+    for (name, value) in [("hAlign", h), ("vAlign", v)] {
+        if let Some(value) = value {
+            attrs.retain(|(key, _)| key != name);
+            attrs.push((name.into(), value.into()));
+        }
+    }
+    if attrs.len() > MAX_PROP_ATTRS {
+        return;
+    }
+    let (elements, bytes) = props_cost(&props);
+    if elements > MAX_OBJECT_PROPS || bytes > MAX_OBJECT_PROP_BYTES {
+        return;
+    }
+    common.para.h_align = HAlign::parse(h).or(common.para.h_align);
+    common.para.v_align = VAlign::parse(v).or(common.para.v_align);
+    common.props = std::sync::Arc::new(props);
+}
+
 /// A saved plain tooltip replaces the template text for the widget and for
 /// scripts. An explicit empty toolTip clears it. Preserve assist's other children.
 /// Text past [`MAX_OBJECT_PROP_BYTES`], or that would take the object's properties past
@@ -1564,13 +1601,6 @@ fn saved_tooltip(saved: XmlNode, common: &mut Common, tooltip: &mut Option<Strin
         *tooltip = None;
         return;
     }
-    fn property<'a>(list: &'a mut Vec<Prop>, tag: &str) -> &'a mut Prop {
-        let i = list.iter().position(|p| p.tag == tag).unwrap_or_else(|| {
-            list.push(Prop { tag: tag.into(), ..Default::default() });
-            list.len() - 1
-        });
-        &mut list[i]
-    }
     let text = (!text.is_empty()).then(|| text.to_string());
     let mut props = (*common.props).clone();
     let assist = property(&mut props.elements, "assist");
@@ -1583,9 +1613,9 @@ fn saved_tooltip(saved: XmlNode, common: &mut Common, tooltip: &mut Option<Strin
     common.props = std::sync::Arc::new(props);
 }
 
-/// The saved tooltips of an exclusion group's fields (`saved`: the group's element), matched by
+/// Saved alignment and tooltips of an exclusion group's fields (`saved`: the group's element), matched by
 /// name and position among the same-named.
-fn saved_member_tooltips(saved: XmlNode, fields: &mut [Field]) {
+fn saved_member_properties(saved: XmlNode, fields: &mut [Field]) {
     let mut by_name: std::collections::HashMap<&str, std::collections::VecDeque<XmlNode>> = std::collections::HashMap::new();
     for c in children(saved, "field") {
         if let Some(name) = c.attribute("name").filter(|n| !n.is_empty()) {
@@ -1594,6 +1624,7 @@ fn saved_member_tooltips(saved: XmlNode, fields: &mut [Field]) {
     }
     for f in fields {
         if let Some(c) = f.common.name.as_deref().and_then(|n| by_name.get_mut(n)).and_then(|same| same.pop_front()) {
+            saved_alignment(c, &mut f.common);
             saved_tooltip(c, &mut f.common, &mut f.tooltip);
         }
     }
@@ -1644,6 +1675,7 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                     f.access = a;
                 }
                 if auto && c.tag_name().name() == "field" {
+                    saved_alignment(c, &mut f.common);
                     saved_tooltip(c, &mut f.common, &mut f.tooltip);
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.
@@ -1660,7 +1692,7 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
             Node::ExclGroup(g) => {
                 if auto && c.tag_name().name() == "exclGroup" {
                     saved_tooltip(c, &mut g.common, &mut g.tooltip);
-                    saved_member_tooltips(c, &mut g.fields);
+                    saved_member_properties(c, &mut g.fields);
                 }
                 if let Some(p) = presence {
                     g.common.presence = p;
