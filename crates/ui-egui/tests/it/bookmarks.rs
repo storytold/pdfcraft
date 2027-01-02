@@ -103,6 +103,37 @@ fn new_rename_reorder_indent_delete_and_undo() {
     assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty);
 }
 
+/// #8528: Delete and Backspace remove the clicked bookmark, and stay with the text while one is being renamed.
+#[test]
+fn delete_and_backspace_remove_the_clicked_bookmark() {
+    let mut h = harness();
+    for title in ["Intro", "Method", "Results"] {
+        add(&mut h, title);
+    }
+    let titles = |h: &Harness<'static, PdfCraftApp>| outline(h).into_iter().map(|b| b.0).collect::<Vec<_>>();
+    let before = titles(&h);
+    for key in [Key::Delete, Key::Backspace] {
+        h.get_by_label("Method").click();
+        h.run_steps(3);
+        h.key_press(key);
+        h.run_steps(3);
+        assert_eq!(titles(&h), ["Intro", "Results"], "{key:?} deletes the clicked bookmark only");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        assert_eq!(titles(&h), before, "one undo brings it back");
+    }
+
+    menu(&mut h, "Method", "Rename");
+    h.key_press(Key::End);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    field(&h, "Metho");
+    assert_eq!(titles(&h), before, "Backspace edits the title being typed");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(titles(&h), ["Intro", "Metho", "Results"]);
+}
+
 #[test]
 fn number_pages_dialog_labels_the_selected_pages() {
     let mut h = harness();
