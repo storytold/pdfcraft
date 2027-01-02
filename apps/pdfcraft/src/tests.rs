@@ -19,6 +19,35 @@ pub(crate) fn install_runtime(ctx: &egui::Context) {
     craft::ui::shell::embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(Lang::EN)).expect("the runtime installs on a fresh context");
 }
 
+/// The files named at launch are opened before the first frame, which is when the interface
+/// language used to be set.
+#[test]
+fn an_unreadable_image_at_launch_is_reported_in_the_interface_language() {
+    use craft::window::policy::{Backend, decide_for};
+    use egui_kittest::kittest::Queryable as _;
+    use pdfcraft_ui_egui::i18n::{Lang, catalogs_embedded, set_current, tr};
+    if !catalogs_embedded() {
+        eprintln!("skipped: built without craft-i18n (set CRAFT_I18N_DIR to a craft-i18n checkout)");
+        return;
+    }
+    let french = Lang::from_code("fr").unwrap();
+    let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+    let frame = decide_for(craft::window::Prefix::new("PDFCRAFT"), Backend::from_env(), Default::default());
+    super::install_runtime(&cc, frame, french).unwrap();
+    let mut app = super::startup::test_app();
+    let missing = std::env::temp_dir().join(format!("pdfcraft-missing-image-{}.png", std::process::id()));
+    let files = vec![missing.to_string_lossy().into_owned()];
+    super::startup::open_requested(&mut app, &cc.egui_ctx, super::startup::Arguments { files, create_images: true, ..Default::default() });
+    set_current(Lang::EN);
+
+    let mut h = super::startup::shown(app);
+    h.run_steps(2);
+    let sentence = tr(french, "Couldn't read {name}: {e}");
+    let start = sentence.split("{name}").next().unwrap();
+    assert!(!start.starts_with("Couldn't"), "the French row is there: {sentence}");
+    assert!(h.query_all_by_label_contains(start).next().is_some(), "no notice starts with {start:?}");
+}
+
 #[test]
 fn the_desktop_monitor_service_installs_once_on_the_root_context() {
     use craft::window::policy::{Backend, decide_for};
