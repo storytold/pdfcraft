@@ -8525,6 +8525,84 @@ fn a_centred_row_on_an_all_centred_page_keeps_its_centre_when_it_grows() {
     }
 }
 
+/// A table cell near the middle of the page was taken for a centred title: a letter more broke it
+/// over two rows, the second one on top of the next cell, and shorter text moved to the right.
+#[test]
+fn a_table_cell_near_the_page_centre_keeps_its_left_edge_and_its_row() {
+    // The page is 600 pt wide; the middle column starts at x = 280 and "beton arme" is centred on 307.8.
+    let rows = [("Mat 1", "bois", "4 h"), ("Mat 2", "acier", "12 h"), ("Mat 3", "beton arme", "3 h"), ("Mat 4", "composite", "8 h")];
+    let src: String = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(r, (a, b, c))| [(60, *a), (280, *b), (480, *c)].map(|(x, cell)| (x, 700 - 16 * r, cell)))
+        .map(|(x, y, cell)| format!("BT /F1 11 Tf {x} {y} Td ({cell}) Tj ET\n"))
+        .collect();
+    let before = text::text_lines(&text_page(&src), 0).unwrap();
+    for new in ["beton armee", "bois"] {
+        let mut doc = text_page(&src);
+        let at = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text == "beton arme").expect("the cell is a paragraph of its own");
+        text::replace_block(&mut doc, 0, at, new).unwrap();
+        let after = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert_eq!(after.len(), before.len(), "{new:?} stays on one row: {after:?}");
+        for (old, now) in before.iter().zip(&after) {
+            let expected = if old.text == "beton arme" { new } else { old.text.as_str() };
+            assert_eq!(now.text, expected);
+            assert!((now.rect[0] - old.rect[0]).abs() < 0.5, "{expected:?} starts at {}, not {}", now.rect[0], old.rect[0]);
+            assert!((now.rect[1] - old.rect[1]).abs() < 0.01, "{expected:?} keeps its row");
+        }
+    }
+}
+
+/// A centred title in two colours stays centred when its first word alone gets another style.
+#[test]
+fn a_centred_title_keeps_its_centre_when_its_first_word_is_restyled() {
+    let src = "BT /F1 12 Tf 1 0 0 1 267 740 Tm (Chapter ) Tj 1 0 0 rg (one) Tj ET\n\
+               BT /F1 12 Tf 1 0 0 1 72 640 Tm (Body text of the first chapter) Tj ET\n\
+               BT /F1 12 Tf 1 0 0 1 72 580 Tm (Body text of the next one) Tj ET";
+    let mut doc = text_page(src);
+    let before = text::text_blocks(&doc, 0).unwrap()[0].rect;
+    let range = text::RangeStyle {
+        range: 0..7,
+        family: None,
+        bold: None,
+        italic: None,
+        resource: None,
+        size: Some(18.0),
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
+    let after = text::text_blocks(&reopen(&doc), 0).unwrap().into_iter().find(|b| b.text.starts_with("Chapter")).expect("the title").rect;
+    let centre = |r: [f64; 4]| (r[0] + r[2]) / 2.0;
+    assert!(after[2] - after[0] > before[2] - before[0] + 10.0, "the title is wider: {before:?} → {after:?}");
+    assert!((centre(after) - centre(before)).abs() < 1.0, "centre {} → {}", centre(before), centre(after));
+}
+
+/// Two centred rows of the same width start at the same place, and that makes neither of them left-aligned, not even
+/// when a change of colour splits the other row into two runs.
+#[test]
+fn a_centred_row_as_wide_as_another_keeps_its_centre() {
+    for other in ["(Chapter one) Tj", "(Chapter ) Tj 1 0 0 rg (one) Tj"] {
+        let src = format!(
+            "BT /F1 12 Tf 1 0 0 1 267 740 Tm (Chapter one) Tj ET\n\
+             BT /F1 12 Tf 1 0 0 1 72 640 Tm (Body text of the first chapter) Tj ET\n\
+             BT /F1 12 Tf 1 0 0 1 72 580 Tm (Body text of the next one) Tj ET\n\
+             BT /F1 12 Tf 1 0 0 1 72 520 Tm (Body text of the last one) Tj ET\n\
+             BT /F1 12 Tf 1 0 0 1 267 440 Tm {other} ET"
+        );
+        let mut doc = text_page(&src);
+        let before = text::text_blocks(&doc, 0).unwrap()[0].rect;
+        text::replace_block(&mut doc, 0, 0, "One").unwrap();
+        let doc = reopen(&doc);
+        let after = text::text_blocks(&doc, 0).unwrap().into_iter().find(|b| b.text == "One").expect("the edited row").rect;
+        let centre = |r: [f64; 4]| (r[0] + r[2]) / 2.0;
+        assert!((centre(after) - centre(before)).abs() < 1.0, "{other}: centre {} → {}", centre(before), centre(after));
+    }
+}
+
 #[test]
 fn a_new_paragraph_colour_does_not_spill_into_the_text_after_it() {
     let mut doc = text_page("BT /F1 10 Tf 72 700 Td (First paragraph) Tj 0 -40 Td (Second paragraph) Tj ET");

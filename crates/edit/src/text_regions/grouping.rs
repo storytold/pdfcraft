@@ -76,6 +76,23 @@ fn commonest_edge(rows: impl Iterator<Item = (f64, f64)>, own: &Own) -> Option<f
     Some(best as f64 / 4.0)
 }
 
+/// Whether another row starts where the one-row `block` does, but has its centre elsewhere: the two
+/// share their left edge, not their centre. Rows centred on one point start together only when they
+/// are equally wide, and then their centres agree too. Whole rows are compared, not their runs: the
+/// first run of a centred row in two colours has a centre of its own.
+fn in_left_aligned_column(lines: &[TextLine], block: &TextBlock) -> bool {
+    const SAME_EDGE: f64 = 0.25;
+    const OTHER_CENTRE: f64 = 1.0;
+    let centre = (block.rect[0] + block.rect[2]) / 2.0;
+    group_blocks(lines)
+        .iter()
+        .filter(|other| other.rotation.abs() < 0.01)
+        .flat_map(|other| &other.rows)
+        .filter(|row| row.iter().all(|i| !block.lines.contains(i)))
+        .filter_map(|row| row_rect(row, lines))
+        .any(|row| (row[0] - block.rect[0]).abs() <= SAME_EDGE && ((row[0] + row[2]) / 2.0 - centre).abs() > OTHER_CENTRE)
+}
+
 /// Where an alignment picked for a one-row paragraph is measured, as `[left, right]`: the column of
 /// text it sits in (an overlapping paragraph's left edge, to the furthest right its rows reach)
 /// when that column holds it, otherwise its own box. Of the columns that hold it, the narrowest is
@@ -131,7 +148,8 @@ pub(crate) fn alignment_frame(lines: &[TextLine], blocks: &[TextBlock], block: &
 /// centred title would be taken for left-aligned and grow to the right (#2581). Fall back to the
 /// page instead — a lone row sitting on the page's own centre, and not on the edge the rest of the
 /// text uses, is a centred title. A full-width left-aligned line still lines up with that edge, so
-/// it is not mistaken for one.
+/// it is not mistaken for one. Nor is a row in a column that starts on its left edge, such as a
+/// table's, wherever on the page that column is.
 pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64, size: f64) -> bool {
     let centre = (block.rect[0] + block.rect[2]) / 2.0;
     let lefts: Vec<_> = block.rows.iter().filter_map(|r| row_rect(r, lines).map(|r| r[0])).collect();
@@ -141,7 +159,9 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
             && block.rows.iter().all(|row| row_rect(row, lines).is_some_and(|r| ((r[0] + r[2]) / 2.0 - centre).abs() < size));
     }
     lefts.first().is_some_and(|left| {
-        (centre - page_centre).abs() < size && neighbour_left(lines, block, size).is_none_or(|edge| (*left - edge).abs() > size * 0.5)
+        (centre - page_centre).abs() < size
+            && !in_left_aligned_column(lines, block)
+            && neighbour_left(lines, block, size).is_none_or(|edge| (*left - edge).abs() > size * 0.5)
     })
 }
 

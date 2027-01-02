@@ -2475,7 +2475,8 @@ pub(crate) fn rewrite_styled_block(
     // that marker, so it is omitted and geometry groups those rows as before.
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
-    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
+    // The page's own runs only: the copies made for a range have the box of the run they came from.
+    let centered = is_centred(block, lines.get(..source_count).unwrap_or(lines), (crop[0] + crop[2]) / 2.0, first.size);
     let source_leading = block
         .rows
         .windows(2)
