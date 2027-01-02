@@ -6,8 +6,9 @@
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use super::axes::Upright;
+use super::axes::{Axis, Upright};
 use crate::WorldMesh;
+use crate::raster::near;
 use crate::render::{Bounds, Camera, Projection, RenderError, vertices};
 use crate::vec3::{Vec3, add, cross, dot, length, normalize, scale, sub};
 
@@ -19,6 +20,8 @@ pub const ZOOM_RANGE: (f64, f64) = (0.05, 50.0);
 const PAN_LIMIT: f64 = 1e3;
 /// The perspective field of view, degrees, vertically.
 const FOV_Y: f64 = 30.0;
+/// How far apart two unit vectors may be and still show the same view: files round their matrices.
+const SAME: f64 = 1e-4;
 /// The clear space round the fitted sphere, as a multiple of its radius.
 const MARGIN: f64 = 1.05;
 
@@ -82,6 +85,8 @@ struct Anchor {
     point: Vec3,
     distance: f64,
     offset: [f64; 2],
+    /// Where the view anchored starts to show the model ([`Camera::near`]), which the point picked doesn't change.
+    near: Option<f64>,
 }
 
 impl Anchor {
@@ -132,6 +137,8 @@ pub struct Orbit {
     zoom: f64,
     pan: [f64; 2],
     perspective: bool,
+    /// The perspective field of view, degrees, vertically.
+    fov_y: f64,
     axes: Axes,
     anchor: Option<Anchor>,
 }
@@ -142,7 +149,7 @@ impl Orbit {
     pub fn named(view: NamedView, perspective: bool, upright: Upright) -> Orbit {
         let (yaw, pitch) = view.angles();
         let axes = Axes { front: upright.front().vector(), up: upright.up().vector() };
-        Orbit { yaw: yaw.to_radians(), pitch: pitch.to_radians(), zoom: 1.0, pan: [0.0; 2], perspective, axes, anchor: None }
+        Orbit { yaw: yaw.to_radians(), pitch: pitch.to_radians(), zoom: 1.0, pan: [0.0; 2], perspective, fov_y: FOV_Y, axes, anchor: None }
     }
 
     /// Looking along `direction`, turning about `up` with the part along `direction` removed; `None`
@@ -157,7 +164,28 @@ impl Orbit {
             return None;
         }
         let up = normalize(across)?;
-        Some(Orbit { yaw: 0.0, pitch: 0.0, zoom: 1.0, pan: [0.0; 2], perspective, axes: Axes { front, up }, anchor: None })
+        Some(Orbit { yaw: 0.0, pitch: 0.0, zoom: 1.0, pan: [0.0; 2], perspective, fov_y: FOV_Y, axes: Axes { front, up }, anchor: None })
+    }
+
+    /// The view `camera` shows, turned about the point `about` (the camera's own target when `about` is not
+    /// ahead of it). It turns about the model axis nearest the picture's up, as a turntable does, or, for a
+    /// view that axis cannot show (a tilted one, say), about the picture's up. `None` when the camera forms no view.
+    #[must_use]
+    pub fn from_camera(camera: &Camera, about: [f64; 3]) -> Option<Orbit> {
+        let [_, image_up, forward] = camera.basis().ok()?;
+        let nearest = Axis::ALL.into_iter().max_by(|a, b| dot(a.vector(), image_up).total_cmp(&dot(b.vector(), image_up)))?;
+        let (perspective, fov_y) = match camera.projection {
+            Projection::Perspective { fov_y } => (true, fov_y),
+            Projection::Orthographic { .. } => (false, FOV_Y),
+        };
+        let mut upright = Orbit::named(NamedView::Front, perspective, Upright::default().with_up(nearest));
+        upright.look_along(forward);
+        let dir = upright.direction();
+        let same = |a: Vec3, b: Vec3| length(sub(a, b)) < SAME;
+        let shows = same(dir, forward) && upright.axes.picture(dir).is_some_and(|(_, up)| same(up, image_up));
+        let mut orbit = if shows { upright } else { Orbit::looking(forward, image_up, perspective)? };
+        orbit.fov_y = fov_y;
+        (orbit.anchor_at(camera, about) || orbit.anchor_at(camera, camera.target)).then_some(orbit)
     }
 
     /// Radians round the up axis, in `[0, 2π)` once turned.
@@ -245,12 +273,13 @@ impl Orbit {
         let v = sub(point, camera.eye);
         let offset = [dot(v, right), dot(v, image_up)];
         let distance = match camera.projection {
-            Projection::Orthographic { height } => height / 2.0 / half_fov().tan(),
+            Projection::Orthographic { height } => height / 2.0 / half_fov(self.fov_y).tan(),
             Projection::Perspective { .. } => dot(v, dir),
         };
         let taken = distance.is_finite() && distance > 0.0 && offset.iter().all(|c| c.is_finite());
         if taken {
-            self.anchor = Some(Anchor { point, distance, offset });
+            let near = matches!(camera.projection, Projection::Perspective { .. }).then(|| near(camera));
+            self.anchor = Some(Anchor { point, distance, offset, near });
             (self.zoom, self.pan) = (1.0, [0.0; 2]);
         }
         taken
@@ -300,20 +329,21 @@ impl Orbit {
         let (right, image_up) = self.axes.picture(dir).ok_or(RenderError::Camera("the view looks along its up axis"))?;
         let up = self.axes.up;
         let mut camera = match self.anchor {
-            Some(a) => about(a, dir, (right, image_up), up, self.perspective),
+            Some(a) => about(a, dir, (right, image_up), up, self.lens()),
             None => {
                 let reach = match reach {
                     r if !r.is_finite() => return Err(RenderError::Camera("the model's reach is out of range")),
                     r if r > 0.0 => r,
                     _ => radius(bounds),
                 };
-                fitted(bounds.centre(), reach, dir, up, self.perspective, aspect)
+                fitted(bounds.centre(), reach, dir, up, self.lens(), aspect)
             }
         };
         let [x, y] = self.pan;
         let target = add(camera.target, scale(add(scale(right, x), scale(image_up, y)), radius(bounds)));
         camera.eye = add(target, scale(sub(camera.eye, camera.target), 1.0 / self.zoom));
         camera.target = target;
+        camera.near = camera.near.map(|near| near / self.zoom);
         if let Projection::Orthographic { height } = camera.projection {
             camera.projection = Projection::Orthographic { height: height / self.zoom };
         }
@@ -327,6 +357,19 @@ impl Orbit {
         }
         camera.basis()?;
         Ok(camera)
+    }
+
+    /// Move the picture by `[right, down]` picture heights, so the model follows a pointer that moved so far.
+    /// `bounds`, `reach` and `aspect` are as [`Orbit::camera`] takes them; non-finite moves are ignored.
+    pub fn drag_by(&mut self, bounds: &Bounds, reach: f64, aspect: f64, [right, down]: [f64; 2]) {
+        let Ok(camera) = self.camera(bounds, reach, aspect) else { return };
+        let span = visible_height(&camera) / radius(bounds);
+        self.pan_by([-right * span, down * span]);
+    }
+
+    /// Whether the projection is perspective, and its field of view.
+    fn lens(&self) -> (bool, f64) {
+        (self.perspective, self.fov_y)
     }
 
     /// The pan, each part held within [`PAN_LIMIT`]; a non-finite pan changes nothing.
@@ -347,34 +390,34 @@ pub fn reach(meshes: &[WorldMesh], bounds: &Bounds) -> f64 {
     if far > 0.0 { far } else { radius(bounds) }
 }
 
-/// Half the vertical field of view, radians.
-fn half_fov() -> f64 {
-    (FOV_Y / 2.0).to_radians()
+/// Half the vertical field of view `fov_y` (degrees), radians.
+fn half_fov(fov_y: f64) -> f64 {
+    (fov_y / 2.0).to_radians()
 }
 
 /// The camera looking along `dir` that holds the sphere of `reach` round `centre` in a picture of
 /// `aspect`, whichever way it looks; only the picture's shorter side changes the model's size.
-fn fitted(centre: Vec3, reach: f64, dir: Vec3, up: Vec3, perspective: bool, aspect: f64) -> Camera {
+fn fitted(centre: Vec3, reach: f64, dir: Vec3, up: Vec3, (perspective, fov_y): (bool, f64), aspect: f64) -> Camera {
     let r = reach * MARGIN;
     let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
-    let half = half_fov().min((half_fov().tan() * aspect).atan());
+    let half = half_fov(fov_y).min((half_fov(fov_y).tan() * aspect).atan());
     let (distance, projection) = if perspective {
-        (r / half.sin(), Projection::Perspective { fov_y: FOV_Y })
+        (r / half.sin(), Projection::Perspective { fov_y })
     } else {
         (2.0 * r, Projection::Orthographic { height: 2.0 * r / aspect.min(1.0) })
     };
-    Camera { eye: sub(centre, scale(dir, distance)), target: centre, up, projection }
+    Camera { eye: sub(centre, scale(dir, distance)), target: centre, up, projection, near: None }
 }
 
 /// The camera looking along `dir` that shows `anchor`'s point at its depth and offset.
-fn about(anchor: Anchor, dir: Vec3, (right, image_up): (Vec3, Vec3), up: Vec3, perspective: bool) -> Camera {
+fn about(anchor: Anchor, dir: Vec3, (right, image_up): (Vec3, Vec3), up: Vec3, (perspective, fov_y): (bool, f64)) -> Camera {
     let base = anchor.base(right, image_up);
     let projection = if perspective {
-        Projection::Perspective { fov_y: FOV_Y }
+        Projection::Perspective { fov_y }
     } else {
-        Projection::Orthographic { height: 2.0 * anchor.distance * half_fov().tan() }
+        Projection::Orthographic { height: 2.0 * anchor.distance * half_fov(fov_y).tan() }
     };
-    Camera { eye: sub(base, scale(dir, anchor.distance)), target: base, up, projection }
+    Camera { eye: sub(base, scale(dir, anchor.distance)), target: base, up, projection, near: anchor.near }
 }
 
 /// The model's radius, or 1 for a model with no extent.
@@ -389,7 +432,7 @@ fn radius(bounds: &Bounds) -> f64 {
 fn visible_height(camera: &Camera) -> f64 {
     match camera.projection {
         Projection::Orthographic { height } => height,
-        Projection::Perspective { fov_y } => 2.0 * length(sub(camera.eye, camera.target)) * (fov_y.min(179.0).to_radians() / 2.0).tan(),
+        Projection::Perspective { fov_y } => 2.0 * length(sub(camera.eye, camera.target)) * half_fov(fov_y).tan(),
     }
 }
 

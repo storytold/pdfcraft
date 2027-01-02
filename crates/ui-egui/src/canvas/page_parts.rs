@@ -12,7 +12,9 @@ use craft::ui::runtime::commands::FireSource;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::KeyUse;
 use craft::ui::style::{ComponentStyle, StyleCx};
-use egui::{Rect, Response, Vec2};
+use egui::{Pos2, Rect, Response, Vec2};
+
+use crate::tools::model_view::ModelStep;
 
 /// What a part on the pages is: the page module that offered it reads its own presses by it. Each variant names its
 /// thing by the numbers the module keeps it by, never by its place in the part list, so a press held across passes
@@ -43,6 +45,8 @@ pub(crate) enum Owner {
     SignTab { field: usize },
     /// A signed signature's validation badge, by its index on the page: shows the verdict tooltip on hover.
     Badge { index: usize },
+    /// A 3D model, by its index in its page's `/Annots`.
+    Model3d { index: usize },
 }
 
 const COMMENT: PartKey = PartKey::new("comment");
@@ -61,6 +65,7 @@ const FRAME: PartKey = PartKey::new("frame");
 const ADDED: PartKey = PartKey::new("added");
 const SIGN_TAB: PartKey = PartKey::new("sign_tab");
 const BADGE: PartKey = PartKey::new("badge");
+const MODEL_3D: PartKey = PartKey::new("model_3d");
 
 /// `high` in the upper 32 bits of a part index and `low` in the lower; `None` when either does not fit, so no two
 /// things ever share an index.
@@ -95,6 +100,7 @@ impl Owner {
             Owner::Added { index } => (ADDED, pack(page, index)?),
             Owner::SignTab { field } => (SIGN_TAB, pack(page, field)?),
             Owner::Badge { index } => (BADGE, pack(page, index)?),
+            Owner::Model3d { index } => (MODEL_3D, pack(page, index)?),
         };
         Some(key.at(index))
     }
@@ -118,6 +124,7 @@ impl Owner {
             ADDED => paged(Owner::Added { index: low }),
             SIGN_TAB => paged(Owner::SignTab { field: low }),
             BADGE => paged(Owner::Badge { index: low }),
+            MODEL_3D => paged(Owner::Model3d { index: low }),
             _ => None,
         }
     }
@@ -128,6 +135,8 @@ impl Owner {
 /// editor outrank everything on the page body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PageLayer {
+    /// 3D models, which lie under everything else a page offers.
+    Model,
     /// Edit text's pictures.
     Picture,
     /// Edit text's paragraphs.
@@ -150,6 +159,7 @@ impl PageLayer {
     /// The layer's rank in the framework's hit resolution: a higher `(level, sub)` wins where parts overlap.
     pub(crate) fn priority(self) -> HitPriority {
         let (level, sub) = match self {
+            PageLayer::Model => (HitLevel::Body, 0),
             PageLayer::Picture => (HitLevel::Body, 1),
             PageLayer::Text => (HitLevel::Body, 2),
             PageLayer::Link => (HitLevel::Body, 3),
@@ -183,6 +193,8 @@ pub(crate) struct PagePart {
     context_only: bool,
     hover_only: bool,
     focusable: bool,
+    takes_wheel: bool,
+    name: Option<String>,
 }
 
 impl PagePart {
@@ -202,6 +214,8 @@ impl PagePart {
             context_only: false,
             hover_only: false,
             focusable: false,
+            takes_wheel: false,
+            name: None,
         }
     }
 
@@ -267,6 +281,21 @@ impl PagePart {
         self
     }
 
+    /// The part is a picture a screen reader names `name`.
+    #[must_use]
+    pub(crate) fn named(mut self, name: String) -> Self {
+        self.name = Some(name);
+        self
+    }
+
+    /// The part takes the plain wheel this pass while the pages hold the key focus (a 3D model zooms by it): given to
+    /// the part under the pointer, since the wheel goes to the pages as a whole.
+    #[must_use]
+    pub(crate) fn takes_wheel(mut self) -> Self {
+        self.takes_wheel = true;
+        self
+    }
+
     /// The part senses hover alone (for tips that let presses go straight to the tool beneath).
     #[must_use]
     pub(crate) fn hover_only(mut self) -> Self {
@@ -284,7 +313,9 @@ impl PagePart {
             return Sense::CONTEXT_CLICK;
         }
         let drag = if self.passes_drag { Sense::PASSES_DRAG } else { Sense::DRAG };
-        Sense::CLICK | Sense::CONTEXT_CLICK | drag
+        // A press gives a model the key focus, and with it the wheel, without scrolling the page to it.
+        let focus = if matches!(self.owner, Owner::Model3d { .. }) { Sense::TAKE_FOCUS } else { Sense::empty() };
+        Sense::CLICK | Sense::CONTEXT_CLICK | drag | focus
     }
 }
 
@@ -315,6 +346,15 @@ pub(crate) struct PagePartsStyle {
 
 const TAB: Chord = Chord::plain(Key::Tab);
 const SHIFT_TAB: Chord = Chord::new(Mods::SHIFT, Key::Tab);
+/// The keys of a focused 3D model besides the arrows. `+` is Shift with `=` on many keyboards.
+const MODEL_KEYS: [(Chord, ModelStep); 6] = [
+    (Chord::plain(Key::Plus), ModelStep::ZoomIn),
+    (Chord::new(Mods::SHIFT, Key::Plus), ModelStep::ZoomIn),
+    (Chord::plain(Key::Equals), ModelStep::ZoomIn),
+    (Chord::new(Mods::SHIFT, Key::Equals), ModelStep::ZoomIn),
+    (Chord::plain(Key::Minus), ModelStep::ZoomOut),
+    (Chord::plain(Key::Home), ModelStep::Reset),
+];
 
 /// What the page parts report this pass.
 #[derive(Debug)]
@@ -341,6 +381,12 @@ pub(crate) struct PagePartsOutput {
     /// An arrow a focused link was given: the page view reads its arrows only while the page or nothing holds the focus,
     /// so the page scrolls or turns by it as the canvas does.
     pub(crate) arrow: Option<(NavMove, MoveMods)>,
+    /// The part that holds the key focus, and its page.
+    pub(crate) active: Option<(Owner, usize)>,
+    /// A key the focused 3D model was given.
+    pub(crate) model_step: Option<(Owner, usize, ModelStep)>,
+    /// The wheel over the part that takes it: its scroll up in points, and where the pointer was.
+    pub(crate) wheel: Option<(Owner, usize, f32, Option<Pos2>)>,
 }
 
 impl Outcome for PagePartsOutput {
@@ -376,6 +422,9 @@ struct Report {
     focused: Option<(Owner, usize)>,
     focused_by_key: Option<(Owner, usize)>,
     arrow: Option<(NavMove, MoveMods)>,
+    active: Option<(Owner, usize)>,
+    model_step: Option<(Owner, usize, ModelStep)>,
+    wheel: Option<(Owner, usize, f32, Option<Pos2>)>,
 }
 
 impl<'a> PageParts<'a> {
@@ -400,6 +449,18 @@ impl<'a> PageParts<'a> {
     fn part_named(&self, part: PartRef) -> Option<&PagePart> {
         let (owner, page) = Owner::from_part(part)?;
         self.parts.iter().find(|p| p.owner == owner && page.is_none_or(|page| p.page == page))
+    }
+
+    /// The key the focused 3D model was given this pass.
+    fn model_step(cx: &mut Cx<'_, Self>) -> Option<ModelStep> {
+        for (chord, _) in MODEL_KEYS {
+            cx.claim(chord);
+        }
+        if let Some(chord) = cx.take_first_claimed(&MODEL_KEYS.map(|(chord, _)| chord)) {
+            return MODEL_KEYS.iter().find(|(c, _)| *c == chord).map(|(_, step)| *step);
+        }
+        let arrow = cx.intents().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward));
+        arrow.map(|(mv, mods)| ModelStep::Arrow(mv, mods))
     }
 
     /// The key the focused part was given this pass: an activation by the keyboard, Enter, an arrow or typed text, the
@@ -433,6 +494,12 @@ impl Component for PageParts<'_> {
         PagePartsStyle { metrics: Metrics::new() }
     }
 
+    /// Nothing, as a canvas control, but the wheel when a part takes it: the framework gives the wheel to components,
+    /// not to their parts.
+    fn sense(&self) -> Sense {
+        if self.parts.iter().any(|part| part.takes_wheel) { Sense::WHEEL_Y_FOCUSED } else { Sense::empty() }
+    }
+
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
         Vec2::ZERO
     }
@@ -462,6 +529,9 @@ impl Component for PageParts<'_> {
                 let at = if part.tip_below { TooltipAt::Control } else { TooltipAt::Pointer };
                 builder = builder.tooltip(TooltipSpec::new(Label::from(tip.clone())).at(at).when(*when));
             }
+            if let Some(name) = &part.name {
+                builder = builder.node(Role::IMAGE, name.clone());
+            }
             if part.focusable {
                 builder.focusable();
             } else {
@@ -477,10 +547,14 @@ impl Component for PageParts<'_> {
         // focus follows the session's moves by key (a radio group's arrows, Tab from a box) while the pages hold it,
         // unless it arrived on a part in this pass (Tab, a request), which the session follows instead.
         let arrived = cx.focus_arrived();
+        // A model takes it without being scrolled into view, which would move it from under the pointer.
         // A link takes no key focus from a press: it has no key to go on with but Enter, and the press's own focus
         // request would read as the keyboard's arrival, which selects the link under the Link tool.
-        let pressed_stop =
-            self.parts.iter().filter(|part| part.focusable && !matches!(part.owner, Owner::Link { .. } | Owner::TextLink { .. })).find_map(|part| {
+        let pressed_stop = self
+            .parts
+            .iter()
+            .filter(|part| part.focusable && !matches!(part.owner, Owner::Link { .. } | Owner::TextLink { .. } | Owner::Model3d { .. }))
+            .find_map(|part| {
                 let at = part.owner.part_ref(part.page)?;
                 cx.part_if_declared(at).is_some_and(|result| matches!(result.press.phase, PressPhase::Down { .. })).then_some(at)
             });
@@ -502,7 +576,9 @@ impl Component for PageParts<'_> {
             if self.report.context.is_none() {
                 self.report.context = press.context;
             }
-            if hovered && self.report.hovered.is_none() {
+            // A model that is only named is the page itself to the pointer.
+            let named_only = part.hover_only && matches!(part.owner, Owner::Model3d { .. });
+            if hovered && !named_only && self.report.hovered.is_none() {
                 self.report.hovered = Some((part.owner, part.page));
             }
             if press.phase.is_press() && self.report.press.is_none() {
@@ -526,6 +602,14 @@ impl Component for PageParts<'_> {
                 self.report.activated = self.part_named(active).map(|part| (owner, part.page));
             }
             self.report.arrow = cx.intents().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward));
+        } else if let Some((Some(active), owner @ Owner::Model3d { .. })) = field_owner {
+            // Tab goes on to the next stop, as from a link.
+            if let Some(page) = self.part_named(active).map(|part| part.page) {
+                if cx.part_activated(active) == Some(FireSource::Key) {
+                    self.report.activated = Some((owner, page));
+                }
+                self.report.model_step = Self::model_step(cx).map(|step| (owner, page, step));
+            }
         } else if let Some((active, owner)) = field_owner {
             cx.claim(TAB);
             cx.claim(SHIFT_TAB);
@@ -543,6 +627,12 @@ impl Component for PageParts<'_> {
                 self.report.key = Some((owner, intent));
             }
         }
+        self.report.active = cx.active_part().and_then(|active| self.part_named(active)).map(|part| (part.owner, part.page));
+        if let Some(part) = self.parts.iter().find(|part| part.takes_wheel)
+            && let Some(wheel) = cx.take_wheel()
+        {
+            self.report.wheel = Some((part.owner, part.page, wheel.scroll.y, wheel.at));
+        }
         if let Some(arrived) = cx.focus_arrived() {
             self.report.focused = self.part_named(arrived).map(|part| (part.owner, part.page));
         }
@@ -552,7 +642,21 @@ impl Component for PageParts<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PagePartsOutput {
-        let Report { press, context, key, tab, activated, hovered, focused, focused_by_key, arrow } = self.report;
-        PagePartsOutput { response: cx.response.clone(), press, context, key, tab, activated, hovered, focused, focused_by_key, arrow }
+        let Report { press, context, key, tab, activated, hovered, focused, focused_by_key, arrow, active, model_step, wheel } = self.report;
+        PagePartsOutput {
+            response: cx.response.clone(),
+            press,
+            context,
+            key,
+            tab,
+            activated,
+            hovered,
+            focused,
+            focused_by_key,
+            arrow,
+            active,
+            model_step,
+            wheel,
+        }
     }
 }

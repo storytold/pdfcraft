@@ -17,7 +17,8 @@ Camera::fit(&Bounds, direction, up, perspective, aspect) / Camera::fit_meshes(&[
 Camera::from_view(c2w, center_of_orbit, ViewLens, annotation_size, fallback) // a PDF 3D view's camera (§13.6.4)
 render(&[WorldMesh], &Camera, &RenderOptions) -> Result<Image, RenderError>
 nav::Orbit::named(NamedView, perspective, Upright) / nav::Orbit::looking(direction, up, perspective)
-orbit.turn(yaw, pitch) / pan_by([right, up]) / zoom_at(&Bounds, reach, aspect, factor, [right, up]) / anchor_at(&Camera, point) / centre_on / refit
+nav::Orbit::from_camera(&Camera, about) // a saved view, to turn about a point
+orbit.turn(yaw, pitch) / pan_by([right, up]) / zoom_at(&Bounds, reach, aspect, factor, [right, up]) / drag_by(&Bounds, reach, aspect, [right, down]) / anchor_at(&Camera, point) / centre_on / refit
 orbit.camera(&Bounds, nav::reach(&[WorldMesh], &Bounds), aspect) -> Result<Camera, RenderError>
 ```
 
@@ -30,8 +31,10 @@ orbit.camera(&Bounds, nav::reach(&[WorldMesh], &Bounds), aspect) -> Result<Camer
 - A triangle's own colour wins over its mesh's, which wins over `RenderOptions::colour`.
 - Opaque triangles are drawn first, then translucent ones blended over them; alpha 0 is not drawn.
 - `Lighting::Headlight` (default) shades by the angle to the view direction; `Lighting::Unlit` draws flat colour.
-- Perspective triangles are clipped at a near plane 1/10,000 of the eye-to-target distance from the eye; orthographic views are not clipped.
+- Perspective triangles are clipped at a near plane `Camera::near` from the eye, by default 1/10,000 of the eye-to-target distance; orthographic views are not clipped.
 - `MAX_RENDER_PIXELS` (2^24, about 16 MP) bounds the image: at most 64 MB of RGBA plus 128 MB of depth.
+  A large render's worker threads (at most 8, one on wasm32) take up to 256 MB more while it runs, whatever the image; the
+  pixels don't depend on how many there are.
   `MAX_ASSEMBLED_TRIANGLES` and `MAX_ASSEMBLED_VERTICES` (2^24 each) bound one `assemble` call. `MAX_RENDER_WORK` (2^31) bounds
   the pixel centres one `render` tests, summed over each triangle's clipped bounding box; past it the render returns
   `RenderError::TooMuchWork`. That is still seconds of CPU at the top, so callers on a UI thread should render small or off-thread.

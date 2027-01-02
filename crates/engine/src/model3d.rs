@@ -16,4 +16,12 @@ impl Document {
         let editor = self.editor.as_ref().ok_or("the document can't be read")?;
         pdfcraft_annot::model_3d(&editor.cos, page, index).map_err(|e| e.to_string())
     }
+
+    /// Work that reads the model as [`Document::model_3d`] does, for another thread: a large model takes long to
+    /// decode. It reads the document as it is now; key its answer by [`Document::edit_generation`]. `None` when the
+    /// document can't be read.
+    pub fn model_3d_job(&self, page: usize, index: usize) -> Option<impl FnOnce() -> Result<Model3d, String> + Send + 'static> {
+        let cos = self.editor.as_ref()?.cos.clone();
+        Some(move || pdfcraft_annot::model_3d(&cos, page, index).map_err(|e| e.to_string()))
+    }
 }

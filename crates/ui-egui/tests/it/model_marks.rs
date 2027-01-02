@@ -7,7 +7,7 @@ use pdfcraft_ui_egui::PdfCraftApp;
 
 use crate::support::AppHarness as _;
 
-const NOTICE: &str = "PdfCraft can't show 3D models yet";
+const NOTICE: &str = "Click with the Select tool to show it";
 
 /// One 300×400 pt page whose only content is a PRC model in `rect` (PDF user space), its poster blank.
 fn model_pdf(rect: [i32; 4]) -> Vec<u8> {
@@ -29,12 +29,17 @@ trailer << /Root 1 0 R >>
 
 /// The page with its model in `rect`, at `zoom` percent, beside no panels.
 fn harness(rect: [i32; 4], zoom: &'static str) -> Harness<'static, PdfCraftApp> {
+    opened(model_pdf(rect), zoom)
+}
+
+/// `pdf`, of one model, at `zoom` percent, beside no panels.
+fn opened(pdf: Vec<u8>, zoom: &'static str) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let ctx = egui::Context::default();
         let mut app = crate::control::new_app();
         app.set_option(&ctx, "language", "en").unwrap();
-        app.open_bytes(&ctx, "model.pdf", None, model_pdf(rect)).expect("opens");
+        app.open_bytes(&ctx, "model.pdf", None, pdf).expect("opens");
         for (key, value) in [("left", "closed"), ("panel", "none"), ("zoom", zoom)] {
             app.set_option(&ctx, key, value).unwrap();
         }
@@ -162,4 +167,58 @@ fn a_pointer_full_screen_has_hidden_does_not_point_at_a_model() {
     assert!(notice(&h).is_none(), "hidden with the pointer");
     point(&mut h, to + vec2(12.0, 0.0));
     assert!(notice(&h).is_some(), "back once the pointer moves");
+}
+
+/// One triangle facing the reader, as `src/tools/model_view_tests.rs` has it.
+const TRIANGLE: &str = "505243c91f0000c91f00000100000002000000030000000400000000000000000000000000000000000000010000000500000006000000070000000800000000000000060000006b0000009a000000a3000000ab000000cd000000d5000000dd000000e500000000000000505243c91f0000c91f0000050000000600000007000000080000000000000000000000000000000000000000000000789c63000000010001789c030000000001789c9b71c087758da2422b43084fe3140e038713464cd759381a162800006ed70828789c030000000001789c030000000001789c030000000001";
+
+/// A poster with a black frame, as writers draw them, under a model shown on blue: nothing of the frame is left round the
+/// picture, whichever way the view is turned and wherever the box's edges fall between the pixels.
+#[test]
+fn a_model_shown_covers_the_frame_of_its_poster() {
+    let _gpu = crate::gpu();
+    let frame = "0 0 0 RG 2 w 0 0 200 200 re S";
+    let pdf = format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /3D /F 4 /Rect [50 100 250 300] /3DD 5 0 R /3DA << /A /PO >> /AP << /N 6 0 R >>
+/3DV << /Type /3DView /XN (Top) /C2W [1 0 0 0 1 0 0 0 -1 0 0 10] /CO 10 /P << /Subtype /O /OS 0.25 /OB /Min >> /BG << /C [0 0 1] >> >> >> endobj
+5 0 obj << /Type /3D /Subtype /PRC /Filter /ASCIIHexDecode /Length {} >> stream
+{TRIANGLE}>
+endstream endobj
+6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Length {} >> stream
+{frame}
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+        TRIANGLE.len() + 1,
+        frame.len()
+    );
+    let mut h = opened(pdf.into_bytes(), "100");
+    for rotation in [0, 90, 180, 270] {
+        for zoom in ["100", "113", "137"] {
+            h.state_mut().views[0].view.rotation = rotation;
+            h.set_option("zoom", zoom).unwrap();
+            crate::support::settle(&mut h);
+            h.run_steps(8);
+            let pixels = h.render().unwrap();
+            let on_page = page(&h);
+            // The box is the page's middle whichever way it lies, 200 of its points wide and high.
+            let scale = on_page.width() / if rotation % 180 == 0 { 300.0 } else { 400.0 };
+            let (middle, half) = (on_page.center(), 100.0 * scale);
+            let blue = |x: f32, y: f32| pixels.get_pixel(x as u32, y as u32).0;
+            assert!(blue(middle.x - half * 0.9, middle.y - half * 0.9)[0] < 30, "{rotation} {zoom}: the model shows");
+            for out in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+                // Off the middle, clear of the triangle.
+                let edge = middle + out * half + out.rot90() * half * 0.9;
+                for step in -3..=3 {
+                    let at = edge + out * step as f32;
+                    // Blue, the paper and any mix of them are full blue; the frame is not.
+                    assert!(blue(at.x, at.y)[2] > 240, "{rotation} {zoom}: {out:?} {step}: {:?}", blue(at.x, at.y));
+                }
+            }
+        }
+    }
 }

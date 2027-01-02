@@ -22,7 +22,7 @@ fn painted(m: WorldMesh, colour: Option<[u8; 4]>) -> WorldMesh {
 }
 
 fn ortho(height: f64) -> Camera {
-    Camera { eye: [0.0, 0.0, 10.0], target: [0.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], projection: Projection::Orthographic { height } }
+    Camera { eye: [0.0, 0.0, 10.0], target: [0.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], projection: Projection::Orthographic { height }, near: None }
 }
 
 fn small() -> RenderOptions {
@@ -280,7 +280,8 @@ fn a_huge_square_is_drawn() {
 
 #[test]
 fn a_camera_very_far_away_still_draws() {
-    let camera = Camera { eye: [0.0, 0.0, 1e200], target: [0.0; 3], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 30.0 } };
+    let camera =
+        Camera { eye: [0.0, 0.0, 1e200], target: [0.0; 3], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 30.0 }, near: None };
     let image = render(&[quad(0.0, 1e199, 0.0)], &camera, &small()).unwrap();
     // The headlight meets the square almost head-on at the centre pixel.
     let [r, _, _, a] = pixel(&image, 20, 20);
@@ -338,7 +339,8 @@ fn an_on_screen_triangle_is_drawn_when_projecting_it_would_overflow() {
     let wide = RenderOptions { width: 30, height: 10, ..RenderOptions::default() };
     let drawn = |image: &Image| image.rgba.chunks(4).filter(|px| px != &[255, 255, 255, 255]).count();
     // A tiny field of view: x times the focal length (about 1.1e300) overflows, though x over z does not.
-    let camera = Camera { eye: [0.0; 3], target: [0.0, 0.0, 1e308], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 1e-298 } };
+    let camera =
+        Camera { eye: [0.0; 3], target: [0.0, 0.0, 1e308], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 1e-298 }, near: None };
     let far = mesh(vec![[1.5e8, -3e7, 1e308], [2.5e8, -3e7, 1e308], [2e8, 3e7, 1e308]], vec![[0, 1, 2]]);
     assert!(drawn(&render(&[WorldMesh::new(far)], &camera, &wide).unwrap()) > 0);
     // Half the orthographic height times the aspect ratio overflows.
@@ -407,4 +409,82 @@ fn unusable_saved_views_are_refused() {
     assert!(Camera::from_view(along, 1.0, lens, [1.0, 1.0], [0.0; 3]).is_err());
     let nan = [f64::NAN, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
     assert!(Camera::from_view(nan, 1.0, lens, [1.0, 1.0], [0.0; 3]).is_err());
+}
+
+#[test]
+fn drawing_on_several_cores_gives_the_same_picture_as_on_one() {
+    // A field of small overlapping triangles at many depths, some see-through, so ties, depth
+    // order and blending all matter, cut into runs and bands at awkward places.
+    let mut meshes = Vec::new();
+    for k in 0..40u32 {
+        let (mut positions, mut triangles) = (Vec::new(), Vec::new());
+        for i in 0..60u32 {
+            let f = f64::from(k * 60 + i);
+            let (x, y, z) = ((f * 0.37).sin() * 1.5, (f * 0.53).cos() * 1.5, (f * 0.11).sin());
+            let n = u32::try_from(positions.len()).unwrap();
+            positions.extend([[x, y, z], [x + 0.6, y + 0.1, z + 0.2], [x + 0.2, y + 0.7, z - 0.1]]);
+            triangles.push([n, n + 1, n + 2]);
+        }
+        let alpha = if k % 5 == 0 { 120 } else { 255 };
+        meshes.push(painted(WorldMesh::new(mesh(positions, triangles)), Some([(k * 6) as u8, 200, 90, alpha])));
+    }
+    let options = RenderOptions { width: 61, height: 47, ..RenderOptions::default() };
+    for camera in [
+        ortho(5.0),
+        Camera { eye: [1.0, -2.0, 6.0], target: [0.0; 3], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 50.0 }, near: None },
+    ] {
+        let one = render_in(&meshes, &camera, &options, Some(1), MAX_RENDER_WORK).unwrap();
+        for workers in [2, 3, 7] {
+            assert_eq!(render_in(&meshes, &camera, &options, Some(workers), MAX_RENDER_WORK).unwrap(), one, "{workers} workers");
+        }
+    }
+}
+
+#[test]
+fn an_exact_tie_between_layers_keeps_the_earlier_triangle() {
+    // The same triangle twice, red then blue: with two workers each is alone in its own layer.
+    let triangle = |colour| painted(WorldMesh::new(mesh(vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]], vec![[0, 1, 2]])), Some(colour));
+    let meshes = [triangle([200, 0, 0, 255]), triangle([0, 0, 200, 255])];
+    let options = RenderOptions { width: 40, height: 40, ..RenderOptions::default() };
+    let one = render_in(&meshes, &ortho(4.0), &options, Some(1), MAX_RENDER_WORK).unwrap();
+    assert!(pixel(&one, 20, 20)[0] > pixel(&one, 20, 20)[2], "the first one shows");
+    assert_eq!(render_in(&meshes, &ortho(4.0), &options, Some(2), MAX_RENDER_WORK).unwrap(), one);
+}
+
+#[test]
+fn the_work_limit_is_the_same_on_any_number_of_cores() {
+    // Tall triangles, opaque and see-through, that cross every band of rows.
+    let tall = |z: f64, alpha| {
+        let corners = vec![[-1.5, -1.8, z], [1.5, -1.8, z], [0.0, 1.8, z]];
+        painted(WorldMesh::new(mesh(corners, vec![[0, 1, 2]; 9])), Some([90, 120, 200, alpha]))
+    };
+    let meshes = [tall(0.0, 255), tall(0.5, 120)];
+    let options = RenderOptions { width: 40, height: 40, ..RenderOptions::default() };
+    let draws = |workers, most| render_in(&meshes, &ortho(4.0), &options, Some(workers), most).is_ok();
+    // The least allowance one worker can draw it with.
+    let (mut short, mut enough) = (0, MAX_RENDER_WORK);
+    while enough - short > 1 {
+        let middle = short + (enough - short) / 2;
+        if draws(1, middle) { enough = middle } else { short = middle }
+    }
+    assert!(short > 0);
+    for workers in [2, 3, 7] {
+        assert!(draws(workers, enough), "{workers} workers draw it with what one needs");
+        assert!(!draws(workers, short), "{workers} workers are refused what one is");
+    }
+}
+
+#[test]
+fn a_pixel_with_no_usable_depth_is_the_same_on_any_number_of_cores() {
+    // The red triangle's view depth overflows, so along one line its depth key is NaN. The first
+    // triangle has no area and draws nothing; it only puts the red one in the second run.
+    let (a, b, c) = ([-1.6e308, 0.0, -1.2e308], [-1.2e308, 0.0, -1.6e308], [-1.4e308, -2e307, -1.4e308]);
+    let one_of = |corners| WorldMesh::new(mesh(corners, vec![[0, 1, 2]]));
+    let meshes = [one_of(vec![a; 3]), painted(one_of(vec![a, b, c]), Some([200, 0, 0, 255]))];
+    let camera =
+        Camera { eye: [0.0; 3], target: [1.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], projection: Projection::Orthographic { height: 1e308 }, near: None };
+    let options = RenderOptions { width: 64, height: 63, lighting: Lighting::Unlit, ..RenderOptions::default() };
+    let one = render_in(&meshes, &camera, &options, Some(1), MAX_RENDER_WORK).unwrap();
+    assert!(one.rgba.chunks(4).any(|px| px == [200, 0, 0, 255]), "some of it shows");
+    assert_eq!(render_in(&meshes, &camera, &options, Some(2), MAX_RENDER_WORK).unwrap(), one);
 }

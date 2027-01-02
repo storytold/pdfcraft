@@ -227,11 +227,17 @@ pub struct Annot3d {
     pub page: usize,
     /// Zero-based position in the page's raw `/Annots` array.
     pub index: usize,
+    /// The annotation's object number and generation, which stay its own when pages move or others come and go;
+    /// `None` for one written straight into `/Annots`.
+    pub object: Option<(u32, u16)>,
     /// User space, normalized so `rect[0] <= rect[2]` and `rect[1] <= rect[3]`.
     pub rect: [f32; 4],
     pub format: Format3d,
     /// The view the model opens on (`/3DV`, else the stream's `/DV`, else its first view).
     pub view: Option<View3d>,
+    /// The model is shown as soon as its page opens or shows (`/3DA /A`: `/PO` or `/PV`, §13.6.2), not
+    /// once the reader clicks it (`/XA`, the default).
+    pub activates_itself: bool,
 }
 
 /// A 3D view (ISO 32000-2 §13.6.4): where the camera is and how it projects.
