@@ -49,7 +49,7 @@ impl Check<'_> {
     /// Note the uses of the file in object `num`, by its page or annotation when it has one.
     fn report(&self, num: u32, object: &Object, found: &mut BTreeSet<AttachmentUse>) {
         if let Some(&page) = self.owners.annots.get(&num) {
-            self.annotations_using(object.as_array().map(Vec::as_slice).unwrap_or_default(), page, found);
+            self.annotations_using(object.as_array().map_or(std::slice::from_ref(object), Vec::as_slice), page, found);
             return;
         }
         let owner = self.owners.named.get(&num);

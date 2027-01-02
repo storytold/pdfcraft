@@ -317,3 +317,27 @@ fn a_key_that_two_entries_carry_is_refused_so_neither_is_taken_for_the_other() {
     assert!(copy_attachment(&doc, "notes.txt").is_err());
     assert_eq!(attachment_keys(&doc), ["notes.txt", "notes.txt"]);
 }
+
+/// Whether the clip of an attachment whose specification has `related` as its `/RF` says it lists
+/// related files. Object 6 of the document is a file and object 7 can't be read.
+fn says_related(related: &str) -> bool {
+    let bytes = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(note.txt) 4 0 R] >> >> >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n\
+         4 0 obj << /Type /Filespec /F (note.txt) /EF << /F 6 0 R >> /RF {related} >> endobj\n\
+         6 0 obj << /Type /EmbeddedFile /Length 5 >>\nstream\nbytes\nendstream endobj\n\
+         7 0 obj << /A [ << /B ( >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF"
+    );
+    let doc = Document::open(Arc::new(bytes.into_bytes())).unwrap();
+    copy_attachment(&doc, "note.txt").unwrap().related_files
+}
+
+#[test]
+fn related_files_that_are_malformed_or_unreadable_count_and_an_empty_list_does_not() {
+    for listing in ["<< /F [(a) 6 0 R] >>", "[(a) 6 0 R]", "7 0 R", "<< /F 7 0 R >>"] {
+        assert!(says_related(listing), "{listing}");
+    }
+    for empty in ["<< >>", "<< /F [] >>", "null", "99 0 R"] {
+        assert!(!says_related(empty), "{empty}");
+    }
+}

@@ -182,7 +182,7 @@ fn a_cut_of_a_file_the_catalog_lists_as_associated_is_refused_and_changes_nothin
     let (dir, mut auto, a, b) = pair();
     let listed = associate(&mut auto, dir.path(), a, "listed.pdf", true);
     let why = fails(&mut auto, "attachment_copy", json!({ "doc": b, "from": listed, "name": "note.txt", "cut": true }));
-    assert!(why.contains("the catalog (/AF)") && why.contains("copy it instead"), "{why}");
+    assert!(why.contains("the catalog") && why.contains("copy it instead"), "{why}");
     assert_eq!(attachments(&mut auto, listed).len(), 1, "the source keeps its file");
     assert!(attachments(&mut auto, b).is_empty(), "nothing was pasted");
 }

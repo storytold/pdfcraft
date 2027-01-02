@@ -256,11 +256,6 @@ fn an_embedded_go_to_that_does_not_name_this_file_as_a_child_is_not_a_use() {
     let Object::Dict(mut parent) = goto_e(text("note.txt")) else { panic!("dict") };
     parent.set(b"T".to_vec(), Object::Dict(dict([("R", Object::name("P")), ("N", text("note.txt"))])));
     not_a_use.push(Object::Dict(parent));
-    let Object::Dict(mut nested) = goto_e(text("note.txt")) else { panic!("dict") };
-    let mut target = nested.get(b"T").and_then(Object::as_dict).unwrap().clone();
-    target.set(b"T".to_vec(), Object::Dict(dict([("R", Object::name("C")), ("N", text("deeper.pdf"))])));
-    nested.set(b"T".to_vec(), Object::Dict(target));
-    not_a_use.push(Object::Dict(nested));
     let Object::Dict(mut other_root) = goto_e(text("note.txt")) else { panic!("dict") };
     other_root.set(b"F".to_vec(), text("elsewhere.pdf"));
     not_a_use.push(Object::Dict(other_root));
@@ -279,6 +274,7 @@ fn a_bookmark_that_opens_the_file_is_named_by_its_object_and_a_portfolio_initial
     set(&mut doc, root, "Outlines", Object::Null);
     set(&mut doc, root, "Collection", Object::Dict(dict([("D", text("note.txt"))])));
     assert_eq!(uses(&doc), [AttachmentUse::Catalog]);
+    assert!(!describe_uses(&uses(&doc)).contains("/AF"), "the catalog has no /AF here");
     set(&mut doc, root, "Collection", Object::Dict(dict([("D", text("other.txt"))])));
     assert_eq!(uses(&doc), []);
 }
@@ -414,4 +410,53 @@ fn a_direct_annotation_is_named_as_an_annotation_and_a_shared_annots_array_by_it
     set(&mut doc, PAGE, "Annots", Object::Ref(shared));
     set(&mut doc, PAGE_TWO, "Annots", Object::Ref(shared));
     assert_eq!(uses(&doc), [AttachmentUse::Annotation { page: 1 }], "direct in an array two pages share");
+}
+
+#[test]
+fn a_link_that_goes_through_the_file_to_one_inside_it_is_a_use() {
+    let (mut doc, _, _) = attached();
+    let Object::Dict(mut action) = goto_e(text("note.txt")) else { panic!("dict") };
+    let mut target = action.get(b"T").and_then(Object::as_dict).unwrap().clone();
+    target.set(b"T".to_vec(), Object::Dict(dict([("R", Object::name("C")), ("N", text("inside.pdf"))])));
+    action.set(b"T".to_vec(), Object::Dict(target));
+    set(&mut doc, PAGE, "Annots", Object::Array(vec![link(Object::Dict(action))]));
+    assert_eq!(uses(&doc), [AttachmentUse::Annotation { page: 1 }]);
+}
+
+#[test]
+fn links_that_share_a_target_or_its_name_are_each_answered_by_it() {
+    let (mut doc, _, _) = attached_in(TWO_PAGES);
+    let (name, other) = (doc.add(text("note.txt")), doc.add(text("other.pdf")));
+    let child = |name: ObjRef| dict([("R", Object::name("C")), ("N", Object::Ref(name))]);
+    let (target, elsewhere) = (doc.add(child(name)), doc.add(child(other)));
+    let action = |target: ObjRef| link(Object::Dict(dict([("S", Object::name("GoToE")), ("T", Object::Ref(target))])));
+    set(&mut doc, PAGE, "Annots", Object::Array(vec![action(elsewhere), action(elsewhere)]));
+    assert_eq!(uses(&doc), []);
+    for page in [PAGE, PAGE_TWO] {
+        set(&mut doc, page, "Annots", Object::Array(vec![action(elsewhere), action(target)]));
+    }
+    assert_eq!(uses(&doc), [AttachmentUse::Annotation { page: 1 }, AttachmentUse::Annotation { page: 2 }]);
+}
+
+#[test]
+fn an_annots_entry_that_is_one_annotation_instead_of_a_list_is_still_read() {
+    let (mut doc, spec, _) = attached();
+    let annot = doc.add(dict([("Subtype", Object::name("FileAttachment")), ("FS", Object::Ref(spec))]));
+    set(&mut doc, PAGE, "Annots", Object::Ref(annot));
+    assert_eq!(uses(&doc), [AttachmentUse::Annotation { page: 1 }]);
+}
+
+#[test]
+fn a_tree_behind_a_reference_or_with_kids_written_in_place_is_not_a_use() {
+    let (mut doc, _, _) = attached();
+    let root = tree(&doc);
+    let list = doc.add(root.get(b"Names").cloned().map(|n| (*doc.resolve(&n)).clone()).unwrap());
+    let kid = Object::Dict(dict([("Names", Object::Ref(list)), ("Limits", Object::Array(vec![text("note.txt"), text("note.txt")]))]));
+    let top = doc.add(dict([("Kids", Object::Array(vec![kid]))]));
+    let hop = doc.add(Object::Ref(top));
+    let catalog = doc.root().unwrap();
+    set(&mut doc, catalog, "Names", Object::Dict(dict([("EmbeddedFiles", Object::Ref(top))])));
+    assert_eq!(uses(&doc), [], "kids written in place");
+    set(&mut doc, catalog, "Names", Object::Dict(dict([("EmbeddedFiles", Object::Ref(hop))])));
+    assert_eq!(uses(&doc), [], "a tree behind a reference");
 }

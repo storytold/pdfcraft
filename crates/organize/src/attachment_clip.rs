@@ -144,14 +144,30 @@ fn catalog_lists(doc: &Document, value: &Object) -> bool {
     af.as_array().is_some_and(|a| a.iter().any(|o| matches!(o, Object::Ref(r) if r == spec)))
 }
 
-/// Whether the file specification `spec` has a `/RF` that lists any related file.
+/// Whether the file specification `spec` has a `/RF` that lists any related file. One that can't
+/// be read, or isn't the dictionary it should be, counts as listing some.
 fn lists_related_files(doc: &Document, spec: &Dict) -> bool {
-    let related = spec.get(b"RF").map(|r| doc.resolve(r));
-    let Some(related) = related.as_deref().and_then(Object::as_dict) else { return false };
-    related.iter().any(|(_, list)| match &*doc.resolve(list) {
+    let Some(related) = spec.get(b"RF") else { return false };
+    match &*doc.resolve(related) {
+        Object::Dict(files) => files.iter().any(|(_, list)| holds_any(doc, list)),
+        _ => holds_any(doc, related),
+    }
+}
+
+/// Whether `value` is anything but null or an empty array; an object the file has but that can't
+/// be read counts as something.
+fn holds_any(doc: &Document, value: &Object) -> bool {
+    match &*doc.resolve(value) {
         Object::Array(items) => !items.is_empty(),
-        other => !matches!(other, Object::Null),
-    })
+        Object::Null => unreadable(doc, value),
+        _ => true,
+    }
+}
+
+/// Whether `value` leads to an object the file has but that can't be read.
+fn unreadable(doc: &Document, value: &Object) -> bool {
+    let steps = crate::attachment_uses::chain(doc, value);
+    steps.last().is_some_and(|num| doc.try_get(*num).is_err() && doc.object_numbers().contains(num))
 }
 
 /// The reference of the file specification of the attachment filed under `key`.

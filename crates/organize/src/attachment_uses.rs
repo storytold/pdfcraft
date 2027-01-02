@@ -2,6 +2,7 @@
 //! off the attachments list leaves what refers to the file without an attachment, and what opens
 //! it by name (an embedded go-to link, a portfolio's initial file) with nothing to open.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
@@ -19,7 +20,7 @@ mod walk;
 mod tests;
 
 use owners::Owners;
-use scan::chain;
+pub(crate) use scan::chain;
 
 /// The most objects one check reads; a larger document is refused as unchecked.
 const MAX_OBJECTS: usize = 1_000_000;
@@ -46,7 +47,7 @@ pub enum AttachmentUse {
 impl fmt::Display for AttachmentUse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Catalog => f.write_str("the catalog (/AF)"),
+            Self::Catalog => f.write_str("the catalog"),
             Self::Page(n) => write!(f, "page {n}"),
             Self::Annotation { page } => write!(f, "an annotation on page {page}"),
             Self::Attachment(key) => write!(f, "the attachment {key:?}"),
@@ -69,8 +70,9 @@ pub fn describe_uses(uses: &[AttachmentUse]) -> String {
 /// uses the file. The document is not changed.
 ///
 /// Objects are matched by number. An object that nothing reachable refers to is not looked at.
-/// Not seen: a file name inside JavaScript, and an embedded go-to path that reaches the file
-/// through a parent or a nested target.
+/// Each object that uses the file is named once, by the first page that leads to it, so the list is
+/// not every place. Not seen: a file name inside JavaScript, and an embedded go-to path that gets to
+/// the file only after a parent or another attachment.
 ///
 /// Refused, so a caller never treats "could not check" as "unused": no such attachment, a key that
 /// more than one entry carries, an object that cannot be read, or a document with more than a
@@ -112,6 +114,9 @@ struct Check<'a> {
     tree: HashSet<u32>,
     tops: HashSet<u32>,
     owners: Owners,
+    /// Whether each go-to target dictionary and each `/N` string held in an object of its own opens
+    /// the file, so one that many links share is read once.
+    opens: RefCell<HashMap<u32, bool>>,
 }
 
 impl<'a> Check<'a> {
@@ -129,6 +134,7 @@ impl<'a> Check<'a> {
             tree: nodes.into_iter().chain(tops.iter().copied()).collect(),
             tops,
             owners: owners::owners(doc),
+            opens: RefCell::default(),
         }
     }
 

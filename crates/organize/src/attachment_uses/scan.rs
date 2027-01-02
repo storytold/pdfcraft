@@ -11,7 +11,7 @@ const MAX_HOPS: usize = 32;
 
 /// `value`'s object number when it is a reference, then each object that is only a reference to
 /// the next, up to [`MAX_HOPS`].
-pub(super) fn chain(doc: &Document, value: &Object) -> Vec<u32> {
+pub(crate) fn chain(doc: &Document, value: &Object) -> Vec<u32> {
     let mut out = Vec::new();
     let mut next = if let Object::Ref(r) = value { Some(r.num) } else { None };
     while let Some(num) = next {
@@ -71,20 +71,31 @@ impl Check<'_> {
         })
     }
 
-    /// Whether `d` is an embedded go-to action whose target is the child file filed under the
-    /// key, read as the viewer's own resolver reads it: `/T` with `/R /C` and `/N`, no nested
-    /// `/T`, no `/F`.
+    /// Whether `d` is an embedded go-to action that opens the child file filed under the key, or
+    /// goes through it to a file inside: `/T` with `/R /C` and `/N`, and no `/F`.
     fn opens_by_key(&self, d: &Dict) -> bool {
         let resolved = |key: &[u8]| d.get(key).map(|o| self.doc.resolve(o));
         if resolved(b"S").as_deref().and_then(Object::as_name) != Some(b"GoToE") || d.get(b"F").is_some() {
             return false;
         }
-        let target = resolved(b"T");
-        let Some(t) = target.as_deref().and_then(Object::as_dict) else { return false };
-        let field = |key: &[u8]| t.get(key).map(|o| self.doc.resolve(o));
-        field(b"R").as_deref().and_then(Object::as_name) == Some(b"C")
-            && t.get(b"T").is_none()
-            && field(b"N").as_deref().and_then(Object::as_string).is_some_and(|n| n.to_text() == self.key)
+        d.get(b"T").is_some_and(|t| {
+            self.once(t, |t| {
+                let Some(t) = t.as_dict() else { return false };
+                t.get(b"R").map(|r| self.doc.resolve(r)).as_deref().and_then(Object::as_name) == Some(b"C")
+                    && t.get(b"N").is_some_and(|n| self.once(n, |n| n.as_string().is_some_and(|n| n.to_text() == self.key)))
+            })
+        })
+    }
+
+    /// `test` of what `value` resolves to, remembered by object number when it is a reference.
+    fn once(&self, value: &Object, test: impl FnOnce(&Object) -> bool) -> bool {
+        let Object::Ref(r) = value else { return test(value) };
+        let known = self.opens.borrow().get(&r.num).copied();
+        known.unwrap_or_else(|| {
+            let answer = test(&self.doc.resolve(value));
+            self.opens.borrow_mut().insert(r.num, answer);
+            answer
+        })
     }
 }
 
@@ -98,21 +109,24 @@ pub(super) fn tree_nodes(doc: &Document, cap: usize) -> HashSet<u32> {
     let Some(top) = names.as_deref().and_then(Object::as_dict).and_then(|n| n.get(b"EmbeddedFiles")) else { return nodes };
     let mut pending = vec![top.clone()];
     while let Some(node) = pending.pop() {
-        if let Object::Ref(r) = &node
-            && (nodes.len() >= cap || !nodes.insert(r.num))
+        let steps = chain(doc, &node);
+        if let Some(first) = steps.first()
+            && (nodes.len() >= cap || nodes.contains(first))
         {
             continue;
         }
+        nodes.extend(steps);
         let node = doc.resolve(&node);
         let Some(dict) = node.as_dict() else { continue };
-        for key in [b"Names".as_slice(), b"Kids".as_slice()] {
-            if let Some(Object::Ref(r)) = dict.get(key) {
-                nodes.insert(r.num);
-            }
+        nodes.extend(dict.get(b"Names").into_iter().flat_map(|n| chain(doc, n)));
+        let Some(kids) = dict.get(b"Kids") else { continue };
+        let steps = chain(doc, kids);
+        // An array of kids that nodes share is followed once, so each kid is visited once.
+        if steps.first().is_some_and(|n| nodes.contains(n)) {
+            continue;
         }
-        let kids = dict.get(b"Kids").map(|k| doc.resolve(k));
-        // Only indirect kids are followed, so each is visited once.
-        pending.extend(kids.as_deref().and_then(Object::as_array).into_iter().flatten().filter(|k| matches!(k, Object::Ref(_))).cloned());
+        nodes.extend(steps);
+        pending.extend(doc.resolve(kids).as_array().into_iter().flatten().cloned());
     }
     nodes
 }
