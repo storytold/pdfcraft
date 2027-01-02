@@ -667,12 +667,13 @@ impl Session {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
         let (label, prev, keys, scope, lineage, step) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        let related = bases_related(editor.cos.bytes(), prev.bytes());
         let current = std::mem::replace(&mut editor.cos, prev);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
         editor.redo.push((label.clone(), current, current_keys, scope, current_lineage, step));
         Self::adopt_keys(doc);
-        let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
+        let refreshed = guard(|| Self::refresh_restored(doc, scope, related)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
                 && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.redo.pop()
@@ -707,12 +708,13 @@ impl Session {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
         let (label, next, keys, scope, lineage, step) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        let related = bases_related(editor.cos.bytes(), next.bytes());
         let current = std::mem::replace(&mut editor.cos, next);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
         editor.undo.push((label.clone(), current, current_keys, scope, current_lineage, step));
         Self::adopt_keys(doc);
-        let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
+        let refreshed = guard(|| Self::refresh_restored(doc, scope, related)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
                 && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.undo.pop()
@@ -757,14 +759,13 @@ impl Session {
         }
     }
 
-    /// [`Self::refresh_scoped`] for a graph undo or redo just brought back. The history survives a
-    /// full save, which renumbers the objects, so the graph may name the layers by other numbers
-    /// than the open document's: the user's layer choices then follow their layers by name, as
-    /// after the save itself, and the layer list is read again whatever `scope` was.
-    fn refresh_restored(doc: &mut Document, scope: Scope) -> Result<(), EditError> {
-        let renumbered =
-            !doc.info.layers.is_empty() && doc.editor.as_ref().is_some_and(|e| layer_ids(&e.cos).iter().ne(doc.info.layers.iter().map(|l| &l.id)));
-        if renumbered { Self::refresh_renumbered(doc) } else { Self::refresh_scoped(doc, scope) }
+    /// [`Self::refresh_scoped`] for a graph undo or redo just brought back. `related` says the
+    /// graph shares its base file with the one it replaced, so both number the layers alike and
+    /// the user's choices follow the numbers. After a full save the history still holds graphs on
+    /// the earlier file, whose numbers may belong to other layers: the choices then follow the
+    /// layers by name, as after the save itself, and the layer list is read again.
+    fn refresh_restored(doc: &mut Document, scope: Scope, related: bool) -> Result<(), EditError> {
+        if !related && !doc.info.layers.is_empty() { Self::refresh_renumbered(doc) } else { Self::refresh_scoped(doc, scope) }
     }
 
     /// Rebuild the working bytes and the view data that `scope` may have changed. Metadata edits
@@ -991,6 +992,40 @@ impl Session {
         Self::refresh_with_indexes(doc, false, true, false, None)
     }
 
+    /// Keep the user's layer choices where the layers still exist: by name after a renumbering, by
+    /// object number otherwise, with the choice of a layer an edit removed kept for its return.
+    fn carry_layer_choices(doc: LayerState<'_>, info: &mut pdfcraft_render::DocInfo, renumbered: bool) {
+        if renumbered {
+            doc.gone.clear();
+            carry_renumbered_layer_choices(doc.old, &mut info.layers);
+        } else {
+            for l in &mut info.layers {
+                // A layer keeps the choice made on it unless its file default was edited: then it shows
+                // the new default.
+                match doc.old.iter().find(|o| o.id == l.id) {
+                    Some(old) if old.initial == l.initial => l.visible = old.visible,
+                    // Present before with another default: it shows the new default, whatever was kept for a removed layer.
+                    Some(_) => {}
+                    None => {
+                        if let Some((_, _, shown)) = doc.gone.iter().find(|(id, initial, _)| *id == l.id && *initial == l.initial) {
+                            l.visible = *shown;
+                        }
+                    }
+                }
+            }
+            for old in doc.old.iter().filter(|o| !info.layers.iter().any(|l| l.id == o.id)) {
+                doc.gone.retain(|(id, _, _)| *id != old.id);
+                doc.gone.push((old.id, old.initial, old.visible));
+            }
+            let extra = doc.gone.len().saturating_sub(256);
+            doc.gone.drain(..extra);
+        }
+        // The renderer is told the shown states too, or the page would follow the file and the eye not.
+        if !doc.shown.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
+            *doc.shown = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
+        }
+    }
+
     /// `written` are the editor's current bytes when the caller has them already.
     fn refresh_with_indexes(
         doc: &mut Document,
@@ -1017,21 +1052,12 @@ impl Session {
             editor.cos.bytes().clone()
         };
         let info = inspect(bytes.clone(), doc.password.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
-        // Keep the user's layer choices where the layers still exist.
         let mut info = info;
-        if renumbered {
-            carry_renumbered_layer_choices(&doc.info.layers, &mut info.layers);
-            // The renderer's overrides name the layers by their numbers too.
-            if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
-                doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
-            }
-        } else {
-            for l in &mut info.layers {
-                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id) {
-                    l.visible = old.visible;
-                }
-            }
-        }
+        Self::carry_layer_choices(
+            LayerState { old: &doc.info.layers, gone: &mut doc.gone_layer_views, shown: &mut doc.config.layers },
+            &mut info,
+            renumbered,
+        );
         note_warnings(&mut info.warnings, &doc.xfa_warnings);
         // As in `build_document`: the inspection reads only `/Info`, so fields stated only in XMP
         // are filled in again after every full refresh.
@@ -1111,20 +1137,17 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
     }
 }
 
-/// The optional content groups `cos` lists as layers, in order (what the inspection reads: a group
-/// listed twice is one layer, and one that is not a dictionary is none).
-fn layer_ids(cos: &pdfcraft_cos::Document) -> Vec<(u32, u16)> {
-    let props =
-        cos.trailer().get(b"Root").map(|r| cos.resolve(r)).and_then(|r| r.as_dict().and_then(|r| r.get(b"OCProperties").map(|p| cos.resolve(p))));
-    let groups = props.as_deref().and_then(|p| p.as_dict()).and_then(|p| p.get(b"OCGs").map(|g| cos.resolve(g)));
-    let mut ids: Vec<(u32, u16)> = Vec::new();
-    for group in groups.as_deref().and_then(|g| g.as_array()).into_iter().flatten() {
-        let Some(id) = group.as_ref().map(|id| (id.num, id.generation)) else { continue };
-        if cos.resolve(group).as_dict().is_some() && !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids
+/// The parts of a document that carry the user's layer choices across a refresh.
+struct LayerState<'a> {
+    old: &'a [pdfcraft_render::Layer],
+    gone: &'a mut Vec<((u32, u16), bool, bool)>,
+    shown: &'a mut Arc<Vec<(i32, i32, bool)>>,
+}
+
+/// Whether two working graphs stand on the same file, or one on the file the other's save
+/// appended to, so their object numbers mean the same things.
+fn bases_related(a: &Arc<Vec<u8>>, b: &Arc<Vec<u8>>) -> bool {
+    Arc::ptr_eq(a, b) || a.starts_with(b.as_slice()) || b.starts_with(a.as_slice())
 }
 
 /// Give `new`, the layers of a file whose objects were renumbered, the visibility the user chose on
@@ -1137,7 +1160,8 @@ fn carry_renumbered_layer_choices(old: &[pdfcraft_render::Layer], new: &mut [pdf
         let nth = seen.entry(layer.name.as_str()).or_insert(0);
         let counterpart = old.iter().filter(|o| o.name == layer.name).nth(*nth);
         *nth += 1;
-        layer.visible = counterpart.map_or(layer.initial, |o| o.visible);
+        // As elsewhere: the choice made on a layer stands unless its file default was edited.
+        layer.visible = counterpart.filter(|o| o.initial == layer.initial).map_or(layer.initial, |o| o.visible);
     }
 }
 

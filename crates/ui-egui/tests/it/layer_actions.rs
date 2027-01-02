@@ -14,9 +14,14 @@ fn fixture() -> Vec<u8> {
 }
 
 /// [`fixture`] with `order` added to the default configuration.
-fn fixture_with(order: &str) -> Vec<u8> {
+pub(crate) fn fixture_with(order: &str) -> Vec<u8> {
+    build(&objects(order))
+}
+
+/// The fixture's objects, numbered from 1.
+pub(crate) fn objects(order: &str) -> Vec<String> {
     let content = "/OC /R BDC 1 0 0 rg 20 300 260 40 re f EMC /OC /G BDC 0 1 0 rg 20 240 260 40 re f EMC";
-    let objs = [
+    vec![
         format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> /OCProperties << /OCGs [5 0 R 6 0 R] /D << /OFF [6 0 R] /RBGroups [[5 0 R 6 0 R]] {order} >> >> >>"),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 4 0 R /Resources << /Properties << /R 5 0 R /G 6 0 R >> >> /Annots [7 0 R 8 0 R] >>".into(),
@@ -25,7 +30,11 @@ fn fixture_with(order: &str) -> Vec<u8> {
         "<< /Type /OCG /Name (Green) >>".into(),
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (show-red) /Rect [20 20 120 50] /P 3 0 R /A << /S /SetOCGState /State [/ON 5 0 R] >> >>".into(),
         "<< /Type /Annot /Subtype /Link /Rect [180 20 280 50] /Border [0 0 0] /A << /S /SetOCGState /State [/Toggle 6 0 R] >> >>".into(),
-    ];
+    ]
+}
+
+/// A file of `objs`, numbered from 1, with object 1 the catalog.
+pub(crate) fn build(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -41,11 +50,11 @@ fn fixture_with(order: &str) -> Vec<u8> {
     out
 }
 
-fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
+pub(crate) fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
     harness_with(fixture(), setup)
 }
 
-fn harness_with(pdf: Vec<u8>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
+pub(crate) fn harness_with(pdf: Vec<u8>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {

@@ -38,6 +38,11 @@ pub(crate) const CATALOG_ONLY: &[(&str, &str, &str)] = &[
     ("bookmark.collapse_all", "Collapse all bookmarks", "chevrons-up"),
     ("bookmark.expand_level", "Expand top-level bookmarks", "chevron_down"),
     ("layers.reset_visibility", "Reset to Initial Visibility", "layers"),
+    ("layers.properties", "Layer Properties…", "layers"),
+    ("layers.new", "New Layer…", "layers"),
+    ("layers.delete_keep", "Delete Layer, Keep Its Content", "layers"),
+    ("layers.delete_content", "Delete Layer and Its Content…", "layers"),
+    ("layers.merge", "Merge Layers…", "layers"),
     (PANEL, "Side panel", "panel-right"),
     (DOCUMENT, "Switch to document", "file"),
     ("tool.group", "Tool group", "wrench"),
@@ -167,6 +172,8 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
     commands.extend((0..app.recent.len()).map(|index| CommandRef::with_params("file.open_recent", serde_json::json!({ "index": index }))));
     commands.extend((0..app.views.len()).map(|index| CommandRef::with_params(DOCUMENT, serde_json::json!({ "index": index }))));
     commands.extend(PANELS.iter().map(|(_, name, _)| menus::panel_command(name)));
+    // The Layers panel's own commands have no engine spec; their rows would read as enabled without a state.
+    commands.extend(CATALOG_ONLY.iter().filter(|(id, ..)| id.starts_with("layers.")).map(|(id, ..)| CommandRef::new(*id)));
     let mut states = CommandStates::new();
     for command in commands {
         let state = state_of(app, ctx, &command, gated);
@@ -191,12 +198,29 @@ fn state_of(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef, gated:
     {
         state = state.hint(app.disabled_reason(spec));
     }
+    if !enabled
+        && !gated
+        && let Some(reason) = layer_refusal(app, &command.id)
+    {
+        state = state.hint(reason);
+    }
     if menus::is_panel_command(&command.id)
         && let Some(hint) = menus::panel(command).and_then(|panel| content_hint(app, panel))
     {
         state = state.marked(true).hint(tl!(hint));
     }
     state
+}
+
+/// Why a delete or merge command of the Layers panel can't run in the active document.
+fn layer_refusal(app: &PdfCraftApp, id: &str) -> Option<&'static str> {
+    let merge = match id {
+        "layers.merge" => true,
+        "layers.delete_keep" | "layers.delete_content" => false,
+        _ => return None,
+    };
+    let doc = app.active_ids().and_then(|(_, doc)| app.session.get(doc))?;
+    crate::panels::layers::delete_merge_refusal(doc, merge)
 }
 
 /// The meaning of the content dot on a closed panel in the active document.
@@ -259,6 +283,9 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
         // ⌘V and the platform's delivered paste are this command.
         PASTE => has_doc,
         SELECT_ALL | DELETE => has_doc || app.combine_showing() && !app.combine_draft.is_empty(),
+        "layers.delete_keep" | "layers.delete_content" => doc.is_some_and(|d| crate::panels::layers::delete_merge_refusal(d, false).is_none()),
+        "layers.merge" => doc.is_some_and(|d| crate::panels::layers::delete_merge_refusal(d, true).is_none()),
+        "layers.new" | "layers.properties" | "layers.reset_visibility" => has_doc,
         id if id.starts_with("view.zoom.") || id.starts_with("view.rotate.") => has_doc,
         id if menus::is_panel_command(id) => menus::panel(command).is_some(),
         id => enabled_id(id),

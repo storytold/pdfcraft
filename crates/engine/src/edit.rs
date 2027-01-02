@@ -115,6 +115,29 @@ pub enum Edit {
         path: Vec<usize>,
         title: String,
     },
+    /// Change the stated properties of layers (optional content groups), named by object number
+    /// and generation as the inspection lists them: name, default state, lock, print and export.
+    SetLayerProperties {
+        layers: Vec<(u32, u16)>,
+        edit: pdfcraft_layers::LayerEdit,
+    },
+    /// Add an empty layer with these properties (`edit.name` is unused).
+    AddLayer {
+        name: String,
+        edit: pdfcraft_layers::LayerEdit,
+    },
+    /// Delete layers, named as in `SetLayerProperties`: they leave the document's layer lists
+    /// and what they marked stays on the page on no layer, or goes with them (`remove_content`).
+    DeleteLayer {
+        layers: Vec<(u32, u16)>,
+        remove_content: bool,
+    },
+    /// Merge layers into `target`: what named a merged layer names `target`, and the merged
+    /// layers are deleted from the lists.
+    MergeLayers {
+        target: (u32, u16),
+        merged: Vec<(u32, u16)>,
+    },
     /// Delete a bookmark and the bookmarks under it.
     DeleteBookmark {
         path: Vec<usize>,
