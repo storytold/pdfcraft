@@ -711,13 +711,58 @@ fn unembed_fonts(
     Ok(done)
 }
 
+fn clear_reset_skipped_for_names(
+    doc: &pdfcraft_cos::Document,
+    names: Option<&[String]>,
+    skipped: &mut std::collections::HashSet<pdfcraft_cos::ObjRef>,
+) {
+    if skipped.is_empty() {
+        return;
+    }
+    if let Some(target_names) = names {
+        let target_set: std::collections::HashSet<&str> = target_names.iter().map(String::as_str).collect();
+        for f in pdfcraft_forms::fields(doc) {
+            if target_set.contains(f.name.as_str()) {
+                skipped.remove(&f.obj);
+            }
+        }
+    } else {
+        skipped.clear();
+    }
+}
+
+fn clear_reset_skipped_for_changes(
+    doc: &pdfcraft_cos::Document,
+    changes: &[pdfcraft_forms::FieldChange],
+    skipped: &mut std::collections::HashSet<pdfcraft_cos::ObjRef>,
+) {
+    if skipped.is_empty() {
+        return;
+    }
+    let mut names_to_clear: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for c in changes.iter().filter(|c| c.value.is_some()) {
+        if let Some(obj) = c.object {
+            skipped.remove(&obj);
+        } else {
+            names_to_clear.insert(c.name.as_str());
+        }
+    }
+    if !names_to_clear.is_empty() {
+        for f in pdfcraft_forms::fields(doc) {
+            if names_to_clear.contains(f.name.as_str()) {
+                skipped.remove(&f.obj);
+            }
+        }
+    }
+}
+
 /// Reset form widgets and, for a laid-out XFA form, any non-widget drawn or embedded fields
 /// back to their template defaults.
 fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &mut EditCtx) -> Result<(), EditError> {
     let xfa_laid_out = pdfcraft_xfa::existing_layout(doc).is_some();
     let parsed_tpl;
     let mut resolved_written: Vec<crate::xfa_form::WrittenField> = Vec::new();
-    let (widget_names, unshown_names, tpl) = if xfa_laid_out && let Some(requested) = names {
+    let (widget_names, targeted_widgets, unshown_names, tpl) = if xfa_laid_out && let Some(requested) = names {
         let fields: std::collections::HashSet<String> = pdfcraft_forms::fields(doc).into_iter().map(|f| f.name).collect();
         let mut widgets = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -761,9 +806,9 @@ fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &m
         } else {
             cx.xfa.as_deref()
         };
-        (Some(widgets), Some(selectors), tpl)
+        (Some(widgets), Some(seen), Some(selectors), tpl)
     } else {
-        (None, None, cx.xfa.as_deref())
+        (None, None, None, cx.xfa.as_deref())
     };
     let skip_widgets = widget_names.as_ref().is_some_and(Vec::is_empty);
     if !skip_widgets {
@@ -780,12 +825,28 @@ fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &m
             Err(pdfcraft_forms::FormError::NoForm) if names.is_none() && xfa_laid_out => {}
             Err(e) => return Err(e.into()),
         }
+        clear_reset_skipped_for_names(doc, target, &mut cx.xfa_reset_skipped);
     }
     if xfa_laid_out {
         let unshown_target = unshown_names.as_deref().or(names);
-        let unshown = xfa::reset_unshown(doc, tpl, unshown_target, &mut cx.xfa_datasets, &mut cx.xfa_out.console, &mut cx.xfa_out.errors)
-            .map_err(EditError::Write)?;
+        let unshown = xfa::reset_unshown(
+            doc,
+            tpl,
+            unshown_target,
+            targeted_widgets.as_ref(),
+            &mut cx.xfa_datasets,
+            &mut cx.xfa_out.console,
+            &mut cx.xfa_out.errors,
+        )
+        .map_err(EditError::Write)?;
         cx.xfa_needs_relayout |= unshown.needs_relayout;
+        if !cx.xfa_reset_skipped.is_empty() {
+            for (_, obj) in &unshown.written {
+                if let Some(obj) = obj {
+                    cx.xfa_reset_skipped.remove(obj);
+                }
+            }
+        }
         resolved_written.extend(unshown.written);
         cx.xfa_reset_skipped.extend(unshown.skipped);
         if names.is_some() {
@@ -1061,14 +1122,18 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let laid_out = pdfcraft_xfa::xfa_shape(doc).is_some_and(|s| s.laid_out);
             let typed = if laid_out { xfa::typed_date(doc, cx.xfa.as_deref(), name, value) } else { None };
             set(doc, typed.as_ref().unwrap_or(value))?;
+            clear_reset_skipped_for_names(doc, Some(std::slice::from_ref(name)), &mut cx.xfa_reset_skipped);
         }
-        Edit::ApplyScriptChanges { changes } => match cx.js.as_mut() {
-            Some(js) => {
-                js.invalidate_field_snapshots();
-                pdfcraft_forms::apply_script_changes(doc, changes, js)?;
+        Edit::ApplyScriptChanges { changes } => {
+            match cx.js.as_mut() {
+                Some(js) => {
+                    js.invalidate_field_snapshots();
+                    pdfcraft_forms::apply_script_changes(doc, changes, js)?;
+                }
+                None => pdfcraft_forms::apply_script_changes(doc, changes, &mut pdfcraft_forms::NoScripts)?,
             }
-            None => pdfcraft_forms::apply_script_changes(doc, changes, &mut pdfcraft_forms::NoScripts)?,
-        },
+            clear_reset_skipped_for_changes(doc, changes, &mut cx.xfa_reset_skipped);
+        }
         Edit::XfaEvent { som, activity } => {
             let tpl = cx.xfa.clone().ok_or_else(|| EditError::Invalid("this is not a laid-out XFA form, or JavaScript is off".into()))?;
             let highlight = cx.highlight();
@@ -1095,6 +1160,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             cx.xfa_relaid |= run.relaid;
             if run.relaid {
                 cx.xfa_needs_relayout = false;
+                cx.xfa_reset_skipped.clear();
             }
             // The next edit of a batch reads the highlight this one's scripts set.
             let on = run.highlight;

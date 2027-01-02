@@ -1485,11 +1485,14 @@ pub(crate) struct ResetUnshown {
 /// hidden fields, exclusion groups and embedded floating fields) to their template defaults
 /// in the XFA datasets, matching `names` (`None`: the whole form; `Some(&[])`: none).
 /// Also syncs any editable widget copies sharing a `match="global"` data node with a reset
-/// non-widget field so they reflect the default immediately and do not overwrite datasets back.
+/// non-widget field so they reflect the default immediately and do not overwrite datasets back,
+/// unless an editable copy of that node was itself targeted by the same reset (`targeted_widgets`:
+/// `None` for a whole-form reset, `Some(names)` for the widget names targeted by a named reset).
 pub(crate) fn reset_unshown(
     doc: &mut pdfcraft_cos::Document,
     cached: Option<&Template>,
     names: Option<&[String]>,
+    targeted_widgets: Option<&std::collections::HashSet<String>>,
     datasets: &mut Option<pdfcraft_cos::ObjRef>,
     warnings: &mut Vec<String>,
     errors: &mut Vec<String>,
@@ -1508,6 +1511,21 @@ pub(crate) fn reset_unshown(
     let live = pdfcraft_xfa::form_tree_paged(&tpl, data.as_ref(), &ov, &uses);
     let targets = names.map(ResetTargets::new_indexed);
     let has_shared = pdfcraft_xfa::has_shared_bindings(&tpl);
+    let targeted_widget_shared_nodes: std::collections::HashSet<(pdfcraft_xfa::DataPath, Option<String>)> = if has_shared {
+        by_som
+            .iter()
+            .filter(|(_, widget_name)| targeted_widgets.is_none_or(|w| w.contains(*widget_name)))
+            .filter_map(|(som, _)| {
+                let path = pdfcraft_xfa::data_path(&tpl, som);
+                if path.is_empty() {
+                    return None;
+                }
+                Some((path, pdfcraft_xfa::shared_bind(&tpl, som)?))
+            })
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
     let mut ops = Vec::new();
     let mut shared_nodes: std::collections::HashSet<(pdfcraft_xfa::DataPath, Option<String>)> = std::collections::HashSet::new();
     let mut needs_relayout = false;
@@ -1519,6 +1537,12 @@ pub(crate) fn reset_unshown(
         let Some(text) = pdfcraft_xfa::reset_default(&tpl, &som) else { continue };
         let path = pdfcraft_xfa::data_path(&tpl, &som);
         let shared = has_shared.then(|| pdfcraft_xfa::shared_bind(&tpl, &som)).flatten();
+        if let Some(bind) = &shared
+            && targeted_widget_shared_nodes.contains(&(path.clone(), bind.clone()))
+        {
+            needs_relayout |= pdfcraft_xfa::path_is_embedded(&tpl, &path) || pdfcraft_xfa::path_is_drawn(&tpl, &path);
+            continue;
+        }
         let differs = data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text;
         if differs {
             needs_relayout |= pdfcraft_xfa::path_is_embedded(&tpl, &path) || pdfcraft_xfa::path_is_drawn(&tpl, &path);
@@ -1547,6 +1571,12 @@ pub(crate) fn reset_unshown(
                 if !(t.matches(&path_som) || (all_zero && t.matches(&som))) {
                     continue;
                 }
+            }
+            if let Some(bind) = &shared
+                && targeted_widget_shared_nodes.contains(&(path.clone(), bind.clone()))
+            {
+                needs_relayout = true;
+                continue;
             }
             let differs = data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default;
             if differs {

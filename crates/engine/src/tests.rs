@@ -15466,6 +15466,149 @@ fn reset_form_global_editable_and_drawn_copies_sync_on_path_area_undo_and_batch(
     assert_both(&s, id, "NEW", "DEF", "redo reset-then-write");
 }
 
+/// Whole-form and area resets preserve an editable `match="global"` copy's default even when a
+/// drawn, hidden, or invisible copy of the same global node has no `<value>`, both live and
+/// after save/reopen.
+#[test]
+fn reset_form_global_editable_default_survives_unshown_copy_without_default() {
+    let widget_val = |s: &Session, id| -> String {
+        s.get(id).unwrap().form.iter().find(|f| f.name == "G").and_then(|f| f.value.first()).cloned().unwrap_or_default()
+    };
+    let cases =
+        [("drawn", r#"access="nonInteractive""#, true), ("hidden", r#"presence="hidden""#, false), ("invisible", r#"presence="invisible""#, false)];
+    for (kind, attrs, is_drawn) in cases {
+        let xdp = format!(
+            r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <area name="a">
+  <field name="G" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>DEF</text></value><bind match="global"/></field>
+ </area>
+ <area name="b">
+  <field name="G" w="2in" h="0.3in" {attrs}><ui><textEdit/></ui><bind match="global"/></field>
+ </area>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><G>OLD</G></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##
+        );
+        for target in [None, Some(vec!["form".into()])] {
+            let mut s = Session::new();
+            let id = s.open("global-no-default.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).expect("opens");
+            assert_eq!(widget_val(&s, id), "OLD", "{kind} {target:?}: initial");
+
+            s.apply(id, Edit::ResetForm { names: target.clone() }).expect("reset succeeds");
+            assert_eq!(widget_val(&s, id), "DEF", "{kind} {target:?}: live widget");
+            if is_drawn {
+                let text = page_texts(&s, id).join("\n");
+                assert!(text.contains("DEF") && !text.contains("OLD"), "{kind} {target:?}: live drawn text={text:?}");
+            }
+
+            let saved = s.save_bytes(id).unwrap();
+            let again = s.open("again.pdf", None, saved, None).unwrap();
+            assert_eq!(widget_val(&s, again), "DEF", "{kind} {target:?}: reopened widget");
+            if is_drawn {
+                let text = page_texts(&s, again).join("\n");
+                assert!(text.contains("DEF") && !text.contains("OLD"), "{kind} {target:?}: reopened drawn text={text:?}");
+            }
+        }
+    }
+}
+
+/// When a drawn `match="global"` copy's reset value is refused by an editable drop-down peer, a
+/// later write or reset of that editable peer in the same batch clears the skip exclusion so the
+/// later value is kept both live and after save/reopen.
+#[test]
+fn reset_form_batch_write_or_reset_after_refused_drawn_reset_is_kept() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <area name="a">
+  <field name="G" w="2in" h="0.3in">
+   <ui><choiceList/></ui>
+   <items><text>OLD</text><text>NEW</text></items>
+   <value><text>OLD</text></value>
+   <bind match="global"/>
+  </field>
+ </area>
+ <area name="b">
+  <field name="G" w="2in" h="0.3in" access="nonInteractive">
+   <ui><textEdit/></ui>
+   <value><text>DEF</text></value>
+   <bind match="global"/>
+  </field>
+ </area>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><G>OLD</G></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let widget_val = |s: &Session, id| -> String {
+        s.get(id).unwrap().form.iter().find(|f| f.name == "G").and_then(|f| f.value.first()).cloned().unwrap_or_default()
+    };
+    let assert_both = |s: &Session, id, want: &str, ctx: &str| {
+        assert_eq!(widget_val(s, id), want, "{ctx}: editable widget");
+        let text = page_texts(s, id).join("\n");
+        assert!(text.contains(want) && !text.contains("DEF"), "{ctx}: drawn text={text:?}");
+    };
+
+    // Order 1: path reset of drawn copy (refused by drop-down) then SetFieldValue -> write wins.
+    let mut s = Session::new();
+    let id = s.open("refused-then-write.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    s.apply(
+        id,
+        Edit::Batch {
+            label: "Reset drawn then write drop-down".into(),
+            edits: vec![
+                Edit::ResetForm { names: Some(vec!["form.b.G".into()]) },
+                Edit::SetFieldValue { name: "G".into(), value: FieldValue::Choice(vec!["NEW".into()]) },
+            ],
+        },
+    )
+    .expect("batch reset-then-write succeeds");
+    assert_both(&s, id, "NEW", "live after reset-then-write");
+    let saved = s.save_bytes(id).unwrap();
+    let again = s.open("again1.pdf", None, saved, None).unwrap();
+    assert_both(&s, again, "NEW", "reopened after reset-then-write");
+
+    // Order 2: path reset of drawn copy (refused by drop-down) then whole-form reset -> OLD wins.
+    let mut s = Session::new();
+    let id = s.open("refused-then-whole-reset.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    s.apply(
+        id,
+        Edit::Batch {
+            label: "Reset drawn then whole-form reset".into(),
+            edits: vec![Edit::ResetForm { names: Some(vec!["form.b.G".into()]) }, Edit::ResetForm { names: None }],
+        },
+    )
+    .expect("batch path-reset-then-whole-reset succeeds");
+    assert_both(&s, id, "OLD", "live after path-reset-then-whole-reset");
+    let saved = s.save_bytes(id).unwrap();
+    let again = s.open("again2.pdf", None, saved, None).unwrap();
+    assert_both(&s, again, "OLD", "reopened after path-reset-then-whole-reset");
+
+    // Order 3: path reset of drawn copy (refused by drop-down) then named reset of drop-down -> OLD wins.
+    let mut s = Session::new();
+    let id = s.open("refused-then-named-reset.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    s.apply(
+        id,
+        Edit::Batch {
+            label: "Reset drawn then named reset".into(),
+            edits: vec![Edit::ResetForm { names: Some(vec!["form.b.G".into()]) }, Edit::ResetForm { names: Some(vec!["form.a.G".into()]) }],
+        },
+    )
+    .expect("batch path-reset-then-named-reset succeeds");
+    assert_both(&s, id, "OLD", "live after path-reset-then-named-reset");
+    let saved = s.save_bytes(id).unwrap();
+    let again = s.open("again3.pdf", None, saved, None).unwrap();
+    assert_both(&s, again, "OLD", "reopened after path-reset-then-named-reset");
+}
+
 /// Comments on a page survive a script-driven XFA relayout (e.g. a button click script updating
 /// a non-interactive drawn field).
 #[test]
@@ -15532,7 +15675,7 @@ fn reset_unshown_reports_refused_datasets_write_as_error() {
     let mut datasets = None;
     let mut console = Vec::new();
     let mut errors = Vec::new();
-    let res = crate::xfa::reset_unshown(&mut doc, Some(&tpl), None, &mut datasets, &mut console, &mut errors).expect("ok(default)");
+    let res = crate::xfa::reset_unshown(&mut doc, Some(&tpl), None, None, &mut datasets, &mut console, &mut errors).expect("ok(default)");
     assert!(!res.needs_relayout, "refused write must not request relayout");
     assert!(console.is_empty(), "console should be empty on refused write: {console:?}");
     assert!(!errors.is_empty(), "errors should contain refusal warning");
