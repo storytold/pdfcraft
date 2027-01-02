@@ -226,12 +226,16 @@ impl PdfCraftApp {
             ("layout", Some(v)) => {
                 let (display, continuous) = canvas::parse_display_token(value).ok_or("layout must be single, continuous, two-up or two-page")?;
                 (v.view.display, v.view.continuous) = (display, continuous);
+                v.note_display_chosen();
             }
-            ("continuous", Some(v)) => match value {
-                "on" => v.view.continuous = true,
-                "off" => v.view.continuous = false,
-                _ => return Err("continuous must be on or off".into()),
-            },
+            ("continuous", Some(v)) => {
+                match value {
+                    "on" => v.view.continuous = true,
+                    "off" => v.view.continuous = false,
+                    _ => return Err("continuous must be on or off".into()),
+                }
+                v.note_display_chosen();
+            }
             ("page-gaps", Some(_)) => {
                 let show = match value {
                     "on" => true,
@@ -277,11 +281,14 @@ impl PdfCraftApp {
                     return Err("switch to two-page view first to show the cover page".into());
                 }
                 v.view.cover = on;
+                v.note_display_chosen();
             }
             ("default-layout", _) => {
                 let (display, continuous) =
                     canvas::parse_display_token(value).ok_or("default-layout must be single, continuous, two-up or two-page")?;
                 (self.view_defaults.display, self.view_defaults.continuous) = (display, continuous);
+                // Naming the default here is picking it, as in Preferences (#5985).
+                self.view_defaults_explicit = true;
             }
             ("default-continuous", _) => {
                 self.view_defaults.continuous = match value {
@@ -289,6 +296,7 @@ impl PdfCraftApp {
                     "off" => false,
                     _ => return Err("default-continuous must be on or off".into()),
                 };
+                self.view_defaults_explicit = true;
             }
             ("default-zoom", _) => {
                 self.view_defaults =

@@ -100,8 +100,19 @@ impl DocView {
         self.presentation.as_mut()
     }
 
+    /// Records the display just set on this view as the reader's own choice, for the
+    /// remembered view. A change made while presenting lands on full screen's transient
+    /// display, which [`Self::leave_presentation`] discards in favour of the saved one, so
+    /// it is no choice about the display that will be remembered and is not recorded.
+    pub fn note_display_chosen(&mut self) {
+        if !self.presenting() {
+            self.display_chosen = true;
+        }
+    }
+
     /// Gives the view a launch's page display and zoom, as if it had them before full screen: leaving full screen
-    /// brings them back. Full screen that fills the screen stays paged and fitted.
+    /// brings them back. Full screen that fills the screen stays paged and fitted. A launch display is the reader's
+    /// own ask and lands on the saved display too, so it is remembered as his choice (#5985).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn apply_launch_view(&mut self, display: Option<(PageDisplay, bool)>, zoom: Option<f32>) {
         let fills = self.fills_screen();
@@ -110,6 +121,7 @@ impl DocView {
                 (saved.display, saved.continuous) = (display, continuous);
             }
             (self.view.display, self.view.continuous) = (display, continuous && !fills);
+            self.display_chosen = true;
         }
         if let Some(zoom) = zoom.map(f64::from) {
             self.center_pending_rect();

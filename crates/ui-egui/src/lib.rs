@@ -529,6 +529,12 @@ pub struct PdfCraftApp {
     /// Preferences: open every document at Default zoom and Default page display, whatever
     /// layout or zoom it asks for (#1618).
     pub always_default_view: bool,
+    /// The reader has deliberately picked the Default page display, in Preferences or
+    /// through a control option (as opposed to the factory defaults an untouched install
+    /// carries). A deliberate choice wins over a document's own requested layout and over
+    /// a remembered display the reader did not choose, and it stands until the reader
+    /// picks another display (#5985).
+    pub view_defaults_explicit: bool,
     /// Open documents' files, watched for changes on disk.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) watch: craft::platform::watch::FileWatch<DocId>,

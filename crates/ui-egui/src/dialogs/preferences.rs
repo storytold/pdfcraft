@@ -286,6 +286,12 @@ struct PrefsDraft {
     custom_reading_params: Option<pdfcraft_render::ReadingParams>,
     default_mode: Mode,
     view_defaults: ViewDefaults,
+    /// The reader picked the Default page display or Continuous scrolling in this draft,
+    /// even picking the value already shown. Committing the draft (Apply or OK) then makes
+    /// that display deliberate (#5985); an unrelated commit does not, and Cancel drops the
+    /// pick with the draft. Cleared once a commit has affirmed it, so Apply enables again
+    /// only for a later pick.
+    display_picked: bool,
     full_screen_fill: bool,
     full_screen_escape_exits: bool,
     show_form_field_reminder: bool,
@@ -329,6 +335,7 @@ impl PrefsDraft {
             custom_reading_params: if app.reading_colors.mode_name() == "custom" { app.reading_colors.params } else { app.custom_reading_colors },
             default_mode: app.default_mode,
             view_defaults: app.view_defaults,
+            display_picked: false,
             full_screen_fill: app.full_screen_fill,
             full_screen_escape_exits: app.full_screen_escape_exits,
             show_form_field_reminder: app.show_form_field_reminder,
@@ -377,6 +384,7 @@ impl PrefsDraft {
             custom_reading_params: None,
             default_mode: Mode::AllTools,
             view_defaults: ViewDefaults::default(),
+            display_picked: false,
             full_screen_fill: true,
             full_screen_escape_exits: true,
             show_form_field_reminder: true,
@@ -498,6 +506,9 @@ impl PdfCraftApp {
         if output.closed.is_none() {
             self.preferences = Some(session);
         }
+        // Closing affirms nothing by itself (#5985): Apply and OK both commit through
+        // `Prefs::apply`, which affirms the Default page display only when the reader
+        // picked it in the draft, and Cancel or Escape drops the draft uncommitted.
     }
 }
 
@@ -787,8 +798,14 @@ impl PreferencesModel for Prefs<'_> {
                 }
             }
             ("view.mode", PrefValue::Choice(id)) => d.default_mode = lookup(&mode_table(), &id).unwrap_or(d.default_mode),
-            ("view.layout", PrefValue::Choice(id)) => d.view_defaults.display = lookup(&layout_table(), &id).unwrap_or(d.view_defaults.display),
-            ("view.continuous", PrefValue::Bool(v)) => d.view_defaults.continuous = v,
+            ("view.layout", PrefValue::Choice(id)) => {
+                d.view_defaults.display = lookup(&layout_table(), &id).unwrap_or(d.view_defaults.display);
+                d.display_picked = true;
+            }
+            ("view.continuous", PrefValue::Bool(v)) => {
+                d.view_defaults.continuous = v;
+                d.display_picked = true;
+            }
             ("view.gaps", PrefValue::Bool(v)) => d.view_defaults.page_gaps = v,
             ("view.full_screen_fill", PrefValue::Bool(v)) => d.full_screen_fill = v,
             ("view.full_screen_escape", PrefValue::Bool(v)) => d.full_screen_escape_exits = v,
@@ -910,6 +927,9 @@ impl PreferencesModel for Prefs<'_> {
             "documents" => {
                 d.default_mode = fresh.default_mode;
                 d.view_defaults = fresh.view_defaults;
+                // Resetting this page picks its factory display as surely as picking the
+                // row does, once the draft is committed.
+                d.display_picked = true;
                 d.full_screen_fill = fresh.full_screen_fill;
                 d.full_screen_escape_exits = fresh.full_screen_escape_exits;
                 d.always_default_view = fresh.always_default_view;
@@ -1042,6 +1062,15 @@ impl PreferencesDraft for Prefs<'_> {
             fit: old_defaults.fit != defaults.fit,
             zoom: old_defaults.zoom != defaults.zoom,
         };
+        // A picked Default page display becomes deliberate when the draft is committed,
+        // by Apply or by OK alike, even when the pick reaffirms the value already shown
+        // (#5985). A commit that picked nothing leaves the marker as it was, so saving an
+        // unrelated setting neither affirms the factory display nor withdraws an earlier
+        // pick, and backing out after an Apply keeps what the Apply affirmed.
+        if self.draft.display_picked {
+            self.app.view_defaults_explicit = true;
+            self.draft.display_picked = false;
+        }
         if self.app.always_default_view && changes.any() {
             for view in &mut self.app.views {
                 apply_view_pref_changes(view, &defaults, changes);
@@ -1325,5 +1354,13 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
                 shown.zoom = defaults.zoom;
             }
         }
+    }
+    if changes.always_reset || changes.layout || changes.continuous {
+        // The display now in place, or the one saved for when full screen ends, came
+        // from the Preferences default, not from a choice made in this document, so
+        // it is not remembered as this document's own choice: a later default change
+        // still applies to it on reopen. Turning on "Always use my default" imposes
+        // the default the same way, so it clears the marker too (#5985).
+        view.display_chosen = false;
     }
 }
