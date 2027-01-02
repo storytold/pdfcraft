@@ -13,8 +13,9 @@ workspace = true
 # trusted roots. No bundled root list (webpki-roots and webpki-root-certs are CDLA-licensed).
 pdfcraft-ui-egui = { workspace = true }
 # The framework, through its facade (contract head): host, platform, automation, pages and quit,
-# and the UI runtime and window policy the window is installed with.
-craft = { workspace = true, features = ["platform", "automation", "automation-agents", "control-agents", "pages", "quit", "ui", "window"] }
+# and the UI runtime (`ui-app` for `embed::listed_monitors`) and window policy the window is
+# installed with.
+craft = { workspace = true, features = ["platform", "automation", "automation-agents", "control-agents", "pages", "quit", "ui", "ui-app", "window"] }
 # Shared nightly-v1 profile isolation, launch protocol, and security fence.
 craft-nightly = { workspace = true }
 # `build_info`: the version and compile-time build label for `--version` and the log.
