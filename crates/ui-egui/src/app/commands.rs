@@ -195,8 +195,13 @@ impl PdfCraftApp {
     /// Read mode replaces the pane saved on the way in, so leaving Read mode doesn't undo it.
     pub fn choose_right_panel(&mut self, panel: Option<RightPanel>) {
         // Choosing Tags explicitly (including through the command palette) should reach the
-        // tree even if its panel is already visible. Restoring the dock does not ask for focus.
-        self.tags_state.focus_tree = self.active_ids().and_then(|(_, id)| (panel == Some(RightPanel::Tags)).then_some(id));
+        // tree even if its panel is already visible. A request is made only when the panel can be
+        // drawn now: the expanded All tools view, full screen and a document that hides the window
+        // controls keep the side panels away, and a request left pending behind them would take
+        // focus later, when something else brings the panel back.
+        let panels_visible =
+            !(self.mode == Mode::AllTools && self.all_tools_full) && !self.full_screen_document() && !self.hidden_interface().window_ui;
+        self.tags_state.focus_tree = self.active_ids().and_then(|(_, id)| (panel == Some(RightPanel::Tags) && panels_visible).then_some(id));
         self.right_panel_chosen(self.right(), panel);
         self.set_right(panel);
         if let Some(panel) = panel {
@@ -222,8 +227,10 @@ impl PdfCraftApp {
         }
     }
 
-    /// F4: closes the side panel, or reopens the one open last.
+    /// F4: closes the side panel, or reopens the one open last. Reopening only shows the panel, so
+    /// it does not move keyboard focus into the tag tree.
     pub(crate) fn toggle_side_panel(&mut self) {
         self.choose_right_panel(if self.right().is_some() { None } else { Some(self.last_right) });
+        self.tags_state.focus_tree = None;
     }
 }

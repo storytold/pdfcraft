@@ -448,6 +448,24 @@ trailer << /Root 1 0 R >>
     }
 
     #[test]
+    fn only_a_visible_explicit_tags_choice_asks_for_tree_focus() {
+        let mut h = figures_app();
+        let app = h.state_mut();
+        app.choose_right_panel(Some(crate::RightPanel::Tags));
+        assert!(app.tags_state.focus_tree.is_some());
+        // F4 closes the panel and shows it again without moving focus.
+        app.toggle_side_panel();
+        app.toggle_side_panel();
+        assert_eq!(app.right(), Some(crate::RightPanel::Tags));
+        assert!(app.tags_state.focus_tree.is_none());
+        // The expanded All tools view keeps the panel away, so no request stays pending behind it.
+        app.mode = crate::Mode::AllTools;
+        app.all_tools_full = true;
+        app.choose_right_panel(Some(crate::RightPanel::Tags));
+        assert!(app.tags_state.focus_tree.is_none());
+    }
+
+    #[test]
     fn a_tag_list_cut_short_at_the_walk_limit_says_so() {
         let mut h = figures_app();
         let ctx = h.ctx.clone();
