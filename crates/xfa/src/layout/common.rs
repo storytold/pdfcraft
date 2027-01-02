@@ -21,7 +21,8 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         } else if f.ui == Ui::DateTimeEdit {
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
         } else {
-            None
+            (f.ui == Ui::NumericEdit && f.data_picture.is_none() && f.display_picture.is_none())
+                .then_some(EmbedPicture::Decimal { plain_default: matches!(f.value, super::Value::Text(_)) })
         };
         let labels = (f.ui == Ui::ChoiceList && !f.item_values.is_empty()).then(|| ChoiceLabels::new(f));
         let mut src =
@@ -30,6 +31,45 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         out.insert(id.to_string(), src);
     }
     out
+}
+
+/// Plain decimal display for canonical numeric data (#8368). Shift the point in the
+/// original digits so a large integer never rounds through a binary float. Bound both
+/// the work and the added zeros, even for an exponent supplied by a tiny data node.
+pub(super) fn expand_exponent(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    if text.len() > 128 {
+        return None;
+    }
+    let (mantissa, power) = text.split_once(['e', 'E'])?;
+    let shift = power.parse::<i32>().ok().filter(|n| (-128..=128).contains(n))?;
+    let sign = if mantissa.starts_with('-') { "-" } else { "" };
+    let unsigned = mantissa.strip_prefix(['+', '-']).unwrap_or(mantissa);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let digits = format!("{whole}{fraction}");
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let point = i32::try_from(whole.len()).ok()?.checked_add(shift)?;
+    let plain = if point <= 0 {
+        format!("0.{}{digits}", "0".repeat(point.unsigned_abs() as usize))
+    } else {
+        let at = usize::try_from(point).ok()?;
+        if at >= digits.len() {
+            format!("{digits}{}", "0".repeat(at.saturating_sub(digits.len())))
+        } else {
+            format!("{}.{}", digits.get(..at)?, digits.get(at..)?)
+        }
+    };
+    let (integer, decimals) = plain.split_once('.').unwrap_or((&plain, ""));
+    let integer = integer.trim_start_matches('0');
+    let decimals = decimals.trim_end_matches('0');
+    let mut result = format!("{sign}{}", if integer.is_empty() { "0" } else { integer });
+    if !decimals.is_empty() {
+        result.push('.');
+        result.push_str(decimals);
+    }
+    Some(result)
 }
 
 /// What an embedded field shows: see [`collect_values`].
@@ -50,6 +90,9 @@ enum EmbedPicture {
     /// Display pattern and optional data pattern.
     Date(String, Option<String>),
     Time(String),
+    Decimal {
+        plain_default: bool,
+    },
 }
 
 /// A list's labelled value as far as one budget took it.
@@ -186,6 +229,12 @@ impl EmbedSource<'_> {
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {
+            // The page keeps rich defaults as authored, including any exponent.
+            (None, Some(EmbedPicture::Decimal { plain_default: false })) => self.default.clone(),
+            (value, Some(EmbedPicture::Decimal { .. })) => {
+                let v = value.unwrap_or_else(|| self.default.clone());
+                expand_exponent(&v).unwrap_or(v)
+            }
             (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
             (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,
