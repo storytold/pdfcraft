@@ -5,6 +5,67 @@ use crate::data::{date_letters, iso_to_pattern, pattern_to_iso, template_field};
 use crate::layout::date_pattern;
 use crate::model::{Template, Ui};
 
+/// A US accounting display picture with optional leading digits and exact cents.
+/// XFA 3.3 pp. 1177–1179: the parentheses reserve spaces on non-negative amounts.
+pub(crate) struct Accounting {
+    slots: usize,
+    grouped: bool,
+}
+
+impl Accounting {
+    pub(crate) fn parse(picture: &str) -> Option<Self> {
+        if picture.len() > 128 {
+            return None;
+        }
+        let whole = picture.trim().strip_prefix("num(en_US){(")?.strip_suffix(".99)}")?;
+        let prefix = whole.strip_suffix('9')?;
+        if !prefix.bytes().all(|c| matches!(c, b'z' | b',')) {
+            return None;
+        }
+        let mut groups = whole.split(',');
+        let first = groups.next()?.len();
+        let grouped = whole.contains(',');
+        if grouped && (!(1..=3).contains(&first) || !groups.all(|g| g.len() == 3)) {
+            return None;
+        }
+        Some(Self { slots: 1 + prefix.matches('z').count(), grouped })
+    }
+
+    /// Keep the digits as text. Leave amounts requiring rounding or extra slots alone. Spaces
+    /// around the amount don't count, as when scripts read the value.
+    pub(crate) fn show(&self, raw: &str) -> Option<String> {
+        let raw = raw.trim();
+        if raw.len() > 128 {
+            return None;
+        }
+        let number = raw.strip_prefix('-').unwrap_or(raw);
+        let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+        if whole.is_empty() || fraction.is_empty() && number.contains('.') || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let whole = whole.trim_start_matches('0');
+        let fraction = fraction.trim_end_matches('0');
+        if whole.len() > self.slots || fraction.len() > 2 {
+            return None;
+        }
+        let negative = raw.starts_with('-') && !(whole.is_empty() && fraction.is_empty());
+        let mut shown = String::from(if negative { "(" } else { " " });
+        if whole.is_empty() {
+            shown.push('0');
+        }
+        for (i, digit) in whole.chars().enumerate() {
+            if self.grouped && i > 0 && (whole.len() - i).is_multiple_of(3) {
+                shown.push(',');
+            }
+            shown.push(digit);
+        }
+        shown.push('.');
+        shown.push_str(&format!("{fraction:0<2}"));
+        shown.push(if negative { ')' } else { ' ' });
+        Some(shown)
+    }
+}
+
 /// The alternatives of a picture clause: its parts between `|`s that aren't inside braces or
 /// quotes.
 pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
