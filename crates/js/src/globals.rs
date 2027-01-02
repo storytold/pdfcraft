@@ -221,6 +221,47 @@ pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(Stri
     Ok((name, launch == 1.0 || launch == 2.0, ignored))
 }
 
+/// A link must be wholly inside the supplied rectangle. Map it into PDF
+/// user space while the script still sees the page geometry it was given.
+fn remove_links(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let first = arg(args, 0);
+    let (page, coords) = match named_params(&first, "nPage", ctx)? {
+        Some(o) => (o.get(js_string!("nPage"), ctx)?, o.get(js_string!("oCoords"), ctx)?),
+        None => (first, arg(args, 1)),
+    };
+    let page = page
+        .as_number()
+        .filter(|n| *n >= 0.0 && n.fract() == 0.0 && *n < usize::MAX as f64)
+        .ok_or_else(|| error("removeLinks needs a non-negative integer page"))? as usize;
+    let bad_rect = || error("removeLinks needs four finite coordinates in left, top, right, bottom order");
+    let array = JsArray::from_object(coords.as_object().filter(|o| o.is_array()).ok_or_else(bad_rect)?.clone())?;
+    if array.length(ctx)? != 4 {
+        return Err(bad_rect());
+    }
+    let mut bounds = [0.0; 4];
+    for (i, x) in bounds.iter_mut().enumerate() {
+        *x = array.get(i as u32, ctx)?.as_number().filter(|v| v.is_finite()).ok_or_else(bad_rect)?;
+    }
+    let mut h = host(ctx)?.borrow_mut();
+    if h.calculate_depth != 0 || !matches!(h.event_name.as_str(), "Console" | "Mouse Up") {
+        return Err(error("removeLinks requires a click or the console"));
+    }
+    let crop = h.doc.page_boxes.get(page).ok_or_else(|| error("removeLinks page is outside the document"))?[1];
+    let rotation = h.doc.page_rotations.get(page).copied().unwrap_or(0);
+    let rect = crate::unrotate_rect(bounds, crop, rotation);
+    if !rect.iter().all(|n| n.is_finite()) || rect[0] >= rect[2] || rect[1] >= rect[3] {
+        return Err(bad_rect());
+    }
+    // A loop over pages needs just one pass over each annotation array.
+    if h.requests.iter().any(|r| matches!(r, Request::RemoveLinks {page:p,..} if *p==page)) {
+        return Err(error("removeLinks supports one rectangle per page in each run"));
+    }
+    if !h.request(Request::RemoveLinks { page, rect }) {
+        return Err(error("removeLinks exceeds the script request budget"));
+    }
+    Ok(JsValue::undefined())
+}
+
 /// `this.exportDataObject(…)`: asks the viewer to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (name, open, ignored) = data_object(args, ctx)?;
@@ -581,10 +622,11 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
+        ("removeLinks", 2, NativeFunction::from_fn_ptr(remove_links)),
         ("print", 1, NativeFunction::from_fn_ptr(print)),
         ("submitForm", 1, NativeFunction::from_fn_ptr(submit_form)),
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),

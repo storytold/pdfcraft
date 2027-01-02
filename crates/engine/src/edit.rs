@@ -709,6 +709,10 @@ pub enum Edit {
         page: usize,
         index: usize,
     },
+    /// Remove enclosed links, one default user-space rectangle per selected page.
+    RemoveLinksIn {
+        areas: std::collections::BTreeMap<usize, [f64; 4]>,
+    },
     /// Remove all links (on `pages`, or everywhere).
     RemoveLinks {
         pages: Option<Vec<usize>>,

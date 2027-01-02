@@ -1,6 +1,8 @@
 //! Links (ISO 32000-2 §12.5.6.5): create, edit and remove link annotations with Acrobat's Link
 //! Properties (appearance and a go-to-page or open-a-web-page action).
 
+use std::collections::BTreeMap;
+
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
 use crate::{AnnotError, annots, page_ref, page_refs, set_annots};
@@ -426,6 +428,50 @@ pub fn delete(doc: &mut Document, page: usize, index: usize) -> Result<(), Annot
     let mut list = annots(doc, p);
     list.remove(index);
     Ok(set_annots(doc, p, list)?)
+}
+
+fn enclosed_link(doc: &Document, entry: &Object, [left, bottom, right, top]: [f64; 4]) -> bool {
+    let annotation = doc.resolve(entry);
+    let Some(dict) = annotation.as_dict().filter(|d| d.name(b"Subtype") == Some(b"Link")) else { return false };
+    let Some(rect) = dict.get(b"Rect").map(|r| doc.resolve(r)) else { return false };
+    let Some([x0, y0, x1, y1]) = rect.as_array().map(Vec::as_slice) else { return false };
+    // Subtracting a rotated coordinate from a fractional crop boundary
+    // can shift the edge by a few ulps. Use the same tolerance for the
+    // undo preflight and removal, well below a visible user-space unit.
+    const SLOP: f64 = 1e-9;
+    let inside = |v: &Object, lo: f64, hi: f64| doc.resolve(v).as_f64().is_some_and(|x| (lo - SLOP..=hi + SLOP).contains(&x));
+    inside(x0, left, right) && inside(x1, left, right) && inside(y0, bottom, top) && inside(y1, bottom, top)
+}
+
+/// Check for a match before creating a script undo step. Look at the actual
+/// page entries, including inline links and objects shared by multiple pages.
+pub fn has_links_in(doc: &Document, areas: &BTreeMap<usize, [f64; 4]>) -> Result<bool, AnnotError> {
+    let pages = page_refs(doc)?;
+    Ok(areas.iter().any(|(&index, &rect)| pages.get(index).is_some_and(|&page| annots(doc, page).iter().any(|a| enclosed_link(doc, a, rect)))))
+}
+
+/// Remove only links wholly enclosed by each page's rectangle in default
+/// user space. Filter each array once, preserving the order of every survivor.
+pub fn remove_in(doc: &mut Document, areas: &BTreeMap<usize, [f64; 4]>) -> Result<(), AnnotError> {
+    let pages = page_refs(doc)?;
+    for (&index, &rect) in areas {
+        let page = *pages.get(index).ok_or_else(|| AnnotError::Invalid("link page is out of range".into()))?;
+        let mut list = annots(doc, page);
+        let before = list.len();
+        list.retain(|a| !enclosed_link(doc, a, rect));
+        if list.len() != before {
+            // Replace this page's reference, leaving a shared /Annots array
+            // untouched for pages outside the selection.
+            doc.update_dict(page, |d| {
+                if list.is_empty() {
+                    d.remove(b"Annots");
+                } else {
+                    d.set(b"Annots".to_vec(), Object::Array(list));
+                }
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// Remove every link on `pages` (all when `None`). Returns how many went.

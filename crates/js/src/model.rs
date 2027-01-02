@@ -338,6 +338,11 @@ impl Message {
 pub enum Request {
     /// `this.resetForm([names])` (empty: every field).
     Reset(Vec<String>),
+    /// Delete links enclosed by a rectangle in default PDF user space.
+    RemoveLinks {
+        page: usize,
+        rect: [f64; 4],
+    },
     Print,
     /// `this.pageNum = n` (0-based).
     GoToPage(usize),
