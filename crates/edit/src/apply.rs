@@ -1,8 +1,8 @@
 use pdfcraft_fonts::shaped_text::{is_thai, thai_refusal, thai_width};
 
 use super::marks::{
-    Background, Context, HeaderFooter, HeaderFooterMark, MarkKind, MarkText, SETTINGS_KEY, Watermark, add_picture_resource, bates_start, expand,
-    matrix_number, n, picture, read, rgb, shrink_matrix,
+    Background, Context, HeaderFooter, HeaderFooterMark, MarkKind, MarkText, SETTINGS_KEY, Watermark, add_picture_resource, bates_start,
+    bates_starts, expand, matrix_number, n, picture, read, rgb, shrink_matrix,
 };
 use super::place::{
     END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, content_list, contents, first_wrapper, free_font_name, insert_at,
@@ -215,8 +215,9 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
             u32::MAX
         )));
     }
-    // The same goes for Bates numbers: the last selected page must still fit in a u64.
-    let bates0 = hf.text.iter().find_map(|t| bates_start(t)).unwrap_or(1);
+    // The same goes for Bates numbers: the last selected page must still fit in a u64, counted
+    // from the highest start, as each token has its own.
+    let bates0 = hf.text.iter().flat_map(|t| bates_starts(t)).max().unwrap_or(1);
     if bates0.checked_add(pages.len().saturating_sub(1) as u64).is_none() {
         return Err(EditError::Invalid(format!(
             "the Bates start number {bates0} leaves no room for {} pages (Bates numbers stop at {})",
@@ -249,19 +250,18 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     let number_of = |k: usize| {
         u32::try_from(u64::from(hf.start_number) + k as u64).map_err(|_| EditError::Invalid("the header page numbers are too large".into()))
     };
-    let bates_of = |k: usize| bates0.checked_add(k as u64).ok_or_else(|| EditError::Invalid("the Bates numbers are too large".into()));
     // Every Thai line drawn on any page (a Bates prefix may join a template's Thai), for its fonts.
     let mut thai_lines = std::collections::BTreeSet::new();
     if hf.text.iter().any(|t| t.chars().any(is_thai)) {
         for k in 0..pages.len() {
-            let (number, bates) = (number_of(k)?, bates_of(k)?);
-            thai_lines.extend(hf.text.iter().flat_map(|t| expand(t, number, count, bates, cx).lines().map(str::to_owned).collect::<Vec<_>>()));
+            let number = number_of(k)?;
+            thai_lines.extend(hf.text.iter().flat_map(|t| expand(t, number, count, k as u64, cx).lines().map(str::to_owned).collect::<Vec<_>>()));
         }
     }
     let thai = MarkText::new(doc, &all, pages, thai_lines.iter().map(String::as_str))?;
     for (k, &i) in pages.iter().enumerate() {
         let page = &all[i];
-        let (number, bates) = (number_of(k)?, bates_of(k)?);
+        let number = number_of(k)?;
         // The page resource the face is added under: the usual name, unless the page already
         // draws another font by it, which must not change under the header.
         let preferred = match hf.font {
@@ -272,7 +272,7 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
         let base = hf.font.base_font(false, false);
         let resource = free_font_name(doc, &page_fonts(doc, page), preferred, base);
         // Bates slots get a stream of their own, so removing Bates numbers leaves the rest.
-        let draw = Slots { hf, size: page.display_size(doc), number, count, bates, cx, resource: &resource, thai: &thai };
+        let draw = Slots { hf, size: page.display_size(doc), number, count, bates_offset: k as u64, cx, resource: &resource, thai: &thai };
         let streams: Vec<(bool, Vec<u8>)> = [false, true]
             .into_iter()
             .filter_map(|b| draw.body(|t| bates_start(t).is_some() == b).map(|body| (b, body)))
@@ -329,7 +329,8 @@ struct Slots<'a> {
     size: (f64, f64),
     number: u32,
     count: usize,
-    bates: u64,
+    /// How many pages of the range come before this one.
+    bates_offset: u64,
     cx: &'a Context,
     resource: &'a str,
     thai: &'a MarkText,
@@ -352,7 +353,7 @@ impl Slots<'_> {
                 continue;
             }
             any = true;
-            let lines: Vec<String> = expand(template, self.number, self.count, self.bates, self.cx).lines().map(str::to_owned).collect();
+            let lines: Vec<String> = expand(template, self.number, self.count, self.bates_offset, self.cx).lines().map(str::to_owned).collect();
             let header = slot < 3;
             let line_h = size * 1.2;
             for (li, line) in lines.iter().enumerate() {
