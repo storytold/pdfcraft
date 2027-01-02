@@ -4,6 +4,7 @@ mod convert_colours_cmyk_initial;
 mod convert_colours_shared;
 mod convert_colours_streams;
 mod flatten_optional_content;
+mod flatten_signature_parent;
 mod hairlines_extgstate_lw;
 mod hairlines_form_inherits_width;
 mod hairlines_paths;

@@ -248,7 +248,7 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
         Divider::horizontal().show(ui);
         if row(ui, tl!("Flatten comments"), can_modify) {
             view.session.comments.select(None);
-            action = Some(CanvasAction::Edit(Box::new(Edit::Flatten { comments: true, fields: false })));
+            action = Some(CanvasAction::Edit(Box::new(Edit::Flatten { comments: true, fields: false, keep_signature_fields: false })));
         }
     }
     action

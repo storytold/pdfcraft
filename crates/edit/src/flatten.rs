@@ -113,10 +113,23 @@ fn upright(m: [f64; 6], degrees: i64, rect: [f64; 4]) -> [f64; 6] {
     ]
 }
 
+/// What [`flatten_with`] flattens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlattenOptions {
+    /// Every comment.
+    pub comments: bool,
+    /// Every form field.
+    pub fields: bool,
+    /// With `fields`: leave signature fields (signed or not) as they are, so a form can be filled,
+    /// flattened, and then signed in the signature field it was prepared with. This keeps the
+    /// fields; it does not validate a signature or authorize rewriting a signed document.
+    pub keep_signature_fields: bool,
+}
+
 #[derive(Clone, Copy)]
 enum Which {
     /// Every comment and/or every form field.
-    Comments { comments: bool, fields: bool },
+    Comments(FlattenOptions),
     /// Fill & Sign text, marks and signatures only.
     FillSign,
 }
@@ -127,11 +140,11 @@ fn selected(doc: &Document, d: &Dict, which: Which) -> bool {
         // Comments are what the comment list calls comments: links, pop-ups and the non-markup
         // multimedia and print-production annotations (3D, Screen, Movie, RichMedia,
         // PrinterMark, TrapNet, Watermark) are neither comments nor fields, and stay (#3087).
-        Which::Comments { comments, fields } => {
+        Which::Comments(o) => {
             if subtype == b"Widget" {
-                fields
+                o.fields && !(o.keep_signature_fields && is_signature_field(doc, d))
             } else {
-                comments && pdfcraft_annot::is_comment_subtype(&String::from_utf8_lossy(subtype))
+                o.comments && pdfcraft_annot::is_comment_subtype(&String::from_utf8_lossy(subtype))
             }
         }
         Which::FillSign => !matches!(subtype, b"Link" | b"Popup" | b"Widget") && pdfcraft_annot::is_fill_sign(doc, d),
@@ -309,7 +322,13 @@ fn property_name(existing: &Dict, pending: &Dict, n: &mut u64) -> Option<String>
 /// Flatten comments and/or form fields on `pages`. Returns how many annotations were merged
 /// into page content.
 pub fn flatten(doc: &mut Document, pages: &[usize], comments: bool, fields: bool) -> Result<usize, EditError> {
-    flatten_which(doc, pages, Which::Comments { comments, fields })
+    flatten_with(doc, pages, FlattenOptions { comments, fields, keep_signature_fields: false })
+}
+
+/// [`flatten`] with every option. Kept signature fields are not counted. Whether a signed document
+/// may be rewritten is the caller's to check.
+pub fn flatten_with(doc: &mut Document, pages: &[usize], options: FlattenOptions) -> Result<usize, EditError> {
+    flatten_which(doc, pages, Which::Comments(options))
 }
 
 /// Bake Fill & Sign text, marks and signatures into `pages` and remove those annotations.
@@ -600,7 +619,7 @@ fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<usize
     }
     // A field whose widgets are on no page has nothing to draw, but flattening every field of the
     // document must still take it out of the form, or other software keeps seeing one (#1470).
-    let orphans = matches!(which, Which::Comments { fields: true, .. }) && (0..all.len()).all(|i| pages.contains(&i));
+    let orphans = matches!(which, Which::Comments(o) if o.fields) && (0..all.len()).all(|i| pages.contains(&i));
     if !removed_widgets.is_empty() || orphans {
         let on_page: HashSet<ObjRef> = page_list(doc)
             .iter()
@@ -608,7 +627,8 @@ fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<usize
             .flatten()
             .filter_map(|e| e.as_ref())
             .collect();
-        prune_fields(doc, &removed_widgets, orphans.then_some(&on_page))?;
+        let keep_signatures = matches!(which, Which::Comments(o) if o.keep_signature_fields);
+        prune_fields(doc, &removed_widgets, orphans.then_some(&on_page), keep_signatures)?;
     }
     Ok(drawn)
 }
@@ -619,17 +639,15 @@ thread_local! {
     pub(crate) static KEEP_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether the field at `r` is a signature field: its `/FT`, or the nearest one up its `/Parent`
-/// chain (field types are inherited). The walk stops after 64 parents, so a cycle ends.
-fn is_signature_field(doc: &Document, r: ObjRef) -> bool {
-    let mut node = r;
+/// Whether the field or widget `field` is a signature field: its `/FT`, or the nearest one up its
+/// `/Parent` chain (field types are inherited). The walk stops after 64 parents, so a cycle ends.
+fn is_signature_field(doc: &Document, field: &Dict) -> bool {
+    let mut node = field.clone();
     for _ in 0..=64 {
-        let obj = doc.get(node);
-        let Some(d) = obj.as_dict() else { return false };
-        if let Some(ft) = d.get(b"FT").map(|v| doc.resolve(v)).and_then(|v| v.as_name().map(|n| n.to_vec())) {
+        if let Some(ft) = node.get(b"FT").map(|v| doc.resolve(v)).and_then(|v| v.as_name().map(|n| n.to_vec())) {
             return ft == b"Sig";
         }
-        let Some(parent) = d.get(b"Parent").and_then(|p| p.as_ref()) else { return false };
+        let Some(parent) = node.get(b"Parent").and_then(|p| doc.resolve(p).as_dict().cloned()) else { return false };
         node = parent;
     }
     false
@@ -644,7 +662,10 @@ fn is_signature_field(doc: &Document, r: ObjRef) -> bool {
 /// listed ones, and what survives is listed, so the widget left on the page belongs to the form
 /// and its tree no longer holds the widgets flattened away. A document with no form dictionary
 /// gets one only to list such a field.
-fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&HashSet<ObjRef>>) -> Result<(), EditError> {
+///
+/// `keep_signatures` also keeps the signature fields on no page. A signature-typed parent whose
+/// last kid was flattened still goes: kept, it would be a new signature field without a widget.
+fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&HashSet<ObjRef>>, keep_signatures: bool) -> Result<(), EditError> {
     let Some(root) = doc.root() else { return Ok(()) };
     let af = doc.get(root).as_dict().and_then(|d| d.get(b"AcroForm").cloned());
     let af_ref = af.as_ref().and_then(Object::as_ref);
@@ -662,6 +683,7 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
         widgets: &HashSet<ObjRef>,
         on_page: Option<&HashSet<ObjRef>>,
         known: &mut HashMap<ObjRef, (bool, Option<usize>)>,
+        keep_signatures: bool,
         depth: usize,
     ) -> (bool, bool) {
         #[cfg(test)]
@@ -685,7 +707,7 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
             return (true, false);
         }
         let Some(kids) = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()) else {
-            let survives = on_page.is_none_or(|p| p.contains(&r));
+            let survives = on_page.is_none_or(|p| p.contains(&r)) || (keep_signatures && is_signature_field(doc, &d));
             known.insert(r, (survives, None));
             return (survives, false);
         };
@@ -694,7 +716,7 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
             .iter()
             .filter(|k| {
                 k.as_ref().is_none_or(|kr| {
-                    let (survives, kid_cut) = keep(doc, kr, widgets, on_page, known, depth + 1);
+                    let (survives, kid_cut) = keep(doc, kr, widgets, on_page, known, keep_signatures, depth + 1);
                     cut |= kid_cut;
                     survives
                 })
@@ -704,17 +726,18 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
         if survivors.len() != kids.len() {
             let _ = doc.update_dict(r, |d| d.set(b"Kids".to_vec(), Object::Array(survivors.clone())));
         }
-        known.insert(r, (!survivors.is_empty(), cut.then_some(depth)));
-        (!survivors.is_empty(), cut)
+        let survives = !survivors.is_empty() || (kids.is_empty() && keep_signatures && is_signature_field(doc, &d));
+        known.insert(r, (survives, cut.then_some(depth)));
+        (survives, cut)
     }
     let mut known = HashMap::new();
     let mut survivors: Vec<Object> =
-        fields.iter().filter(|f| f.as_ref().is_none_or(|r| keep(doc, r, widgets, on_page, &mut known, 0).0)).cloned().collect();
+        fields.iter().filter(|f| f.as_ref().is_none_or(|r| keep(doc, r, widgets, on_page, &mut known, keep_signatures, 0).0)).cloned().collect();
     // Then the trees of the widgets left on the pages that the listed ones did not reach.
     let unlisted: Vec<ObjRef> = widget_roots(doc, &known).into_iter().filter(|(_, top)| !known.contains_key(top)).map(|(_, top)| top).collect();
     let mut adopted = HashSet::new();
     for top in unlisted {
-        if adopted.insert(top) && keep(doc, top, widgets, on_page, &mut known, 0).0 {
+        if adopted.insert(top) && keep(doc, top, widgets, on_page, &mut known, keep_signatures, 0).0 {
             survivors.push(Object::Ref(top));
         }
     }
@@ -724,7 +747,7 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
     let drawn_tops: Vec<ObjRef> = widgets.iter().filter_map(|w| field_top(doc, *w, &mut kids_of)).collect();
     for top in drawn_tops {
         if !known.contains_key(&top) {
-            keep(doc, top, widgets, on_page, &mut known, 0);
+            keep(doc, top, widgets, on_page, &mut known, keep_signatures, 0);
         }
     }
     // A field taken out of a kept parent's `/Kids` leaves `/Fields` as long as it was, and still
@@ -766,7 +789,7 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
         }
     }
     // #2670: with no signature field left, the form no longer claims to hold signatures.
-    if !surviving.iter().any(|&r| is_signature_field(doc, r)) {
+    if !surviving.iter().any(|&r| doc.get(r).as_dict().is_some_and(|d| is_signature_field(doc, d))) {
         af_dict.remove(b"SigFlags");
     }
     match af_ref.filter(|_| had_form) {
