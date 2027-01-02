@@ -23,6 +23,7 @@ use std::rc::Rc;
 use pdfcraft_content::{Matrix, Op, Pieces, contains, num, overlaps, serialize_ops, string};
 use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ImageBudget, MAX_PAGE_FORMS, ObjRef, Object, Stream};
 
+use crate::held::Held;
 use crate::{RedactError, Report, image, page_streams, tags};
 use pdfcraft_fonts::pdf::Metrics;
 
@@ -32,7 +33,7 @@ mod layers;
 mod prune;
 
 use layers::strip_hidden_layers;
-use prune::{clip_out, extgstate_font, prune_form_resources};
+use prune::{clip_out, extgstate_font, form_resources};
 pub(crate) use prune::{
     prune, prune_patterns, prune_properties, reference_chain, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn, with_aliases,
 };
@@ -227,7 +228,13 @@ pub(crate) struct Scope<'a> {
     pub removed: Option<Vec<Removed>>,
     /// How many text operators have been shown, for [`Removed::op`].
     shown: usize,
-    used_names: Vec<Vec<u8>>,
+    /// The number in the last name [`fresh_name`] gave.
+    last_name: usize,
+    /// What text without a usable font is measured by, made once for all the forms walked.
+    fallback: Rc<Metrics>,
+    /// The lists of the resources objects that forms have as their own, made once for all the forms with
+    /// the same one: the walk adds objects and leaves those that are there as they are.
+    lists: KeptLists,
     depth: usize,
     /// Form entries and decoded bytes left for this page, its content streams already charged:
     /// shared forms drawn from other shared forms would otherwise multiply the work with every
@@ -263,7 +270,9 @@ impl<'a> Scope<'a> {
             shown: 0,
             fonts: HashMap::new(),
             gs_fonts: HashMap::new(),
-            used_names: Vec::new(),
+            last_name: 0,
+            fallback: Rc::new(Metrics::fallback()),
+            lists: KeptLists::default(),
             depth: 0,
             budget,
         }
@@ -444,15 +453,15 @@ fn cmap_vertical(doc: &Document, s: &Stream, depth: usize) -> bool {
     vertical || ops.skipped() > 0
 }
 
+/// A name for a rewritten XObject that `xobjects` doesn't have and that wasn't given before: the
+/// numbers only go up.
 fn fresh_name(scope: &mut Scope<'_>, xobjects: &Dict) -> Vec<u8> {
-    let mut i = scope.used_names.len() + 1;
     loop {
-        let n = format!("PCRedacted{i}").into_bytes();
-        if !xobjects.contains(&n) && !scope.used_names.contains(&n) {
-            scope.used_names.push(n.clone());
-            return n;
+        scope.last_name += 1;
+        let name = format!("PCRedacted{}", scope.last_name).into_bytes();
+        if !xobjects.contains(&name) {
+            return name;
         }
-        i += 1;
     }
 }
 
@@ -492,7 +501,7 @@ fn uses_patterns(out: &mut Output, gs: &Gs, fills: bool, strokes: bool) {
 pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], resources: &Dict, ctm: Matrix) -> Output {
     let gs = Gs {
         ctm,
-        font: Rc::new(Metrics::fallback()),
+        font: scope.fallback.clone(),
         vertical: false,
         size: 0.0,
         char_spacing: 0.0,
@@ -510,14 +519,15 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
         stroke_pattern: None,
         type3_inherits: false,
     };
-    process_from(doc, scope, streams, resources, gs)
+    let lists = Rc::new(Lists::of(doc, resources));
+    process_from(doc, scope, streams, resources, lists, gs)
 }
 
 /// [`process`] from graphics state `gs`: a form XObject starts with its caller's, text state
 /// included (ISO 32000-2 §8.10.1), so text it shows without setting a font of its own is placed
 /// with the caller's font, size and spacing, as the renderer places it.
-fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], resources: &Dict, gs: Gs) -> Output {
-    let mut walk = Walk::new(doc, resources, gs);
+fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], resources: &Dict, lists: Rc<Lists>, gs: Gs) -> Output {
+    let mut walk = Walk::new(lists, gs, scope.fallback.clone());
     // The streams are one content stream in pieces, which may be split between any two tokens
     // (ISO 32000-2 §7.8.2): an operator's operands can end one piece and the operator start the
     // next. Parse them joined, then give each operator back to the piece its keyword is in.
@@ -533,7 +543,7 @@ fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], 
     let original = parsed.ops.clone();
     let mut forced_change = false;
     if scope.layers_enabled {
-        let props = res_dict(doc, resources, b"Properties");
+        let props = Held::of(doc, resources, b"Properties");
         let (kept, removed) = strip_hidden_layers(doc, scope, parsed.ops, &props);
         parsed.ops = kept;
         if removed > 0 {
@@ -617,6 +627,62 @@ struct Piece {
     changed: bool,
 }
 
+/// What the names in a scope's content stand for. A form without resources of its own shares its caller's:
+/// a page can list many thousands of XObjects and draw them all.
+struct Lists {
+    fonts: Dict,
+    ext_gstates: Dict,
+    xobjects: Dict,
+    /// The pattern names, which a Type 3 glyph without resources may paint with.
+    patterns: Vec<Vec<u8>>,
+}
+
+impl Lists {
+    fn of(doc: &Document, resources: &Dict) -> Self {
+        Self {
+            fonts: res_dict(doc, resources, b"Font"),
+            ext_gstates: res_dict(doc, resources, b"ExtGState"),
+            xobjects: res_dict(doc, resources, b"XObject"),
+            patterns: Held::of(doc, resources, b"Pattern").iter().map(|(n, _)| n.to_vec()).collect(),
+        }
+    }
+}
+
+/// The most entries that [`KeptLists`] holds, unless one list alone has more.
+const MAX_KEPT_ENTRIES: usize = 1 << 16;
+
+/// The lists of resources objects, by the object. Many such objects can name one long list, and each has a copy
+/// of it here, so what is kept has a limit: past it, all are dropped and made again when they are needed.
+#[derive(Default)]
+struct KeptLists {
+    kept: HashMap<ObjRef, Rc<Lists>>,
+    entries: usize,
+}
+
+impl KeptLists {
+    fn of(&mut self, doc: &Document, at: ObjRef, resources: &Dict) -> Rc<Lists> {
+        if let Some(lists) = self.kept.get(&at) {
+            return lists.clone();
+        }
+        let lists = Rc::new(Lists::of(doc, resources));
+        let entries = lists.fonts.len() + lists.ext_gstates.len() + lists.xobjects.len() + lists.patterns.len();
+        if self.entries.saturating_add(entries) > MAX_KEPT_ENTRIES {
+            self.kept.clear();
+            self.entries = 0;
+        }
+        self.entries = self.entries.saturating_add(entries);
+        self.kept.insert(at, lists.clone());
+        lists
+    }
+}
+
+/// The scope that draws an XObject.
+struct Caller<'a> {
+    gs: &'a Gs,
+    resources: &'a Dict,
+    lists: &'a Rc<Lists>,
+}
+
 /// The interpreter state carried across the operators of a scope.
 struct Walk {
     gs: Gs,
@@ -629,11 +695,9 @@ struct Walk {
     too_deep: bool,
     tm: Matrix,
     tlm: Matrix,
-    fonts_res: Dict,
-    ext_gstates: Dict,
-    xobjects: Dict,
-    /// This scope's pattern names, which a Type 3 glyph without resources may paint with.
-    patterns: Vec<Vec<u8>>,
+    lists: Rc<Lists>,
+    /// The rewritten forms and images, by the names this scope draws them with.
+    added: Dict,
     fallback: Rc<Metrics>,
     /// The current path: its operators, its bounding box in user space, and whether it clips.
     path: Vec<Op>,
@@ -653,18 +717,16 @@ struct Walk {
 }
 
 impl Walk {
-    fn new(doc: &Document, resources: &Dict, gs: Gs) -> Self {
+    fn new(lists: Rc<Lists>, gs: Gs, fallback: Rc<Metrics>) -> Self {
         Self {
             gs,
             stack: Vec::new(),
             too_deep: false,
             tm: Matrix::IDENTITY,
             tlm: Matrix::IDENTITY,
-            fonts_res: res_dict(doc, resources, b"Font"),
-            ext_gstates: res_dict(doc, resources, b"ExtGState"),
-            xobjects: res_dict(doc, resources, b"XObject"),
-            patterns: res_dict(doc, resources, b"Pattern").iter().map(|(n, _)| n.to_vec()).collect(),
-            fallback: Rc::new(Metrics::fallback()),
+            lists,
+            added: Dict::new(),
+            fallback,
             path: Vec::new(),
             path_box: None,
             clip: false,
@@ -952,13 +1014,13 @@ impl Walk {
             b"J" => self.gs.line_cap = last.map_or(self.gs.line_cap, |j| j as i64),
             _ => {
                 if let Some((font, vertical, size, glyph_shift)) =
-                    op.last_name().and_then(|n| extgstate_font(doc, scope, &self.ext_gstates, n, &self.fallback))
+                    op.last_name().and_then(|n| extgstate_font(doc, scope, &self.lists.ext_gstates, n, &self.fallback))
                 {
                     (self.gs.font, self.gs.vertical, self.gs.size, self.gs.glyph_shift) = (font, vertical, size, glyph_shift);
                     // As for `Tf`: a Type 3 font without /Resources paints through this scope's.
-                    self.gs.type3_inherits = op.last_name().is_some_and(|n| extgstate_type3_inherits(doc, &self.ext_gstates, n));
+                    self.gs.type3_inherits = op.last_name().is_some_and(|n| extgstate_type3_inherits(doc, &self.lists.ext_gstates, n));
                 }
-                if let Some(state) = op.name(0).and_then(|n| self.ext_gstates.get(n)).and_then(|s| doc.resolve(s).as_dict().cloned()) {
+                if let Some(state) = op.name(0).and_then(|n| self.lists.ext_gstates.get(n)).and_then(|s| doc.resolve(s).as_dict().cloned()) {
                     let num = |key: &[u8]| state.get(key).and_then(|v| doc.resolve(v).as_f64());
                     self.gs.line_width = num(b"LW").unwrap_or(self.gs.line_width);
                     self.gs.miter_limit = num(b"ML").unwrap_or(self.gs.miter_limit);
@@ -977,7 +1039,7 @@ impl Walk {
         (self.gs.font, self.gs.vertical, self.gs.type3_inherits, self.gs.glyph_shift) = match scope.fonts.get(name) {
             Some(f) => f.clone(),
             None => {
-                let font_dict = self.fonts_res.get(name).and_then(|f| doc.resolve(f).as_dict().cloned());
+                let font_dict = self.lists.fonts.get(name).and_then(|f| doc.resolve(f).as_dict().cloned());
                 let m = font_dict.as_ref().map_or_else(|| self.fallback.clone(), |d| Rc::new(Metrics::from_dict(doc, d)));
                 let f = (
                     m,
@@ -1041,7 +1103,7 @@ impl Walk {
         // A Type 3 glyph without resources of its own paints through this scope's: keep every
         // pattern it could select, as with a form that has no /Resources.
         if self.gs.type3_inherits {
-            self.out.patterns_painted.extend(self.patterns.iter().cloned());
+            self.out.patterns_painted.extend(self.lists.patterns.iter().cloned());
             self.out.keeps_all_patterns = true;
         }
         let o = op.op.as_slice();
@@ -1144,7 +1206,8 @@ impl Walk {
         // An image mask paints with the fill colour, and a form's content is interpreted with a
         // graphics state of its own, so a pattern it inherits from here is never recorded inside it.
         uses_patterns(&mut self.out, &self.gs, true, true);
-        let Some(new) = xobject(doc, scope, &op, &self.gs, resources, &mut self.xobjects, &mut self.out) else { return Some(op) };
+        let from = Caller { gs: &self.gs, resources, lists: &self.lists };
+        let Some(new) = xobject(doc, scope, &op, &from, &mut self.added, &mut self.out) else { return Some(op) };
         piece.changed = true;
         piece.ops.extend(new);
         None
@@ -1187,7 +1250,7 @@ fn clean_replacements(
     if keeps {
         affected.extend(keep::undrawn_blocks(original));
     }
-    let properties = res_dict(doc, resources, b"Properties");
+    let properties = Held::of(doc, resources, b"Properties");
     for (ops, changed) in processed {
         for op in ops {
             if !(op.is("BDC") || op.is("DP")) || !affected.contains(&op.span.start) {
@@ -1420,17 +1483,10 @@ fn form_data(doc: &Document, scope: &mut Scope<'_>, s: &Stream, name: &[u8], r: 
 }
 
 /// `Do`: `None` = leave the operator alone; `Some(None)` = drop it; `Some(Some(op))` = replace it.
-fn xobject(
-    doc: &mut Document,
-    scope: &mut Scope<'_>,
-    op: &Op,
-    gs: &Gs,
-    resources: &Dict,
-    xobjects: &mut Dict,
-    out: &mut Output,
-) -> Option<Option<Op>> {
+fn xobject(doc: &mut Document, scope: &mut Scope<'_>, op: &Op, from: &Caller<'_>, added: &mut Dict, out: &mut Output) -> Option<Option<Op>> {
+    let Caller { gs, resources, lists } = *from;
     let name = op.last_name()?.to_vec();
-    let r = xobjects.get(&name)?.as_ref()?;
+    let r = added.get(&name).or_else(|| lists.xobjects.get(&name))?.as_ref()?;
     let obj = doc.get(r);
     let Object::Stream(s) = &*obj else { return None };
     // `/Subtype` may be written by reference, and the renderer follows it: an image named that way
@@ -1463,8 +1519,8 @@ fn xobject(
                 Ok(None) => None,
                 Ok(Some(new)) => {
                     let nr = doc.add(Object::Stream(new));
-                    let n = fresh_name(scope, xobjects);
-                    xobjects.set(n.clone(), Object::Ref(nr));
+                    let n = fresh_name(scope, &lists.xobjects);
+                    added.set(n.clone(), Object::Ref(nr));
                     out.xobjects.push((n.clone(), nr));
                     out.replaced.push(name);
                     out.doomed.push(r);
@@ -1541,12 +1597,17 @@ fn xobject(
                 Ok(d) => d,
                 Err(leave_or_drop) => return leave_or_drop,
             };
-            let own = s.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned());
-            let res = own.clone().unwrap_or_else(|| resources.clone());
+            let own = s.dict.get(b"Resources").map(|r| (r.as_ref(), doc.resolve(r)));
+            let own = own.as_ref().and_then(|(at, own)| Some((*at, own.as_dict()?)));
+            let (res, lists_inside) = match own {
+                Some((Some(at), own)) => (own, scope.lists.of(doc, at, own)),
+                Some((None, own)) => (own, Rc::new(Lists::of(doc, own))),
+                None => (resources, lists.clone()),
+            };
             let saved_fonts = std::mem::take(&mut scope.fonts);
             let saved_gs_fonts = std::mem::take(&mut scope.gs_fonts);
             scope.depth += 1;
-            let inner = process_from(doc, scope, std::slice::from_ref(&data), &res, Gs { ctm: fctm, ..gs.clone() });
+            let inner = process_from(doc, scope, std::slice::from_ref(&data), res, lists_inside, Gs { ctm: fctm, ..gs.clone() });
             scope.depth -= 1;
             scope.fonts = saved_fonts;
             scope.gs_fonts = saved_gs_fonts;
@@ -1586,19 +1647,19 @@ fn xobject(
                 // content) would keep what the rewrite removed.
                 dict.remove(b"PCAdded");
             }
-            let mut cleaned_res = res.clone();
-            // Install rewritten nested forms before finding live property names: a new form may
-            // still inherit its caller's resources, and its new Do name must resolve here.
-            // `prune_form_resources` below then drops the XObjects this form no longer draws, the
-            // ones it replaced among them, keeping those a form drawing through these resources
-            // still draws.
-            if !inner.xobjects.is_empty() {
-                let mut xo = res_dict(doc, &cleaned_res, b"XObject");
-                for (name, reference) in &inner.xobjects {
-                    xo.set(name.clone(), Object::Ref(*reference));
-                }
-                cleaned_res.set(b"XObject".to_vec(), Object::Dict(xo));
-            }
+            // The rewritten nested forms are installed, and the XObjects this form no longer draws
+            // dropped, before finding live property names: a new form may still inherit its caller's
+            // resources, and its new Do name must resolve here.
+            let mut cleaned_res = match &new_data {
+                Some(data) => match form_resources(doc, &mut scope.budget, res, &inner.xobjects, std::slice::from_ref(data)) {
+                    Ok(cleaned) => cleaned,
+                    Err(error) => {
+                        out.error = Some(error);
+                        return None;
+                    }
+                },
+                None => res.clone(),
+            };
             if let Some(data) = &new_data {
                 let content = std::slice::from_ref(data);
                 match prune_properties(doc, &mut scope.budget, &mut cleaned_res, content) {
@@ -1608,10 +1669,6 @@ fn xobject(
                         return None;
                     }
                 }
-                if let Err(error) = prune_form_resources(doc, &mut scope.budget, &mut cleaned_res, content) {
-                    out.error = Some(error);
-                    return None;
-                }
                 // No page: annotation appearances draw through a page's resources, never through a
                 // form's. The form's own soft masks are still counted.
                 if let Err(error) = crate::type3::prune_type3_from_resources(doc, &mut scope.budget, &mut cleaned_res, content, None) {
@@ -1619,18 +1676,18 @@ fn xobject(
                     return None;
                 }
             }
-            if cleaned_res != res {
+            if cleaned_res != *res {
                 dict.set(b"Resources".to_vec(), Object::Dict(cleaned_res));
             }
-            let (changed, empty) = tags::touched(doc, &res, &data, new_data.as_deref().unwrap_or(&data));
+            let (changed, empty) = tags::touched(doc, res, &data, new_data.as_deref().unwrap_or(&data));
             let stream = match new_data {
                 Some(d) => Stream::flate(dict, &d),
                 None => Stream { dict, raw: s.raw.clone() },
             };
             let nr = doc.add(Object::Stream(stream));
             out.tag_changes.push((r, nr, changed, empty));
-            let n = fresh_name(scope, xobjects);
-            xobjects.set(n.clone(), Object::Ref(nr));
+            let n = fresh_name(scope, &lists.xobjects);
+            added.set(n.clone(), Object::Ref(nr));
             out.xobjects.push((n.clone(), nr));
             out.replaced.push(name);
             out.doomed.push(r);

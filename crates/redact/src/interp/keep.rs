@@ -193,7 +193,7 @@ pub(super) type CheckedMasks = HashSet<(ObjRef, [u64; 6])>;
 /// graphics state and can't be rewritten in place. One that holds text or pictures outside the
 /// area, or that can't be read, refuses the cut.
 pub(super) fn check_soft_mask(walk: &mut Walk, doc: &Document, scope: &mut Scope<'_>, resources: &Dict, op: &Op) {
-    let Some(state) = op.last_name().and_then(|n| walk.ext_gstates.get(n)).map(|s| doc.resolve(s)) else { return };
+    let Some(state) = op.last_name().and_then(|n| walk.lists.ext_gstates.get(n)).map(|s| doc.resolve(s)) else { return };
     let Some(mask) = state.as_dict().and_then(|d| d.get(b"SMask")).map(|m| doc.resolve(m)) else { return };
     let Some(mask) = mask.as_dict() else { return };
     let why = match mask.get(b"G").and_then(Object::as_ref) {

@@ -2,6 +2,7 @@ use super::{
     DecodeBudget, Dict, Document, HashMap, HashSet, MAX_DEPTH, Matrix, Metrics, ObjRef, Object, Op, Pieces, Rc, RedactError, Scope, is_vertical, num,
     overlaps, page_streams, res_dict, type3_glyph_shift,
 };
+use crate::held::Held;
 
 /// Drop every `replaced` name of the XObject resources `xo` that the rewritten `content` no
 /// longer draws, so a full-rewrite save stops reaching the original image or form it named. A
@@ -543,6 +544,17 @@ pub(super) fn clip_out(rects: &[[f64; 4]], ctm: &Matrix, around: [f64; 4]) -> Op
 /// passes 2,000,000 operators, or such a form doesn't decode or runs past `budget`. Operators are
 /// read one at a time, so the walk stops at one past the limit rather than holding them all.
 pub(crate) fn resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict, content: &[Vec<u8>]) -> Result<Vec<Op>, RedactError> {
+    let xobjects = Held::of(doc, res, b"XObject");
+    ops_drawn_with(doc, budget, |name| xobjects.get(name)?.as_ref(), content)
+}
+
+/// [`resource_ops`] with the XObjects `find` gives for their names.
+fn ops_drawn_with(
+    doc: &Document,
+    budget: &mut DecodeBudget,
+    find: impl Fn(&[u8]) -> Option<ObjRef>,
+    content: &[Vec<u8>],
+) -> Result<Vec<Op>, RedactError> {
     const MAX_OPS: usize = 2_000_000;
     let joined = Pieces::join(content);
     let mut read = pdfcraft_content::ops(joined.data());
@@ -553,13 +565,12 @@ pub(crate) fn resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict
             "content that draws with its resources has bytes that can't be read, or more than 2,000,000 operators".into(),
         ));
     }
-    let xobjects = res_dict(doc, res, b"XObject");
     let mut seen = HashSet::new();
     let mut cursor = 0;
     while cursor < ops.len() {
         let op = &ops[cursor];
         if op.is("Do")
-            && let Some(r) = op.last_name().and_then(|n| xobjects.get(n)).and_then(Object::as_ref)
+            && let Some(r) = op.last_name().and_then(&find)
             && seen.insert(r)
             && let Object::Stream(s) = &*doc.get(r)
             && s.dict.name(b"Subtype") == Some(b"Form")
@@ -608,17 +619,38 @@ pub(crate) fn prune_properties(doc: &Document, budget: &mut DecodeBudget, res: &
     Ok(retired)
 }
 
-pub(super) fn prune_form_resources(doc: &Document, budget: &mut DecodeBudget, res: &mut Dict, content: &[Vec<u8>]) -> Result<(), RedactError> {
-    let ops = resource_ops(doc, budget, res, content)?;
-    let mut xo = res_dict(doc, res, b"XObject");
-    let names: Vec<Vec<u8>> = xo.iter().map(|(n, _)| n.to_vec()).collect();
-    for name in names {
-        if !ops.iter().any(|op| op.is("Do") && op.last_name() == Some(&name)) {
-            xo.remove(&name);
+/// The resources `res` for the rewritten `content` of a form: with the rewritten XObjects `added`, and only the
+/// XObjects still drawn, by the content or by a form that draws through these resources. They are looked up
+/// by name, not gone through: `res` can be the page's, with many thousands of forms that each come here.
+pub(super) fn form_resources(
+    doc: &Document,
+    budget: &mut DecodeBudget,
+    res: &Dict,
+    added: &[(Vec<u8>, ObjRef)],
+    content: &[Vec<u8>],
+) -> Result<Dict, RedactError> {
+    let listed = Held::of(doc, res, b"XObject");
+    let rewritten: HashMap<&[u8], ObjRef> = added.iter().map(|(name, r)| (name.as_slice(), *r)).collect();
+    let find = |name: &[u8]| rewritten.get(name).map(|r| Object::Ref(*r)).or_else(|| listed.get(name).cloned());
+    let ops = ops_drawn_with(doc, budget, |name| find(name)?.as_ref(), content)?;
+    let mut drawn = Dict::new();
+    for name in ops.iter().filter(|op| op.is("Do")).filter_map(|op| op.last_name()) {
+        if !drawn.contains(name)
+            && let Some(xobject) = find(name)
+        {
+            drawn.set(name.to_vec(), xobject);
         }
     }
-    res.set(b"XObject".to_vec(), Object::Dict(xo));
-    Ok(())
+    // Nothing went, so the list stays as it is, in its own order.
+    if added.is_empty() && drawn.len() == listed.len() {
+        drawn = (*listed).clone();
+    }
+    let mut out = Dict::new();
+    for (key, value) in res.iter() {
+        out.set(key.clone(), if key == b"XObject" { Object::Null } else { value.clone() });
+    }
+    out.set(b"XObject".to_vec(), Object::Dict(drawn));
+    Ok(out)
 }
 
 /// What an ExtGState's `/Font` sets: metrics, vertical writing, size and a Type 3 font matrix's skew and translation.
