@@ -81,6 +81,17 @@ fn print(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
 }
 
+/// XFA has no persistent timer queue. A form can catch the failure and take a
+/// synchronous path. Never coerce or echo the callback supplied by the script.
+fn unsupported_timer(method: &'static str) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |_, _, ctx| {
+        let message = format!("PdfCraft does not support app.{method} in XFA scripts");
+        let error = boa_engine::JsNativeError::error().with_message(message).into_opaque(ctx);
+        error.create_data_property_or_throw(js_string!("name"), js_string!("NotSupportedError"), ctx)?;
+        Err(boa_engine::JsError::from_opaque(error.into()))
+    })
+}
+
 /// `xfa.host.beep()` and `app.beep()`: ask to beep.
 fn beep(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     effect(ctx, XfaEffect::Beep)?;
@@ -325,10 +336,10 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(response), js_string!("response"), 1)
         .function(NativeFunction::from_fn_ptr(goto_url), js_string!("launchURL"), 2)
         .function(NativeFunction::from_fn_ptr(exec_menu_item), js_string!("execMenuItem"), 1)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("setTimeOut"), 2)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("setInterval"), 2)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("clearTimeOut"), 1)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("clearInterval"), 1)
+        .function(unsupported_timer("setTimeOut"), js_string!("setTimeOut"), 2)
+        .function(unsupported_timer("setInterval"), js_string!("setInterval"), 2)
+        .function(unsupported_timer("clearTimeOut"), js_string!("clearTimeOut"), 1)
+        .function(unsupported_timer("clearInterval"), js_string!("clearInterval"), 1)
         .property(js_string!("viewerType"), s("Exchange-Pro"), Attribute::READONLY)
         .property(js_string!("viewerVariation"), s("Full"), Attribute::READONLY)
         .property(js_string!("viewerVersion"), JsValue::from(24.0), Attribute::READONLY)
