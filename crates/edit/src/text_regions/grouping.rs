@@ -152,12 +152,16 @@ pub(crate) fn group_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
 /// Exporters currently represent a block with one style. Keep their style boundaries until
 /// they support rich runs, while edit selection may encompass the complete visual region.
 /// Dotted-leader entries stay on one row and use the title run's style.
+/// The blocks' line indexes are into `lines`.
 pub(crate) fn group_reading_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
     let mut blocks = Vec::new();
     let mut start = 0;
     let mut offset = 0;
+    // The byte range of each line in the row's text, and the line's index.
+    let mut spans = Vec::new();
     for row in lines.chunk_by(|a, b| same_plane(a, b) && (a.origin.baseline - b.origin.baseline).abs() < a.size.min(b.size) * 0.2) {
         let mut text = String::new();
+        spans.clear();
         for (i, line) in row.iter().enumerate() {
             if !text.ends_with(char::is_whitespace)
                 && !line.text.starts_with(char::is_whitespace)
@@ -165,23 +169,44 @@ pub(crate) fn group_reading_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
             {
                 text.push(' ');
             }
+            let from = text.len();
             text.push_str(&line.text);
+            spans.push((from..text.len(), offset + i));
         }
         if leader_entry(&text)
             && let Some(first) = row.first()
         {
             // Tab leaders are a single reading row, even when the title, dots and page
             // number are separate text objects far apart. Do not merge neighbouring entries.
-            blocks.extend(group_layout(lines.get(start..offset).unwrap_or_default(), false));
+            blocks.extend(group_from(lines, start..offset));
             let mut line = first.clone();
             line.text = text;
             line.rect = row.iter().map(|line| line.rect).reduce(union).unwrap_or(first.rect);
-            blocks.extend(group_layout(std::slice::from_ref(&line), false));
-            start = offset + row.len();
+            let end = offset + row.len();
+            blocks.extend(group_layout(std::slice::from_ref(&line), false).into_iter().map(|block| TextBlock {
+                lines: (offset..end).collect(),
+                rows: vec![(offset..end).collect()],
+                spans: std::mem::take(&mut spans),
+                ..block
+            }));
+            start = end;
         }
         offset += row.len();
     }
-    blocks.extend(group_layout(lines.get(start..).unwrap_or_default(), false));
+    blocks.extend(group_from(lines, start..lines.len()));
+    blocks
+}
+
+/// The reading blocks of `lines[range]`, their line indexes counted from the start of `lines`.
+fn group_from(lines: &[TextLine], range: std::ops::Range<usize>) -> Vec<TextBlock> {
+    let start = range.start;
+    let mut blocks = group_layout(lines.get(range).unwrap_or_default(), false);
+    for block in &mut blocks {
+        let indexes = block.lines.iter_mut().chain(block.rows.iter_mut().flatten()).chain(block.spans.iter_mut().map(|(_, line)| line));
+        for index in indexes {
+            *index += start;
+        }
+    }
     blocks
 }
 
