@@ -25,5 +25,6 @@ mod stderr;
 mod stdout;
 mod text;
 mod ui_control;
+mod unread_encryption;
 mod version_resource;
 mod xfa;

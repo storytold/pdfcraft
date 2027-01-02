@@ -637,13 +637,13 @@ fn parse(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Option<Pdf> {
     load(bytes, password).ok()
 }
 
-/// [`parse`], saying why a document did not open: a missing or incorrect password in the words
-/// [`inspect`](crate::inspect) uses (ISO 32000-2 §7.6.4.1), anything else as a parse failure.
-/// Never panics.
+/// [`parse`], saying why a document did not open: a missing or incorrect password (ISO 32000-2
+/// §7.6.4.1) and encryption PdfCraft does not read in the words [`inspect`](crate::inspect) uses,
+/// anything else as a parse failure. Never panics.
 fn load(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Result<Pdf, String> {
     match crate::backend::open(bytes.clone(), password) {
         Ok(pdf) => Ok(pdf),
-        Err(e @ (crate::OpenError::NeedsPassword | crate::OpenError::WrongPassword)) => Err(e.to_string()),
+        Err(e @ (crate::OpenError::NeedsPassword | crate::OpenError::WrongPassword | crate::OpenError::Unsupported(_))) => Err(e.to_string()),
         Err(_) => Err("the document could not be parsed".into()),
     }
 }
