@@ -197,6 +197,24 @@ pub fn styles(doc: &Document) -> Vec<TextStyleUse> {
     uses
 }
 
+/// Appends a wrapped line `next` onto `title`, bounded by `max_chars` characters. Inserts a word
+/// space only when the boundary needs one (omitted between unspaced Chinese and Japanese
+/// characters) and at least one character of `next` also fits.
+pub(crate) fn append_wrapped_line(title: &mut String, next: &str, max_chars: usize) {
+    let mut room = max_chars.saturating_sub(title.chars().count());
+    if room == 0 || next.is_empty() {
+        return;
+    }
+    if pdfcraft_a11y::join_needs_space(title, next) {
+        if room <= 1 {
+            return;
+        }
+        title.push(' ');
+        room -= 1;
+    }
+    title.extend(next.chars().take(room));
+}
+
 /// The bookmarks for the lines in `levels`' styles: a line in `levels[0]`'s style is a level-1
 /// bookmark, `levels[1]`'s a level-2 one under the level-1 bookmark before it, and so on. A
 /// heading set on several lines (one after another in the same style, close below each other)
@@ -212,12 +230,8 @@ pub fn headings(doc: &Document, levels: &[TextStyle]) -> Vec<OutlineEntry> {
         };
         let continues = open.as_ref().is_some_and(|(l, above)| *l == level && line.continues(above));
         if continues {
-            if let Some(e) = entries.last_mut()
-                && e.title.chars().count() < MAX_TITLE_CHARS
-            {
-                e.title.push(' ');
-                e.title.push_str(&line.text);
-                e.title = e.title.chars().take(MAX_TITLE_CHARS).collect();
+            if let Some(e) = entries.last_mut() {
+                append_wrapped_line(&mut e.title, &line.text, MAX_TITLE_CHARS);
             }
         } else {
             if entries.len() >= MAX_BOOKMARKS {
@@ -255,5 +269,37 @@ mod tests {
         assert!(!s(12.0).matches(&s(11.7)));
         assert!(!s(12.0).matches(&TextStyle { bold: false, ..s(12.0) }));
         assert!(!s(12.0).matches(&TextStyle { font: "Times".into(), ..s(12.0) }));
+    }
+
+    #[test]
+    fn wrapped_cjk_headings_join_without_a_space_while_latin_and_mixed_keep_one() {
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+            11 beginbfchar <01> <7B2C> <02> <4E00> <03> <7AE0> <04> <5F15> <05> <8A00> <06> <306F> <07> <3058> <08> <3081> <09> <306B> <0A> <8A2D> <0B> <5B9A> endbfchar \
+            1 beginbfrange <20> <7E> <0020> endbfrange endcmap end end";
+        let near_cap = "a".repeat(MAX_TITLE_CHARS - 1);
+        let page = format!(
+            "BT /F1 18 Tf 72 740 Td <010203> Tj ET BT /F1 18 Tf 72 720 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 660 Td <06070809> Tj ET BT /F1 18 Tf 72 640 Td <0A0B> Tj ET \
+             BT /F1 18 Tf 72 580 Td (Getting started) Tj ET BT /F1 18 Tf 72 560 Td (with the toolkit) Tj ET \
+             BT /F1 18 Tf 72 500 Td (Chapter 1) Tj ET BT /F1 18 Tf 72 480 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 420 Td <013103> Tj ET BT /F1 18 Tf 72 400 Td (Overview) Tj ET \
+             BT /F1 18 Tf 72 340 Td ({near_cap}) Tj ET BT /F1 18 Tf 72 320 Td (word) Tj ET"
+        );
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding \
+            /FirstChar 1 /LastChar 11 /Widths [1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000] \
+            /FontDescriptor << /MissingWidth 500 >> /ToUnicode 6 0 R >>";
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 4000 792] /Resources << /Font << /F1 5 0 R >> >> >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+            .stream("", &page)
+            .obj(font)
+            .stream("", cmap)
+            .build();
+        let doc = Document::open(std::sync::Arc::new(bytes)).unwrap();
+        let style = styles(&doc)[0].style.clone();
+        let found = headings(&doc, &[style]);
+        let titles: Vec<&str> = found.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["第一章引言", "はじめに設定", "Getting started with the toolkit", "Chapter 1 引言", "第1章 Overview", near_cap.as_str()]);
     }
 }

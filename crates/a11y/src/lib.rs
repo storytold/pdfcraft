@@ -49,7 +49,7 @@ pub use alt::{
 pub use autotag::{AutoTagError, AutoTagResult, RunningText, autotag_text, running_text};
 pub use autotag_fields::tag_form_fields;
 pub use heading_levels::{TextBlock, heading_levels};
-pub use headings::{Heading, MAX_HEADINGS, headings, headings_with_truncation};
+pub use headings::{Heading, MAX_HEADINGS, headings, headings_with_truncation, join_needs_space};
 pub use layout_table::{LayoutTableError, layout_table_to_blocks};
 pub use report::{REPORT_WORDS, report_html};
 pub use tags::{

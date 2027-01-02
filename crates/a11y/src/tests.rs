@@ -1978,6 +1978,70 @@ fn a_heading_with_a_tj_surplus_array_reads_the_one_the_page_draws() {
     assert_eq!(titles, ["LASTARR"]);
 }
 
+/// #12071: wrapped Chinese and Japanese headings join without inserting a space, both across line
+/// breaks inside one marked-content sequence and across separate marked-content sequences, while
+/// wrapped English headings, mixed CJK/Latin boundaries, and intentional same-line horizontal gaps
+/// keep their space.
+#[test]
+fn wrapped_cjk_headings_join_without_a_space_while_latin_mixed_and_same_line_gaps_keep_one() {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+        12 beginbfchar <01> <7B2C> <02> <4E00> <03> <7AE0> <04> <5F15> <05> <8A00> <06> <306F> <07> <3058> <08> <3081> <09> <306B> <0A> <8A2D> <0B> <5B9A> <0C> <0031> endbfchar \
+        endcmap end end";
+    let mcids = [
+        // Single-MCID wrapped lines.
+        "BT /F2 18 Tf 72 700 Td <010203> Tj 0 -22 Td <0405> Tj ET",
+        "BT /F2 18 Tf 72 640 Td <06070809> Tj 0 -22 Td <0A0B> Tj ET",
+        "BT /F1 18 Tf 72 580 Td (Getting started) Tj 0 -22 Td (with the toolkit) Tj ET",
+        "BT /F1 18 Tf 72 520 Td (Chapter 1) Tj /F2 18 Tf 0 -22 Td <0405> Tj ET",
+        "BT /F2 18 Tf 72 460 Td <010C03> Tj /F1 18 Tf 0 -22 Td (Overview) Tj ET",
+        // Intentional same-line horizontal gap in a Chinese heading.
+        "BT /F2 18 Tf 72 400 Td [<010203> -1000 <0405>] TJ ET",
+        // Multi-MCID wrapped lines (one MCID per line).
+        "BT /F2 18 Tf 72 340 Td <010203> Tj ET",
+        "BT /F2 18 Tf 72 318 Td <0405> Tj ET",
+        "BT /F2 18 Tf 72 280 Td <06070809> Tj ET",
+        "BT /F2 18 Tf 72 258 Td <0A0B> Tj ET",
+        "BT /F1 18 Tf 72 220 Td (Getting started) Tj ET",
+        "BT /F1 18 Tf 72 198 Td (with the toolkit) Tj ET",
+        "BT /F1 18 Tf 72 160 Td (Chapter 1) Tj ET",
+        "BT /F2 18 Tf 72 138 Td <0405> Tj ET",
+        "BT /F2 18 Tf 72 100 Td <010C03> Tj ET",
+        "BT /F1 18 Tf 72 78 Td (Overview) Tj ET",
+    ];
+    let marked: Vec<String> = mcids.iter().enumerate().map(|(i, c)| format!("/H1 << /MCID {i} >> BDC {c} EMC")).collect();
+    let heading_kids = ["0", "1", "2", "3", "4", "5", "[6 7]", "[8 9]", "[10 11]", "[12 13]", "[14 15]"];
+    let root_kids: Vec<String> = (0..heading_kids.len()).map(|i| format!("{} 0 R", 9 + i)).collect();
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 6 0 R /F2 7 0 R >> >> >>".into(),
+        stream(&marked.join("\n")),
+        format!("<< /Type /StructTreeRoot /K [{}] >>", root_kids.join(" ")),
+        FONT.into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /CustomCJK /FirstChar 1 /LastChar 12 /Widths [1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000] /ToUnicode 8 0 R >>"
+            .into(),
+        stream(cmap),
+    ];
+    objs.extend(heading_kids.iter().map(|k| format!("<< /S /H1 /Pg 3 0 R /K {k} >>")));
+    let titles: Vec<String> = headings(&pdf(&objs, "")).into_iter().map(|h| h.title).collect();
+    assert_eq!(
+        titles,
+        [
+            "第一章引言",
+            "はじめに設定",
+            "Getting started with the toolkit",
+            "Chapter 1 引言",
+            "第1章 Overview",
+            "第一章 引言",
+            "第一章引言",
+            "はじめに設定",
+            "Getting started with the toolkit",
+            "Chapter 1 引言",
+            "第1章 Overview",
+        ]
+    );
+}
+
 /// The text of every `"…"` literal with a space in it, outside comments and byte strings.
 fn sentences(source: &str) -> Vec<String> {
     let b = source.as_bytes();

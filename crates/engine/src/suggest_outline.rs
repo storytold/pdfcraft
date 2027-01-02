@@ -13,7 +13,7 @@ use pdfcraft_a11y::TextBlock;
 use pdfcraft_cos::Document;
 use pdfcraft_organize::{OutlineEntry, OutlineNode};
 
-use crate::text_style_bookmarks::{Line, MAX_BOOKMARKS, MAX_TITLE_CHARS, SIZE_TOLERANCE, read_lines};
+use crate::text_style_bookmarks::{Line, MAX_BOOKMARKS, MAX_TITLE_CHARS, SIZE_TOLERANCE, append_wrapped_line, read_lines};
 
 /// Blocks looked back over for one a line continues: a heading's next line can come after lines
 /// of other columns on the same row.
@@ -129,9 +129,6 @@ impl Block {
 
     fn add(&mut self, line: Line, inline: bool) {
         self.inline |= inline;
-        if self.title.chars().count() < MAX_TITLE_CHARS {
-            self.title.push(' ');
-        }
         self.count(&line.text);
         self.last = line;
     }
@@ -140,8 +137,7 @@ impl Block {
         self.lines = self.lines.saturating_add(1);
         self.chars = self.chars.saturating_add(text.chars().filter(|c| !c.is_whitespace()).count());
         self.letters |= text.chars().any(char::is_alphabetic);
-        let room = MAX_TITLE_CHARS.saturating_sub(self.title.chars().count());
-        self.title.extend(text.chars().take(room));
+        append_wrapped_line(&mut self.title, text, MAX_TITLE_CHARS);
     }
 
     /// What the heading rules see. A block set inside a sentence still counts toward the body
@@ -506,5 +502,41 @@ mod tests {
             at = &n.children;
         }
         assert_eq!(depth, MAX_DEPTH);
+    }
+
+    #[test]
+    fn wrapped_cjk_headings_join_without_a_space_while_latin_and_mixed_keep_one() {
+        let lines = vec![
+            line(0, 760.0, 20.0, true, "第一章"),
+            line(0, 738.0, 20.0, true, "引言"),
+            body(0, 700.0),
+            body(0, 686.0),
+            line(0, 650.0, 20.0, true, "はじめに"),
+            line(0, 628.0, 20.0, true, "設定"),
+            body(0, 590.0),
+            body(0, 576.0),
+            line(0, 540.0, 20.0, true, "Getting started"),
+            line(0, 518.0, 20.0, true, "with the toolkit"),
+            body(0, 480.0),
+            body(0, 466.0),
+            line(0, 430.0, 20.0, true, "Chapter 1"),
+            line(0, 408.0, 20.0, true, "引言"),
+            body(0, 370.0),
+            body(0, 356.0),
+            line(0, 320.0, 20.0, true, "第1章"),
+            line(0, 298.0, 20.0, true, "Overview"),
+            body(0, 260.0),
+            body(0, 246.0),
+        ];
+        assert_eq!(
+            titles(&inferred(lines).0),
+            [
+                (1, "第一章引言", 0),
+                (1, "はじめに設定", 0),
+                (1, "Getting started with the toolkit", 0),
+                (1, "Chapter 1 引言", 0),
+                (1, "第1章 Overview", 0),
+            ]
+        );
     }
 }

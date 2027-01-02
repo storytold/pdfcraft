@@ -54,6 +54,32 @@ struct Walker<'a> {
 /// each would otherwise be decoded in full first.
 const MAX_TITLE_SOURCE_BYTES: usize = 32 << 20;
 
+/// Whether `c` is of a writing system that puts no space between words: Chinese and Japanese
+/// characters, their punctuation and fullwidth forms. A wrapped line between two of them joins
+/// without a word space.
+fn is_unspaced(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3001}'..='\u{30FF}' // CJK punctuation (excluding U+3000 ideographic space), Hiragana, Katakana
+            | '\u{31F0}'..='\u{31FF}' // Katakana extension
+            | '\u{3400}'..='\u{4DBF}' // CJK extension A
+            | '\u{4E00}'..='\u{9FFF}' // CJK unified ideographs
+            | '\u{F900}'..='\u{FAFF}' // CJK compatibility ideographs
+            | '\u{FF01}'..='\u{FF9F}' // fullwidth forms, halfwidth Katakana
+            | '\u{20000}'..='\u{3FFFF}' // CJK extension B onwards
+    )
+}
+
+/// Whether joining `before` and `after` across a line wrap needs a word space: yes unless either
+/// side is empty, whitespace already sits at the boundary, or both boundary characters belong to
+/// an unspaced Chinese or Japanese script.
+pub fn join_needs_space(before: &str, after: &str) -> bool {
+    let (Some(end), Some(start)) = (before.chars().next_back(), after.chars().next()) else {
+        return false;
+    };
+    !end.is_whitespace() && !start.is_whitespace() && !(is_unspaced(end) && is_unspaced(start))
+}
+
 /// The headings, in document order. Headings without text or a page are left out.
 pub fn headings(doc: &Document) -> Vec<Heading> {
     headings_with_truncation(doc).0
@@ -202,7 +228,7 @@ impl Walker<'_> {
 
     /// The text the marked content shows (`page`: where marks without a page of their own are).
     fn marked_text(&mut self, marks: &[(Option<ObjRef>, i64)], page: usize) -> Option<String> {
-        let mut parts = Vec::new();
+        let mut out = String::new();
         // The title is cut to MAX_TITLE characters later: stop gathering well before a heading
         // that repeats one mark many times can pile up gigabytes.
         let mut gathered = 0usize;
@@ -213,10 +239,13 @@ impl Walker<'_> {
             let page = p.and_then(|p| self.page_index.get(&p).copied()).unwrap_or(page);
             if let Some(text) = self.texts_of(page).get(id) {
                 gathered = gathered.saturating_add(text.len()).saturating_add(1);
-                parts.push(text.clone());
+                if join_needs_space(&out, text) {
+                    out.push(' ');
+                }
+                out.push_str(text);
             }
         }
-        Some(parts.join(" ")).filter(|t| !t.trim().is_empty())
+        Some(out).filter(|t| !t.trim().is_empty())
     }
 
     fn texts_of(&mut self, page: usize) -> &HashMap<i64, String> {
@@ -233,7 +262,7 @@ fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Dict {
 ///
 /// Word breaks come from where the glyphs are, as on the page: a glyph that starts on another
 /// line, more than 0.2 em past the end of the previous glyph of the same id, or back over more
-/// than an em from it, starts a new word (the em is the font size times |`Tz`|; see [`new_word`]).
+/// than an em from it, starts a new word (the em is the font size times |`Tz`|; see [`glyph_break`]).
 /// Text-positioning operators alone don't break words: producers that place every glyph with its
 /// own `Td` (Chromium) would otherwise read as "C h a p t e r".
 pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
@@ -394,8 +423,8 @@ fn mcid_texts_in(doc: &Document, res: &Dict, content: &[u8]) -> HashMap<i64, Str
                     && let Some(glyph) = m.text_of(code)
                 {
                     let text = out.entry(id).or_default();
-                    let breaks = ends.get(&id).is_some_and(|end| new_word(&trm, *end, gs.size, gs.scale));
-                    if breaks && !text.is_empty() && !text.ends_with(' ') && !glyph.starts_with(' ') {
+                    let space = ends.get(&id).is_some_and(|end| glyph_break(&trm, *end, gs.size, gs.scale).needs_space(text, &glyph));
+                    if space {
                         text.push(' ');
                     }
                     text.push_str(&glyph);
@@ -432,18 +461,49 @@ impl Default for TextState {
     }
 }
 
-/// Does a glyph drawn with text rendering matrix `trm` (text space → user space) start a new word
-/// after a glyph that ended at `end` (user space)? Yes on another line (more than half the absolute
-/// font size up or down), more than 0.2 horizontal em ahead, or back over more than a horizontal em.
-/// The horizontal em is the absolute value of font size times horizontal scale (`Tz`); "ahead" follows
-/// the glyph advance, backwards when the size or `Tz` is negative. `Tz` never scales the vertical threshold.
-fn new_word(trm: &Matrix, end: (f64, f64), font_size: f64, horizontal_scale: f64) -> bool {
+/// How a glyph relates to the previous glyph of the same marked-content id.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GlyphBreak {
+    /// Continues the current word on the same line.
+    None,
+    /// Separated by a horizontal gap on the same line (an explicit word space or jump).
+    Gap,
+    /// Wrapped onto another line.
+    Line,
+}
+
+impl GlyphBreak {
+    /// Whether a word space belongs between `text` and `glyph` for this break.
+    fn needs_space(self, text: &str, glyph: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::Gap => !text.is_empty() && !text.ends_with(char::is_whitespace) && !glyph.starts_with(char::is_whitespace),
+            Self::Line => join_needs_space(text, glyph),
+        }
+    }
+}
+
+/// Does a glyph drawn with text rendering matrix `trm` (text space → user space) start a new line
+/// or word after a glyph that ended at `end` (user space)? Another line is more than half the
+/// absolute font size up or down; a same-line gap is more than 0.2 horizontal em ahead, or back
+/// over more than a horizontal em. The horizontal em is the absolute value of font size times
+/// horizontal scale (`Tz`); "ahead" follows the glyph advance, backwards when the size or `Tz` is
+/// negative. `Tz` never scales the vertical threshold.
+fn glyph_break(trm: &Matrix, end: (f64, f64), font_size: f64, horizontal_scale: f64) -> GlyphBreak {
     let advance = font_size * horizontal_scale;
     let em = advance.abs();
     let start = trm.apply(0.0, 0.0);
     let [a, b, c, d, _, _] = trm.0;
-    let Some(back) = Matrix([a, b, c, d, 0.0, 0.0]).invert() else { return true };
+    let Some(back) = Matrix([a, b, c, d, 0.0, 0.0]).invert() else { return GlyphBreak::Gap };
     let (dx, dy) = back.apply(start.0 - end.0, start.1 - end.1);
     let ahead = if advance < 0.0 { -dx } else { dx };
-    !(ahead.is_finite() && dy.is_finite()) || dy.abs() > font_size.abs() * 0.5 || ahead > em * 0.2 || ahead < -em
+    if !(ahead.is_finite() && dy.is_finite()) {
+        GlyphBreak::Gap
+    } else if dy.abs() > font_size.abs() * 0.5 {
+        GlyphBreak::Line
+    } else if ahead > em * 0.2 || ahead < -em {
+        GlyphBreak::Gap
+    } else {
+        GlyphBreak::None
+    }
 }
