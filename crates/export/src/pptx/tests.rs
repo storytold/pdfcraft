@@ -480,3 +480,38 @@ fn pptx_bounds_distinct_pictures_and_reuses_media_across_slides() {
     assert!(rels.contains("Target=\"../media/image1.png\""));
     assert!(part(&bytes, "ppt/slides/_rels/slide1.xml.rels").contains("../media/image1000.png"));
 }
+
+/// Original synthetic mixed-size pages: the first source page determines the shared slide size.
+#[test]
+fn a_wide_table_fits_the_slide_after_minimum_column_widths() {
+    let mut table_page = Page { width: 612.0, height: 540.0, ..Page::default() };
+    for row in 0..3 {
+        for col in 0..6 {
+            let x = 50.0 + 80.0 * col as f64;
+            let y = 400.0 - 40.0 * row as f64;
+            table_page.blocks.push(Block {
+                text: format!("R{row}C{col}"),
+                rect: [x, y, x + 40.0, y + 14.0],
+                size: 12.0,
+                bold: false,
+                italic: false,
+                color: [0.0; 3],
+                rotation: 0.0,
+                space_around: [false; 2],
+            });
+        }
+    }
+    for width in [72.0_f64, 720.0] {
+        let first = Page { width, height: 540.0, ..Page::default() };
+        let bytes = pptx(&[first, table_page.clone()], "Mixed size pages");
+        let slide = xml(&part(&bytes, "ppt/slides/slide2.xml"));
+        let table = slide.find("a:tbl").expect("detected table");
+        let columns: Vec<u64> = table.find("a:tblGrid").unwrap().children("a:gridCol").map(|c| c.attr("w").unwrap().parse().unwrap()).collect();
+        assert_eq!(columns.len(), 6);
+        assert!(columns.iter().all(|w| *w > 0));
+        let margin = (width / 16.0).clamp(360000.0 / 12700.0, 72.0);
+        let available = (width - 2.0 * margin) * 12700.0;
+        assert!(columns.iter().sum::<u64>() as f64 <= available + columns.len() as f64, "{columns:?} outside {available} EMU");
+        assert_eq!(table.children("a:tr").count(), 3);
+    }
+}

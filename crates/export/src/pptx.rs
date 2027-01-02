@@ -76,7 +76,16 @@ fn pptx_table(shape_id: u32, t: &Table, x: f64, y: f64, content_w: f64) -> (Shap
     let widths_pt: Vec<f64> = edges.windows(2).map(|w| (w[1] - w[0]).max(20.0)).collect();
     let total_pt: f64 = widths_pt.iter().sum();
     let scale = if total_pt > 0.0 { (content_w / total_pt).min(1.0) } else { 1.0 };
-    let widths: Vec<f64> = widths_pt.iter().map(|w| (w * scale).max(10.0)).collect();
+    let mut widths: Vec<f64> = widths_pt.iter().map(|w| (w * scale).max(10.0)).collect();
+    let table_w: f64 = widths.iter().sum();
+    // The readability floor is a preference, not permission to extend past the slide.
+    // A wide table on a narrow shared slide needs smaller columns to stay on the canvas.
+    if table_w > content_w {
+        let fit = content_w / table_w;
+        for width in &mut widths {
+            *width *= fit;
+        }
+    }
     let table_w: f64 = widths.iter().sum();
     let row_h: f64 = 24.0;
     let table_h: f64 = (t.rows.len() as f64 * row_h).min(MAX_ITEM_PT);
