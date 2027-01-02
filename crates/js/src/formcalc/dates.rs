@@ -176,6 +176,69 @@ fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i
     ((-200_000..=200_000).contains(&y) && (1..=12).contains(&m) && (1..=days_in(y, m)).contains(&d)).then_some((y, m, d))
 }
 
+/// FormCalc counts the first millisecond of a GMT day as one (XFA 3.3 pp. 1080, 1099).
+/// The standard clock symbols are case-sensitive, including the two pairs of hour
+/// symbols and the distinction between a zone name and an ISO offset (pp. 1173–1174).
+pub(super) fn format_gmt_time(millis: f64, picture: &str, locale: &str) -> super::R<String> {
+    use chrono::Timelike;
+
+    if !(1.0..86_400_001.0).contains(&millis) {
+        return Ok(String::new());
+    }
+    let elapsed = millis as u32 - 1;
+    let Some(time) = chrono::NaiveTime::from_num_seconds_from_midnight_opt(elapsed / 1000, elapsed % 1000 * 1_000_000) else {
+        return Ok(String::new());
+    };
+    let picture = picture.strip_prefix("time{").and_then(|p| p.strip_suffix('}')).unwrap_or(picture);
+    let english = locale.is_empty() || locale.eq_ignore_ascii_case("en_US") || locale.eq_ignore_ascii_case("en-US");
+    let picture = if picture.is_empty() { "h:MM:SS A" } else { picture };
+    let mut chars = picture.chars().peekable();
+    let mut out = String::new();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            if chars.next_if_eq(&c).is_some() {
+                out.push(c);
+            } else {
+                quoted = !quoted;
+            }
+        } else if quoted || !c.is_ascii_alphabetic() && !matches!(c, '{' | '}' | '|') {
+            out.push(c);
+        } else {
+            let mut width = 1;
+            while chars.next_if_eq(&c).is_some() {
+                width += 1;
+            }
+            let (pm, hour) = time.hour12();
+            match (c, width) {
+                ('A', 1) if english => out.push_str(if pm { "PM" } else { "AM" }),
+                ('Z', 1) if english => out.push_str("GMT"),
+                ('z', 1 | 2) => out.push('Z'),
+                ('F', 3) => out.push_str(&format!("{:03}", time.nanosecond() / 1_000_000)),
+                ('h' | 'k' | 'H' | 'K' | 'M' | 'S', 1 | 2) => {
+                    let n = match c {
+                        'h' => hour,
+                        'k' => hour % 12,
+                        'K' if time.hour() == 0 => 24,
+                        'M' => time.minute(),
+                        'S' => time.second(),
+                        _ => time.hour(),
+                    };
+                    out.push_str(&format!("{n:0width$}"));
+                }
+                _ => return Err("Num2GMTime does not support this time picture or locale".into()),
+            }
+        }
+        if out.len() > super::MAX_STRING {
+            return Err(super::STRING_TOO_LONG.into());
+        }
+    }
+    if quoted {
+        return Err("an unterminated literal in the Num2GMTime picture".into());
+    }
+    Ok(out)
+}
+
 /// An ISO 8601 calendar date in one of the forms `IsoDate2Num` reads (XFA 3.3, ch. 25,
 /// IsoDate2Num): `YYYY[MM[DD]]` or `YYYY[-MM[-DD]]`, alone or as the date half of a date-time
 /// (`1997-07-16T20:20:20`). A month or day left out is the first one. Text after a `T` must be

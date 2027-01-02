@@ -2025,6 +2025,16 @@ mod formcalc {
     }
 
     #[test]
+    fn gmt_time_uses_the_picture_and_counts_midnight_as_one() {
+        assert_eq!(calc(r#"Num2GMTime(65593001, "HH:MM:SS Z")"#), "18:13:13 GMT");
+        assert_eq!(calc(r#"Num2GMTime(1, "KK:MM:SS.FFFz")"#), "24:00:00.000Z");
+        assert_eq!(calc(r#"Num2GMTime(43200001, "h:MM A 'o''clock'", "en_US")"#), "12:00 PM o'clock");
+        assert_eq!(calc(r#"Num2GMTime(86400000, "time{HH:MM:SS.FFF}")"#), "23:59:59.999");
+        assert_eq!(calc("Num2GMTime(1)"), "12:00:00 AM");
+        assert_eq!(calc("Num2GMTime(0)"), "");
+    }
+
+    #[test]
     fn date_and_time_builtins_keep_null_distinct_from_omitted_arguments() {
         for script in [
             "Date2Num(total)",
