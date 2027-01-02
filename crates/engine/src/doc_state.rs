@@ -14,7 +14,7 @@ pub enum ImageEdit {
     },
     /// Show only this box of it (user space), the pixels staying where they are.
     Crop([f64; 4]),
-    /// Draw this image file (PNG, JPEG, TIFF, GIF, BMP, JPEG 2000) in its place.
+    /// Draw this image file (PNG, JPEG, TIFF, GIF, BMP, WebP, JPEG 2000) in its place.
     Replace {
         name: String,
         bytes: Arc<Vec<u8>>,

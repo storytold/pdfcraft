@@ -18934,3 +18934,114 @@ fn extract_delete_requires_a_destination_and_preserves_its_output() {
         assert_eq!(page_text(&mut a, extracted), ["Page 2"]);
     }
 }
+
+/// #5311, #7161: every tool that takes a picture takes a WebP, whatever it is called, and draws
+/// what it draws for a PNG of the same picture; one it can't read is refused and changes nothing.
+#[test]
+fn every_picture_tool_takes_a_webp() {
+    let dir = workdir("webp");
+    let data = (0..20).flat_map(|y| (0..40).flat_map(move |x| [x * 6, y * 12, 90, if x < 10 { 0 } else { 255 }])).collect();
+    let img = craft_image_codecs::Image::from_u8(40, 20, craft_image_codecs::ChannelLayout::Rgba, data).unwrap();
+    let encode = |format| craft_image_codecs::encode(&img, format, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let webp = encode(craft_image_codecs::Format::WebP);
+    std::fs::write(dir.join("same.png"), encode(craft_image_codecs::Format::Png)).unwrap();
+    std::fs::write(dir.join("photo.webp"), &webp).unwrap();
+    std::fs::write(dir.join("photo.jpg"), &webp).unwrap();
+    std::fs::write(dir.join("cut.webp"), &webp[..webp.len() / 2]).unwrap();
+    std::fs::write(dir.join("model.prc"), [b"PRC".as_slice(), &[7; 200]].concat()).unwrap();
+    std::fs::write(dir.join("other.png"), encode_png(8, 8, craft_image_codecs::ChannelLayout::Rgb, vec![30; 192])).unwrap();
+    let render = |a: &mut Automation, doc: u64, page: usize| match a.call("page_render", &json!({ "doc": doc, "page": page })).unwrap().remove(0) {
+        Content::Png { data, .. } => data,
+        other => panic!("{other:?}"),
+    };
+
+    // Tools that put the picture on a page of an open document.
+    type Call = fn(&str) -> Value;
+    let on_a_page: [(&str, Call); 9] = [
+        ("page_add_image", |f| json!({ "page": 1, "path": f, "rect": [20, 200, 120, 250] })),
+        ("content_update", |f| json!({ "page": 1, "index": 1, "image": f })),
+        ("image_edit", |f| json!({ "page": 1, "image": 1, "action": "replace", "path": f })),
+        ("stamp_custom", |f| json!({ "page": 1, "path": f, "at": [100, 200], "name": "Seal" })),
+        ("doc_watermark", |f| json!({ "file": f })),
+        ("doc_background", |f| json!({ "file": f })),
+        ("form_set_image", |f| json!({ "field": "Image1", "path": f })),
+        ("model_add", |f| json!({ "page": 1, "path": "model.prc", "rect": [20, 200, 120, 250], "poster": f })),
+        ("page_add_image", |f| json!({ "page": 1, "path": f })),
+    ];
+    for (tool, call) in on_a_page {
+        let drawn = |file: &str| {
+            let mut a = auto(&dir);
+            // A page holding a picture as its own content and another added to it, and an image field.
+            let doc = ok(&mut a, "doc_create", json!({ "from": "images", "paths": ["other.png"], "page_size": [200, 300] }))["doc"].as_u64().unwrap();
+            ok(&mut a, "page_add_image", json!({ "doc": doc, "page": 1, "path": "other.png", "rect": [10, 10, 60, 40] }));
+            ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "image", "rect": [100, 10, 160, 60] }));
+            ok(&mut a, "doc_save", json!({ "doc": doc, "path": format!("{tool}-{file}.pdf") }));
+            let before = render(&mut a, doc, 1);
+            let mut args = call(file);
+            args["doc"] = json!(doc);
+            let done = a.call(tool, &args);
+            (done.map(|_| ()), before, render(&mut a, doc, 1), ok(&mut a, "doc_info", json!({ "doc": doc }))["document"]["dirty"].clone())
+        };
+        let (_, before, png, _) = drawn("same.png");
+        assert_ne!(before, png, "{tool} draws the PNG");
+        for file in ["photo.webp", "photo.jpg"] {
+            let (done, _, webp, _) = drawn(file);
+            assert!(done.is_ok(), "{tool} {file}: {done:?}");
+            assert!(webp == png, "{tool} draws {file} as it draws the PNG");
+        }
+        let (done, before, after, dirty) = drawn("cut.webp");
+        assert!(matches!(done, Err(ToolError::Failed(_))), "{tool}: {done:?}");
+        assert!(before == after && dirty == json!(false), "{tool} changed nothing");
+    }
+
+    // Tools that make a PDF from the picture: the last page is it.
+    let to_pdf: [(&str, Call); 3] = [
+        ("doc_create", |f| json!({ "from": "images", "paths": [f] })),
+        ("doc_create_multiple", |f| json!({ "paths": [f], "open": true })),
+        ("doc_combine", |f| json!({ "paths": ["b.pdf", f], "open": true })),
+    ];
+    for (tool, call) in to_pdf {
+        let made = |file: &str| {
+            let mut a = auto(&dir);
+            a.call(tool, &call(file)).map(|_| {
+                let doc = &ok(&mut a, "doc_list", json!({}))["documents"][0].clone();
+                (doc["pages"].clone(), render(&mut a, doc["doc"].as_u64().unwrap(), doc["pages"].as_u64().unwrap() as usize))
+            })
+        };
+        let png = made("same.png").unwrap();
+        for file in ["photo.webp", "photo.jpg"] {
+            assert!(made(file).unwrap() == png, "{tool} makes the PNG's page from {file}");
+        }
+        assert!(matches!(made("cut.webp"), Err(ToolError::Failed(_))), "{tool}");
+    }
+
+    // A folder run picks WebP files up by their extension.
+    std::fs::create_dir(dir.join("in")).unwrap();
+    std::fs::write(dir.join("in/photo.webp"), &webp).unwrap();
+    std::fs::write(dir.join("in/saved.jpg"), &webp).unwrap();
+    let report = ok(&mut auto(&dir), "doc_batch", json!({ "paths": ["in"], "steps": ["convert"], "out_dir": "out" }));
+    assert_eq!((report["completed"].as_u64(), report["skipped"].as_u64()), (Some(2), Some(0)), "{report}");
+}
+
+/// A dynamic form's data holds the pictures its layout can show, and WebP is not one: it is refused
+/// by name and the form keeps what it had.
+#[test]
+fn a_dynamic_form_refuses_a_webp_and_keeps_its_picture() {
+    let dir = workdir("xfa-webp");
+    std::fs::write(dir.join("form.pdf"), pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::fields_template("<form/>"))).unwrap();
+    std::fs::write(dir.join("pic.gif"), pdfcraft_xfa::fixtures::TINY_GIF).unwrap();
+    let img = craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Rgb, vec![120; 24]).unwrap();
+    let webp = craft_image_codecs::encode(&img, craft_image_codecs::Format::WebP, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    std::fs::write(dir.join("photo.jpg"), webp).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "form_set_image", json!({ "doc": doc, "field": "photo", "path": "pic.gif" }));
+    let data = |a: &mut Automation, name: &str| {
+        ok(a, "doc_export_data", json!({ "doc": doc, "path": name, "what": "fields" }));
+        std::fs::read_to_string(dir.join(name)).unwrap()
+    };
+    let before = data(&mut a, "before.xml");
+    let refused = err(&mut a, "form_set_image", json!({ "doc": doc, "field": "photo", "path": "photo.jpg" })).to_string();
+    assert!(refused.contains("an XFA form keeps a PNG, JPEG, GIF, BMP or TIFF picture"), "{refused}");
+    assert_eq!(data(&mut a, "after.xml"), before);
+}

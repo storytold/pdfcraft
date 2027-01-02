@@ -3557,3 +3557,181 @@ fn a_tiny_high_dpi_image_still_fills_its_fixed_page() {
     let text = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
     assert!(text.contains("14400.000 0 0 7200.000 0.000 3600.000 cm"), "the image should span the full 14400 pt page: {text}");
 }
+
+/// `w`×`h` pixels no two of which are alike nearby; with `alpha`, from clear on the left to opaque on the right.
+fn test_picture(w: u32, h: u32, alpha: bool) -> craft_image_codecs::Image {
+    let layout = if alpha { craft_image_codecs::ChannelLayout::Rgba } else { craft_image_codecs::ChannelLayout::Rgb };
+    let px = (0..h).flat_map(|y| (0..w).map(move |x| [x * 5 % 256, y * 7 % 256, (x + y) * 3 % 256, x * 255 / (w - 1).max(1)]));
+    let data = px.flat_map(|p| p.into_iter().take(if alpha { 4 } else { 3 })).map(|v| v as u8).collect();
+    craft_image_codecs::Image::from_u8(w, h, layout, data).unwrap()
+}
+
+fn plain_png(img: &craft_image_codecs::Image) -> Vec<u8> {
+    craft_image_codecs::encode(img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
+}
+
+fn webp_of(img: &craft_image_codecs::Image, webp_lossless: bool) -> Vec<u8> {
+    let opts = craft_image_codecs::EncodeOptions { webp_lossless, webp_quality: 90, ..Default::default() };
+    craft_image_codecs::encode(img, craft_image_codecs::Format::WebP, &opts).unwrap()
+}
+
+fn riff_chunk(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let pad = vec![0; data.len() % 2];
+    [&id[..], &(data.len() as u32).to_le_bytes(), data, &pad].concat()
+}
+
+/// A WebP in the extended form: its `VP8X` header with `flags` for a `w`×`h` canvas, then `chunks`.
+fn extended_webp(flags: u8, w: u32, h: u32, chunks: &[Vec<u8>]) -> Vec<u8> {
+    let head = [&[flags, 0, 0, 0], &(w - 1).to_le_bytes()[..3], &(h - 1).to_le_bytes()[..3]].concat();
+    let body = [b"WEBP".to_vec(), riff_chunk(b"VP8X", &head), chunks.concat()].concat();
+    riff_chunk(b"RIFF", &body)
+}
+
+/// The picture chunk of a WebP `webp_of` wrote without metadata.
+fn picture_chunk(webp: &[u8]) -> Vec<u8> {
+    assert!(webp[12..].starts_with(b"VP8L") || webp[12..].starts_with(b"VP8 "), "a bare picture");
+    webp[12..].to_vec()
+}
+
+/// The first page of a PDF made from `bytes`, whatever the file is called.
+fn page_from(name: &str, bytes: &[u8]) -> Document {
+    reopen(&from_images(&[(name.into(), bytes.to_vec())]).unwrap())
+}
+
+/// #5311: a WebP, which browsers often save as `.jpg`, becomes the page a PNG of the same picture
+/// becomes: the same size, pixels, transparency and colour space.
+#[test]
+fn a_webp_becomes_the_page_its_png_does() {
+    for (w, h, alpha) in [(1, 1, false), (1, 1, true), (5, 3, false), (5, 3, true), (60, 40, false), (60, 40, true)] {
+        for name in ["photo.webp", "photo.jpg", "photo"] {
+            for lossless in [true, false] {
+                let case = format!("{w}x{h} {name}, alpha {alpha}, lossless {lossless}");
+                let img = test_picture(w, h, alpha);
+                let webp = webp_of(&img, lossless);
+                assert_eq!(source_kind(name, &webp), Some(SourceKind::Image), "{case}");
+                let (page, png) = (page_from(name, &webp), page_from("photo.png", &plain_png(&img)));
+                assert_eq!(media(&pages(&page)[0]), media(&pages(&png)[0]), "{case}");
+                let (got, want) = (image_of(&page, 0), image_of(&png, 0));
+                assert_eq!((got.int(b"Width"), got.int(b"Height")), (want.int(b"Width"), want.int(b"Height")), "{case}");
+                assert_eq!(got.contains(b"SMask"), want.contains(b"SMask"), "{case}");
+                let (got, want) = (exported_rgba(&page).1, exported_rgba(&png).1);
+                assert_eq!(alphas(&got), alphas(&want), "{case}: transparency is never lossy");
+                if lossless {
+                    let visible = |px: &[u8]| px.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).copied().collect::<Vec<_>>();
+                    assert_eq!(visible(&got), visible(&want), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// A WebP of only black and white is stored at one bit per pixel, as other pictures are.
+#[test]
+fn a_black_and_white_webp_is_stored_at_one_bit() {
+    let data = (0..64 * 32).flat_map(|i| [if i / 7 % 2 == 0 { 0 } else { 255 }; 3]).collect();
+    let img = craft_image_codecs::Image::from_u8(64, 32, craft_image_codecs::ChannelLayout::Rgb, data).unwrap();
+    let doc = page_from("scan.webp", &webp_of(&img, true));
+    assert_eq!(image_of(&doc, 0).int(b"BitsPerComponent"), Some(1));
+    assert_eq!(exported_rgba(&doc).1, img.to_rgba8());
+}
+
+/// A camera's EXIF block: orientation `o`, 144 dpi across and 72 dpi down as stored.
+fn camera_exif(o: u8) -> Vec<u8> {
+    let mut exif = b"II\x2a\0\x08\0\0\0\x04\0".to_vec();
+    for (tag, kind, value) in [(0x112u16, 3u16, u32::from(o)), (0x11A, 5, 62), (0x11B, 5, 70), (0x128, 3, 2)] {
+        exif.extend_from_slice(&[tag.to_le_bytes(), kind.to_le_bytes()].concat());
+        exif.extend_from_slice(&[1u32.to_le_bytes(), value.to_le_bytes()].concat());
+    }
+    exif.extend_from_slice(&[0u32, 144, 1, 72, 1].map(u32::to_le_bytes).concat());
+    exif
+}
+
+/// Each EXIF Orientation turns a WebP as it turns a JPEG of the same picture, and its resolution with it.
+#[test]
+fn a_webp_with_an_exif_orientation_is_turned_as_a_jpeg_is() {
+    // Four 16×16 squares over two rows: every turn and flip puts other colours in the corners.
+    let square = |x: u32, y: u32| [[230, 20, 20], [20, 200, 20], [20, 20, 230], [230, 230, 20]][(y / 16 * 2 + x / 32) as usize];
+    let data = (0..32).flat_map(|y| (0..64).flat_map(move |x| square(x, y))).collect();
+    let img = craft_image_codecs::Image::from_u8(64, 32, craft_image_codecs::ChannelLayout::Rgb, data).unwrap();
+    let jpeg = craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let mut shown = std::collections::HashSet::new();
+    for o in 1..=8 {
+        let exif = camera_exif(o);
+        let payload = [b"Exif\0\0", exif.as_slice()].concat();
+        let app1 = [&[0xFF, 0xE1], &(payload.len() as u16 + 2).to_be_bytes()[..], &payload].concat();
+        let turned_jpeg = page_from("photo.jpg", &[&jpeg[..2], &app1, &jpeg[2..]].concat());
+        // Some writers keep the JPEG prefix in a WebP's EXIF chunk.
+        for exif in [&exif, &payload] {
+            let webp = extended_webp(0x08, 64, 32, &[picture_chunk(&webp_of(&img, true)), riff_chunk(b"EXIF", exif)]);
+            let doc = page_from("photo.webp", &webp);
+            let size = |d: &Document| (image_of(d, 0).int(b"Width").unwrap() as usize, image_of(d, 0).int(b"Height").unwrap() as usize);
+            assert_eq!(size(&doc), size(&turned_jpeg), "orientation {o}");
+            // 64 px at 144 dpi and 32 px at 72 dpi: 32 × 32 pt, whichever way up.
+            assert_eq!(media(&pages(&doc)[0]), [0.0, 0.0, 32.0, 32.0], "orientation {o}");
+            let (w, h) = size(&doc);
+            let corners = |d: &Document| {
+                let px = exported_rgba(d).1;
+                [(4, 4), (w - 5, 4), (4, h - 5), (w - 5, h - 5)].map(|(x, y)| <[u8; 3]>::try_from(&px[(y * w + x) * 4..][..3]).unwrap())
+            };
+            let (got, want) = (corners(&doc), corners(&turned_jpeg));
+            assert!(got.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| a.abs_diff(*b) < 40), "orientation {o}: {got:?}, {want:?}");
+            shown.insert(got);
+        }
+    }
+    assert_eq!(shown.len(), 8, "every orientation looks different");
+}
+
+/// A WebP's colour profile is kept, or left out when it can't describe the picture, as a PNG's is.
+#[test]
+fn a_webp_keeps_its_colour_profile_as_a_png_does() {
+    for (space, alpha) in [(b"RGB ", false), (b"RGB ", true), (b"CMYK", false), (b"GRAY", false)] {
+        let mut img = test_picture(6, 4, alpha);
+        img.icc = Some(icc_profile(space));
+        let tag = |doc: &Document| icc_of(doc, &image_of(doc, 0)).map(|(n, alternate, profile, _)| (n, alternate, profile));
+        let png = tag(&page_from("a.png", &plain_png(&img)));
+        for lossless in [true, false] {
+            assert_eq!(tag(&page_from("a.webp", &webp_of(&img, lossless))), png, "{space:?}, alpha {alpha}");
+        }
+        assert_eq!(png.is_some(), space == b"RGB ");
+    }
+}
+
+/// An animated WebP is its first frame, as a GIF is.
+#[test]
+fn an_animated_webp_is_its_first_frame() {
+    let frame = |rgb: [u8; 3]| {
+        let img = craft_image_codecs::Image::from_u8(8, 6, craft_image_codecs::ChannelLayout::Rgb, rgb.repeat(48)).unwrap();
+        let head = [&[0; 6][..], &[7, 0, 0, 5, 0, 0], &[100, 0, 0, 0]].concat();
+        riff_chunk(b"ANMF", &[head, picture_chunk(&webp_of(&img, true))].concat())
+    };
+    let webp = extended_webp(0x02, 8, 6, &[riff_chunk(b"ANIM", &[0; 6]), frame([250, 10, 10]), frame([10, 10, 250])]);
+    let doc = page_from("a.webp", &webp);
+    assert_eq!(pages(&doc).len(), 1);
+    let px = exported_rgba(&doc).1;
+    assert!(px.as_chunks::<4>().0.iter().all(|p| p[0] > 200 && p[2] < 50), "the first frame's red: {px:?}");
+}
+
+/// A WebP that is cut short or lies about its size is refused, not drawn wrong or allocated for.
+#[test]
+fn a_damaged_webp_is_refused() {
+    let refused = |bytes: &[u8], what: &str| match from_images(&[("photo.webp".into(), bytes.to_vec())]) {
+        Err(CreateError::Image(name, message)) => {
+            assert_eq!(name, "photo.webp", "{what}");
+            message
+        }
+        other => panic!("{what}: {:?}", other.map(|_| ())),
+    };
+    for (alpha, lossless) in [(false, true), (false, false), (true, true), (true, false)] {
+        let webp = webp_of(&test_picture(60, 40, alpha), lossless);
+        for cut in 0..webp.len() * 3 / 4 {
+            refused(&webp[..cut], &format!("alpha {alpha}, lossless {lossless}, {cut} of {} bytes", webp.len()));
+        }
+    }
+    // A lossless picture's header holds its size in 14 bits a side: the largest, over next to no data.
+    let mut huge = webp_of(&test_picture(5, 3, false), true);
+    huge[21..25].copy_from_slice(&0x0FFF_BFFEu32.to_le_bytes());
+    let message = refused(&huge, "16383×16383");
+    assert!(message.contains("too large"), "{message}");
+    // The refusal of anything else names WebP among the formats that work.
+    assert!(refused(b"RIFF0000WAVEfmt ", "a sound").contains("WebP"));
+}

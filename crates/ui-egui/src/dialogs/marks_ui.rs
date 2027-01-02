@@ -829,7 +829,7 @@ fn boxes_row() -> Param {
 fn file_rows(rows: &mut Vec<Param>) {
     rows.push(
         Param::new("file.path", tl!("File"), ParamKind::text(""))
-            .browse(PathKind::open_file(&["pdf", "png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx"]))
+            .browse(PathKind::open_file(&["pdf", "png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "webp", "jp2", "j2k", "jpx"]))
             .hint(tl!("No file chosen"))
             .visible_when("source", "file"),
     );

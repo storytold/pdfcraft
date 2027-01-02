@@ -246,7 +246,7 @@ impl PdfCraftApp {
     pub(crate) fn create_from_images_dialog(&mut self) {
         let request = PickRequest::open_many("create.images")
             .title(tl!("Choose images"))
-            .filter(tl!("Images"), &["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx"]);
+            .filter(tl!("Images"), &["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "webp", "jp2", "j2k", "jpx"]);
         self.pick_file(request, None, move |app, ctx, picked| {
             let images = match picked {
                 // The browser hands over the bytes with the names.
