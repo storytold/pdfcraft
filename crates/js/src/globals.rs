@@ -3,7 +3,7 @@ use super::document::{
     submit_form, template_object,
 };
 use super::format::{printd, printf, printx, scand};
-use super::host::{arg, error, function, host, s, strings, text, text_line};
+use super::host::{arg, error, function, host, s, strings, text, text_line, unsupported_menu_item};
 use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, Event, Panel, Request};
 use boa_engine::builtins::proxy::Proxy;
 
@@ -232,7 +232,7 @@ fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
 }
 
 /// What `app.execMenuItem(name)` asks for, for the menu items forms use: the side panels, Print
-/// and Save As. Other items do nothing.
+/// and Save As.
 pub(crate) fn menu_item(name: &str) -> Option<Request> {
     Some(match name {
         "ShowHideFileAttachment" => Request::ShowPanel(Panel::Attachments),
@@ -249,12 +249,13 @@ pub(crate) fn menu_item(name: &str) -> Option<Request> {
 }
 
 /// `app.execMenuItem(name)`: queues the request [`menu_item`] gives for the name (Save opens
-/// Save As too); an unknown name does nothing.
+/// Save As too); unsupported names throw NotSupportedError.
 fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let item = text(&arg(args, 0), ctx)?;
-    if let Some(r) = menu_item(&item) {
-        host(ctx)?.borrow_mut().request(r);
-    }
+    let item = text_line(&arg(args, 0), ctx)?;
+    let Some(r) = menu_item(&item) else {
+        return unsupported_menu_item(&item, ctx);
+    };
+    host(ctx)?.borrow_mut().request(r);
     Ok(JsValue::undefined())
 }
 

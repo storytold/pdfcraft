@@ -157,6 +157,17 @@ pub(crate) fn error(msg: impl Into<String>) -> JsError {
     JsNativeError::typ().with_message(msg.into()).into()
 }
 
+/// A known API whose requested operation is unavailable.
+pub(crate) fn unsupported_menu_item(name: &str, ctx: &mut Context) -> JsResult<JsValue> {
+    let error = JsNativeError::error().with_message(format!("app.execMenuItem: {name:?} is not supported in PdfCraft")).into_opaque(ctx);
+    error.define_property_or_throw(
+        boa_engine::js_string!("name"),
+        boa_engine::property::PropertyDescriptor::builder().value(boa_engine::js_string!("NotSupportedError")).writable(true).configurable(true),
+        ctx,
+    )?;
+    Err(JsError::from_opaque(error.into()))
+}
+
 /// A JavaScript number for a text value that reads as one, as Acrobat's `field.value` gives.
 pub(crate) fn as_number(t: &str) -> Option<f64> {
     let t = t.trim();
