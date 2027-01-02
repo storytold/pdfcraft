@@ -332,12 +332,6 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
-    /// The images `page` shows (0-based), including those drawn inside form XObjects. Read-only:
-    /// these indexes are not [`Self::page_images`] indexes.
-    pub(crate) fn shown_images(&self, page: usize) -> Vec<pdfcraft_edit::PageImage> {
-        self.editor.as_ref().and_then(|e| pdfcraft_edit::reading_images(&e.cos, page).ok()).unwrap_or_default()
-    }
-
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {
@@ -362,6 +356,12 @@ impl Document {
             return Err("the move must be finite and non-zero".into());
         }
         Ok(offset)
+    }
+
+    /// The images `page` shows (0-based), including those drawn inside form XObjects. Read-only:
+    /// these indexes are not [`Self::page_images`] indexes.
+    pub(crate) fn shown_images(&self, page: usize) -> Vec<pdfcraft_edit::PageImage> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::reading_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
     /// Save image as: image `index` on `page` as a file (extension, bytes).
