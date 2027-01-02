@@ -1,7 +1,7 @@
 //! Help ▸ About: the framework's hosted About dialog over the app's info and the baked credits.
 
 use craft::behavior::IconId;
-use craft::ui::patterns::form_dialogs::{AboutImage, AboutInfo, AboutLink, AboutTab, HostedAbout};
+use craft::ui::patterns::form_dialogs::{AboutImage, AboutInfo, AboutLayout, AboutLink, AboutTab, HostedAbout};
 
 use crate::PdfCraftApp;
 
@@ -44,7 +44,7 @@ fn info(version: Option<&str>) -> AboutInfo {
 impl PdfCraftApp {
     /// Opens the About window on `tab` (Help ▸ About, `help.about`).
     pub(crate) fn open_about(&mut self, tab: AboutTab) {
-        crate::dialogs::host::open(self, HostedAbout::new(info(self.build_version.as_deref()), crate::credits_data::credits()).tab(tab));
+        crate::dialogs::host::open(self, HostedAbout::new(info(self.build_version.as_deref()), crate::credits_data::credits()).layout(AboutLayout::Branded).tab(tab));
     }
 
     /// Opens the link the user activated in the About window, the way the `help.*` link commands do.
