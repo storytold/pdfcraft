@@ -134,6 +134,75 @@ fn items_of(doc: &Document, f: &FieldDatum) -> (String, String) {
     (on, off)
 }
 
+/// A static text widget can hold one reversible display and edit pattern. Defer
+/// to the PDF's own actions and limits, including inherited field restrictions.
+fn static_text_mask<'a>(doc: &Document, tpl: Option<&'a Template>, f: &FieldDatum, som: &str) -> Option<&'a str> {
+    let obj = doc.get(f.obj);
+    let dict = obj.as_dict()?;
+    if dict.contains(crate::pdf::SOM_KEY) || doc.resolve(dict.get(b"FT")?).as_name()? != b"Tx" {
+        return None;
+    }
+    let field = super::template_field(tpl?, som)?;
+    if field.ui != super::Ui::TextEdit || !field.binds_data() || field.data_picture.is_some() || field.multiline {
+        return None;
+    }
+    let picture = field.display_picture.as_deref()?;
+    if field.picture.as_deref().is_some_and(|p| p != picture) {
+        return None;
+    }
+    let mask = picture.strip_prefix("text{")?.strip_suffix('}')?;
+    // Bound the work per value even for a short code and a very long picture.
+    if mask.len() > crate::parse::MAX_OBJECT_PROP_BYTES || !mask.contains([' ', '-', '.', '/']) {
+        return None;
+    }
+    let mut current = obj;
+    for _ in 0..super::MAX_DEPTH {
+        let d = current.as_dict()?;
+        if d.contains(b"AA") || d.contains(b"MaxLen") || d.contains(b"RV") || d.get(b"Ff").is_some_and(|flags| doc.resolve(flags).as_int() != Some(0))
+        {
+            return None;
+        }
+        let Some(parent) = d.get(b"Parent") else { return Some(mask) };
+        current = doc.get(parent.as_ref()?);
+    }
+    None
+}
+
+/// Fixed text slots (XFA 3.3 p. 1183). Insert or consume separators only
+/// when the entire input matches, including the class of each character.
+fn text_slots(mask: &str, value: &str, display: bool) -> Option<String> {
+    let mut input = value.chars();
+    let mut out = String::new();
+    let mut slot = false;
+    for symbol in mask.chars() {
+        match symbol {
+            'A' | '9' | 'O' => {
+                let c = input.next()?;
+                let fits = match symbol {
+                    'A' => c.is_alphabetic(),
+                    '9' => c.is_ascii_digit(),
+                    _ => c.is_alphanumeric(),
+                };
+                if !fits {
+                    return None;
+                }
+                out.push(c);
+                slot = true;
+            }
+            ' ' | '-' | '.' | '/' if slot => {
+                if display {
+                    out.push(symbol);
+                } else if input.next()? != symbol {
+                    return None;
+                }
+                slot = false;
+            }
+            _ => return None,
+        }
+    }
+    (slot && input.next().is_none()).then_some(out)
+}
+
 /// The Acrobat date pattern a field's value is kept in: what its keystroke action names
 /// (`AFDate_KeystrokeEx("yyyy-mm-dd")`, the edit picture's), else its format action (a field laid
 /// out before the format action took the display picture names the same pattern in both).
@@ -203,7 +272,7 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // The datasets as they are, read once and only for a time or masked text field.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
@@ -219,6 +288,15 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 Some(old) if shows_data_time(&old, t, &ps[0]) => old,
                 _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).unwrap_or_else(|| t.clone()),
             },
+            FieldData::Text(t) if let Some(mask) = static_text_mask(doc, tpl, f, &som) => {
+                // A form may already store the separators. Leave that spelling
+                // intact when another field is edited.
+                if data().as_ref().and_then(|d| d.value_at(&path)).as_deref() == Some(t.as_str()) {
+                    t.clone()
+                } else {
+                    text_slots(mask, t, false).unwrap_or_else(|| t.clone())
+                }
+            }
             FieldData::Text(t) => match date_pattern_of(doc, f) {
                 Some(p) => match pattern_to_iso(t, &p) {
                     // The date goes into the data in the field's data picture, or as an ISO date.
@@ -271,6 +349,9 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         let text = text.as_str();
         let value = match &f.data {
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
+            FieldData::Text(_) if let Some(mask) = static_text_mask(doc, tpl, f, &som) => {
+                FieldData::Text(text_slots(mask, text, true).unwrap_or_else(|| text.to_string()))
+            }
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
                 None => text.to_string(),

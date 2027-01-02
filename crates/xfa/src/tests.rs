@@ -2516,6 +2516,44 @@ fn static_fields(name: &str, agree: bool) -> Vec<FieldDatum> {
     ]
 }
 
+#[test]
+fn static_text_pictures_show_separators_and_keep_codes_in_the_data() {
+    let source = "<form1><page1><name>R0A3B4</name></page1></form1>";
+    let mut doc = Document::open(Arc::new(static_shell(source))).unwrap();
+    let xml = r#"<template><subform name="form1"><subform name="page1">
+        <field name="name"><ui><textEdit/></ui><format><picture>text{A9A 9A9}</picture></format></field>
+    </subform></subform></template>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    let read = |doc: &Document| crate::read_values_with(doc, Some(&tpl), &static_fields("", false))[0].1.clone();
+    assert_eq!(read(&doc), FieldData::Text("R0A 3B4".into()));
+    let save = |doc: &mut Document, code| {
+        let fields = static_fields(code, false);
+        crate::write_datasets_with(doc, Some(&tpl), &fields[..1], None).unwrap()
+    };
+    assert!(!save(&mut doc, "R0A 3B4").written);
+    let mut formatted = Document::open(Arc::new(static_shell(&source.replace("R0A3B4", "R0A 3B4")))).unwrap();
+    assert!(!save(&mut formatted, "R0A 3B4").written);
+    let parent = pdfcraft_cos::ObjRef::new(7, 0);
+    let mut limits = doc.get(parent).as_dict().unwrap().clone();
+    limits.set(b"MaxLen".to_vec(), Object::Int(6));
+    let mut limited = Document::open(Arc::new(static_shell(source))).unwrap();
+    limited.set(parent, Object::Dict(limits));
+    assert_eq!(read(&limited), FieldData::Text("R0A3B4".into()));
+    assert!(save(&mut doc, "D2E 0F5").written);
+    let mut reopened = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    assert!(String::from_utf8(xfa_bytes(&reopened)).unwrap().contains("<name>D2E0F5</name>"));
+    assert_eq!(read(&reopened), FieldData::Text("D2E 0F5".into()));
+    for input in ["D2E-0F5", "D2E 0F", "D2E 0F5!", "D2E 0ZQ", "D2E 0F5"] {
+        assert!(save(&mut reopened, input).written);
+        assert_eq!(read(&reopened), FieldData::Text(input.into()));
+    }
+    let obj = static_fields("", false)[0].obj;
+    let mut field = reopened.get(obj).as_dict().unwrap().clone();
+    field.set(b"AA".to_vec(), Object::Dict(Dict::new()));
+    reopened.set(obj, Object::Dict(field));
+    assert_eq!(read(&reopened), FieldData::Text("D2E0F5".into()));
+}
+
 /// The decoded XFA stream (object 5 in the static fixture, or whatever `/XFA` now points to).
 fn xfa_bytes(doc: &Document) -> Vec<u8> {
     let root = doc.get(doc.root().unwrap());
