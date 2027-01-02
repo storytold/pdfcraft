@@ -188,7 +188,7 @@ mod one_based_arguments {
         assert!(out.stdout.is_empty() && out.stderr.is_empty());
         let info = pdfcraft_render::inspect(std::sync::Arc::new(std::fs::read(dir.0.join("edited.pdf")).unwrap()), None).unwrap();
         assert_eq!(info.pages.len(), 2);
-        assert_eq!((info.pages[0].width, info.pages[0].height, info.pages[0].rotation), (612.0, 792.0, 0));
+        assert_eq!((info.pages[0].width, info.pages[0].height, info.pages[0].rotation), (300.0, 200.0, 0));
         assert_eq!((info.pages[1].width, info.pages[1].height, info.pages[1].rotation), (300.0, 200.0, 90));
         assert_eq!(std::fs::read(dir.0.join("input.pdf")).unwrap(), source);
     }
@@ -247,7 +247,7 @@ fn the_append_destination_and_counts_grown_by_earlier_edits_are_accepted() {
     std::fs::write(&input, fixture()).unwrap();
     for (name, args) in [
         ("insert.pdf", vec!["--insert-blank", "2"]),
-        ("move.pdf", vec!["--insert-blank", "1", "--move", "1:3"]),
+        ("move.pdf", vec!["--insert-blank", "1", "--rotate", "1:90", "--move", "1:3"]),
         ("grown.pdf", vec!["--insert-blank", "2", "--insert-blank", "3"]),
     ] {
         let output = tmp("append", name);
@@ -258,9 +258,9 @@ fn the_append_destination_and_counts_grown_by_earlier_edits_are_accepted() {
         let info = pdfcraft_render::inspect(std::sync::Arc::new(std::fs::read(&output).unwrap()), None).unwrap();
         let sizes: Vec<_> = info.pages.iter().map(|p| (p.width, p.height)).collect();
         let expected: &[(f32, f32)] = match name {
-            "insert.pdf" => &[(200.0, 300.0), (612.0, 792.0)],
-            "move.pdf" => &[(200.0, 300.0), (612.0, 792.0)],
-            _ => &[(200.0, 300.0), (612.0, 792.0), (612.0, 792.0)],
+            "insert.pdf" => &[(200.0, 300.0), (200.0, 300.0)],
+            "move.pdf" => &[(200.0, 300.0), (300.0, 200.0)],
+            _ => &[(200.0, 300.0), (200.0, 300.0), (200.0, 300.0)],
         };
         assert_eq!(sizes, expected, "{name}");
     }
@@ -379,4 +379,121 @@ fn a_page_past_the_end_after_earlier_edits_names_that_option() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("--move: page 3 does not exist") && err.contains("has 2 pages"), "{err}");
     assert!(!output.exists());
+}
+
+/// A PDF with one page per `(width, height)` pair in `sizes` (in points).
+fn fixture_with_pages(sizes: &[(u32, u32)]) -> Vec<u8> {
+    let kids: Vec<String> = (0..sizes.len()).map(|i| format!("{} 0 R", i + 3)).collect();
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), sizes.len()).into_bytes(),
+    ];
+    for &(w, h) in sizes {
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] >>").into_bytes());
+    }
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// `--insert-blank` matches the neighbouring page's size at apply time instead of always inserting
+/// US Letter (#12074).
+#[test]
+fn insert_blank_matches_neighbouring_page_size() {
+    let page_sizes = |path: &std::path::Path| -> Vec<(f32, f32)> {
+        let info = pdfcraft_render::inspect(std::sync::Arc::new(std::fs::read(path).unwrap()), None).unwrap();
+        info.pages.iter().map(|p| (p.width, p.height)).collect()
+    };
+
+    // Insert at page 2 of an A4 PDF -> page 2 matches A4 (595×842), not Letter (612×792).
+    let a4_in = tmp("blank-size", "a4.pdf");
+    let a4_out = tmp("blank-size", "a4-out.pdf");
+    std::fs::write(&a4_in, fixture_with_pages(&[(595, 842)])).unwrap();
+    let out = Command::new(BIN).args(["edit", a4_in.to_str().unwrap(), "--out", a4_out.to_str().unwrap(), "--insert-blank", "2"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(page_sizes(&a4_out), [(595.0, 842.0), (595.0, 842.0)]);
+
+    // Insert at page 1 of a landscape PDF -> page 1 matches landscape (842×595).
+    let land_in = tmp("blank-size", "landscape.pdf");
+    let land_out = tmp("blank-size", "landscape-out.pdf");
+    std::fs::write(&land_in, fixture_with_pages(&[(842, 595)])).unwrap();
+    let out =
+        Command::new(BIN).args(["edit", land_in.to_str().unwrap(), "--out", land_out.to_str().unwrap(), "--insert-blank", "1"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(page_sizes(&land_out), [(842.0, 595.0), (842.0, 595.0)]);
+
+    // After deleting page 1 (Letter) of a [Letter, A4] PDF, inserting at page 1 matches the
+    // remaining A4 page rather than the deleted Letter page.
+    let mixed_in = tmp("blank-size", "mixed.pdf");
+    let mixed_out = tmp("blank-size", "mixed-out.pdf");
+    std::fs::write(&mixed_in, fixture_with_pages(&[(612, 792), (595, 842)])).unwrap();
+    let out = Command::new(BIN)
+        .args(["edit", mixed_in.to_str().unwrap(), "--out", mixed_out.to_str().unwrap(), "--delete", "1", "--insert-blank", "1"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(page_sizes(&mixed_out), [(595.0, 842.0), (595.0, 842.0)]);
+}
+
+/// A one-page PDF with `/MediaBox [0 0 w h]` and `/UserUnit user_unit`.
+fn fixture_with_user_unit(w: u32, h: u32, user_unit: u32) -> Vec<u8> {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /UserUnit {user_unit} >>").into_bytes(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// `--insert-blank` refuses a neighbouring page whose displayed size (after `/UserUnit`) exceeds
+/// the 1–14400 pt page size bounds enforced by `page_insert_blank`, and writes no output file.
+#[test]
+fn insert_blank_rejects_oversized_neighbouring_page() {
+    for (label, w, h, user_unit, pos) in [("wide", 400, 200, 50, "2"), ("tall", 200, 400, 50, "1")] {
+        let bytes = fixture_with_user_unit(w, h, user_unit);
+        let inspected = pdfcraft_render::inspect(std::sync::Arc::new(bytes.clone()), None).unwrap();
+        assert_eq!(
+            (inspected.pages[0].width, inspected.pages[0].height),
+            ((w * user_unit) as f32, (h * user_unit) as f32),
+            "{label}: fixture must expose its /UserUnit-scaled size"
+        );
+        let input = tmp("blank-oversized", &format!("{label}-in.pdf"));
+        let output = tmp("blank-oversized", &format!("{label}-out.pdf"));
+        std::fs::write(&input, &bytes).unwrap();
+        let out =
+            Command::new(BIN).args(["edit", input.to_str().unwrap(), "--out", output.to_str().unwrap(), "--insert-blank", pos]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: must fail cleanly");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--insert-blank") && stderr.contains("1 and 14400"),
+            "{label}: stderr must report the --insert-blank size limit, got: {stderr}"
+        );
+        assert!(!output.exists(), "{label}: no output may be written for a rejected --insert-blank");
+    }
 }
