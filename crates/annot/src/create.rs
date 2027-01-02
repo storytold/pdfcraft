@@ -5,6 +5,7 @@ use super::types::{
     FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup, Style,
 };
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
+use pdfcraft_fonts::shaped_text;
 
 pub(crate) fn num_array(v: &[f64]) -> Object {
     Object::Array(v.iter().map(|x| Object::Real(*x)).collect())
@@ -513,7 +514,10 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
     if d.name(b"Subtype") == Some(b"Redact")
         && let Some((what, c)) = appearance::undrawable_text(&d)
     {
-        return Err(AnnotError::Undrawable(pdfcraft_fonts::undrawable_message(what, c)));
+        // Thai is refused only by a build that can't draw it, with what to do about that.
+        let text = d.get(b"OverlayText").and_then(Object::as_string).map(PdfString::to_text).filter(|_| shaped_text::is_thai(c));
+        let thai = text.and_then(|t| shaped_text::thai_refusal(&t));
+        return Err(AnnotError::Undrawable(thai.unwrap_or_else(|| pdfcraft_fonts::undrawable_message(what, c))));
     }
     refuse_undrawable_thai(d.name(b"Subtype") == Some(b"FreeText"), &new.contents)?;
     let r = doc.add(Object::Dict(d.clone()));

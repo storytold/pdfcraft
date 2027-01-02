@@ -24,6 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_fonts::shaped_text::is_thai;
 
 pub mod codes;
 mod elsewhere;
@@ -85,7 +86,7 @@ pub enum RedactError {
     UnreadableAnnotation { page: usize, annotation: usize },
     #[error("redaction could not be verified: {0} item(s) were still found under the marks, so nothing was changed")]
     Residue(usize),
-    /// A mark's overlay text has a character Helvetica can't draw; nothing was redacted.
+    /// A mark's overlay text has a character neither its font nor the Thai face can draw; nothing was redacted.
     #[error("page {page} cannot be redacted safely: {reason}; nothing was changed")]
     Pattern { page: usize, reason: PatternProblem },
     #[error("{0}")]
@@ -664,9 +665,11 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
 
 /// Applies the `chosen` marks; with `keep`, they are the strips around the one area to keep.
 fn apply_marks(doc: &mut Document, chosen: &[&Mark], keep: Option<[f64; 4]>, images: pdfcraft_cos::ImageBudget) -> Result<Report, RedactError> {
-    // Overlay text is drawn in Helvetica; applying can't be undone in the file, so text it can't
-    // draw (a mark another program made) is refused before anything changes, never burnt in as `?`.
-    if let Some((m, c)) = chosen.iter().find_map(|m| pdfcraft_fonts::first_undrawable(&m.overlay).map(|c| (m, c))) {
+    // Overlay text is drawn in a standard font and its Thai in the Thai face; applying can't be
+    // undone in the file, so text they can't draw (a mark another program made) is refused before
+    // anything changes, never burnt in as `?`. `ThaiText` refuses the Thai.
+    let undrawable = |c: &char| !matches!(c, '\n' | '\r') && !is_thai(*c) && !pdfcraft_fonts::win_ansi_encodable(*c);
+    if let Some((m, c)) = chosen.iter().find_map(|m| m.overlay.chars().find(undrawable).map(|c| (m, c))) {
         return Err(RedactError::Undrawable(format!(
             "{}; change or clear that mark's overlay text, then apply again (nothing was redacted)",
             pdfcraft_fonts::undrawable_message(&format!("the overlay text of a redaction mark on page {}", m.page + 1), c)
@@ -689,10 +692,11 @@ fn apply_marks(doc: &mut Document, chosen: &[&Mark], keep: Option<[f64; 4]>, ima
             .is_some_and(|resources| resources.as_dict().is_some_and(|dict| dict.get(b"Pattern").is_some()))
     });
     // Budget failures must leave even a direct library caller's document untouched.
+    let thai = overlay::ThaiText::new(chosen, &overlay::page_fonts(doc, by_page.iter().filter_map(|&pi| source_pages.get(pi))))?;
     let mut remaining = overlay::MAX_BYTES;
     let overlays = groups
         .iter()
-        .map(|&(pi, page_marks)| overlay::content(page_marks, &mut remaining).map(|content| (pi, content)))
+        .map(|&(pi, page_marks)| overlay::content(page_marks, &thai, &mut remaining).map(|content| (pi, page_marks, content)))
         .collect::<Result<Vec<_>, _>>()?;
     report.pages = by_page.len();
     localize_resources(doc, &by_page)?;
@@ -874,9 +878,11 @@ fn apply_marks(doc: &mut Document, chosen: &[&Mark], keep: Option<[f64; 4]>, ima
     }
 
     // 4. The boxes.
-    for (pi, content) in overlays {
+    let thai_fonts = thai.add_fonts(doc);
+    for (pi, page_marks, content) in overlays {
         if !content.is_empty() {
-            report.overlays.push(pdfcraft_edit::stamp_redaction(doc, pi, "Redaction", content)?);
+            let fonts = overlay::fonts_for(page_marks, &thai_fonts);
+            report.overlays.push(pdfcraft_edit::stamp_redaction(doc, pi, "Redaction", content, &fonts)?);
         }
     }
 

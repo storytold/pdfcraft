@@ -6844,7 +6844,7 @@ fn overlay_extreme_counts_and_invalid_geometry_are_refused_without_large_allocat
         let mut mark = original.clone();
         mark.rects = vec![rect];
         let mut remaining = overlay::MAX_BYTES;
-        assert_eq!(overlay::content(&[&mark], &mut remaining), Err(RedactError::OverlayLimit));
+        assert_eq!(overlay::content(&[&mark], &Default::default(), &mut remaining), Err(RedactError::OverlayLimit));
     }
 }
 
@@ -6854,16 +6854,16 @@ fn repeated_overlay_keeps_its_exact_appearance_and_counts_escaped_bytes() {
     let mut mark = marks(&doc).remove(0);
     let expected = b"q 0 0 0 rg\n0 0 20 10 re f\nQ\nq 0 0 20 10 re W n BT 1 0 0 rg /PCHelv 2 Tf 1 0 0 1 1.773 7.9 Tm (X X X X X X X X X) Tj 1 0 0 1 1.773 5.5 Tm (X X X X X X X X X) Tj 1 0 0 1 1.773 3.1 Tm (X X X X X X X X X) Tj 1 0 0 1 1.773 0.7 Tm (X X X X X X X X X) Tj ET Q\n";
     let mut remaining = expected.len();
-    assert_eq!(overlay::content(&[&mark], &mut remaining).unwrap(), expected);
+    assert_eq!(overlay::content(&[&mark], &Default::default(), &mut remaining).unwrap(), expected);
     assert_eq!(remaining, 0);
     mark.overlay = "é(\\)".into();
     let mut remaining = overlay::MAX_BYTES;
-    let encoded = overlay::content(&[&mark], &mut remaining).unwrap();
+    let encoded = overlay::content(&[&mark], &Default::default(), &mut remaining).unwrap();
     let escaped = b"\xe9\\(\\\\\\)";
     assert!(encoded.windows(escaped.len()).any(|w| w == escaped));
     assert_eq!(overlay::MAX_BYTES - remaining, encoded.len());
     let mut too_small = encoded.len() - 1;
-    assert_eq!(overlay::content(&[&mark], &mut too_small), Err(RedactError::OverlayLimit));
+    assert_eq!(overlay::content(&[&mark], &Default::default(), &mut too_small), Err(RedactError::OverlayLimit));
 }
 
 #[test]
@@ -6878,7 +6878,7 @@ fn repeated_overlay_timing_probe() {
         let mut bytes = Vec::new();
         for _ in 0..20 {
             let mut remaining = overlay::MAX_BYTES;
-            bytes = std::hint::black_box(overlay::content(std::hint::black_box(&refs), &mut remaining).unwrap());
+            bytes = std::hint::black_box(overlay::content(std::hint::black_box(&refs), &Default::default(), &mut remaining).unwrap());
         }
         let elapsed = start.elapsed().as_secs_f64() * 1000.0 / 20.0;
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -6918,6 +6918,129 @@ fn overlay_text_the_standard_fonts_cannot_draw_is_refused() {
     doc.update_dict(obj, |d| d.set(b"OverlayText".to_vec(), pdfcraft_cos::PdfString::text(""))).unwrap();
     apply(&mut doc, None).unwrap();
     assert!(!content(&reopen(&doc), 0).contains("Secret"));
+}
+
+/// Thai overlay text is drawn from the Thai face, the rest of it in the mark's own font, on the
+/// page under a font name the page doesn't use yet; repeated, it fills the box. A build without a
+/// Thai face refuses it, saying what to do, before anything is marked or redacted.
+#[test]
+fn thai_overlay_text_is_drawn_from_the_thai_face() {
+    let page = || one_page(b"BT /F1 12 Tf 20 250 Td (Secret salary figures) Tj ET", "", Vec::new());
+    let add = |doc: &mut Document, overlay: &str, repeat: bool| {
+        let look = pdfcraft_annot::OverlayLook { repeat, ..Default::default() };
+        let shape = Shape::Redact { quads: vec![rect_quad([10.0, 200.0, 290.0, 270.0])], overlay: overlay.into(), look };
+        let style = Style::default_for(&shape);
+        add_annotation(doc, &NewAnnotation { page: 0, shape, style, contents: String::new(), author: "T".into() }, &Meta::default())
+    };
+    let thai = "ปกปิดข้อมูล (PDPA) ผู้ใช้";
+    let mut doc = page();
+    if pdfcraft_fonts::document_thai_font().is_none() {
+        let err = add(&mut doc, thai, false).unwrap_err().to_string();
+        assert!(err.contains("CRAFT_FONTS_DIR"), "{err}");
+        // A mark whose overlay text another program wrote.
+        add(&mut doc, "REDACTED", false).unwrap();
+        let obj = marks(&doc)[0].obj;
+        doc.update_dict(obj, |d| d.set(b"OverlayText".to_vec(), pdfcraft_cos::PdfString::text(thai))).unwrap();
+        let before = content(&doc, 0);
+        let err = apply(&mut doc, None).unwrap_err();
+        assert!(matches!(&err, RedactError::Undrawable(m) if m.contains("page 1") && m.contains("nothing was redacted")), "{err:?}");
+        assert_eq!(content(&doc, 0), before);
+        return;
+    }
+    // The page already names a font as the first Thai font would be named.
+    let page_dict = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page_dict, |d| {
+        let Some(Object::Dict(res)) = d.get_mut(b"Resources") else { panic!("resources") };
+        let Some(Object::Dict(fonts)) = res.get_mut(b"Font") else { panic!("fonts") };
+        let own = fonts.get(b"F1").cloned().unwrap();
+        fonts.set(b"PCTh1".to_vec(), own);
+    })
+    .unwrap();
+    add(&mut doc, thai, false).unwrap();
+    apply(&mut doc, None).unwrap();
+    let doc = reopen(&doc);
+    let c = content(&doc, 0);
+    assert!(!c.contains("Secret") && !c.contains('?'), "{c}");
+    assert!(c.contains("( \\(PDPA\\) ) Tj"), "the Latin stays in Helvetica: {c}");
+    let res = pdfcraft_model::pages(&doc)[0].dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap();
+    let fonts = res.get(b"Font").and_then(|f| doc.resolve(f).as_dict().cloned()).unwrap();
+    let own = doc.resolve(fonts.get(b"PCTh1").unwrap()).as_dict().cloned().unwrap();
+    assert_eq!(own.name(b"Subtype"), Some(&b"TrueType"[..]), "the page's own font is left alone");
+    let drawn: Vec<_> = fonts.iter().filter(|(_, f)| doc.resolve(f).as_dict().is_some_and(|f| f.name(b"Subtype") == Some(b"Type3"))).collect();
+    assert_eq!(drawn.len(), 1);
+    assert!(c.contains(&format!("/{} ", String::from_utf8_lossy(drawn[0].0))), "{c}");
+
+    // Repeated: the whole text over and over, across and down.
+    let mut doc = page();
+    add(&mut doc, "ลับ (X)", true).unwrap();
+    apply(&mut doc, None).unwrap();
+    assert!(content(&reopen(&doc), 0).matches("( \\(X\\)) Tj").count() > 5);
+}
+
+/// Rows of repeated Thai overlay text keep their stacked marks and descenders: none is cut by the
+/// box, and no row runs into the next.
+#[test]
+fn repeated_thai_overlay_rows_stay_in_the_box_and_apart() {
+    let thai = "ฎู น้ำ";
+    let Some([below, above]) = pdfcraft_fonts::shaped_text::thai_reach(thai) else { return };
+    // Each height holds a whole number of 1.2 em rows, so nothing is left over around them.
+    for (height, size) in [(28.8, 12.0), (43.2, 12.0), (24.0, 10.0), (72.0, 0.0), (14.4, 0.0)] {
+        let mut doc = one_page(b"BT /F1 12 Tf 20 250 Td (Secret salary figures) Tj ET", "", Vec::new());
+        let look = pdfcraft_annot::OverlayLook { repeat: true, size, ..Default::default() };
+        let (bottom, top) = (200.0, 200.0 + height);
+        let shape = Shape::Redact { quads: vec![rect_quad([10.0, bottom, 290.0, top])], overlay: thai.into(), look };
+        let style = Style::default_for(&shape);
+        add_annotation(&mut doc, &NewAnnotation { page: 0, shape, style, contents: String::new(), author: "T".into() }, &Meta::default()).unwrap();
+        apply(&mut doc, None).unwrap();
+        let c = content(&reopen(&doc), 0);
+        let (_, shown) = c.rsplit_once("re W n BT ").unwrap();
+        let size: f64 = shown.split_once(" Tf").unwrap().0.rsplit(' ').next().unwrap().parse().unwrap();
+        let mut rows: Vec<f64> =
+            shown.split(" Tm").filter_map(|s| s.rsplit_once("1 0 0 1 ")).map(|(_, at)| at.split(' ').nth(1).unwrap().parse().unwrap()).collect();
+        rows.dedup();
+        assert_eq!(rows.len(), ((height / size / (above - below).max(1.2)) as usize).max(1), "{height}: {rows:?}");
+        assert!(rows[0] + above * size <= top + 0.01, "{height}: the first row is cut: {rows:?}");
+        assert!(rows[rows.len() - 1] + below * size >= bottom - 0.01, "{height}: the last row is cut: {rows:?}");
+        assert!(rows.windows(2).all(|r| r[0] - r[1] >= (above - below) * size - 0.01), "{height}: rows overlap: {rows:?}");
+    }
+}
+
+/// Overlay text that mixes Thai and English without spaces: each part starts where the one before
+/// it ends, in every overlay font. Letters no standard font has are still refused beside Thai.
+#[test]
+fn thai_overlay_text_joins_the_latin_beside_it() {
+    if pdfcraft_fonts::document_thai_font().is_none() {
+        return;
+    }
+    let mark = |doc: &mut Document, overlay: &str, font| {
+        let look = pdfcraft_annot::OverlayLook { font, size: 11.0, ..Default::default() };
+        let shape = Shape::Redact { quads: vec![rect_quad([10.0, 200.0, 290.0, 270.0])], overlay: overlay.into(), look };
+        let style = Style::default_for(&shape);
+        add_annotation(doc, &NewAnnotation { page: 0, shape, style, contents: String::new(), author: "T".into() }, &Meta::default())
+    };
+    let page = || one_page(b"BT /F1 12 Tf 20 250 Td (Secret salary figures) Tj ET", "", Vec::new());
+    let thai = pdfcraft_fonts::shaped_text::thai_width("ของผู้ใช้", 11.0, |_, _| panic!("only Thai"));
+    for (font, face) in [
+        (pdfcraft_annot::OverlayFont::Helvetica, pdfcraft_fonts::Std14::Helvetica),
+        (pdfcraft_annot::OverlayFont::Times, pdfcraft_fonts::Std14::TimesRoman),
+        (pdfcraft_annot::OverlayFont::Courier, pdfcraft_fonts::Std14::Courier),
+    ] {
+        let mut doc = page();
+        mark(&mut doc, "PDFของผู้ใช้1,500บาท", font).unwrap();
+        apply(&mut doc, None).unwrap();
+        let c = content(&reopen(&doc), 0);
+        let start = |shown: &str| -> f64 {
+            let (before, _) = c.split_once(&format!("({shown}) Tj")).unwrap_or_else(|| panic!("{shown}: {c}"));
+            before.rsplit_once("1 0 0 1 ").unwrap().1.split(' ').next().unwrap().parse().unwrap()
+        };
+        let apart = start("1,500") - start("PDF");
+        assert!((apart - face.text_width("PDF", 11.0) - thai).abs() < 0.01, "{font:?}: {apart}");
+    }
+    for (overlay, letter) in [("ลับ Секрет", "U+0421"), ("ลับΑ", "U+0391"), ("ลับ 机", "U+673A")] {
+        let mut doc = page();
+        let err = mark(&mut doc, overlay, pdfcraft_annot::OverlayFont::Helvetica).unwrap_err().to_string();
+        assert!(err.contains(letter) && marks(&doc).is_empty(), "{overlay}: {err}");
+    }
 }
 
 #[test]
