@@ -1,9 +1,11 @@
 use super::common::clean_name;
-use super::items::{Item, Rounded, Turned};
+use super::items::{Dash, Item, Rounded, Tones, Turned};
+use super::stroke;
 use super::{
-    Arc, Border, Ctx, Draw, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_IMAGE_BYTES, Node, Para, Rect, SomIndices, Stroke,
-    Subform, Value, XfaError, data_path, text,
+    Arc, Border, Ctx, Draw, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_IMAGE_BYTES, Node, Para, Rect, SomIndices, Subform, Value,
+    XfaError, data_path, text,
 };
+use crate::model::Edge;
 
 impl Layouter<'_> {
     // ───────────────────────────────────────────────────────────────────────── drawing
@@ -230,26 +232,31 @@ impl Layouter<'_> {
     }
 
     /// Draw border `b` around `rect`: its fill, then each shown edge as a line inside the box, or
-    /// the whole box as one rounded shape when its corners are rounded.
+    /// the whole box as one rounded shape when its corners are rounded. A box whose first edge is
+    /// 3-D is bevelled all round by that edge (when it is shown), whatever the others say.
     pub(super) fn draw_border(&mut self, b: &Border, rect: Rect) -> Result<(), XfaError> {
         let vis = b.visible_edges();
         // Rounded corners: the box is one shape, filled and edged along its curves, when its
         // edges are all alike (all shown and the same, or all hidden). Edges that differ keep
-        // square corners.
+        // square corners. A cap is a line's, so it doesn't count.
         let radii = b.radii(rect.w, rect.h);
-        let alike = b.edges.iter().all(|e| *e == b.edges[0]);
+        let alike = b.edges.iter().all(|e| Edge { cap: b.edges[0].cap, ..*e } == b.edges[0]);
         if radii.iter().any(|r| *r > 0.0) && (vis == [true; 4] && alike || vis == [false; 4]) {
             let e = b.edges[0];
-            let edge = vis[0].then(|| {
-                let color = if e.stroke == Stroke::Relief { [0.55, 0.55, 0.55] } else { e.color.0 };
-                (e.thickness.clamp(0.1, 20.0), color, matches!(e.stroke, Stroke::Dashed | Stroke::Dotted))
-            });
+            let tones = stroke::inner_pair(e.stroke);
+            let edge = vis[0].then(|| (e.thickness.clamp(0.1, 20.0), tones.map_or(e.color.0, |t| t.0), Dash::of(e.stroke)));
             let shape = Rounded {
                 rect,
                 radii,
                 inverted: b.corners.map(|c| c.inverted),
                 fill: b.fill().map(|f| f.0),
                 edge,
+                tones: tones.zip(stroke::outer_pair(e.stroke)).filter(|_| vis[0]).map(|((upper, lower), outer)| Tones {
+                    upper,
+                    lower,
+                    outer,
+                    frame: rect,
+                }),
                 open_top: false,
                 open_bottom: false,
             };
@@ -257,6 +264,15 @@ impl Layouter<'_> {
         }
         if let Some(fill) = b.fill() {
             self.push(Item::Fill { rect, color: fill.0 })?;
+        }
+        let first = b.edges[0];
+        if first.stroke.is_3d() {
+            if vis[0] {
+                for item in stroke::bevel(rect, first.stroke, first.thickness.clamp(0.1, 20.0)) {
+                    self.push(item)?;
+                }
+            }
+            return Ok(());
         }
         let (x0, y0, x1, y1) = (rect.x, rect.y, rect.right(), rect.bottom());
         // Top, right, bottom, left; lines sit inside the box.
@@ -267,20 +283,13 @@ impl Layouter<'_> {
             }
             let e = b.edges[i];
             let t = e.thickness.clamp(0.1, 20.0);
-            let (dx, dy) = match i {
-                0 => (0.0, t / 2.0),
-                1 => (-t / 2.0, 0.0),
-                2 => (0.0, -t / 2.0),
-                _ => (t / 2.0, 0.0),
+            let inward = match i {
+                0 => (0.0, 1.0),
+                1 => (-1.0, 0.0),
+                2 => (0.0, -1.0),
+                _ => (1.0, 0.0),
             };
-            let color = if e.stroke == Stroke::Relief { [0.55, 0.55, 0.55] } else { e.color.0 };
-            self.push(Item::Line {
-                from: (seg.0.0 + dx, seg.0.1 + dy),
-                to: (seg.1.0 + dx, seg.1.1 + dy),
-                width: t,
-                color,
-                dashed: matches!(e.stroke, Stroke::Dashed | Stroke::Dotted),
-            })?;
+            self.push(stroke::side(&e, t, seg.0, seg.1, inward))?;
         }
         Ok(())
     }
@@ -372,7 +381,7 @@ impl Layouter<'_> {
                 } else {
                     ((inner.x, inner.y), (inner.right(), inner.bottom()))
                 };
-                self.push(Item::Line { from, to, width, color: edge.color.0, dashed: edge.stroke == Stroke::Dashed })
+                self.push(stroke::line(edge, width, from, to))
             }
             Value::Rectangle(b) => self.draw_border(b, inner),
             Value::Empty => Ok(()),
