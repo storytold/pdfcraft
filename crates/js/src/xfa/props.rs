@@ -397,7 +397,7 @@ fn default_attr(h: &XHost, node: usize, path: &str, name: &str) -> Option<&'stat
 }
 
 /// What a script wrote to one property in this run.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct PropWrite {
     attrs: Vec<(String, String)>,
     text: Option<String>,
@@ -1068,15 +1068,24 @@ fn prop_ref(o: &JsObject, ctx: &mut Context) -> JsResult<(usize, String)> {
         return Err(error("not an XFA property"));
     }
     let path = text(&o.get(JsString::from(PATH), ctx)?, ctx)?;
-    Ok((n as usize, path))
+    // A property `createNode` made that a list took since stands for where it is now.
+    match host(ctx)?.try_borrow() {
+        Ok(h) => Ok(h.follow(n as usize, &path)),
+        Err(_) => Ok((n as usize, path)),
+    }
+}
+
+/// A reference object for the property at `path` of node `node`, for methods bound to it.
+fn prop_ref_object(ctx: &mut Context, node: usize, path: &str) -> JsObject {
+    ObjectInitializer::new(ctx)
+        .property(JsString::from(NODE), JsValue::from(node as f64), Attribute::READONLY)
+        .property(JsString::from(PATH), s(path), Attribute::READONLY)
+        .build()
 }
 
 /// A reference object for a node's own methods: the node and an empty path.
 pub(crate) fn node_ref(ctx: &mut Context, node: usize) -> JsObject {
-    ObjectInitializer::new(ctx)
-        .property(JsString::from(NODE), JsValue::from(node as f64), Attribute::READONLY)
-        .property(JsString::from(PATH), s(""), Attribute::READONLY)
-        .build()
+    prop_ref_object(ctx, node, "")
 }
 
 /// A method bound to the property (or node) `r` stands for.
@@ -1158,15 +1167,19 @@ fn prop_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     }
     let key = text(&key, ctx)?;
     let t = arg(args, 0).as_object().ok_or_else(|| error("not an XFA property"))?.clone();
+    // The reference itself, as the target holds it (a Proxy hands out its target's read-only
+    // values unchanged); [`prop_ref`] follows it.
+    if key == NODE || key == PATH {
+        return t.get(JsString::from(key.as_str()), ctx);
+    }
     let (node, path) = prop_ref(&t, ctx)?;
     match key.as_str() {
-        NODE => return Ok(JsValue::from(node as f64)),
-        PATH => return Ok(s(&path)),
         "className" => return Ok(s(tag_of(&path))),
         "getElement" => return Ok(method(ctx, &t, get_element)),
         "isPropertySpecified" => return Ok(method(ctx, &t, is_property_specified)),
         "getAttribute" => return Ok(method(ctx, &t, get_attribute)),
         "setAttribute" => return Ok(method(ctx, &t, set_attribute)),
+        "clone" => return Ok(method(ctx, &t, structure::clone_prop)),
         "toString" | "valueOf" | "toJSON" => return Ok(method(ctx, &t, prop_to_string)),
         "nodes" => return nodes_object(ctx, node, &path),
         "resolveNode" => return Ok(method(ctx, &t, resolve_one)),
@@ -1262,6 +1275,7 @@ const RESERVED: &[&str] = &[
     "isPropertySpecified",
     "getAttribute",
     "setAttribute",
+    "clone",
     "resolveNode",
     "resolveNodes",
     "somExpression",
@@ -1370,6 +1384,7 @@ pub(crate) fn get_attribute(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &m
             (Some(n), "name") => n.name.to_string(),
             (Some(n), "presence") => n.presence.to_string(),
             (Some(n), "access") => n.access.to_string(),
+            _ if let Some(v) = structure::node_attr(&h, node, &name) => v,
             _ => template_attrs(&h, node, &path).iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()).unwrap_or_default(),
         }
     } else {
@@ -1378,12 +1393,18 @@ pub(crate) fn get_attribute(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &m
     Ok(s(&v))
 }
 
-/// `setAttribute(value, name)` on a property: kept for later reads in this run.
-fn set_attribute(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+/// `setAttribute(value, name)`: on a property, kept for later reads in this run; on an object
+/// itself, see [`structure::set_node_attribute`].
+pub(crate) fn set_attribute(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
     let (node, path) = prop_ref(r, ctx)?;
     let value = text_line(&arg(args, 0), ctx)?;
-    let name = text(&arg(args, 1), ctx)?;
-    if !name.is_empty() && !path.is_empty() {
+    let name = text_line(&arg(args, 1), ctx)?;
+    if name.is_empty() {
+        return Ok(JsValue::undefined());
+    }
+    if path.is_empty() {
+        structure::set_node_attribute(ctx, node, &name, value)?;
+    } else {
         host(ctx)?.borrow_mut().write_prop(node, &path, Some(&name), value);
     }
     Ok(JsValue::undefined())
@@ -1394,13 +1415,14 @@ fn nodes_object(ctx: &mut Context, node: usize, path: &str) -> JsResult<JsValue>
     let paths: Vec<(usize, String)> = {
         let h = host(ctx)?.borrow();
         // A list's entries: the list state's, else the template's.
-        if let Some(list) = list_paths(&h, node, path) {
-            drop(h);
-            return list_object(ctx, list.into_iter().map(|p| (node, p)).collect());
+        match list_paths(&h, node, path) {
+            Some(list) => list.into_iter().map(|p| (node, p)).collect(),
+            None => reachable_children(&h, node, path).into_iter().map(|(at, _)| (node, at)).collect(),
         }
-        reachable_children(&h, node, path).into_iter().map(|(at, _)| (node, at)).collect()
     };
-    list_object(ctx, paths)
+    let list = list_object(ctx, paths)?;
+    list_methods(ctx, &list, node, path)?;
+    Ok(list)
 }
 
 /// A list of the properties at `items` (node, path), with `length`, `item(i)` and
@@ -1465,6 +1487,10 @@ pub(crate) fn list_object(ctx: &mut Context, items: Vec<(usize, String)>) -> JsR
         .build()
         .into())
 }
+
+#[path = "props_structure.rs"]
+mod structure;
+pub(crate) use structure::{Structure, create_node, list_methods};
 
 #[cfg(test)]
 #[path = "props_tests.rs"]
