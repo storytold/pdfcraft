@@ -110,6 +110,7 @@ mod platform;
 mod script_dialog;
 mod state;
 mod tools;
+pub mod touch;
 mod workflows;
 
 pub(crate) use app::same_file;
