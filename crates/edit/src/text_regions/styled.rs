@@ -1392,8 +1392,8 @@ fn shape_existing_thai(cache: &HashMap<String, LegacyFace>, primary: &str, text:
             let found = candidates.iter().find_map(|(name, face)| {
                 let code = face.metrics.encode(&logical)?;
                 let first = face.metrics.codes(&code).first()?.0;
-                // `encode` accepts a CID the subset emptied (#1443): drawing it would show nothing.
-                // Try the next subset; a space then falls back to its measured gap below.
+                // `encode` accepts an empty glyph for white space: try the next subset, then a space
+                // falls back to its measured gap below.
                 if face.metrics.has_outline(first) == Some(false) {
                     return None;
                 }

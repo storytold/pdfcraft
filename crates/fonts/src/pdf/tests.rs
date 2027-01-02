@@ -1704,6 +1704,64 @@ fn composite_subset_glyphs_of_the_default_width_are_present() {
     assert_eq!(metrics(false).encode("s"), None);
 }
 
+/// A Type 0 subset over `program` whose `/W` and ToUnicode still list every glyph of the full face:
+/// CIDs 1 to 9 read `ABB`, a space, U+00A0, a tab, U+200B, U+00AD and `C`. Through the
+/// `/CIDToGIDMap` only `A` (1) and the second `B` (3) draw something; the others have Inter's empty glyph.
+fn subset_listing_dropped_glyphs(base: &str, program: &[u8]) -> Metrics {
+    use skrifa::MetadataProvider as _;
+    let inter = skrifa::FontRef::new(include_bytes!("../../../../assets/fonts/Inter-Regular.ttf")).unwrap();
+    let gid = |c: char| u16::try_from(inter.charmap().map(c).unwrap().to_u32()).unwrap();
+    let empty = gid(' ');
+    let gids = [0, gid('A'), empty, gid('B'), empty, empty, empty, empty, empty, empty];
+    let mut doc = Document::new_empty();
+    let mut stream = |data: &[u8]| Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), data))));
+    let mut descriptor = Dict::new();
+    descriptor.set(b"FontFile2".to_vec(), stream(program));
+    let mut desc = Dict::new();
+    desc.set(b"Subtype".to_vec(), Object::name("CIDFontType2"));
+    desc.set(b"W".to_vec(), Object::Array([1, 9, 600].map(Object::Int).to_vec()));
+    desc.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
+    desc.set(b"CIDToGIDMap".to_vec(), stream(&gids.iter().flat_map(|gid| gid.to_be_bytes()).collect::<Vec<u8>>()));
+    let to_unicode = stream(
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange \
+          1 beginbfrange <0001> <0009> [<0041> <0042> <0042> <0020> <00A0> <0009> <200B> <00AD> <0043>] endbfrange",
+    );
+    let entries = vec![
+        ("Subtype", Object::name("Type0")),
+        ("BaseFont", Object::name(base)),
+        ("Encoding", Object::name("Identity-H")),
+        ("DescendantFonts", Object::Array(vec![Object::Dict(desc)])),
+        ("ToUnicode", to_unicode),
+    ];
+    let f = font(&mut doc, entries);
+    Metrics::from_dict(&doc, &f)
+}
+
+/// A glyph the subset emptied can't show its character, whatever width `/W` keeps for it. White
+/// space and format characters are empty in every font, so those still encode.
+#[test]
+fn a_composite_subset_does_not_encode_a_glyph_it_emptied() {
+    let m = subset_listing_dropped_glyphs("ABCDEF+Inter", include_bytes!("../../../../assets/fonts/Inter-Regular.ttf"));
+    assert_eq!(m.encode("A").as_deref(), Some(&[0, 1][..]));
+    assert_eq!(m.encode("C"), None, "a width and a ToUnicode entry are not an outline");
+    assert_eq!(m.encode("B").as_deref(), Some(&[0, 3][..]), "the code whose glyph is drawn, not the lower one");
+    for (code, blank) in [(4, " "), (5, "\u{a0}"), (6, "\t"), (7, "\u{200b}"), (8, "\u{ad}")] {
+        assert_eq!(m.encode(blank).as_deref(), Some(&[0, code][..]), "{blank:?}");
+    }
+    assert_eq!(m.decode(&[0, 1, 0, 9]), "AC", "reading the page is unchanged");
+}
+
+/// With no program to ask, `/W` still decides, as before (#1443); a full font's is not asked.
+#[test]
+fn widths_decide_when_no_program_says_which_glyphs_are_empty() {
+    let inter = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
+    for (base, program) in [("ABCDEF+Inter", b"not a font".as_slice()), ("Inter", inter.as_slice())] {
+        let m = subset_listing_dropped_glyphs(base, program);
+        assert_eq!(m.has_outline(9), None, "{base}");
+        assert_eq!(m.encode("ABC").as_deref(), Some(&[0, 1, 0, 2, 0, 9][..]), "{base}");
+    }
+}
+
 /// A `/W` run that starts at the last CID stops there instead of overflowing onto CID 0.
 #[test]
 fn composite_width_run_past_the_last_cid_is_dropped() {

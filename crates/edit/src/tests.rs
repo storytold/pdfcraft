@@ -4367,6 +4367,61 @@ fn letters_a_subset_dropped_take_another_font_whatever_its_widths_say() {
     assert!(lines.iter().filter(|l| !l.text.trim().is_empty()).all(|l| l.font != "F3"), "{lines:?}");
 }
 
+/// A page showing "Poland" in a Type 0 subset over Inter whose program lost the glyphs of `w` and `e`,
+/// while `/W` and ToUnicode still list them, and the space, whose glyph is empty in any font.
+fn composite_subset_listing_dropped_glyphs_page() -> Document {
+    // Inter's glyph ids, as in `skia_subset_page`: w 984, e 614.
+    let mut doc = text_page("BT /F3 20 Tf 72 700 Td <0177031602E001FB03050255> Tj ET");
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &inter_without(&[984, 614]))));
+    let unicode = doc.add(Object::Stream(Stream::flate(
+        Dict::new(),
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange 9 beginbfchar <0177> <0050> <0316> <006F> <02E0> <006C> \
+          <01FB> <0061> <0305> <006E> <0255> <0064> <03D8> <0077> <0266> <0065> <06F1> <0020> endbfchar",
+    )));
+    let descriptor = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("FontDescriptor")),
+        (b"FontName".to_vec(), Object::name("ABCDEF+SampleSans")),
+        (b"Flags".to_vec(), Object::Int(32)),
+        (b"FontFile2".to_vec(), Object::Ref(program)),
+    ]);
+    let cid_font = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("CIDFontType2")),
+        (b"BaseFont".to_vec(), Object::name("ABCDEF+SampleSans")),
+        (b"W".to_vec(), Object::Array([1, 2000, 600].map(Object::Int).to_vec())),
+        (b"FontDescriptor".to_vec(), Object::Dict(descriptor)),
+    ]);
+    let font = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("Type0")),
+        (b"BaseFont".to_vec(), Object::name("ABCDEF+SampleSans")),
+        (b"Encoding".to_vec(), Object::name("Identity-H")),
+        (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid_font)])),
+        (b"ToUnicode".to_vec(), Object::Ref(unicode)),
+    ]);
+    let p = pdfcraft_model::pages(&doc)[0].obj;
+    let fonts = Dict::from_iter([(b"F3".to_vec(), Object::Dict(font))]);
+    doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))])))).unwrap();
+    doc
+}
+
+/// The same as for a simple font: a letter the subset emptied is drawn in another font, instead of
+/// leaving a blank where it was typed.
+#[test]
+fn letters_a_composite_subset_emptied_take_another_font() {
+    let doc = composite_subset_listing_dropped_glyphs_page();
+    // Glyphs the subset has, and a space: the font stays.
+    let mut kept = doc.clone();
+    assert_eq!(text::replace_block(&mut kept, 0, 0, "Poland and Poland").unwrap().substituted, None);
+    let lines = text::text_lines(&reopen(&kept), 0).unwrap();
+    assert!(lines.iter().all(|l| l.font == "F3") && lines.iter().any(|l| l.text.contains("and")), "{lines:?}");
+    let mut grown = doc.clone();
+    assert!(text::replace_block(&mut grown, 0, 0, "Poland we").unwrap().substituted.is_some(), "the new letters need another font");
+    let lines = text::text_lines(&reopen(&grown), 0).unwrap();
+    assert!(lines.iter().any(|l| l.text.contains("we")), "{lines:?}");
+    assert!(lines.iter().filter(|l| l.text.contains(['w', 'e'])).all(|l| l.font != "F3"), "{lines:?}");
+}
+
 #[test]
 fn a_subset_with_no_cmap_keeps_its_font_for_what_its_widths_cover() {
     // The program says nothing about which codes it draws (the renderer finds the glyphs by
