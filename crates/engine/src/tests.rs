@@ -14334,6 +14334,119 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("open an attached file")), "{:?}", out.console);
 }
 
+#[test]
+fn xfa_change_listeners_follow_the_edited_row_or_stop_when_it_is_removed() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"<subform name="table" layout="table" columnWidths="3in 2in">"#,
+        r#"<subform name="table" layout="table" columnWidths="3in 2in">
+        <event activity="change" listen="refAndDescendents"><script contentType="application/x-javascript">
+            this._row.removeInstance(0);
+        </script></event>
+        <event activity="change" listen="refAndDescendents"><script contentType="application/x-javascript">
+            console.println("seen " + xfa.event.target.rawValue);
+        </script></event>"#,
+    );
+    let replacing = tpl.replace(
+        r#"<field name="item" h="0.3in"><ui><textEdit/></ui></field>"#,
+        r#"<field name="item" h="0.3in">
+        <ui><textEdit/></ui>
+        <event activity="exit"><script contentType="application/x-javascript">
+            if (this.parent.index === 0) {
+                this.parent.instanceManager.addInstance(1);
+                this.parent.instanceManager.removeInstance(0);
+                console.println("replaced");
+            }
+        </script></event>
+        <event activity="exit"><script contentType="application/x-javascript">console.println("extra exit");</script></event>
+        <validate><script contentType="application/x-javascript">console.println("extra validation"); true</script></validate>
+    </field>"#,
+    );
+    for (index, input, expected) in [(0, &tpl, vec![]), (1, &tpl, vec!["seen bolt"]), (1, &replacing, vec!["seen bolt", "replaced"])] {
+        let mut s = Session::new();
+        let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(input)), None).unwrap();
+        s.run_javascript(id, "", Some("addRow")).unwrap();
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let path = format!("form[0].page1[0].table[0].row[{index}].item[0]");
+        let name = pdfcraft_xfa::field_objects_by_som(cos)[&path].0.clone();
+        s.take_js_output(id);
+        s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text("bolt".into()) }).unwrap();
+        let out = s.take_js_output(id);
+        assert!(out.errors.is_empty(), "{out:?}");
+        assert_eq!(s.get(id).unwrap().form.iter().filter(|f| f.name.starts_with("item")).count(), 1);
+        assert_eq!(out.console, expected, "{out:?}");
+    }
+}
+
+#[test]
+fn xfa_exit_follows_a_row_renumbered_by_change_and_validation() {
+    use crate::js::FieldFocus::{Enter, Exit};
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            r#"<subform name="table" layout="table" columnWidths="3in 2in">"#,
+            r#"<subform name="table" layout="table" columnWidths="3in 2in">
+        <event activity="change" listen="refAndDescendents"><script contentType="application/x-javascript">
+            this._row.removeInstance(0);
+        </script></event>"#,
+        )
+        .replace(
+            r#"<field name="item" h="0.3in"><ui><textEdit/></ui></field>"#,
+            r#"<field name="item" h="0.3in"><ui><textEdit/></ui>
+        <event activity="exit"><script contentType="application/x-javascript">console.println("exit");</script></event>
+        <validate><script contentType="application/x-javascript">
+            if (this.parent.index === 1) this.parent.instanceManager.removeInstance(0);
+            true
+        </script></validate></field>"#,
+        );
+    let mut s = Session::new();
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    for _ in 0..2 {
+        s.run_javascript(id, "", Some("addRow")).unwrap();
+    }
+    let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+    let name = pdfcraft_xfa::field_objects_by_som(cos)["form[0].page1[0].table[0].row[2].item[0]"].0.clone();
+    s.take_js_output(id);
+    s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text("bolt".into()) }).unwrap();
+    let out = s.take_js_output(id);
+    assert!(out.errors.is_empty(), "{out:?}");
+    assert_eq!(out.console, ["exit"]);
+    assert_eq!(field_text(&s, id, "item"), "bolt");
+    s.field_focus(id, "item", 0, Exit).unwrap();
+    assert!(s.take_js_output(id).console.is_empty());
+    s.field_focus(id, "item", 0, Enter).unwrap();
+    s.field_focus(id, "item", 0, Exit).unwrap();
+    assert_eq!(s.take_js_output(id).console, ["exit"]);
+}
+
+#[test]
+fn xfa_change_listeners_see_the_changed_descendant_in_document_order() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="page"><contentArea w="7in" h="9in"/></pageArea></pageSet>
+ <event activity="change" listen="refAndDescendents"><script contentType="application/x-javascript">
+   console.println(this.name + "/" + xfa.event.target.name);
+ </script></event>
+ <subform name="row" layout="tb">
+  <event activity="change" listen="refOnly"><script contentType="application/x-javascript">console.println("unwanted")</script></event>
+  <event activity="change" ref="$" listen="refAndDescendents"><script contentType="application/x-javascript">
+    console.println(this.name + "/" + xfa.event.target.rawValue);
+  </script></event>
+  <field name="part" w="2in" h="0.3in"><ui><textEdit/></ui>
+   <event activity="change"><script contentType="application/x-javascript">console.println(this.name)</script></event>
+  </field>
+ </subform>
+ <field name="other" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></template></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("changes.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    s.take_js_output(id);
+    for name in ["part", "other"] {
+        s.apply(id, Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("bolt".into()) }).unwrap();
+    }
+    let out = s.take_js_output(id);
+    assert_eq!(out.console, ["form/part", "row/bolt", "part", "form/other"], "{out:?}");
+}
+
 /// In a two-page XFA form a button's click script sees the bare `event` as another viewer
 /// gives it: named `Mouse Up`, of type `Field`, its target the document with `numPages` 2 (what
 /// `xfa.layout.pageCount()` says too); a text field's change and exit scripts see `Keystroke`

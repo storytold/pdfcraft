@@ -939,7 +939,12 @@ fn must_be_filled(validate: Option<XmlNode>) -> bool {
 
 fn parse_script(s: XmlNode, activity: &str) -> Script {
     let ct = s.attribute("contentType").unwrap_or("");
-    Script { activity: activity.to_string(), text: text_of(s).trim().to_string(), formcalc: !ct.to_ascii_lowercase().contains("javascript") }
+    Script {
+        activity: activity.to_string(),
+        descendant_changes: false,
+        text: text_of(s).trim().to_string(),
+        formcalc: !ct.to_ascii_lowercase().contains("javascript"),
+    }
 }
 
 /// `<event activity="…"><script>…</script></event>` children.
@@ -951,7 +956,13 @@ fn parse_events(n: XmlNode) -> Vec<Script> {
             // `ready` is two events, told apart by `ref`: layout:ready (`$layout`, once the form
             // is laid out) and form:ready (`$form`).
             let activity = if activity == "ready" && ev.attribute("ref").is_some_and(|r| r.trim() == "$layout") { "layoutReady" } else { activity };
-            scripts.push(parse_script(s, activity));
+            let mut script = parse_script(s, activity);
+            script.descendant_changes = activity == "change"
+                && n.tag_name().name() == "subform"
+                && n.attribute("name").is_some_and(|name| !name.is_empty())
+                && ev.attribute("listen") == Some("refAndDescendents")
+                && ev.attribute("ref").is_none_or(|r| r.trim() == "$");
+            scripts.push(script);
         }
     }
     scripts

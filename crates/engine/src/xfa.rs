@@ -1151,13 +1151,17 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// Run one event script against the form as it is now. `None`: it was skipped because
     /// the event's budget is spent, or its target is absent or inactive.
     fn run(&mut self, ev: &ScriptEvent, new_text: &str) -> Result<Option<pdfcraft_js::xfa::XfaOutcome>, String> {
+        self.run_from(ev, new_text, &ev.som)
+    }
+
+    fn run_from(&mut self, ev: &ScriptEvent, new_text: &str, source: &str) -> Result<Option<pdfcraft_js::xfa::XfaOutcome>, String> {
         if self.runs >= MAX_SCRIPTS_PER_EVENT || self.clock.spent() || self.run.ran_away {
             self.skipped += 1;
             return Ok(None);
         }
         // A preceding script can remove the object or make it or an ancestor inactive.
         // Check the current tree when firing each event, including queued calculations.
-        if !has_active_node(&self.live().root, &ev.som, 0) {
+        if !has_active_node(&self.live().root, &ev.som, 0) || (source != ev.som && !has_active_node(&self.live().root, source, 0)) {
             return Ok(None);
         }
         self.runs += 1;
@@ -1167,6 +1171,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         let event = XfaEvent {
             activity: ev.activity.clone(),
             target: ev.som.clone(),
+            source: (source != ev.som).then(|| source.to_string()),
             new_text: new_text.to_string(),
             prev_text: String::new(),
             answers: self.run.answers.given.get(used..).unwrap_or_default().to_vec(),
@@ -1255,7 +1260,39 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The `activity` scripts of the object at `som` in the live form.
     fn events_of(&mut self, som: &str, activity: &str) -> Vec<ScriptEvent> {
-        self.live().events.iter().filter(|e| e.som == som && e.activity == activity).cloned().collect()
+        self.live().events.iter().filter(|e| e.listens_to(som, activity)).cloned().collect()
+    }
+
+    /// Follow the edited occurrence through earlier listeners, including removals
+    /// waiting for the final layout. A replacement at the old index is a different node.
+    fn current_target(&self, som: &str, since: usize) -> Option<String> {
+        let removed = self.run.instances_removed.iter().chain(self.pending_removals.iter().map(|(_, som)| som));
+        som_after_removals(som, removed.skip(since))
+    }
+
+    fn deliver(&mut self, som: &str, events: Vec<ScriptEvent>, value: &str) -> Result<(), String> {
+        let since = self.run.instances_removed.len() + self.pending_removals.len();
+        for mut ev in events {
+            let Some(source) = self.current_target(som, since) else { break };
+            let Some(owner) = self.current_target(&ev.som, since) else { continue };
+            ev.som = owner;
+            self.run_from(&ev, value, &source)?;
+        }
+        Ok(())
+    }
+
+    /// Exit scripts can remove their own instance or an earlier sibling.
+    /// A failed script keeps its writes. Only one skipped by the budget
+    /// or never reached still needs to run when the field loses focus.
+    fn exit_of(&mut self, original: &str, since: usize, value: &str) -> Result<bool, String> {
+        let Some(at) = self.current_target(original, since) else { return Ok(false) };
+        let mut ran = false;
+        for mut ev in self.events_of(&at, "exit") {
+            let Some(current) = self.current_target(original, since) else { break };
+            ev.som = current;
+            ran |= self.run(&ev, value)?.is_some();
+        }
+        Ok(ran)
     }
 
     /// Every script of `activity`, in document order (parents before their children).
@@ -1590,57 +1627,59 @@ pub(crate) fn on_changes(
     exited: &mut Vec<String>,
 ) -> Result<(), String> {
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
-    // Each field's value once its scripts have run, for a later mention of the same field.
-    let mut done: HashMap<String, Vec<String>> = HashMap::new();
-    for name in names {
-        let som = r.by_som().iter().find(|(_, f)| *f == name).map(|(s, _)| s.clone());
-        let Some(som) = som else { continue };
-        let value = r.fields().get(name).map(|f| f.value.join("\n")).unwrap_or_default();
-        let clicked = r.clicked(name, &som, done.get(name).or_else(|| before.get(name)));
-        let steps: &[&str] = if clicked.is_some() { &TOGGLE_ORDER } else { &["change"] };
-        // A radio group's button now on runs each activity's scripts after the group's, and
-        // its exit scripts before the group's, as when leaving it.
-        let button = clicked.as_deref().filter(|b| *b != som);
-        for activity in steps.iter().copied() {
-            for at in [Some(som.as_str()), button].into_iter().flatten() {
-                for ev in r.events_of(at, activity) {
-                    r.run(&ev, &value)?;
+    let mut ran_exits = Vec::new();
+    // The edited fields' occurrences before any script runs: an earlier field's listener can
+    // remove a row, and a field's generated name then names another row.
+    let soms: Vec<Option<String>> = names.iter().map(|name| r.by_som().iter().find(|(_, f)| *f == name).map(|(s, _)| s.clone())).collect();
+    let batch_since = r.run.instances_removed.len() + r.pending_removals.len();
+    let result = (|| -> Result<(), String> {
+        // Each field's value once its scripts have run, for a later mention of the same field.
+        let mut done: HashMap<String, Vec<String>> = HashMap::new();
+        for (queued, som) in names.iter().zip(soms) {
+            let Some(som) = som.and_then(|som| r.current_target(&som, batch_since)) else { continue };
+            let Some(name) = r.by_som().get(&som).cloned() else { continue };
+            let name = &name;
+            let value = r.fields().get(name).map(|f| f.value.join("\n")).unwrap_or_default();
+            let clicked = r.clicked(name, &som, done.get(queued).or_else(|| before.get(queued)));
+            let steps: &[&str] = if clicked.is_some() { &TOGGLE_ORDER } else { &["change"] };
+            // A radio group's button now on runs each activity's scripts after the group's, and
+            // its exit scripts before the group's, as when leaving it.
+            let button = clicked.as_deref().filter(|b| *b != som);
+            let since = r.run.instances_removed.len() + r.pending_removals.len();
+            for activity in steps.iter().copied() {
+                for at in [Some(som.as_str()), button].into_iter().flatten() {
+                    let Some(at) = r.current_target(at, since) else { continue };
+                    let events = r.events_of(&at, activity);
+                    r.deliver(&at, events, &value)?;
                 }
             }
-        }
-        if let Some(b) = button {
-            let mut ran_exit = false;
-            for ev in r.events_of(b, "exit") {
-                ran_exit |= r.run(&ev, &value)?.is_some();
+            for original in [button, Some(som.as_str())].into_iter().flatten() {
+                if r.exit_of(original, since, &value)? {
+                    ran_exits.push((original.to_owned(), since));
+                }
             }
-            if ran_exit {
-                exited.push(b.to_string());
+            let Some(at) = r.current_target(&som, since) else { continue };
+            for mut ev in r.events_of(&at, "validate") {
+                let Some(current) = r.current_target(&som, since) else { break };
+                ev.som = current;
+                let Some(o) = r.run(&ev, &value)? else { continue };
+                if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
+                    r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
+                }
             }
-        }
-        // Noted only when an exit script ran, whether it succeeded or failed: it has run for this
-        // focus loss, and a failed script keeps what it changed before its error, so running it
-        // again would repeat that and the error. One the event's budget skipped, or one never
-        // reached because an earlier script stopped the run, is still to run when the field
-        // loses focus.
-        let mut ran_exit = false;
-        for ev in r.events_of(&som, "exit") {
-            ran_exit |= r.run(&ev, &value)?.is_some();
-        }
-        if ran_exit {
-            exited.push(som.clone());
-        }
-        for ev in r.events_of(&som, "validate") {
-            let Some(o) = r.run(&ev, &value)? else { continue };
-            if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
-                r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
+            if let Some(f) = r.fields().get(name) {
+                done.insert(queued.clone(), f.value.clone());
             }
         }
-        if let Some(f) = r.fields().get(name) {
-            done.insert(name.clone(), f.value.clone());
-        }
-    }
-    r.calculates()?;
-    r.finish().map(|_| ())
+        r.calculates()?;
+        r.finish().map(|_| ())
+    })();
+    // Validation, calculations and layout:ready can still renumber or remove an exited
+    // field. Suppress focus loss only for the surviving occurrence. An exit that ran is
+    // noted even when a later step failed: the edit is kept, and running the exit again on
+    // focus loss would repeat what it wrote and its error.
+    exited.extend(ran_exits.into_iter().filter_map(|(som, since)| som_after_removals(&som, run.instances_removed.iter().skip(since))));
+    result
 }
 
 /// The form was laid out again outside its scripts (a field's text grew or shrank): its
@@ -1691,9 +1730,7 @@ pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     if events.is_empty() {
         return Err(format!("{som} has no {activity} script"));
     }
-    for ev in events {
-        r.run(&ev, "")?;
-    }
+    r.deliver(som, events, "")?;
     // The calculations that follow get a budget of their own.
     r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
     r.calculates()?;
@@ -1740,7 +1777,7 @@ pub(crate) fn has_event(doc: &pdfcraft_cos::Document, tpl: &Template, som: &str,
     // Page-master copies have a SOM path of their own on each page (`master[1]…`).
     let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
     let live = pdfcraft_xfa::form_events_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    has_active_node(&live.root, som, 0) && live.events.iter().any(|e| e.som == som && e.activity == activity)
+    has_active_node(&live.root, som, 0) && live.events.iter().any(|e| e.listens_to(som, activity))
 }
 
 /// The SOM path of a generated field whose template has a click script.
@@ -1755,7 +1792,7 @@ pub(crate) fn scripted_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: 
     let som = object.as_dict()?.get(pdfcraft_xfa::SOM_KEY).map(|s| doc.resolve(s))?.as_string()?.to_text();
     let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
     let live = pdfcraft_xfa::form_events_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    live.events.iter().any(|e| e.som == som && e.activity == activity).then_some(som)
+    live.events.iter().any(|e| e.listens_to(&som, activity)).then_some(som)
 }
 
 /// The parsed template of a laid-out XFA form, kept for the document's life, when it has
