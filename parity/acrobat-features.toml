@@ -1498,11 +1498,11 @@ title = "Search all PDFs in a folder"
 area = "B"
 tier = "P1"
 milestone = "M12"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["edit.search_folder"]
+tools = ["folder_search"]
+evidence = ["crates/engine/src/folder_search/tests.rs::matches_come_by_file_and_page_with_the_text_around_them", "crates/engine/src/folder_search/tests.rs::repeated_matches_keep_distinct_glyph_offsets", "crates/automation/tests/it/folder_search.rs::a_search_stays_inside_the_root", "crates/ui-egui/src/canvas/tests.rs::a_folder_result_selects_the_second_match_on_its_own_page", "crates/ui-egui/tests/it/pickers.rs::folder_search_opens_a_result_and_keeps_other_results_available"]
+notes = "Native folder search and optional subfolders; results persist in the Search panel, with exact glyph offsets and explicit incomplete-search reasons. Encrypted and dynamic XFA files are skipped. No OCR, index, built-in file browser or boolean search. Native Linux validation of the port passed before integration with the latest main; cross-platform CI must validate the integrated revision."
 
 [[feature]]
 id = "view.search-boolean"

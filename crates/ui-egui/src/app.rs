@@ -544,6 +544,12 @@ impl PdfCraftApp {
             retired_agent_command_guard: None,
             bookmark_clipboard: None,
             word_count_options: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            folder_search: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            folder_search_scope: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_folder_hit: None,
             printer_marks_draft: Default::default(),
             convert_colours_draft: Default::default(),
             hairlines_draft: Default::default(),

@@ -15,6 +15,8 @@ mod button_caption;
 mod doc_info_boxes;
 mod document_actions;
 mod find_text;
+#[cfg(not(target_arch = "wasm32"))]
+mod folder_search;
 mod form_bulk;
 mod hostile_args;
 mod image_opacity;

@@ -962,6 +962,72 @@ impl PdfCraftApp {
         let _ = path;
     }
 
+    /// Open the physical page through the normal asynchronous opener, keeping the search beside it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_folder_search_hit(&mut self, hit: crate::dialogs::folder_search_ui::FolderHit) {
+        if crate::agent_scope::confined() {
+            self.notify_tr("Use the folder_search tool for agent searches.");
+            return;
+        }
+        self.pending_folder_hit = None;
+        let Some(path) = hit.path.to_str() else {
+            self.notify_tr("This file name cannot be represented as text.");
+            return;
+        };
+        let destination = pdfcraft_render::RemoteDestination::Page { page: hit.page, view: pdfcraft_render::DestView::Top };
+        match self.open_file_request(path, Some(destination), None, None, None) {
+            OpenOutcome::Failed(error) => {
+                self.pending_folder_hit = None;
+                self.notify(error);
+            }
+            _ => {
+                self.pending_folder_hit = Some(hit);
+                self.finish_folder_search_hit();
+            }
+        }
+    }
+
+    /// The open is asynchronous; wait for its own tab and its target page's extracted text.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn finish_folder_search_hit(&mut self) {
+        let Some(hit) = self.pending_folder_hit.take() else { return };
+        if std::time::Instant::now() >= hit.deadline {
+            self.notify_tr("The search result is no longer available.");
+            return;
+        }
+        let Some(path) = hit.path.to_str() else { return };
+        let Some(index) = self.tab_showing(path) else {
+            if self.pending_opens.iter().any(|p| p.path.as_deref().is_some_and(|p| same_file(p, path)))
+                || self.password_prompt.as_ref().is_some_and(|p| p.path.as_deref().is_some_and(|p| same_file(p, path)))
+            {
+                self.pending_folder_hit = Some(hit);
+            }
+            return;
+        };
+        if self.active != Some(index) {
+            return;
+        }
+        if !self.folder_search_scope {
+            return;
+        }
+        if self.right() != Some(crate::RightPanel::Search) {
+            self.choose_right_panel(Some(crate::RightPanel::Search));
+        }
+        let Some(view) = self.views.get_mut(index) else { return };
+        let page_exists = self.session.get(view.id).is_some_and(|doc| hit.page < doc.info.pages.len());
+        if !page_exists || view.session.text_failed.contains(&hit.page) {
+            self.notify_tr("The search result is no longer available.");
+            return;
+        }
+        if !view.session.texts.contains_key(&hit.page) {
+            self.pending_folder_hit = Some(hit);
+            return;
+        }
+        if !view.reveal_folder_match(hit.page, hit.start, &hit.query, hit.case_sensitive, hit.whole_words, &hit.text) {
+            self.notify_tr("The search result is no longer available.");
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path(&mut self, path: &str) -> OpenOutcome {
         self.open_path_request(path, None, None, None)

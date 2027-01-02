@@ -72,6 +72,8 @@ renderers, document buffers and the requested output have separate lifetimes. Se
 growing batches (8 to 128 pages), with one lookahead match to determine continuation, unless
 `stop_at_limit` is set (below), which starts at one page and looks no further than its limit.
 
+On native builds, `folder_search` searches text across PDF files under a chosen directory without opening documents or modifying files. It takes `path`, `query`, optional `subfolders` (default true), `case_sensitive`, `whole_words`, and `limit` (1–10,000; default 1,000). Results give file paths, 1-based pages and excerpts. The report includes a `complete` flag and names skipped files and incomplete searches, including encrypted documents, dynamic XFA forms, timeouts, match limits, and pages whose text was only partly extracted. The `pages_truncated` reason retains the matches that were read and reports the counts of partly read and unread pages separately. Zero matches are conclusive only when `complete` is true. It uses the existing automation root resolver; as with other path-based tools, concurrent replacement of filesystem entries is not fully confined. It does not OCR scanned images or build an index.
+
 `text_find` keeps matches from readable pages when another reached page fails extraction. It
 returns `warnings` with 1-based `page`, `error` and `error_truncated`, plus `warning_count` and
 `warnings_truncated`. At most 100 warnings and 1,024 UTF-8 bytes per error are returned. Failures

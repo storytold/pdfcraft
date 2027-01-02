@@ -21,6 +21,8 @@ mod comments;
 mod content;
 mod conventions;
 pub mod file_access;
+#[cfg(not(target_arch = "wasm32"))]
+mod folder_search;
 mod forms;
 mod hairlines;
 mod layers;

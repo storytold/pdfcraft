@@ -823,6 +823,12 @@ pub struct PdfCraftApp {
     pub bookmark_clipboard: Option<Vec<pdfcraft_engine::OutlineNode>>,
     /// Word Count's options, kept between showings.
     pub(crate) word_count_options: word_count_ui::WordCountOptions,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) folder_search: Option<dialogs::folder_search_ui::SharedSearch>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) folder_search_scope: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) pending_folder_hit: Option<dialogs::folder_search_ui::FolderHit>,
     pub printer_marks_draft: printer_marks_ui::PrinterMarksDraft,
     pub convert_colours_draft: convert_colours_ui::ConvertColoursDraft,
     pub hairlines_draft: hairlines_ui::HairlinesDraft,

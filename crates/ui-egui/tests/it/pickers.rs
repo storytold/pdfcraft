@@ -165,6 +165,286 @@ fn press(r: &mut Rig, label: &str) {
     r.steps(2);
 }
 
+/// Regressions for #5439: exercise the native picker, background engine, dialog-to-panel
+/// handoff and existing-tab navigation together, using the same scripted host as file opening.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn folder_search_opens_a_result_and_keeps_other_results_available() {
+    let dir = scratch("folder-search");
+    let file = dir.join("a.pdf");
+    std::fs::write(&file, fixture(3)).unwrap();
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.advanced_search"));
+    assert!(matches!(h.files.requests().first().map(|r| r.kind), Some(PickKind::Folder)));
+    h.answer(Picked::Paths(vec![dir.clone()]));
+    type_into(&mut h, "Search", "Page");
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Matches: 3.");
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.contains("Page 3:"))).click();
+    settle(&mut h, "the selected folder result", |app| {
+        app.views.len() == 1 && app.views[0].find.as_ref().and_then(|f| f.matches.current_match()).is_some_and(|m| m.page == 2)
+    });
+    h.steps(3);
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert_eq!(doc.path.as_deref(), Some(file.to_string_lossy().as_ref()));
+    h.get_by_label_contains("Matches: 3.");
+    // Rows are grouped under the file's name, and the opened one is the selected one.
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s == "a.pdf"));
+    let row =
+        |h: &Rig, page: &str| h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(page))).rect();
+    assert!(row(&h, "a.pdf, Page 1:").top() < row(&h, "a.pdf, Page 3:").top());
+    // The keys move through the list without going to each result; Enter goes to one.
+    let click =
+        |h: &Rig, page: &str| h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(page))).click();
+    click(&h, "a.pdf, Page 3:");
+    h.steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.steps(4);
+    let page = |h: &Rig| h.state().views[0].find.as_ref().and_then(|f| f.matches.current_match()).map(|m| m.page);
+    assert_eq!(page(&h), Some(2), "an arrow key opens nothing");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h, "the result Enter opened", |app| app.views[0].find.as_ref().and_then(|f| f.matches.current_match()).is_some_and(|m| m.page == 1));
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.contains("Page 1:"))).click();
+    settle(&mut h, "another result in the existing tab", |app| {
+        app.views.len() == 1 && app.views[0].find.as_ref().and_then(|f| f.matches.current_match()).is_some_and(|m| m.page == 0)
+    });
+    assert_eq!(h.state().views.len(), 1);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A matching excerpt in two files with the same name must still identify the right file.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn folder_search_distinguishes_same_named_files_in_subfolders() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = Vec::new();
+    for subfolder in ["first", "second"] {
+        let relative = std::path::Path::new(subfolder).join("a.pdf");
+        let path = dir.path().join(&relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, fixture(1)).unwrap();
+        files.push((relative, path));
+    }
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.advanced_search"));
+    h.answer(Picked::Paths(vec![dir.path().to_path_buf()]));
+    type_into(&mut h, "Search", "Page");
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Matches: 2.");
+    for (relative, _) in &files {
+        let prefix = format!("{}, Page 1:", relative.display());
+        h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(&prefix)));
+    }
+    let (relative, path) = &files[1];
+    let prefix = format!("{}, Page 1:", relative.display());
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(&prefix))).click();
+    settle(&mut h, "the second file's result", |app| {
+        app.views.len() == 1 && app.views[0].find.as_ref().and_then(|f| f.matches.current_match()).is_some()
+    });
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert_eq!(doc.path.as_deref(), path.to_str());
+    // Focus the result in the persistent panel after the dialog closed. Moving across the file
+    // heading must land on the previous match, without opening it until Enter is pressed.
+    h.steps(3);
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(&prefix))).click();
+    h.steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.steps(4);
+    assert_eq!(h.state().views.len(), 1, "an arrow key opens nothing");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h, "the first file after moving across the heading", |app| {
+        app.views.len() == 2 && app.active_ids().and_then(|(_, id)| app.session.get(id)).is_some_and(|doc| doc.path.as_deref() == files[0].1.to_str())
+    });
+}
+
+/// A search with only skipped files must still let a keyboard user read each reason.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn folder_search_skipped_files_remain_reachable_without_opening_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["first", "second"].map(|subfolder| std::path::Path::new(subfolder).join("a.pdf"));
+    for relative in &paths {
+        let path = dir.path().join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"not a PDF").unwrap();
+    }
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.advanced_search"));
+    h.answer(Picked::Paths(vec![dir.path().to_path_buf()]));
+    type_into(&mut h, "Search", "needle");
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Search incomplete.");
+    let first = paths[0].display().to_string();
+    let second = paths[1].display().to_string();
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(&first))).focus();
+    h.steps(2);
+    h.key_press(egui::Key::ArrowDown);
+    h.steps(3);
+    let row = h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(&second)));
+    assert!(row.is_focused(), "the second skipped file can be read with the keyboard");
+    h.key_press(egui::Key::Enter);
+    h.steps(3);
+    assert!(h.state().views.is_empty(), "a skipped file is not opened");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancelling_the_folder_search_picker_does_not_open_any_document() {
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.search_folder"));
+    assert!(matches!(h.files.requests().first().map(|r| r.kind), Some(PickKind::Folder)));
+    h.answer(Picked::Cancelled);
+    h.steps(3);
+    assert!(h.state().views.is_empty());
+    assert_eq!(h.files.open(), 0);
+    assert!(h.execute("edit.search_folder"), "a second attempt remains available");
+    assert_eq!(h.files.open(), 1);
+    h.answer(Picked::Cancelled);
+}
+
+/// Enter belongs to the search field, not the dialog's default close action.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn folder_search_enter_submits_without_closing_the_dialog() {
+    use egui::accesskit::Role;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.pdf"), fixture(1)).unwrap();
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.search_folder"));
+    h.answer(Picked::Paths(vec![dir.path().to_path_buf()]));
+    assert!(h.get_by_role_and_label(Role::Button, "Search").accesskit_node().is_disabled());
+    type_into(&mut h, "Search", "   ");
+    h.key_press(egui::Key::Enter);
+    h.steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, "Search").accesskit_node().is_disabled(), "an empty request does not dismiss the dialog");
+    assert!(h.query_by_label_contains("Matches:").is_none());
+    type_into(&mut h, "Search", "page");
+    h.key_press(egui::Key::Enter);
+    h.steps(6);
+    h.get_by_label_contains("Matches: 1.");
+    h.get_by_label("a.pdf");
+    assert!(h.state().views.is_empty(), "submitting a search does not open a document");
+}
+/// Restores the old dialog's behavioral checks on the new native picker and search session.
+/// A new search must use the current options, discard earlier results, and distinguish zero hits.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn folder_search_restarts_with_the_current_options_and_clears_previous_results() {
+    use egui::accesskit::Role;
+
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(dir.path().join("root.pdf"), fixture(1)).unwrap();
+    std::fs::write(nested.join("child.pdf"), fixture(1)).unwrap();
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.search_folder"));
+    h.answer(Picked::Paths(vec![dir.path().to_path_buf()]));
+    type_into(&mut h, "Search", "page");
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Matches: 2.");
+    h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|s| s.starts_with("child.pdf")));
+
+    h.get_by_role_and_label(Role::CheckBox, "Case-sensitive").click();
+    h.steps(2);
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Matches: 0.");
+    h.get_by_label("No results found.");
+    assert!(h.query_by_label_contains("child.pdf").is_none(), "earlier results are gone");
+
+    h.get_by_role_and_label(Role::CheckBox, "Case-sensitive").click();
+    h.steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "Include subfolders").click();
+    h.steps(2);
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Matches: 1.");
+    h.get_by_label("root.pdf");
+    assert!(h.query_by_label_contains("child.pdf").is_none(), "subfolders were excluded");
+
+    type_into(&mut h, "Search", "pag");
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Matches: 1.");
+    h.get_by_role_and_label(Role::CheckBox, "Whole words only").click();
+    h.steps(2);
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Matches: 0.");
+    h.get_by_label("No results found.");
+    assert!(h.query_by_label("root.pdf").is_none());
+    assert!(h.state().views.is_empty(), "searching does not open a document");
+}
+
+/// A valid result and an unreadable PDF in one scan must not look like a complete search.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn folder_search_shows_partial_results_and_the_skipped_file_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("readable.pdf"), fixture(1)).unwrap();
+    std::fs::write(dir.path().join("broken.pdf"), b"not a PDF").unwrap();
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.search_folder"));
+    h.answer(Picked::Paths(vec![dir.path().to_path_buf()]));
+    type_into(&mut h, "Search", "Page");
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Matches: 1.");
+    h.get_by_label_contains("PDFs read to the end: 1 of 2.");
+    h.get_by_label("Search incomplete.");
+    h.get_by_label("readable.pdf");
+    h.get_by_label_contains("Not searched: 1");
+    let row = h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with("broken.pdf")));
+    assert!(
+        row.accesskit_node().label().is_some_and(|s| s.contains("Couldn't be read:")),
+        "the unreadable-file reason is available to assistive technology"
+    );
+    assert!(h.query_by_label("No results found.").is_none());
+}
+
+/// A path selected in the native picker is not trimmed, even when a directory ends in a space.
+#[cfg(unix)]
+#[test]
+fn folder_search_keeps_the_native_pickers_path_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("trailing space ");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("a.pdf"), fixture(1)).unwrap();
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.search_folder"));
+    h.answer(Picked::Paths(vec![folder]));
+    type_into(&mut h, "Search", "Page");
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Matches: 1.");
+}
+
+/// A folder removed after the picker returns must report the error rather than zero results.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn folder_search_reports_a_missing_selected_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("gone");
+    std::fs::create_dir(&folder).unwrap();
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.search_folder"));
+    h.answer(Picked::Paths(vec![folder.clone()]));
+    std::fs::remove_dir(&folder).unwrap();
+    type_into(&mut h, "Search", "Page");
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Couldn't be read:");
+    assert!(h.query_by_label("No results found.").is_none());
+    assert!(h.state().views.is_empty());
+}
+
 #[test]
 fn file_open_returns_at_once_and_opens_the_pick_when_preparation_finishes() {
     let dir = scratch("open");

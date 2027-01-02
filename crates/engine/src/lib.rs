@@ -35,6 +35,8 @@ pub mod export;
 pub mod field_table;
 mod fill_sign;
 pub mod find_replace;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod folder_search;
 mod history;
 mod image_alpha;
 pub mod js;

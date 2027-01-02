@@ -69,6 +69,36 @@ fn limit_notice(ui: &mut egui::Ui, found: usize) {
 /// Draw the Search panel with its query, options, progress and clickable result excerpts.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let result = PanelResult::default();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use craft::ui::choice::{Radio, RadioGroup};
+        let previous = app.folder_search_scope;
+        let mut scope = previous;
+        RadioGroup::new(tl!("Look in").to_string(), Bind::bound(&mut scope)).show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                Radio::new(false).label(tl!("This document").to_string()).show(ui);
+                Radio::new(true).label(tl!("A folder").to_string()).show(ui);
+            });
+        });
+        if scope != previous {
+            if scope {
+                app.execute(ui.ctx(), "edit.search_folder");
+            } else {
+                app.folder_search_scope = false;
+                app.pending_folder_hit = None;
+                app.stop_folder_search();
+                if let Some((index, _)) = app.active_ids() {
+                    let find = app.views[index].find.get_or_insert_with(Default::default);
+                    find.in_panel = true;
+                    find.bar.open();
+                }
+            }
+        }
+        if app.folder_search_scope {
+            crate::dialogs::folder_search_ui::show_panel(app, ui);
+            return result;
+        }
+    }
     let Some((index, id)) = app.active_ids() else { return result };
     let page_info: &[PageInfo] = app.session.get(id).map_or(&[], |d| &d.info.pages);
     let pages = page_info.len();

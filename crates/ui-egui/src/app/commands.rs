@@ -204,6 +204,11 @@ impl PdfCraftApp {
     /// What the user's choice of the right panel, from `before` to `panel`, is remembered as: here
     /// or in the dock (its tabs and Close button).
     pub(crate) fn right_panel_chosen(&mut self, before: Option<RightPanel>, panel: Option<RightPanel>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if before == Some(RightPanel::Search) && panel != before {
+            self.pending_folder_hit = None;
+            self.stop_folder_search();
+        }
         if self.mode == Mode::Read {
             self.right_before_read = None;
         }

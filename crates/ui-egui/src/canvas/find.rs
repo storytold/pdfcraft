@@ -173,6 +173,42 @@ impl DocView {
         }
     }
 
+    /// Select the folder-search occurrence after its page text has arrived.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reveal_folder_match(
+        &mut self,
+        page: usize,
+        start: usize,
+        query: &str,
+        case_sensitive: bool,
+        whole_words: bool,
+        expected_text: &str,
+    ) -> bool {
+        let Some(text) = self.session.texts.get(&page) else { return false };
+        let exact = text
+            .find_opts(query.trim(), case_sensitive, whole_words)
+            .into_iter()
+            .any(|range| range.start == start && text.text_of(range).split_whitespace().collect::<Vec<_>>().join(" ") == expected_text);
+        if !exact {
+            return false;
+        }
+        let f = self.find.get_or_insert_with(Default::default);
+        f.query = query.trim().to_owned();
+        f.options.match_case = case_sensitive;
+        f.options.whole_word = whole_words;
+        f.in_panel = true;
+        self.rerun_find_covering(Some((page, start..start.saturating_add(1))));
+        let i = self.find.as_ref().and_then(|f| f.matches.matches().iter().position(|m| m.page == page && m.range.start == start));
+        if let Some(i) = i {
+            self.go_to_match(i);
+            true
+        } else {
+            self.go_to_page(page);
+            false
+        }
+    }
+
     /// Go to match `i` (the Search panel's results).
     pub fn go_to_match(&mut self, i: usize) {
         let Some(f) = self.find.as_mut() else { return };
