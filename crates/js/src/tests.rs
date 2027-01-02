@@ -3826,6 +3826,29 @@ fn layer_page_filter_reports_document_wide_results() {
     assert!(o.console.iter().all(|line| !line.contains("getOCGs")), "the notice was added again");
 }
 
+#[test]
+fn layer_script_restores_visibility_by_comparing_named_initial_states() {
+    let layers =
+        vec![crate::Layer { name: "Hints".into(), on: true, initial: false }, crate::Layer { name: "Questions".into(), on: false, initial: true }];
+    let out = run(
+        r#"var layers = getOCGs();
+           var states = layers[0].constants.states;
+           layers.forEach(function (layer) {
+               if (layer.initState === states.on) layer.state = states.on;
+               else if (layer.initState === states.off) layer.state = states.off;
+           });
+           getOCGs().every(function (layer) { return layer.state === layer.initState; });"#,
+        &Event::doc("Console"),
+        &DocInfo { layers, ..doc() },
+        &[],
+        &[],
+        Default::default(),
+    );
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("true"));
+    assert_eq!(out.layers, [(0, false), (1, true)]);
+}
+
 /// `getOCGs` lists the document's layers; setting `state` turns one, which the run reports, and
 /// a document without layers gives `null` (#169, from #4751).
 #[test]
