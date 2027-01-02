@@ -6,6 +6,7 @@ use super::*;
 use pdfcraft_render::{Layer, LayerOp, OpenError, ReadingColors};
 
 mod print_marks;
+mod print_running;
 
 /// A minimal `n`-page document; page `i` shows "Page i+1".
 pub(crate) fn fixture(n: usize) -> Vec<u8> {
