@@ -569,6 +569,7 @@ fn removed_text_kept_for_the_metadata_check_is_bounded_per_document() {
         removed_room: interp::MAX_REMOVED_BYTES,
         removed_everywhere: HashSet::new(),
         images: pdfcraft_cos::ImageBudget::new(&doc),
+        cleaned: crate::clean_parts::Cleaned::default(),
         removed_appearances: HashSet::new(),
         appearance_scan_limit: false,
         pruned_patterns: Vec::new(),
@@ -7317,7 +7318,7 @@ fn a_jpeg_scan_whose_size_reference_is_a_ring_is_removed_whole() {
 }
 
 #[test]
-fn mismatched_jpeg_dimensions_and_dct_filter_chains_fail_closed() {
+fn mismatched_jpeg_dimensions_and_undecodable_filter_chains_fail_closed() {
     let gray = vec![200u8; 16 * 16];
     let mut jpeg = Vec::new();
     ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95).encode(&gray, 16, 16, ::image::ExtendedColorType::L8).unwrap();
@@ -7353,7 +7354,7 @@ fn a_cmyk_jpeg_that_decodes_as_rgb_is_removed_when_declared_rgb() {
 }
 
 #[test]
-fn non_device_jpeg_colorspaces_are_removed_whole() {
+fn jpeg_colorspaces_that_are_not_gray_or_rgb_are_removed_whole() {
     let gray = vec![200u8; 16 * 16];
     let mut gray_jpeg = Vec::new();
     ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut gray_jpeg, 95).encode(&gray, 16, 16, ::image::ExtendedColorType::L8).unwrap();
@@ -7361,15 +7362,40 @@ fn non_device_jpeg_colorspaces_are_removed_whole() {
     let mut rgb_jpeg = Vec::new();
     ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut rgb_jpeg, 95).encode(&rgb, 16, 16, ::image::ExtendedColorType::Rgb8).unwrap();
 
+    let cmyk_jpeg = include_bytes!("../tests/data/cmyk.jpg").as_slice();
+
     struct Case<'a> {
         color_space: &'a str,
         jpeg: &'a [u8],
         extra: Option<Vec<u8>>,
     }
+    // A profile with these bytes of its header changed.
+    let damaged_profile = |at: usize, bytes: &[u8]| {
+        let mut profile = icc_profile(b"RGB ");
+        profile[at..at + bytes.len()].copy_from_slice(bytes);
+        Some(stream("/N 3 /Alternate [/Lab << /WhitePoint [0.9505 1 1.089] >>]", profile))
+    };
     let cases = [
         Case { color_space: "[/Indexed /DeviceRGB 0 <ff0000>]", jpeg: &gray_jpeg, extra: None },
         Case { color_space: "[/Lab << /WhitePoint [0.9505 1 1.089] >>]", jpeg: &rgb_jpeg, extra: None },
+        // The profile, its /N, its /Alternate and the JPEG have to agree on what the samples are.
         Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3", b"")) },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3 /Filter /FlateDecode", icc_profile(b"RGB "))) },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3 /F (other.icc)", icc_profile(b"RGB "))) },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3", icc_profile(b"GRAY"))) },
+        // A reader may not take a profile without its signature, or of another size than it says.
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: damaged_profile(36, b"none") },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: damaged_profile(0, &127_u32.to_be_bytes()) },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: damaged_profile(0, &129_u32.to_be_bytes()) },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3", icc_profile(b"Lab "))) },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3 /Alternate /DeviceGray", icc_profile(b"RGB "))) },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 1", icc_profile(b"GRAY"))) },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &gray_jpeg, extra: Some(stream("/N 3", icc_profile(b"RGB "))) },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: cmyk_jpeg, extra: Some(stream("/N 4", icc_profile(b"CMYK"))) },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: cmyk_jpeg, extra: Some(stream("/N 3", icc_profile(b"RGB "))) },
+        Case { color_space: "[/ICCBased 99 0 R]", jpeg: &rgb_jpeg, extra: None },
+        Case { color_space: "[/CalRGB]", jpeg: &rgb_jpeg, extra: None },
+        Case { color_space: "[/CalGray << /WhitePoint [0.9505 1 1.089] >>]", jpeg: &rgb_jpeg, extra: None },
         Case {
             color_space: "[/Separation /Spot /DeviceRGB 8 0 R]",
             jpeg: &gray_jpeg,
@@ -7390,6 +7416,252 @@ fn non_device_jpeg_colorspaces_are_removed_whole() {
         let report = apply(&mut doc, None).unwrap();
         assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{color_space}: {report:?}");
         assert!(!content(&doc, 0).contains("/Im0 Do"), "{color_space}");
+    }
+}
+
+/// The start of an ICC profile for colours in `space`, a signature of its header.
+fn icc_profile(space: &[u8; 4]) -> Vec<u8> {
+    let mut profile = vec![0u8; 128];
+    profile[..4].copy_from_slice(&128u32.to_be_bytes());
+    profile[16..20].copy_from_slice(space);
+    profile[36..40].copy_from_slice(b"acsp");
+    profile
+}
+
+/// `data` as `/ASCIIHexDecode` reads it.
+fn ascii_hex(data: &[u8]) -> Vec<u8> {
+    data.iter().map(|b| format!("{b:02x}")).chain(["\n>".to_string()]).collect::<String>().into_bytes()
+}
+
+/// `data` as `/ASCII85Decode` reads it.
+fn ascii_85(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for group in data.chunks(4) {
+        let mut word = [0u8; 4];
+        word[..group.len()].copy_from_slice(group);
+        let mut n = u32::from_be_bytes(word);
+        let mut digits = [0u8; 5];
+        for d in digits.iter_mut().rev() {
+            *d = b'!' + (n % 85) as u8;
+            n /= 85;
+        }
+        out.extend_from_slice(&digits[..group.len() + 1]);
+    }
+    out.extend_from_slice(b"~>");
+    out
+}
+
+/// `data` as `/RunLengthDecode` reads it, in literal runs.
+fn run_length(data: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = data.chunks(128).flat_map(|run| std::iter::once(run.len() as u8 - 1).chain(run.iter().copied())).collect();
+    out.push(128);
+    out
+}
+
+/// `data` as `/LZWDecode` reads it: nine-bit literals, the table cleared before codes grow.
+fn lzw(data: &[u8]) -> Vec<u8> {
+    let codes = data.chunks(200).flat_map(|run| std::iter::once(256u16).chain(run.iter().map(|&b| u16::from(b)))).chain([257]);
+    let bits: Vec<u8> = codes.flat_map(|code| (0..9).rev().map(move |k| (code >> k & 1) as u8)).collect();
+    bits.chunks(8).map(|byte| byte.iter().enumerate().fold(0, |b, (k, bit)| b | bit << (7 - k))).collect()
+}
+
+/// `data` in rows of 16 under the PNG `Up` predictor, as `/Predictor 12 /Columns 16` reads it.
+fn png_up(data: &[u8]) -> Vec<u8> {
+    let mut above = [0u8; 16];
+    let mut out = Vec::new();
+    for row in data.chunks(16) {
+        let mut full = [0u8; 16];
+        full[..row.len()].copy_from_slice(row);
+        out.push(2);
+        out.extend(full.iter().zip(above).map(|(b, up)| b.wrapping_sub(up)));
+        above = full;
+    }
+    out
+}
+
+/// #283: a scan stored as a JPEG in an ICCBased or calibrated space, or behind general filters,
+/// keeps what no mark covers, as one in a device space does: the same samples, in its own colour
+/// space, with nothing of the original's data left in the file.
+#[test]
+fn a_jpeg_scan_in_any_gray_or_rgb_space_or_filter_chain_is_cleared_not_removed() {
+    let hidden = b"EXIF_THUMBNAIL";
+    let with_metadata = |jpeg: Vec<u8>| {
+        let segment = [&[0xff, 0xe1, 0, 2 + hidden.len() as u8], hidden.as_slice()].concat();
+        [&jpeg[..2], &segment, &jpeg[2..]].concat()
+    };
+    let shade: Vec<u8> = (0..=255).collect();
+    let mut gray = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut gray, 95).encode(&shade, 16, 16, ::image::ExtendedColorType::L8).unwrap();
+    let colours: Vec<u8> = (0..=255).flat_map(|k| [k, 255 - k, 90]).collect();
+    let mut rgb = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut rgb, 95).encode(&colours, 16, 16, ::image::ExtendedColorType::Rgb8).unwrap();
+    let (gray, rgb) = (with_metadata(gray), with_metadata(rgb));
+    let unconverted = with_adobe_marker(&rgb, 0);
+
+    let cal = "<< /WhitePoint [0.9505 1 1.089] >>";
+    let icc = |entries: &str, space| Some(stream(entries, icc_profile(space)));
+    let flate_icc = stream("/N 3 /Alternate /DeviceRGB /Filter /FlateDecode", pdfcraft_filters::encode_flate(&icc_profile(b"RGB ")));
+    let spaces = [
+        ("/DeviceGray", 1, None),
+        ("/DeviceRGB", 3, None),
+        ("[/ICCBased 8 0 R]", 1, icc("/N 1 /Alternate /DeviceGray", b"GRAY")),
+        ("[/ICCBased 8 0 R]", 3, icc("/N 3", b"RGB ")),
+        ("[/ICCBased 8 0 R]", 3, icc("/N 3 /Alternate [/CalRGB << /WhitePoint [1 1 1] >>]", b"RGB ")),
+        ("[/ICCBased 8 0 R]", 3, Some(flate_icc)),
+        ("8 0 R", 3, Some(format!("[/CalRGB {cal}]").into_bytes())),
+        ("[/CalGray 8 0 R]", 1, Some(cal.as_bytes().to_vec())),
+    ];
+    let flate = pdfcraft_filters::encode_flate;
+    type Encode<'a> = &'a dyn Fn(&[u8]) -> Vec<u8>;
+    let chains: [(&str, Encode<'_>); 11] = [
+        ("/Filter /DCTDecode", &|j| j.to_vec()),
+        ("/Filter [/DCTDecode]", &|j| j.to_vec()),
+        ("/Filter [/FlateDecode /DCTDecode]", &|j| flate(j)),
+        ("/Filter [/Fl /DCT] /DecodeParms [null null]", &|j| flate(j)),
+        ("/Filter [/FlateDecode /DCTDecode] /DecodeParms [<< /Predictor 12 /Columns 16 >> << /ColorTransform 1 >>]", &|j| flate(&png_up(j))),
+        ("/Filter [/ASCII85Decode /DCTDecode]", &ascii_85),
+        ("/Filter [/ASCIIHexDecode /DCTDecode] /DecodeParms []", &ascii_hex),
+        ("/Filter [/RunLengthDecode /DCTDecode]", &run_length),
+        ("/Filter [/LZWDecode /DCTDecode]", &lzw),
+        ("/Filter [/ASCII85Decode /FlateDecode /DCTDecode]", &|j| ascii_85(&flate(j))),
+        ("/Filter [/FlateDecode /FlateDecode /DCTDecode] /DecodeParms [null null << /ColorTransform 1 >>]", &|j| flate(&flate(j))),
+    ];
+    // What a decoder reads from each JPEG, and the pixels the mark covers.
+    let decoded = |jpeg: &[u8]| {
+        let image = ::image::ImageReader::with_format(std::io::Cursor::new(jpeg), ::image::ImageFormat::Jpeg).decode().unwrap();
+        image.into_bytes()
+    };
+    let covered = |pixel: usize| (6..10).contains(&(pixel % 16)) && (6..10).contains(&(pixel / 16));
+    for (space, ncomp, extra) in &spaces {
+        for (chain, encode) in &chains {
+            for jpeg in if *ncomp == 1 { vec![&gray] } else { vec![&rgb, &unconverted] } {
+                // A marker of unconverted samples against `/ColorTransform 1` is another test's.
+                if jpeg == &unconverted && chain.contains("ColorTransform") {
+                    continue;
+                }
+                let case = format!("{space} {chain}");
+                let dict = format!(
+                    "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace {space} /BitsPerComponent 8 /Decode [{}] {chain}",
+                    "1 0 ".repeat(*ncomp)
+                );
+                let objects = std::iter::once(stream(&dict, encode(jpeg))).chain(extra.clone()).collect();
+                let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", objects);
+                let original = doc.get(ObjRef::new(7, 0)).as_dict().unwrap().clone();
+                mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+                let report = apply(&mut doc, None).unwrap();
+                assert_eq!((report.images_removed, report.images_cleared), (0, 1), "{case}: {report:?}");
+
+                let file = write_full(&doc, &SaveOptions::default()).unwrap();
+                let saved = Document::open(Arc::new(file.clone())).unwrap();
+                let samples = cleared_samples(&saved).expect("a cleared copy");
+                let before = decoded(jpeg);
+                assert_eq!(samples.len(), before.len(), "{case}");
+                for (pixel, (now, was)) in samples.chunks(*ncomp).zip(before.chunks(*ncomp)).enumerate() {
+                    if covered(pixel) {
+                        assert!(now.iter().all(|&v| v == 0), "{case}: covered pixel {pixel} holds {now:?}");
+                    } else {
+                        assert_eq!(now, was, "{case}: pixel {pixel}");
+                    }
+                }
+                let images: Vec<Dict> = saved
+                    .scan_objects()
+                    .filter_map(|(_, o)| match &*o {
+                        Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") => Some(s.dict.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(images.len(), 1, "{case}: the original left the file");
+                let space_of = |doc: &Document, dict: &Dict| {
+                    let cs = doc.resolve(dict.get(b"ColorSpace").unwrap());
+                    let definition = cs.as_array().map(|a| (*doc.resolve(&a[1])).clone());
+                    (cs.as_array().map_or((*cs).clone(), |a| a[0].clone()), definition)
+                };
+                let (now, was) = (space_of(&saved, &images[0]), space_of(&doc, &original));
+                assert_eq!(now.0, was.0, "{case}");
+                match (now.1, was.1) {
+                    (Some(Object::Stream(now)), Some(Object::Stream(was))) => {
+                        assert_eq!(now.decoded().unwrap(), was.decoded().unwrap(), "{case}: the profile");
+                        assert_eq!(now.dict.int(b"N"), was.dict.int(b"N"), "{case}");
+                    }
+                    (now, was) => assert_eq!(now, was, "{case}"),
+                }
+                assert_eq!(images[0].get(b"Decode"), original.get(b"Decode"), "{case}");
+                assert_no_secret(&saved, hidden);
+                let coded = encode(jpeg);
+                assert!(!file.windows(24).any(|w| w == &coded[coded.len() / 2..][..24]), "{case}: the original's data is in the file");
+            }
+        }
+    }
+}
+
+/// A chain that doesn't say for certain which JPEG a reader draws, or how, removes the image.
+#[test]
+fn a_jpeg_scan_behind_filters_readers_may_undo_differently_is_removed_whole() {
+    let jpeg = colour_jpeg();
+    let flate = pdfcraft_filters::encode_flate;
+    let bomb = flate(&[jpeg.clone(), vec![0; 8 << 20]].concat());
+    for (chain, data) in [
+        // Parameters that aren't paired with the filters one to one.
+        ("[/FlateDecode /DCTDecode] /DecodeParms << /ColorTransform 0 >>", flate(&jpeg)),
+        ("[/FlateDecode /DCTDecode] /DecodeParms [<< /ColorTransform 0 >>]", flate(&jpeg)),
+        ("[/FlateDecode /DCTDecode] /DecodeParms [null << /ColorTransform 2 >>]", flate(&jpeg)),
+        ("[/FlateDecode /DCTDecode] /DecodeParms [null << /ColorTransform 0 >>]", flate(&with_adobe_marker(&jpeg, 1))),
+        ("[/FlateDecode /DCTDecode] /DP [null << /ColorTransform 0 >>]", flate(&jpeg)),
+        ("[/FlateDecode /DCTDecode] /F (scan.jpg)", flate(&jpeg)),
+        // The codec isn't last, or isn't the only one.
+        ("[/DCTDecode /FlateDecode]", flate(&jpeg)),
+        ("[/DCTDecode /DCTDecode]", jpeg.clone()),
+        ("[/JPXDecode /DCTDecode]", jpeg.clone()),
+        // What comes out isn't the JPEG, or is far more than one.
+        ("[/FlateDecode /DCTDecode]", jpeg.clone()),
+        ("[/FlateDecode /FlateDecode /DCTDecode]", flate(&jpeg)),
+        ("[/FlateDecode /DCTDecode]", bomb),
+    ] {
+        assert_removed_whole("/DeviceRGB", chain, &data);
+    }
+    // A gray JPEG has no colour transform to settle, but its parameters are paired all the same.
+    let mut gray = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut gray, 95).encode(&[90; 256], 16, 16, ::image::ExtendedColorType::L8).unwrap();
+    for parms in ["<< /Predictor 1 >>", "<< /ColorTransform 0 >>", "[null]", "[null null null]", "[null (1)]"] {
+        assert_removed_whole("/DeviceGray", &format!("[/FlateDecode /DCTDecode] /DecodeParms {parms}"), &flate(&gray));
+        assert_removed_whole("/DeviceRGB", &format!("[/FlateDecode /DCTDecode] /DecodeParms {parms}"), &flate(&jpeg));
+    }
+}
+
+/// Redacting part of a 16 × 16 image of `data` in colour space `space`, behind the filters `chain`,
+/// removes all of it.
+fn assert_removed_whole(space: &str, chain: &str, data: &[u8]) {
+    let dict = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace {space} /BitsPerComponent 8 /Filter {chain}");
+    let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(&dict, data)]);
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{space} {chain}: {report:?}");
+    assert!(!content(&doc, 0).contains("/Im0 Do"), "{space} {chain}");
+}
+
+/// The filters before a JPEG and the profile of its colour space are read out of the run's image
+/// allowance as the JPEG is: a run that can't pay for them refuses and changes nothing.
+#[test]
+fn a_wrapped_or_icc_based_jpeg_past_the_runs_allowance_stops_the_run() {
+    let jpeg = colour_jpeg();
+    let page = |space: &str, filter: &str, data: &[u8]| {
+        let dict = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace {space} /BitsPerComponent 8 /Filter {filter}");
+        let profile = stream("/N 3", icc_profile(b"RGB "));
+        let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(&dict, data), profile]);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        doc
+    };
+    let run = |mut doc: Document, work| crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(work));
+    // The least a run with the plain JPEG takes is too little for the same JPEG with more to read.
+    let enough = |work: &u64| run(page("/DeviceRGB", "/DCTDecode", &jpeg), *work).is_ok();
+    let least = (0..1 << 16).find(enough).expect("an allowance that reads the JPEG");
+    let wrapped = pdfcraft_filters::encode_flate(&jpeg);
+    for (space, filter, data) in [("/DeviceRGB", "[/FlateDecode /DCTDecode]", &wrapped), ("[/ICCBased 8 0 R]", "/DCTDecode", &jpeg)] {
+        for work in [0, least] {
+            let refused = run(page(space, filter, data), work);
+            assert!(matches!(refused, Err(crate::RedactError::ImagesPastAllowance)), "{space} {filter} {work}: {refused:?}");
+        }
+        assert!(run(page(space, filter, data), 1 << 20).is_ok(), "{space} {filter}");
     }
 }
 

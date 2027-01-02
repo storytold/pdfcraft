@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
+mod clean_parts;
 pub mod codes;
 mod elsewhere;
 mod globals;
@@ -714,6 +715,7 @@ fn apply_marks(doc: &mut Document, chosen: &[&Mark], keep: Option<[f64; 4]>, ima
         removed_room: interp::MAX_REMOVED_BYTES,
         removed_everywhere: HashSet::new(),
         images,
+        cleaned: clean_parts::Cleaned::default(),
         removed_appearances: HashSet::new(),
         appearance_scan_limit: false,
         pruned_patterns: Vec::new(),
@@ -1006,6 +1008,8 @@ struct Applying {
     removed_room: usize,
     /// What clearing images may spend, across the run's pages.
     images: pdfcraft_cos::ImageBudget,
+    /// The colour space parts already cleaned for a cleared image, on any page.
+    cleaned: clean_parts::Cleaned,
     /// Appearance streams of the annotations removed, on any page: one shared with a kept
     /// annotation keeps a pruned pattern's cell reachable (see `pattern_guard`).
     removed_appearances: HashSet<ObjRef>,
@@ -1031,7 +1035,8 @@ fn redact_page_content(
     rects: &[[f64; 4]],
 ) -> Result<(), RedactError> {
     let keep = applying.keep;
-    let Applying { report, doomed_xobjects, retired_properties, removed_text, removed_cut, removed_room, images, pruned_patterns, .. } = applying;
+    let Applying { report, doomed_xobjects, retired_properties, removed_text, removed_cut, removed_room, images, cleaned, pruned_patterns, .. } =
+        applying;
     // 1. Content.
     let mut budget = pdfcraft_cos::DecodeBudget::page();
     let (list, data) = page_streams_within(doc, &page.dict, pi, &mut budget)?;
@@ -1039,7 +1044,9 @@ fn redact_page_content(
     // What the walk leaves of the page's allowance, the cleanups below spend.
     let (out, mut budget) = {
         let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_removed_room(*removed_room).keeping(keep);
+        scope.cleaned = std::mem::take(cleaned);
         let out = process(doc, &mut scope, &data, &resources, pdfcraft_content::Matrix::IDENTITY);
+        *cleaned = std::mem::take(&mut scope.cleaned);
         scope.flush();
         removed_text.append(&mut scope.removed_text);
         *removed_cut |= scope.removed_cut;

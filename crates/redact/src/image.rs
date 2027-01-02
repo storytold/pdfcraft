@@ -9,11 +9,17 @@
 //! caller removes the whole image instead; that is fail-closed.
 
 use pdfcraft_content::{Matrix, overlaps};
-use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
+use pdfcraft_cos::{Bytes, Dict, Document, ImageBudget, Object, Stream};
 
 /// Most pixels an image may have to be cleared in place (larger ones are removed), or to be stored
 /// again without shared `/JBIG2Globals` (see [`crate::globals::without_dictionary`]).
 pub(crate) const MAX_PIXELS: u64 = pdfcraft_cos::MAX_REDACTED_IMAGE_PIXELS;
+
+/// What a JPEG behind other filters may hold besides its samples (EXIF, thumbnails, profiles).
+const MAX_JPEG_METADATA: usize = 4 << 20;
+
+/// The most an ICC profile may decode to for its header to be read.
+const MAX_ICC_PROFILE: usize = 16 << 20;
 
 /// What the segments of a JPEG's header, up to its first scan, say about how to decode it.
 struct JpegHeader {
@@ -103,12 +109,16 @@ fn ycc_encoded(doc: &Document, s: &Stream, transform: Option<u8>) -> Option<bool
 
 /// The `/ColorTransform` of a JPEG stream's filter parameters: `Some(None)` without one. `None` if
 /// it isn't an integer, or the parameters aren't a dictionary paired with the filter as §7.4 pairs
-/// them (a dictionary for a filter name, a one-element array for a one-filter array).
+/// them (a dictionary for a filter name, an array of as many entries for an array of filters).
 fn color_transform(doc: &Document, s: &Stream) -> Option<Option<i64>> {
     let Some(parms) = s.dict.get(b"DecodeParms") else { return Some(None) };
     let parms = crate::globals::followed(doc, parms);
     let parms = match (s.dict.get(b"Filter"), &*parms) {
-        (Some(Object::Array(_)), Object::Array(a)) if a.len() == 1 => crate::globals::followed(doc, a.first()?),
+        // An empty array gives no filter any parameters.
+        (_, Object::Array(a)) if a.is_empty() => return Some(None),
+        (Some(Object::Array(filters)), Object::Array(a)) if a.len() == filters.len() => {
+            crate::globals::followed(doc, a.get(filters.iter().position(is_dct_filter)?)?)
+        }
         (Some(Object::Name(_)), _) | (_, Object::Null) => parms.clone(),
         _ => return None,
     };
@@ -126,11 +136,10 @@ fn color_transform(doc: &Document, s: &Stream) -> Option<Option<i64>> {
 /// An Adobe APP14 segment with transform 0 (samples stored as they are), to put after a JPEG's SOI.
 const ADOBE_UNCONVERTED: [u8; 16] = [0xff, 0xee, 0, 14, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, 0];
 
-/// Decode a DCT (JPEG) image's samples for clearing. `None` when the JPEG does not decode to the
-/// size and component count its dictionary declares, or its colour transform can't be settled (the
-/// caller then removes the image, as for any other undecodable codec).
-fn jpeg_samples(doc: &Document, s: &Stream, ncomp: usize, w: usize, h: usize) -> Option<Vec<u8>> {
-    let raw = &s.raw[..];
+/// Decode the samples of DCT (JPEG) image `s`, whose JPEG is `raw`, for clearing. `None` when it
+/// does not decode to the size and component count its dictionary declares, or its colour transform
+/// can't be settled (the caller then removes the image, as for any other undecodable codec).
+fn jpeg_samples(doc: &Document, s: &Stream, raw: &[u8], ncomp: usize, w: usize, h: usize) -> Option<Vec<u8>> {
     let header = jpeg_header(raw)?;
     if header.ncomp != ncomp {
         return None;
@@ -171,31 +180,114 @@ fn jpeg_samples(doc: &Document, s: &Stream, ncomp: usize, w: usize, h: usize) ->
     })
 }
 
-/// The component count a DCT image can be decoded with: its own colour space, and only the two
-/// raw device spaces. An Indexed or ICCBased JPEG is removed whole like any other layout the
-/// redaction path does not decode (#2246).
-fn dct_components(doc: &Document, s: &Stream) -> Option<usize> {
+/// Whether filter `f` is the JPEG codec.
+fn is_dct_filter(f: &Object) -> bool {
+    f.as_name().is_some_and(|n| matches!(n, b"DCTDecode" | b"DCT"))
+}
+
+/// Whether filter `f` is `/Crypt`, undone when the object was loaded (ISO 32000-2 §7.4.10);
+/// decoding leaves it out wherever it stands.
+fn is_crypt_filter(f: &Object) -> bool {
+    f.as_name() == Some(b"Crypt".as_slice())
+}
+
+/// The component count a DCT image can be decoded with: its own colour space, and only a gray or
+/// RGB one, whose samples are the ones the decoder produces. The cleared copy keeps the space, so
+/// they draw in the same colours. Any other (Indexed, Lab, CMYK) is removed whole (#2246).
+fn dct_components(doc: &Document, budget: &mut ImageBudget, s: &Stream) -> Option<usize> {
     match &*crate::globals::followed(doc, s.dict.get(b"ColorSpace")?) {
         Object::Name(name) if matches!(name.as_slice(), b"DeviceGray" | b"G") => Some(1),
         Object::Name(name) if matches!(name.as_slice(), b"DeviceRGB" | b"RGB") => Some(3),
+        Object::Array(cs) => {
+            let definition = crate::globals::followed(doc, cs.get(1)?);
+            match (cs.first()?.as_name()?, &*definition) {
+                (b"CalGray", Object::Dict(_)) => Some(1),
+                (b"CalRGB", Object::Dict(_)) => Some(3),
+                (b"ICCBased", Object::Stream(icc)) => icc_components(doc, budget, icc),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
 
+/// The components of a gray or RGB ICC profile stream. `None` unless `/N`, the profile's header
+/// and any `/Alternate` agree: a reader that can't use the profile draws a JPEG by its own
+/// components, but the Flate copy by whatever the space falls back to.
+fn icc_components(doc: &Document, budget: &mut ImageBudget, icc: &Stream) -> Option<usize> {
+    let (ncomp, signature) = match icc.dict.int(b"N")? {
+        1 => (1, b"GRAY"),
+        3 => (3, b"RGB "),
+        _ => return None,
+    };
+    let alternate = icc.dict.get(b"Alternate").map(|a| crate::globals::followed(doc, a));
+    let family = match alternate.as_deref() {
+        None | Some(Object::Null) => None,
+        Some(Object::Array(a)) => Some(a.first()?.as_name()?),
+        Some(a) => Some(a.as_name()?),
+    };
+    let agrees = match family {
+        None => true,
+        Some(b"DeviceGray" | b"G" | b"CalGray") => ncomp == 1,
+        Some(b"DeviceRGB" | b"RGB" | b"CalRGB" | b"Lab") => ncomp == 3,
+        Some(_) => false,
+    };
+    if !agrees || data_elsewhere(doc, icc) {
+        return None;
+    }
+    let profile = budget.decode(doc, icc, MAX_ICC_PROFILE).ok()?;
+    let whole = icc_profile_size(&profile)? <= profile.len();
+    // The header's data colour space (ICC.1:2022 §7.2.8).
+    (whole && profile.get(16..20)? == signature).then_some(ncomp)
+}
+
+/// The size an ICC profile gives in its header (ICC.1:2022 §7.2.2). `None` for `data` that isn't a
+/// profile, by its signature (§7.2.9) or a size below the header's.
+pub(crate) fn icc_profile_size(data: &[u8]) -> Option<usize> {
+    let size = usize::try_from(u32::from_be_bytes(*data.first_chunk()?)).ok()?;
+    (data.get(36..40)? == b"acsp" && size >= 128).then_some(size)
+}
+
+/// The JPEG in DCT image `s`, taken out of the filters before the codec within `max` bytes and
+/// charged to the allowance, as those before a fax or JBIG2 codec are.
+fn jpeg_data(doc: &Document, budget: &mut ImageBudget, s: &Stream, max: usize) -> Option<Bytes> {
+    let Some(Object::Array(filters)) = s.dict.get(b"Filter") else { return Some(s.raw.clone()) };
+    let before = filters.get(..filters.iter().position(is_dct_filter)?)?;
+    if before.iter().all(is_crypt_filter) {
+        return Some(s.raw.clone());
+    }
+    // PdfCraft's renderer reads `/DP` first, so it could undo the filters another way.
+    if s.dict.contains(b"DP") {
+        return None;
+    }
+    // So could readers that pair the parameters with the filters each in their own way.
+    color_transform(doc, s)?;
+    let mut dict = Dict::new();
+    dict.set(b"Filter".to_vec(), Object::Array(before.to_vec()));
+    if let Some(parms) = s.dict.get(b"DecodeParms") {
+        dict.set(b"DecodeParms".to_vec(), parms.clone());
+    }
+    let wrapped = Stream { dict, raw: s.raw.clone() };
+    budget.decode(doc, &wrapped, max).ok().map(Bytes::from)
+}
+
 /// A DCT (JPEG) image's samples for clearing, paid for out of the run's image allowance first:
-/// the decoder reads the encoded bytes itself, so only a single 8-bit gray or RGB filter layout is
-/// decoded (#2246), and decoding a scan is work like any other codec's, so a file of many large
-/// JPEGs can't keep one apply busy past the allowance. `None` removes the image whole.
+/// only 8-bit gray or RGB samples are decoded (#2246), and decoding a scan is work like any other
+/// codec's, so a file of many large JPEGs can't keep one apply busy past the allowance. `None`
+/// removes the image whole.
 fn dct_data(doc: &Document, budget: &mut ImageBudget, s: &Stream, ncomp: usize, bpc: usize, w: usize, h: usize) -> Option<Vec<u8>> {
     // A reader that follows `/F` draws the other file's JPEG, not these bytes, so clearing them
     // would not redact what it shows (the JBIG2 path refuses such images too).
-    if data_elsewhere(doc, s) {
+    if bpc != 8 || data_elsewhere(doc, s) {
         return None;
     }
-    if bpc != 8 || !budget.pay_jpeg((w as u64).saturating_mul(h as u64).saturating_mul(ncomp as u64), &s.raw) {
+    let samples = w.checked_mul(h)?.checked_mul(ncomp)?;
+    // Three times the samples, as for any codec's data in ASCIIHex text under Flate.
+    let raw = jpeg_data(doc, budget, s, samples.checked_mul(3)?.checked_add(MAX_JPEG_METADATA)?)?;
+    if !budget.pay_jpeg(u64::try_from(samples).ok()?, &raw) {
         return None;
     }
-    jpeg_samples(doc, s, ncomp, w, h)
+    jpeg_samples(doc, s, &raw, ncomp, w, h)
 }
 
 /// Pays for the pixels of image `s` of `held` decoded bytes when its `/Width` or `/Height` is a
@@ -210,9 +302,14 @@ fn pay_indirect_size(budget: &mut ImageBudget, s: &Stream, held: usize, w: usize
     budget.pay_pixels((w as u64).saturating_mul(h as u64).min(held))
 }
 
-/// The components of image `s`'s colour space, through any references (`None` when unknown).
+/// The components of image `s`'s colour space (`None` when unknown).
 pub(crate) fn components(doc: &Document, s: &Stream) -> Option<usize> {
-    let cs = crate::globals::followed(doc, s.dict.get(b"ColorSpace")?);
+    space_components(doc, s.dict.get(b"ColorSpace")?)
+}
+
+/// The components of colour space `space`, through any references (`None` when unknown).
+pub(crate) fn space_components(doc: &Document, space: &Object) -> Option<usize> {
+    let cs = crate::globals::followed(doc, space);
     let cs = &*cs;
     let name = match cs {
         Object::Name(n) => n.as_slice(),
@@ -242,9 +339,8 @@ pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
 }
 
 /// What the stream's filter chain says about the codecs this path can clear. `None` when the
-/// image cannot be decoded at all, which the caller answers by removing it whole. A fax or JBIG2
-/// codec must be the last filter; a DCT codec must be the only one, since its decoder reads the
-/// encoded bytes itself.
+/// image cannot be decoded at all, which the caller answers by removing it whole. A fax, JBIG2 or
+/// DCT codec must be the last filter.
 fn filters(s: &Stream) -> Option<(bool, bool, bool)> {
     let supported = |n: &[u8]| {
         matches!(
@@ -258,18 +354,17 @@ fn filters(s: &Stream) -> Option<(bool, bool, bool)> {
     let fax = |f: &Object| f.as_name().is_some_and(|n| matches!(n, b"CCITTFaxDecode" | b"CCF"));
     let jbig2 = |f: &Object| f.as_name() == Some(b"JBIG2Decode".as_slice());
     let readable = |f: &Object| f.as_name().is_some_and(supported);
-    // `/Crypt` was undone when the object was loaded (ISO 32000-2 §7.4.10), and decoding leaves it
-    // out wherever it stands.
-    let crypt = |f: &Object| f.as_name() == Some(b"Crypt".as_slice());
-    let dct = |f: &Object| f.as_name().is_some_and(|n| matches!(n, b"DCTDecode" | b"DCT"));
     match s.dict.get(b"Filter") {
         None => Some((false, false, false)),
-        Some(f @ Object::Name(_)) => (readable(f) || crypt(f) || fax(f) || jbig2(f) || dct(f)).then_some((fax(f), jbig2(f), dct(f))),
+        Some(f @ Object::Name(_)) => {
+            (readable(f) || is_crypt_filter(f) || fax(f) || jbig2(f) || is_dct_filter(f)).then_some((fax(f), jbig2(f), is_dct_filter(f)))
+        }
         Some(Object::Array(a)) => {
-            let chain: Vec<&Object> = a.iter().filter(|f| !crypt(f)).collect();
+            let chain: Vec<&Object> = a.iter().filter(|f| !is_crypt_filter(f)).collect();
             match chain.split_last() {
-                Some((last, before)) if fax(last) || jbig2(last) => before.iter().all(|f| readable(f)).then_some((fax(last), jbig2(last), false)),
-                Some((last, _)) if dct(last) => (chain.len() == 1).then_some((false, false, true)),
+                Some((last, before)) if fax(last) || jbig2(last) || is_dct_filter(last) => {
+                    before.iter().all(|f| readable(f)).then_some((fax(last), jbig2(last), is_dct_filter(last)))
+                }
                 _ => chain.iter().all(|f| readable(f)).then_some((false, false, false)),
             }
         }
@@ -305,9 +400,9 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     let (w, h) = (w as usize, h as usize);
     let mask = matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true)));
     let (ncomp, bpc) = if mask { (1, 1) } else { (components(doc, s)?, int_entry(doc, &s.dict, b"BitsPerComponent")? as usize) };
-    // A JPEG is decoded only where the colour space names the device space the decoder produces;
-    // an Indexed or ICCBased JPEG keeps its bytes in another layout, so it is removed whole.
-    let ncomp = if is_dct { dct_components(doc, s)? } else { ncomp };
+    // A JPEG is decoded only in a gray or RGB space, which the decoder's samples are in; any other
+    // (Indexed, Lab, CMYK) is removed whole.
+    let ncomp = if is_dct { dct_components(doc, budget, s)? } else { ncomp };
     // JBIG2 codes one-bit images of one component (ISO 32000-2 §7.4.7).
     if !matches!(bpc, 1 | 2 | 4 | 8 | 16) || (is_jbig2 && (ncomp, bpc) != (1, 1)) {
         return None;
@@ -394,17 +489,47 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     if data_elsewhere(doc, s) {
         return None;
     }
-    let mut dict = s.dict.clone();
-    // The image's own XMP packet describes the image as it was, and may carry a thumbnail of it
-    // (`xmp:Thumbnails`): the copy doesn't keep it, so a full save leaves it out with the
-    // original, as when the image is removed whole (#7981).
-    for key in [b"Length".as_slice(), b"DecodeParms", b"DP", b"Alternates", b"Metadata"] {
-        dict.remove(key);
+    Some(Some(smallest(cleared_dict(doc, s, mask), &data, w, h, ncomp == 1 && bpc == 1, is_jbig2)))
+}
+
+/// The entries of an image that say how its samples are drawn, whose values are all plain. PdfCraft's
+/// renderer reads `/D` and `/I`, an inline image's names for `/Decode` and `/Interpolate`, here too.
+const DRAWING_ENTRIES: [&[u8]; 10] =
+    [b"Width", b"Height", b"BitsPerComponent", b"ImageMask", b"Decode", b"D", b"Interpolate", b"I", b"Intent", b"StructParent"];
+
+/// The dictionary of image `s`'s cleared copy: what draws it in the same place, layer and colours. Any
+/// other entry (`/PieceInfo`, `/AF`, `/OPI`, `/Alternates`, `/Metadata`, a producer's own) may lead to
+/// the image as it was, which a full save would then keep. One with `/SMask` or `/Mask` was refused.
+/// `/ColorSpace` and `/OC` are as written: [`crate::clean_parts::clean`] takes the same out of them.
+fn cleared_dict(doc: &Document, s: &Stream, mask: bool) -> Dict {
+    let mut dict = Dict::new();
+    dict.set(b"Type".to_vec(), Object::name("XObject"));
+    dict.set(b"Subtype".to_vec(), Object::name("Image"));
+    for key in DRAWING_ENTRIES {
+        if let Some(value) = s.dict.get(key).and_then(|v| plain_value(doc, v)) {
+            dict.set(key.to_vec(), value);
+        }
     }
-    // Parameters for data in another file mean nothing without `/F`, but may name a dictionary.
-    dict.remove(b"FFilter");
-    dict.remove(b"FDecodeParms");
-    Some(Some(smallest(dict, &data, w, h, ncomp == 1 && bpc == 1, is_jbig2)))
+    // An image mask has no colour space.
+    if let Some(space) = s.dict.get(b"ColorSpace").filter(|_| !mask) {
+        dict.set(b"ColorSpace".to_vec(), space.clone());
+    }
+    // A layer is known by its reference.
+    if let Some(layer) = s.dict.get(b"OC").filter(|oc| matches!(&*crate::globals::followed(doc, oc), Object::Dict(_))) {
+        dict.set(b"OC".to_vec(), layer.clone());
+    }
+    dict
+}
+
+/// A number, boolean, name or array of numbers, through any references. Anything else in the array
+/// becomes null, so the numbers keep their places; `None` for a value of another kind.
+pub(crate) fn plain_value(doc: &Document, value: &Object) -> Option<Object> {
+    let number = |v: &Object| Some(crate::globals::followed(doc, v)).filter(|n| n.as_f64().is_some()).map_or(Object::Null, |n| (*n).clone());
+    match &*crate::globals::followed(doc, value) {
+        Object::Array(a) => Some(Object::Array(a.iter().map(number).collect())),
+        v if v.as_f64().is_some() || matches!(v, Object::Bool(_) | Object::Name(_)) => Some(v.clone()),
+        _ => None,
+    }
 }
 
 /// Whether `s`'s data is in another file, which a reader may draw instead of what is here: a `/F`

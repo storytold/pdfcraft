@@ -184,6 +184,8 @@ pub(crate) struct Scope<'a> {
     pub report: &'a mut Report,
     /// What the images it clears may spend, shared by all the pages of a run.
     pub images: &'a mut ImageBudget,
+    /// The colour space parts already cleaned for an image it cleared.
+    pub cleaned: crate::clean_parts::Cleaned,
     /// Sanitize: remove hidden text (invisible render modes, or wholly outside this page box).
     pub hidden_text: Option<[f64; 4]>,
     /// Sanitize: optional content groups that are off; content marked with them is removed.
@@ -247,6 +249,7 @@ impl<'a> Scope<'a> {
             mode,
             report,
             images,
+            cleaned: crate::clean_parts::Cleaned::default(),
             hidden_text: None,
             hidden_layers: HashSet::new(),
             layers_enabled: false,
@@ -1459,7 +1462,12 @@ fn xobject(
                 out.doomed.push(r);
                 return Some(None);
             }
-            match image::clear(doc, s, &gs.ctm, scope.rects, &mut *scope.images) {
+            let cleared = image::clear(doc, s, &gs.ctm, scope.rects, &mut *scope.images).and_then(|new| {
+                let Some(mut new) = new else { return Ok(None) };
+                crate::clean_parts::clean(doc, &mut new.dict, &mut scope.cleaned, &mut *scope.images).ok_or(())?;
+                Ok(Some(new))
+            });
+            match cleared {
                 Ok(None) => None,
                 Ok(Some(new)) => {
                     let nr = doc.add(Object::Stream(new));
