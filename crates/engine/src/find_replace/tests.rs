@@ -4,18 +4,20 @@ use std::sync::Arc;
 use super::*;
 use crate::{DocId, Session};
 
-/// A one-page document with `content` and two fonts: `F1` Helvetica, `F2` Helvetica-Bold, and
-/// `F3` a subset of a face no computer has, with glyphs for `a` and `b` only.
+/// A one-page document with `content` and four fonts: `F1` Helvetica, `F2` Helvetica-Bold,
+/// `F3` a subset of a face no computer has, with glyphs for `a` and `b` only, and `F4` Helvetica
+/// with the ligature fi at code 1.
 fn pdf(content: &str) -> Vec<u8> {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R >> >> >>".into(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".into(),
         "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+NoSuchFace /FirstChar 97 /LastChar 99 /Widths [500 520 0] /Encoding /WinAnsiEncoding >>"
             .into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [1 /fi] >> >>".into(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -67,6 +69,22 @@ fn page_text(s: &Session, id: DocId, page: usize) -> pdfcraft_render::PageText {
     let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), pdfcraft_render::RenderConfig::default());
     let out = r.render(pdfcraft_render::RenderRequest { page, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() });
     out.text.map(|t| t.as_ref().clone()).unwrap_or_default()
+}
+
+/// A match on some letters of a ligature is left alone and counted: replacing the character would
+/// lose its other letters (#12125).
+#[test]
+fn a_match_inside_a_ligature_is_refused_and_loses_no_letter() {
+    let (mut s, id) = open(pdf("BT /F4 14 Tf 72 700 Td (A \\001le) Tj ET"));
+    let before = texts(&s, id, 0);
+    assert!(before[0].contains('\u{FB01}'), "{before:?}");
+    for (find, with) in [("i", "x"), ("f", ""), ("il", "x")] {
+        let plan = replace_all(&mut s, id, &query(find, with));
+        assert_eq!((plan.replaced, plan.skipped), (0, BTreeMap::from([(Skip::Refused, 1)])), "{find}");
+        assert_eq!(texts(&s, id, 0), before, "{find}");
+    }
+    assert_eq!(replace_all(&mut s, id, &query("file", "book")).replaced, 1, "the whole ligature is replaced");
+    assert_eq!(texts(&s, id, 0), ["A book"]);
 }
 
 #[test]

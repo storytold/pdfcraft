@@ -87,7 +87,7 @@ pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: b
 /// [`super::find_in_text`]: the same search over a string (find and replace matches a paragraph's
 /// text with it), as the byte ranges of the characters each hit covers. Hyphenated line ends do
 /// not arise in a string, so there is the one reading.
-pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words: bool, limit: usize) -> Vec<Range<usize>> {
+pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words: bool, limit: usize) -> Vec<super::TextMatch> {
     if limit == 0 {
         return Vec::new();
     }
@@ -119,7 +119,13 @@ pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words
     let options = SearchOptions { whole_words, limit, distinct_owners: true };
     search(&chars, &zero_width_space, &needle, &prefix_table(&needle), options)
         .into_iter()
-        .filter_map(|hit| Some(*starts.get(hit.start)?..*starts.get(hit.end)?))
+        .filter_map(|hit| {
+            // The letters of the characters the hit covers: more than it matched when it takes
+            // only some letters of a ligature.
+            let letters = |owner: usize| chars.partition_point(|c| c.1 < owner);
+            let whole = letters(hit.end).saturating_sub(letters(hit.start)) == needle.len();
+            Some(super::TextMatch { bytes: *starts.get(hit.start)?..*starts.get(hit.end)?, whole })
+        })
         .collect()
 }
 
