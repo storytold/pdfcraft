@@ -17,7 +17,7 @@ pub(crate) struct Host {
     pub(crate) console: Vec<String>,
     pub(crate) requests: Vec<Request>,
     pub(crate) doc: DocInfo,
-    pub(crate) calculations: Vec<(usize, String)>,
+    pub(crate) calculations: Vec<(usize, crate::Calculation)>,
     pub(crate) calculate_depth: usize,
     pub(crate) calculation_evaluations: usize,
     pub(crate) calculation_limit_exceeded: bool,

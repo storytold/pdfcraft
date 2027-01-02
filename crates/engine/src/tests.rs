@@ -7612,6 +7612,58 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn mixed_calculation_preview_and_commit_agree_on_own_writes_and_failures() {
+    let mut s = Session::new();
+    let id = s.open("mixed.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let total = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().value.clone();
+    for (rest, expected) in [
+        ("getField('total').value = Math.min(Number(event.value), 9);", "9"),
+        ("getField('total').value = 8; event.value = 7;", "7"),
+        ("getField('price').value = 0; event.value = 3; throw new Error('failed');", "10"),
+    ] {
+        let script = format!("AFSimple_Calculate('PRD', 'price, qty'); {rest}");
+        s.apply(id, Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some(script) }).unwrap();
+        // Reset the total inside the script, so only calculateNow can produce the expected value,
+        // whatever the edit above already stored.
+        let out = s
+            .run_javascript(id, "getField('total').value = 'reset'; getField('qty').value = 4; calculateNow(); getField('total').value;", None)
+            .unwrap();
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some(expected));
+        assert_eq!(total(&s), [expected]);
+        assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["2.5"]);
+        if expected == "9" {
+            for n in ["5", "4"] {
+                s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text(n.into()) }).unwrap();
+                assert_eq!(total(&s), [expected]);
+            }
+        }
+    }
+}
+
+#[test]
+fn simple_calculation_runs_the_following_cap_and_keeps_a_native_fallback() {
+    let mut s = Session::new();
+    let id = s.open("capped.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let script = "/* price */ AFSimple_Calculate('PRD', 'price, qty'); // discount\nif (event.value > 9) event.value = 9;";
+    s.apply(id, Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some(script.into()) }).unwrap();
+    let qty = |n: &str| Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text(n.into()) };
+    let total = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().value.clone();
+    s.apply(id, qty("4")).unwrap();
+    assert_eq!(total(&s), ["9"]);
+    let stored = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let field = pdfcraft_forms::fields(&stored).into_iter().find(|f| f.name == "total").unwrap();
+    assert_eq!(field.actions.scripts.calculate.as_deref(), Some(script));
+    let out = s.run_javascript(id, "getField('qty').value = 2; calculateNow(); getField('total').value;", None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("5"));
+    assert_eq!(total(&s), ["5"]);
+    s.set_javascript(false);
+    s.apply(id, qty("6")).unwrap();
+    assert_eq!(total(&s), ["15"]);
+}
+
 /// AcroForm field scripts validate, calculate and format through edits, and a button script's
 /// changes, messages and requests come back.
 #[test]

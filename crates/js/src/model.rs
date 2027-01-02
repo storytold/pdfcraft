@@ -1,3 +1,17 @@
+/// One calculation action. In a mixed action the leading expression supplies
+/// the initial event value and the fallback if the custom script throws.
+#[derive(Clone, Debug)]
+pub struct Calculation {
+    pub initial: Option<String>,
+    pub script: String,
+}
+
+impl From<&str> for Calculation {
+    fn from(script: &str) -> Self {
+        Self { initial: None, script: script.into() }
+    }
+}
+
 /// The kinds of field, as `field.type` names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldType {
