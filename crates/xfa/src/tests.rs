@@ -2505,6 +2505,17 @@ fn static_choice_uses_template_codes_only_for_a_matching_label_list() {
     write_data_value(&mut saved, &som_to_path("form1[0].page1[0].name[0]"), "\n  JP\n  ").unwrap();
     assert_eq!(value(&saved), FieldData::Text("Japan".into()));
     write_data_value(&mut saved, &som_to_path("form1[0].page1[0].name[0]"), "JP").unwrap();
+    // The type may come from a parent; the nearest one wins.
+    saved
+        .update_dict(obj, |d| {
+            d.remove(b"FT");
+        })
+        .unwrap();
+    saved.update_dict(parent, |d| d.set(b"FT".to_vec(), Object::name("Ch"))).unwrap();
+    assert_eq!(value(&saved), FieldData::Text("Japan".into()));
+    saved.update_dict(obj, |d| d.set(b"FT".to_vec(), Object::name("Tx"))).unwrap();
+    assert_eq!(value(&saved), FieldData::Text("JP".into()));
+    saved.update_dict(obj, |d| d.set(b"FT".to_vec(), Object::name("Ch"))).unwrap();
     saved
         .update_dict(parent, |d| {
             d.remove(b"Ff");
@@ -2513,6 +2524,32 @@ fn static_choice_uses_template_codes_only_for_a_matching_label_list() {
     choice.set(b"Opt".to_vec(), Object::Array(vec![text("Canada"), Object::Array(vec![text("JP"), text("Japan")])]));
     saved.set(obj, Object::Dict(choice));
     assert_eq!(value(&saved), FieldData::Text("JP".into()));
+}
+
+#[test]
+fn static_choice_keeps_a_padded_label_that_trims_to_another_code() {
+    let mut doc = Document::open(Arc::new(static_shell("<form1><page1><name> CA </name></page1></form1>"))).unwrap();
+    let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap().replace(
+        r#"<subform name="form1"/>"#,
+        r#"<subform name="form1"><subform name="page1">
+         <field name="name"><ui><choiceList/></ui>
+          <items><text> CA </text><text>Japan</text></items>
+          <items save="1"><text>US</text><text>CA</text></items>
+         </field></subform></subform>"#,
+    );
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), xdp.as_bytes())));
+    let fields = static_fields("x", false);
+    let obj = fields[0].obj;
+    let mut choice = doc.get(obj).as_dict().unwrap().clone();
+    choice.set(b"FT".to_vec(), Object::name("Ch"));
+    let text = |s: &str| Object::String(pdfcraft_cos::PdfString::text(s));
+    choice.set(b"Opt".to_vec(), Object::Array(vec![text(" CA "), text("Japan")]));
+    doc.set(obj, Object::Dict(choice));
+    let value = |doc: &Document| read_values(doc, &fields[..1]).remove(0).1;
+    // The text is the first label as written, not the second option's code once trimmed.
+    assert_eq!(value(&doc), FieldData::Text(" CA ".into()));
+    write_data_value(&mut doc, &som_to_path("form1[0].page1[0].name[0]"), "CA").unwrap();
+    assert_eq!(value(&doc), FieldData::Text("Japan".into()));
 }
 
 #[test]

@@ -149,6 +149,20 @@ fn inherited_flags(doc: &Document, mut field: ObjRef) -> Option<u32> {
     None
 }
 
+/// The field's type: the nearest `/FT` up its parent chain, as the form reader inherits it. A
+/// broken or cyclic chain names none.
+fn inherited_type(doc: &Document, mut field: ObjRef) -> Option<Vec<u8>> {
+    for _ in 0..super::MAX_DEPTH {
+        let object = doc.get(field);
+        let d = object.as_dict()?;
+        if let Some(ft) = d.name(b"FT") {
+            return Some(ft.to_vec());
+        }
+        field = d.get(b"Parent")?.as_ref()?;
+    }
+    None
+}
+
 /// A static choice with only labels in the PDF, but distinct saved values
 /// in the template. Require a reversible mapping and leave export pairs,
 /// editable choices, multiple selections and generated fields alone.
@@ -156,7 +170,10 @@ fn static_choice<'a>(doc: &Document, f: &FieldDatum, tpl: Option<&'a Template>, 
     let field = doc.get(f.obj);
     let d = field.as_dict()?;
     const EDIT_OR_MULTI: u32 = (1 << 18) | (1 << 21);
-    if d.contains(crate::SOM_KEY) || d.name(b"FT") != Some(b"Ch") || inherited_flags(doc, f.obj)? & EDIT_OR_MULTI != 0 {
+    if d.contains(crate::SOM_KEY)
+        || inherited_type(doc, f.obj).as_deref() != Some(b"Ch".as_slice())
+        || inherited_flags(doc, f.obj)? & EDIT_OR_MULTI != 0
+    {
         return None;
     }
     let choice = super::template_field(tpl?, som)?;
@@ -327,7 +344,10 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
                 // The exact text first (two codes may differ only by outer spaces), then the text
                 // without the indentation other tools put around a value.
                 let by_code = |wanted: &str| choice.item_values.iter().position(|code| code == wanted);
-                let shown = by_code(text).or_else(|| by_code(text.trim())).and_then(|i| choice.items.get(i));
+                // Text that is one of the labels as written is that option, whatever it trims to.
+                let shown = by_code(text)
+                    .or_else(|| (!choice.items.iter().any(|label| label == text)).then(|| by_code(text.trim())).flatten())
+                    .and_then(|i| choice.items.get(i));
                 FieldData::Text(shown.map_or(text, String::as_str).to_owned())
             }
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
