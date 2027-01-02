@@ -460,6 +460,11 @@ impl PageSession {
         self.box_drag.is_active()
     }
 
+    /// The objects selected together on the page, as the engine refers to them.
+    pub fn selected_object_targets(&self) -> Vec<pdfcraft_engine::ObjectTarget> {
+        self.objects.selection().map(|(_, targets)| targets).unwrap_or_default()
+    }
+
     /// The session of a newly opened document.
     fn new(info: &DocInfo, highlight_fields: bool) -> Self {
         Self {

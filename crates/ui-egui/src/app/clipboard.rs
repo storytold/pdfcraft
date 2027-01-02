@@ -306,11 +306,18 @@ impl PdfCraftApp {
     /// document, and put their text (or else their first picture) on the system clipboard for
     /// other applications. A cut then deletes them, as one undo step.
     pub(crate) fn copy_objects(&mut self, ctx: &egui::Context, i: usize, cut: bool) -> bool {
-        let Some((id, Some((page, targets)))) = self.views.get(i).map(|v| (v.id, v.session.objects.selection())) else { return false };
+        let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
         if !self.may_copy(id) {
             return false;
         }
         let Some(doc) = self.session.get(id) else { return false };
+        if self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some()) {
+            return false;
+        }
+        if let Some(view) = self.views.get_mut(i) {
+            view.session.objects.prepare(doc, true);
+        }
+        let Some((page, targets)) = self.views.get(i).and_then(|v| v.session.objects.selection()) else { return false };
         if cut && !doc.allows_modification() {
             self.notify_error(tl!("The document's security settings don't allow this change"));
             return false;

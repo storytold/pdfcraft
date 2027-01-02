@@ -424,6 +424,7 @@ impl Session {
             fonts_stale: true,
             xfa_warnings: Vec::new(),
             edit_notices: Vec::new(),
+            restacked: Vec::new(),
             alpha: Default::default(),
         }
     }

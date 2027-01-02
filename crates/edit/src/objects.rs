@@ -85,6 +85,7 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
         });
     }
     for (index, image) in crate::images::selectable_images(doc, page, &excluded)? {
+        // `selectable_images` already leaves out the fully clipped ones.
         let Some(rect) = image.visible_rect else { continue };
         objects.push(EditableObject {
             target: ObjectTarget { kind: ObjectKind::Image, index },
@@ -280,6 +281,63 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
         .collect::<Result<Vec<_>, EditError>>()?;
     let data = pieces.splice(edits);
     let contents = crate::text::rewritten_contents(doc, &streams, data)?;
+    let mut refs = match contents {
+        Object::Array(a) => a,
+        one => vec![one],
+    };
+    // A moved item's stream is replaced with a new reference by the rewrite. Any replay pair
+    // around its old reference must follow it, or later restacking and deletion no longer see the
+    // wrappers as owned by the item and leave them behind.
+    let old_refs: Vec<Option<pdfcraft_cos::ObjRef>> = streams.iter().map(|s| s.entry.as_ref()).collect();
+    let mut wrapper_meta = None;
+    for (stream, _) in &parameters {
+        let Some(old) = old_refs.get(*stream).copied().flatten() else { continue };
+        let Some(new) = refs.get(*stream).and_then(Object::as_ref) else { continue };
+        if old == new {
+            continue;
+        }
+        let Some(open) = stream.checked_sub(1) else { continue };
+        let Some(close) = stream.checked_add(1).filter(|&j| j < refs.len()) else { continue };
+        let has_wrapper = [open, close].into_iter().any(|j| streams.get(j).is_some_and(|s| crate::added::wrapper_owned_by(doc, &s.entry, old)));
+        if !has_wrapper {
+            continue;
+        }
+        let meta = wrapper_meta.get_or_insert_with(|| {
+            let entry_path_open = crate::restack::entry_path_open(&ops, &pieces, streams.len());
+            let meta: Vec<crate::restack::ReplayWrapper> = streams
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    crate::added::replay_wrapper(doc, &s.entry, entry_path_open.get(i).copied().unwrap_or(false))
+                        .map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing))
+                })
+                .collect();
+            meta
+        });
+        if crate::restack::replay_owner_at(&old_refs, meta, open) != Some(*stream)
+            || crate::restack::replay_owner_at(&old_refs, meta, close) != Some(*stream)
+        {
+            continue;
+        }
+        for j in [open, close] {
+            match refs.get(j).cloned() {
+                Some(Object::Ref(id)) => {
+                    let copy = doc.add((*doc.get(id)).clone());
+                    doc.update_dict(copy, |d| d.set(b"PCOwner".to_vec(), Object::Ref(new)))?;
+                    refs[j] = Object::Ref(copy);
+                }
+                Some(Object::Dict(mut d)) => {
+                    d.set(b"PCOwner".to_vec(), Object::Ref(new));
+                    refs[j] = Object::Dict(d);
+                }
+                _ => {}
+            }
+        }
+    }
+    let contents = match <[Object; 1]>::try_from(refs) {
+        Ok([one]) => one,
+        Err(many) => Object::Array(many),
+    };
     let refs = match &contents {
         Object::Array(a) => a.clone(),
         one => vec![one.clone()],
