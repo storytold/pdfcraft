@@ -405,6 +405,7 @@ impl PdfCraftApp {
             #[cfg(target_os = "macos")]
             metal_fullscreen: MetalFullscreen::default(),
             show_secured_notice: true,
+            confirm_page_deletion: true,
             show_signature_badges: true,
             text_links: true,
             selection_footer_percent: 0,

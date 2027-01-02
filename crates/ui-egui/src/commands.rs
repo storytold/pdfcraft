@@ -767,7 +767,7 @@ impl PdfCraftApp {
             }
             "page.delete" => {
                 if let Some(i) = active {
-                    self.request_delete_pages(i, targets);
+                    self.request_delete_pages(ctx, i, targets);
                 }
             }
             "page.insert_blank" => {

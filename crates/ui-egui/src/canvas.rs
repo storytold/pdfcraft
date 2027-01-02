@@ -2730,7 +2730,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
             app.add_image_dialog();
         }
         Some(PageMenuAction::DeletePage(page)) => {
-            app.request_delete_pages(index, vec![page]);
+            app.request_delete_pages(ctx, index, vec![page]);
         }
         Some(PageMenuAction::ExportPdf) => {
             app.select_tool(ctx, "export");

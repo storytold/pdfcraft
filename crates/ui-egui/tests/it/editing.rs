@@ -9044,6 +9044,116 @@ fn cancel_in_the_pages_delete_ask_deletes_nothing() {
     assert_eq!(page_texts(h.state()).len(), 5);
 }
 
+/// #11337: the preference skips only the ask, not the deletion guards or selection cleanup.
+#[test]
+fn page_deletion_confirmation_can_be_disabled_and_restored() {
+    let mut h = pages_panel(5);
+    assert!(h.state().confirm_page_deletion, "confirmation is on by default");
+    assert!(h.execute("app.preferences"));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "Confirm before deleting pages").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::CheckBox, "Confirm before deleting pages").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert!(!h.state().confirm_page_deletion);
+
+    // The setting survives a new app instance and the normal Delete command no longer asks.
+    let saved = h.state().settings_snapshot();
+    let mut h = pages_panel(5);
+    h.state_mut().apply_settings(&saved);
+    h.state_mut().views[0].select_pages(&[0, 2]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    assert!(!crate::support::dialog_open(&h));
+    assert_eq!(page_texts(h.state()), ["Page 2", "Page 4", "Page 5"]);
+    assert!(h.state().views[0].selected.items.is_empty());
+    let ctx = h.ctx.clone();
+    h.state_mut().request_delete_pages(&ctx, 0, vec![0, 1, 2]);
+    h.run_steps(3);
+    assert_eq!(page_texts(h.state()).len(), 3, "cannot delete every page even with the ask disabled");
+
+    // Re-enable the same preference and the usual confirmation returns.
+    assert!(h.execute("app.preferences"));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "Confirm before deleting pages").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::CheckBox, "Confirm before deleting pages").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert!(h.state().confirm_page_deletion);
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    assert!(crate::support::dialog_open(&h));
+    assert_eq!(page_texts(h.state()).len(), 3, "waits for confirmation again");
+}
+
+/// The no-ask path must not delete pages from either tab when the request names an inactive document.
+#[test]
+fn immediate_page_delete_refuses_an_inactive_document() {
+    let mut h = pages_panel(5);
+    let first = h.state().views[0].id;
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, fixture(3)).unwrap();
+    h.run_steps(4);
+    let other = h.state().views[1].id;
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(other));
+    h.set_option("confirm-page-deletion", "false").unwrap();
+
+    h.state_mut().request_delete_pages(&ctx, 0, vec![0]);
+    h.run_steps(3);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("Switch to that document tab before deleting pages."));
+    assert!(!support::dialog_open(&h));
+    h.state_mut().confirm_delete_pages(&ctx);
+    h.run_steps(3);
+    for (id, pages) in [(first, 5), (other, 3)] {
+        let doc = h.state().session.get(id).unwrap();
+        assert_eq!(doc.info.pages.len(), pages);
+        assert!(doc.can_undo().is_none());
+    }
+}
+
+/// External changes update the open draft so saving another preference cannot undo them.
+#[test]
+fn page_deletion_confirmation_external_updates_survive_preferences_edits() {
+    let mut h = pages_panel(5);
+    h.set_option("confirm-page-deletion", "false").unwrap();
+    assert!(!h.state().confirm_page_deletion);
+
+    // Make each external change after opening Preferences, then commit an unrelated edit
+    // through the actual dialog. OK also works when the Preferences rows apply live.
+    for (from_settings, on) in [(true, true), (false, false), (false, true)] {
+        assert!(h.execute("app.preferences"));
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").scroll_to_me();
+        h.run_steps(4);
+
+        if from_settings {
+            let mut saved = h.state().settings_snapshot();
+            saved.layout.confirm_page_deletion = Some(true);
+            h.state_mut().apply_settings(&saved);
+        } else {
+            h.set_option("confirm-page-deletion", if on { "true" } else { "false" }).unwrap();
+        }
+        h.run_steps(2);
+        assert_eq!(h.state().confirm_page_deletion, on, "the external change takes effect");
+        let notice_before = h.state().show_secured_notice;
+        h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        assert_ne!(h.state().show_secured_notice, notice_before, "the other preference was applied");
+        assert_eq!(h.state().confirm_page_deletion, on, "the unrelated edit keeps the external change");
+        assert_eq!(h.set_option("confirm-page-deletion", "maybe"), Err("confirm-page-deletion must be true or false".into()));
+        assert_eq!(h.state().confirm_page_deletion, on, "invalid values leave the preference unchanged");
+    }
+}
+
 /// Dismissing the pages delete ask (Escape) deletes nothing and drops the ask with it.
 #[test]
 fn dismissing_the_pages_delete_ask_deletes_nothing() {
@@ -9099,7 +9209,7 @@ fn shift_click_anchor_resets_after_page_deletion() {
     assert_eq!(h.state().views[0].selected.items, vec![1, 2]);
 
     // Request deletion of pages 1 and 2, then confirm.
-    h.state_mut().request_delete_pages(0, vec![1, 2]);
+    h.state_mut().request_delete_pages(&ctx, 0, vec![1, 2]);
     h.state_mut().confirm_delete_pages(&ctx);
     h.run_steps(3);
 
@@ -9139,7 +9249,7 @@ fn preserve_current_page_when_deletion_fails() {
     h.state_mut().views[0].view.current = 1;
 
     // Request deleting Page 2 and confirm.
-    h.state_mut().request_delete_pages(0, vec![1]);
+    h.state_mut().request_delete_pages(&ctx, 0, vec![1]);
     h.state_mut().confirm_delete_pages(&ctx);
     h.run_steps(3);
 
