@@ -736,7 +736,7 @@ fn check_identification(doc: &Document, level: Level, issue: &mut impl FnMut(&'s
                 issue("6.6.4", "The metadata doesn't identify the file as {}", Some(level.label().to_owned()), None, true);
             }
             if let Some(title) = info(doc, "Title")
-                && xmp::value(&x, "dc:title").is_some_and(|t| t != title)
+                && xmp::title_differs(&x, &title)
             {
                 issue("6.6.3", "The title in the metadata and the document information differ", None, None, true);
             }

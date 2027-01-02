@@ -197,6 +197,28 @@ fn the_xmp_title_must_match_the_information_dictionary_clause_6_6_3() {
     assert_reported(&doc, Level::A2b, "6.6.3");
 }
 
+/// A title that ends in a space, or that the packet writes with a character reference, matches.
+#[test]
+fn a_title_with_spaces_or_references_is_not_a_mismatch() {
+    let page = "<< /Type /Page /Parent 2 0 R >>";
+    for (title, written) in [("Report ", "Report "), ("Report", "\n    Report\n   "), ("O'Brien", "O&#39;Brien"), ("A&B", "A&#x26;B")] {
+        let packet = a2b_packet(Some(written));
+        let doc = page_document(page, Some(packet.as_str()), "", &[], &format!("/Info << /Title ({title}) >>"));
+        assert_not_reported(&doc, Level::A2b, "6.6.3");
+    }
+    // An attribute's spaces are never indentation.
+    for written in ["dc:title=\"Report \"", "dc:title='Report '"] {
+        let packet = a2b_packet(None).replace("rdf:about=\"\"", &format!("rdf:about=\"\" {written}"));
+        let doc = page_document(page, Some(packet.as_str()), "", &[], "/Info << /Title (Report) >>");
+        assert_reported(&doc, Level::A2b, "6.6.3");
+    }
+    // Conversion writes the title into the metadata, so its own packet must match as well.
+    let mut doc = page_document(page, None, "", &[], "/Info << /Title ( Report ) >>");
+    let report = convert(&mut doc, Level::A2b).unwrap();
+    assert!(report.remaining.is_empty(), "{:#?}", report.remaining);
+    assert_eq!(declared(&doc).pdfa, Some((2, "B".to_owned())));
+}
+
 #[test]
 fn the_trailer_must_not_name_encryption_clause_6_1_3() {
     let page = "<< /Type /Page /Parent 2 0 R >>";
