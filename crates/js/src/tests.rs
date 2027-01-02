@@ -330,6 +330,31 @@ fn util_printf_alternate_float_keeps_the_decimal_separator() {
 }
 
 #[test]
+fn unavailable_file_calls_identify_the_method_without_reading_options() {
+    for (call, method) in [
+        ("app.browseForDoc", "app.browseForDoc"),
+        ("util.readFileIntoStream", "util.readFileIntoStream"),
+        ("getField('price').browseForFileToSubmit", "Field.browseForFileToSubmit"),
+    ] {
+        let out = go(
+            &format!(
+                r#"
+            var touched = false, reason = '';
+            var options = {{get cPath() {{ touched=true; }}, toString: function() {{ touched=true; }} }};
+            try {{ {call}(options); }} catch(e) {{ if(e instanceof Error && e.message.indexOf('{method}') >= 0) reason=e.name; }}
+            touched ? 'read argument' : reason
+        "#
+            ),
+            &Event::doc("Console"),
+        );
+        assert_eq!(out.result.as_deref(), Some("NotSupportedError"), "{method}: {out:?}");
+        assert!(out.requests.is_empty());
+        let uncaught = go(&format!("{call}()"), &Event::doc("Console"));
+        assert!(uncaught.error.as_deref().is_some_and(|e| e.contains(method)), "{uncaught:?}");
+    }
+}
+
+#[test]
 fn util_printf_printd_and_printx() {
     let o = go(
         "event.value = [util.printf('%,0.2f', 1234567.891), util.printf('%05d|%s|%x', 42, 'hi', 255), util.printf('%,2.2f', 1234.5), \
@@ -1523,6 +1548,16 @@ mod xfa_model {
         // An answer the buttons can't give fails the script, naming it.
         let o = answered("xfa.host.messageBox('Clear?', 'T', 2, 2)", &[Some("2")]);
         assert!(o.error.as_deref().is_some_and(|e| e.contains("message box 1 (2)") && e.contains("yes_no")), "{o:?}");
+    }
+
+    #[test]
+    fn unavailable_file_calls_are_catchable_in_xfa() {
+        for method in ["app.browseForDoc", "util.readFileIntoStream"] {
+            let code = format!("try {{ {method}(); }} catch(e) {{ e.name + ' ' + e.message }}");
+            let out = go(&code, "form1[0].page1[0]", "click");
+            assert!(out.result.as_deref().is_some_and(|s| s.starts_with("NotSupportedError ") && s.contains(method)), "{out:?}");
+            assert!(out.effects.is_empty());
+        }
     }
 
     /// `app.alert` in an XFA form's script reads its own order (`cMsg, nIcon, nType, cTitle`)

@@ -153,6 +153,22 @@ pub(crate) fn arg(args: &[JsValue], i: usize) -> JsValue {
     args.get(i).cloned().unwrap_or_default()
 }
 
+/// Refuse the call without inspecting paths, coercing arguments, running
+/// option getters or queuing viewer requests. Both script hosts use this.
+pub(crate) fn unavailable_file_method(method: &'static str) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |_, _, ctx| {
+        let message = format!("{method} is not supported in PdfCraft");
+        let exception = JsNativeError::error().with_message(message).into_opaque(ctx);
+        // Define an own property even if a script changed Error.prototype.
+        exception.define_property_or_throw(
+            JsString::from("name"),
+            boa_engine::property::PropertyDescriptor::builder().value(JsString::from("NotSupportedError")).writable(true).configurable(true),
+            ctx,
+        )?;
+        Err(JsError::from_opaque(exception.into()))
+    })
+}
+
 pub(crate) fn error(msg: impl Into<String>) -> JsError {
     JsNativeError::typ().with_message(msg.into()).into()
 }
