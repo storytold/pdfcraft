@@ -94,13 +94,18 @@ impl Layouter<'_> {
             return Ok(());
         }
         let outer = std::mem::replace(&mut self.views, views);
-        let area = self.cursor().0;
-        if bounds.right() > area.right() + 0.01 || bounds.x < area.x - 0.01 {
-            self.refit_valid = false;
-        }
+        self.check_refit_bounds(bounds);
         let drawn = self.draw_node_in(node, rect, ctx, depth, sib);
         self.views = outer;
         drawn
+    }
+
+    /// A single-page refit holds only while positioned content stays inside the content area.
+    fn check_refit_bounds(&mut self, bounds: Rect) {
+        let area = self.cursor().0;
+        if bounds.right() > area.right() + 0.01 || bounds.x < area.x - 0.01 || bounds.y < area.y - 0.01 {
+            self.refit_valid = false;
+        }
     }
 
     /// [`Self::draw_node`] once where the node shows is set.
@@ -456,7 +461,9 @@ impl Layouter<'_> {
                     f
                 };
                 let outer = std::mem::replace(&mut self.views, views);
-                let drawn = self.draw_field(f, Rect::new(inner.x + r.x, inner.y + r.y, r.w, r.h), &ctx, Some((&group, &on, tip, chosen)), sibs.at(i));
+                let at = Rect::new(inner.x + r.x, inner.y + r.y, r.w, r.h);
+                self.check_refit_bounds(at);
+                let drawn = self.draw_field(f, at, &ctx, Some((&group, &on, tip, chosen)), sibs.at(i));
                 self.views = outer;
                 drawn?;
             }
