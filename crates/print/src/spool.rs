@@ -138,7 +138,15 @@ pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
 pub fn printer_options_in(printer: &str, lang: &str) -> Vec<PrinterOption> {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
-        printer_options_via_within(printer, std::path::Path::new("/etc/cups/ppd"), std::process::Command::new("lpoptions"), LPOPTIONS_LIMIT, lang)
+        let servers = cups_servers(std::env::var_os("CUPS_SERVER").as_deref());
+        printer_options_from_within(
+            printer,
+            std::path::Path::new("/etc/cups/ppd"),
+            &servers,
+            std::process::Command::new("lpoptions"),
+            LPOPTIONS_LIMIT,
+            lang,
+        )
     }
     #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
     {
@@ -245,20 +253,314 @@ fn read_ppd(ppd_dir: &std::path::Path, queue: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Read a destination's options with the PPD directory and command supplied, so tests need
-/// neither a system queue nor a physical printer. CUPS instances share their queue's PPD but
-/// have their own defaults, queried with the complete `queue/instance` destination. `limit` is
-/// how long the command may take before the PPD's defaults stand on their own.
+/// Where cupsd answers HTTP: its local socket or a `host:port`.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
+#[derive(Clone, Debug)]
+pub(crate) enum CupsServer {
+    Socket(std::path::PathBuf),
+    Tcp(String),
+}
+
+/// The servers to ask for a queue's PPD, as the CUPS library picks its own without a
+/// `client.conf`: `CUPS_SERVER` (a socket path, or a host with an optional port and `/version=`
+/// suffix) when set; otherwise the local socket where it exists (`/run/cups/cups.sock` and
+/// `/var/run/cups/cups.sock` on Linux, `/private/var/run/cupsd` on macOS), then `localhost:631`.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(crate) fn cups_servers(cups_server: Option<&std::ffi::OsStr>) -> Vec<CupsServer> {
+    // A socket path is any bytes, UTF-8 or not: it is taken as it is (CodeRabbit on #9374).
+    use std::os::unix::ffi::OsStrExt as _;
+    if let Some(path) = cups_server.map(|s| s.as_bytes().trim_ascii()).filter(|b| b.starts_with(b"/")) {
+        return vec![CupsServer::Socket(std::ffi::OsStr::from_bytes(path).into())];
+    }
+    if let Some(named) = cups_server.and_then(|s| s.to_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        if named.starts_with('/') {
+            return vec![CupsServer::Socket(named.into())];
+        }
+        let host = named.split_once("/version=").map_or(named, |(host, _)| host);
+        let with_port = match host.rsplit_once(':') {
+            Some((_, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host.to_string(),
+            _ => format!("{host}:631"),
+        };
+        return vec![CupsServer::Tcp(with_port)];
+    }
+    default_cups_servers(|p| p.exists())
+}
+
+/// The servers the CUPS library asks without `CUPS_SERVER`: each local socket that `exists`, then
+/// `localhost:631`.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(crate) fn default_cups_servers(exists: impl Fn(&std::path::Path) -> bool) -> Vec<CupsServer> {
+    ["/run/cups/cups.sock", "/var/run/cups/cups.sock", "/private/var/run/cupsd"]
+        .iter()
+        .map(std::path::Path::new)
+        .filter(|p| exists(p))
+        .map(|p| CupsServer::Socket(p.to_path_buf()))
+        .chain(std::iter::once(CupsServer::Tcp("localhost:631".into())))
+        .collect()
+}
+
+/// The largest PPD kept, as for one read from the PPD directory, plus room for the HTTP header.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+const PPD_RESPONSE_CAP: usize = PPD_MAX + (64 << 10);
+
+/// The largest PPD taken from cupsd, as from the PPD folder.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+const PPD_MAX: usize = 16 << 20;
+
+/// The queue's PPD as cupsd serves it at `/printers/<queue>.ppd`, which is how `lpoptions` and
+/// the CUPS web interface read it when the file under `/etc/cups/ppd` is not readable by the user
+/// (#9126). The first server that answers with a PPD wins; all of them together get `limit`.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(crate) fn ppd_from_cups(servers: &[CupsServer], queue: &str, limit: std::time::Duration) -> Option<Vec<u8>> {
+    let deadline = std::time::Instant::now() + limit;
+    servers.iter().find_map(|server| ppd_from_server(server, queue, deadline).ok().flatten())
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+trait HttpStream: std::io::Read + std::io::Write {
+    fn time_limit(&self, left: std::time::Duration) -> std::io::Result<()>;
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+impl HttpStream for std::net::TcpStream {
+    fn time_limit(&self, left: std::time::Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(left))?;
+        self.set_write_timeout(Some(left))
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+impl HttpStream for std::os::unix::net::UnixStream {
+    fn time_limit(&self, left: std::time::Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(left))?;
+        self.set_write_timeout(Some(left))
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn time_left(deadline: std::time::Instant) -> std::io::Result<std::time::Duration> {
+    Some(deadline.saturating_duration_since(std::time::Instant::now()))
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "cupsd did not answer in time"))
+}
+
+/// The most connection threads left waiting on a stalled cupsd or resolver at once.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+const MAX_WAITING_CONNECTIONS: usize = 4;
+
+/// Connection threads started and not yet finished.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+static CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `work` on a thread of its own, waited for until `deadline`: connecting to a socket and looking
+/// up a host have no timeout of their own, and a stalled cupsd or resolver must not hold the
+/// dialog past it. A thread still waiting then is left to finish on its own.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn by_deadline<T: Send + 'static>(deadline: std::time::Instant, work: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> std::io::Result<T> {
+    by_deadline_among(&CONNECTIONS, MAX_WAITING_CONNECTIONS, deadline, work)
+}
+
+/// [`by_deadline`] counting its threads in `running`: with `most` of them still running (each
+/// stuck on a cupsd that does not answer), no other is started and the call fails at once, so
+/// opening the dialog again and again cannot pile threads up.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(crate) fn by_deadline_among<T: Send + 'static>(
+    running: &'static std::sync::atomic::AtomicUsize,
+    most: usize,
+    deadline: std::time::Instant,
+    work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> std::io::Result<T> {
+    use std::sync::atomic::Ordering;
+    time_left(deadline)?;
+    // A compare-exchange loop: `fetch_update` is deprecated on current stable Rust, and its
+    // successor is newer than the workspace's minimum version (icelyfire on #9374).
+    let mut now = running.load(Ordering::Acquire);
+    loop {
+        if now >= most {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "earlier connections to cupsd are still waiting"));
+        }
+        match running.compare_exchange_weak(now, now + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(seen) => now = seen,
+        }
+    }
+    /// Counts the thread out however it ends, a panic included.
+    struct Finished(&'static std::sync::atomic::AtomicUsize);
+    impl Drop for Finished {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+    let finished = Finished(running);
+    let (tx, rx) = std::sync::mpsc::channel();
+    // A thread that cannot be started drops `finished` with the closure and so is counted out.
+    std::thread::Builder::new().name("cupsd connection".into()).spawn(move || {
+        let _finished = finished;
+        let _ = tx.send(work());
+    })?;
+    // Measured here, after the thread was started, so that setting up does not stretch the wait;
+    // zero still takes a result that is already there.
+    match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "cupsd did not answer in time")),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::other("the connection to cupsd was lost")),
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn ppd_from_server(server: &CupsServer, queue: &str, deadline: std::time::Instant) -> std::io::Result<Option<Vec<u8>>> {
+    match server {
+        CupsServer::Socket(path) => {
+            let path = path.clone();
+            let mut stream = by_deadline(deadline, move || std::os::unix::net::UnixStream::connect(path))?;
+            ppd_over(&mut stream, "localhost", queue, deadline)
+        }
+        CupsServer::Tcp(address) => {
+            use std::net::ToSocketAddrs as _;
+            let lookup = address.clone();
+            let sockets: Vec<std::net::SocketAddr> = by_deadline(deadline, move || Ok(lookup.to_socket_addrs()?.collect()))?;
+            let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "no address for the CUPS server");
+            for socket in sockets {
+                match std::net::TcpStream::connect_timeout(&socket, time_left(deadline)?) {
+                    Ok(mut stream) => return ppd_over(&mut stream, address, queue, deadline),
+                    Err(e) => last = e,
+                }
+            }
+            Err(last)
+        }
+    }
+}
+
+/// Ask for the PPD over a connected stream with HTTP/1.0, so cupsd answers with the plain body and
+/// closes the connection, and read the answer up to the cap.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn ppd_over(stream: &mut impl HttpStream, host: &str, queue: &str, deadline: std::time::Instant) -> std::io::Result<Option<Vec<u8>>> {
+    let request = format!("GET /printers/{}.ppd HTTP/1.0\r\nHost: {host}\r\nUser-Agent: PDFCraft\r\n\r\n", percent_encoded(queue));
+    stream.time_limit(time_left(deadline)?)?;
+    stream.write_all(request.as_bytes())?;
+    let mut response = Vec::new();
+    let mut buffer = [0u8; 64 << 10];
+    loop {
+        // macOS refuses to set a socket's timeout (EINVAL) once the peer has closed its end, as
+        // cupsd does after an HTTP/1.0 answer: nothing more is coming then, and the timeout set
+        // before still bounds the read that finds the end (icelyfire on #9374).
+        match stream.time_limit(time_left(deadline)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::InvalidInput => return Err(e),
+            _ => {}
+        }
+        let read = match stream.read(&mut buffer) {
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if read == 0 {
+            return Ok(ppd_from_response(&response));
+        }
+        if response.len() + read > PPD_RESPONSE_CAP {
+            return Ok(None);
+        }
+        response.extend_from_slice(&buffer[..read]);
+    }
+}
+
+/// `text` with everything but RFC 3986's unreserved characters percent-encoded, for a URL path.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn percent_encoded(text: &str) -> String {
+    text.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+/// The PPD in a complete HTTP response: `None` unless the status is 200, the body arrived whole
+/// (`Content-Length` or chunks), it is not compressed, and it starts as a PPD does, so an error
+/// page is never read as options.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(crate) fn ppd_from_response(response: &[u8]) -> Option<Vec<u8>> {
+    let end = response.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&response[..end]).ok()?;
+    let mut lines = head.split("\r\n");
+    let mut status = lines.next()?.split_whitespace();
+    if !status.next()?.starts_with("HTTP/1.") || status.next()? != "200" {
+        return None;
+    }
+    let mut length = None;
+    let mut chunked = false;
+    for line in lines {
+        let (name, value) = line.split_once(':')?;
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("content-length") {
+            length = Some(value.parse::<usize>().ok()?);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            chunked = value.eq_ignore_ascii_case("chunked");
+            if !chunked && !value.eq_ignore_ascii_case("identity") {
+                return None;
+            }
+        } else if name.eq_ignore_ascii_case("content-encoding") && !value.eq_ignore_ascii_case("identity") {
+            return None;
+        }
+    }
+    let body = &response[end + 4..];
+    let ppd = if chunked {
+        unchunked(body)?
+    } else if let Some(length) = length {
+        body.get(..length)?.to_vec()
+    } else {
+        body.to_vec()
+    };
+    // At most as large as a PPD from the folder, however the body is framed (CodeRabbit on #9374):
+    // the response's cap leaves room for the headers.
+    (ppd.len() <= PPD_MAX && ppd.starts_with(b"*PPD-Adobe")).then_some(ppd)
+}
+
+/// A chunked body joined up; `None` when it stops before its last chunk and the empty line that
+/// ends the trailers after it (RFC 9112 §7.1, CodeRabbit on #9374).
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn unchunked(mut body: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let line_end = body.windows(2).position(|w| w == b"\r\n")?;
+        let size = std::str::from_utf8(&body[..line_end]).ok()?;
+        let size = usize::from_str_radix(size.split(';').next()?.trim(), 16).ok()?;
+        body = &body[line_end + 2..];
+        if size == 0 {
+            let ended = body.starts_with(b"\r\n") || body.windows(4).any(|w| w == b"\r\n\r\n");
+            return ended.then_some(out);
+        }
+        out.extend_from_slice(body.get(..size)?);
+        body = body.get(size..)?.strip_prefix(b"\r\n")?;
+    }
+}
+
+/// [`printer_options_from_within`] with no server to ask, for the tests of the PPD directory and
+/// `lpoptions`.
+#[cfg(all(test, unix, not(target_arch = "wasm32")))]
 pub(crate) fn printer_options_via_within(
     printer: &str,
     ppd_dir: &std::path::Path,
+    lpoptions: std::process::Command,
+    limit: std::time::Duration,
+    lang: &str,
+) -> Vec<PrinterOption> {
+    printer_options_from_within(printer, ppd_dir, &[], lpoptions, limit, lang)
+}
+
+/// Read a destination's options with the PPD directory, CUPS servers and command supplied, so
+/// tests need neither a system queue nor a physical printer. CUPS instances share their queue's
+/// PPD but have their own defaults, queried with the complete `queue/instance` destination. A PPD
+/// the user cannot read in `ppd_dir` is asked of `servers` (#9126): without it only `lpoptions -l`
+/// is left, and that names the choices by keyword alone. `limit` is how long the servers, and then
+/// the command, may take before the PPD's defaults stand on their own.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(crate) fn printer_options_from_within(
+    printer: &str,
+    ppd_dir: &std::path::Path,
+    servers: &[CupsServer],
     mut lpoptions: std::process::Command,
     limit: std::time::Duration,
     lang: &str,
 ) -> Vec<PrinterOption> {
     let Some(queue) = queue_of(printer) else { return Vec::new() };
-    let ppd = read_ppd(ppd_dir, queue);
+    let ppd = read_ppd(ppd_dir, queue).or_else(|| ppd_from_cups(servers, queue, limit));
     let mut options = ppd.as_deref().map(|b| parse_ppd(&ppd_text(b))).unwrap_or_default();
     let lpoptions_out = output_within(lpoptions.args(["-p", printer, "-l"]), limit).ok();
     let current = lpoptions_out.as_deref().map(|out| parse_lpoptions(&String::from_utf8_lossy(out))).unwrap_or_default();
@@ -896,5 +1198,50 @@ pub(crate) fn localize(options: &mut [PrinterOption], ppd: &[u8], lang: &str) {
                 *label = t.clone();
             }
         }
+    }
+}
+
+#[cfg(all(test, unix, not(target_arch = "wasm32")))]
+mod closed_peer_tests {
+    /// A connection whose peer answered and closed: from then on, setting its timeout fails the
+    /// way macOS fails it (EINVAL, `InvalidInput`).
+    struct Answered {
+        answer: Vec<u8>,
+        read: usize,
+    }
+
+    impl std::io::Read for Answered {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.answer.len() - self.read).min(7);
+            buf[..n].copy_from_slice(&self.answer[self.read..self.read + n]);
+            self.read += n;
+            Ok(n)
+        }
+    }
+
+    impl std::io::Write for Answered {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl super::HttpStream for Answered {
+        fn time_limit(&self, _left: std::time::Duration) -> std::io::Result<()> {
+            if self.read > 0 { Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)) } else { Ok(()) }
+        }
+    }
+
+    /// The PPD already read is kept when the closed connection's timeout can't be set again.
+    #[test]
+    fn a_ppd_read_before_the_peer_closed_is_kept() {
+        let ppd = "*PPD-Adobe: \"4.3\"\n*ModelName: \"X\"\n";
+        let answer = format!("HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{ppd}", ppd.len()).into_bytes();
+        let mut stream = Answered { answer, read: 0 };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let got = super::ppd_over(&mut stream, "localhost", "Office", deadline);
+        assert!(matches!(got, Ok(Some(ref bytes)) if bytes == ppd.as_bytes()), "{got:?}");
     }
 }
