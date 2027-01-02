@@ -199,11 +199,46 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
     }
 }
 
+/// French numeric edits without pictures use spaces for groups and a comma
+/// for the radix. Move digits directly so large amounts keep their precision.
+fn french_decimal(tpl: Option<&Template>, som: &str, text: &str) -> Option<String> {
+    let spaces = [' ', '\u{a0}', '\u{202f}'];
+    if !text.contains(',') && !text.contains(spaces) {
+        return None;
+    }
+    let field = super::path::bound_field(tpl?, som)?;
+    if field.ui != super::Ui::NumericEdit
+        || !field.binds_data()
+        || field.data_picture.is_some()
+        || field.picture.is_some()
+        || !field.common.props.attrs.iter().any(|(k, v)| k == "locale" && v == "fr_FR")
+    {
+        return None;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let whole = match unsigned.split_once(',') {
+        Some((whole, fraction)) if digits(fraction) => whole,
+        Some(_) => return None,
+        None => unsigned,
+    };
+    if let Some(separator) = whole.chars().find(|c| spaces.contains(c)) {
+        let mut groups = whole.split(separator);
+        let first = groups.next()?;
+        if first.len() > 3 || !digits(first) || !groups.all(|g| g.len() == 3 && digits(g)) {
+            return None;
+        }
+    } else if !digits(whole) {
+        return None;
+    }
+    Some(text.trim_start_matches('+').replace(spaces, "").replace(',', "."))
+}
+
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // Read the datasets at most once to preserve untouched times and localized amounts.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
@@ -225,7 +260,9 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                     Some(iso) => iso_to_data(iso, data_date_pattern(tpl, &som).as_deref()),
                     None => t.clone(),
                 },
-                None => t.clone(),
+                None => french_decimal(tpl, &som, t)
+                    .filter(|_| data().as_ref().and_then(|d| d.text_at(&path)) != Some(t.as_str()))
+                    .unwrap_or_else(|| t.clone()),
             },
             FieldData::Check(on) => {
                 let (on_item, off_item) = items_of(doc, f);
@@ -271,8 +308,10 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         let text = text.as_str();
         let value = match &f.data {
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
-            FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
+            FieldData::Text(current) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
+                // A localized field and its canonical dataset amount already agree.
+                None if french_decimal(tpl, &som, current).as_deref() == Some(text) => current.clone(),
                 None => text.to_string(),
             }),
             FieldData::Check(_) => {
