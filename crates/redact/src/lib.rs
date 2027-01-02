@@ -885,7 +885,7 @@ fn apply_marks(doc: &mut Document, chosen: &[&Mark], keep: Option<[f64; 4]>, ima
     let thumbnails = drop_stale_thumbnails(doc, &thumbed, &marked_pages)?;
     // A removed image or form must not stay reachable through another resource dictionary (an
     // inherited or shared /Resources): a full save keeps whatever is still referenced.
-    shown::guard_appearances(doc, &doomed_xobjects)?;
+    shown::guard_appearances(doc, &doomed_xobjects, &marked_pages)?;
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
