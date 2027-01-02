@@ -125,6 +125,7 @@ pub struct OcrSettings {
     pub native_text_only: bool,
     /// Leave whole files that already have text alone (the batch flow's "Skip files that
     /// already contain text"; a skipped file is its own result bucket, never an OCR success).
+    /// A file one of whose pages is a picture without text is read, not skipped (#9151).
     pub skip_text_files: bool,
     /// Read pages even when the skip options would leave them alone ("Force OCR (override
     /// skip options)").
@@ -696,10 +697,80 @@ pub struct OcrJob {
     /// Per page: the render scale (pixels per point) that shows its images at their own
     /// resolution, if it has any.
     native: Vec<Option<f32>>,
+    /// Per page: whether its images cover enough of it to be content to read
+    /// ([`PICTURE_PAGE_SHARE`]), for the skip-files probe.
+    picture: Vec<bool>,
     pub pages: Vec<usize>,
     pub settings: OcrSettings,
     /// What to check before applying this job's result.
     pub guard: OcrGuard,
+}
+
+/// The share of a page its images must cover for a page without text to count as a picture to
+/// read: less is a logo or a stamp on an otherwise empty page, not a scan (#9151).
+const PICTURE_PAGE_SHARE: f64 = 0.1;
+
+/// Whether `images` cover at least [`PICTURE_PAGE_SHARE`] of a page whose crop box is `crop`.
+/// What they show is what counts: a scan stored in strips counts as a whole, and places drawn
+/// over more than once count once. A single pixel stretched over an area is a fill, not a
+/// picture.
+fn covers_page(images: &[pdfcraft_edit::PageImage], crop: [f32; 4]) -> bool {
+    let [x0, y0, x1, y1] = crop.map(f64::from);
+    let page = ((x1 - x0) * (y1 - y0)).abs();
+    // The crop box is held in `f32`: an image of exactly the share must not miss it by rounding.
+    let needed = page * PICTURE_PAGE_SHARE * (1.0 - 1e-5);
+    let rects = images.iter().filter(|i| i.width > 1 || i.height > 1).filter_map(|i| i.visible_rect);
+    page > 0.0 && union_area(rects.collect()) >= needed
+}
+
+/// The area covered by at least one of `rects` (`[x0, y0, x1, y1]`). A sweep from left to right
+/// over a segment tree of the heights, so a page of very many images stays quick.
+fn union_area(mut rects: Vec<[f64; 4]>) -> f64 {
+    rects.retain(|r| r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]);
+    let mut ys: Vec<f64> = rects.iter().flat_map(|r| [r[1], r[3]]).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup();
+    let mut edges: Vec<(f64, bool, usize, usize)> = rects
+        .iter()
+        .flat_map(|r| {
+            let (low, high) = (ys.partition_point(|&y| y < r[1]), ys.partition_point(|&y| y < r[3]));
+            [(r[0], true, low, high), (r[2], false, low, high)]
+        })
+        .collect();
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut tree = vec![(0u32, 0.0f64); ys.len().saturating_mul(4)];
+    let (mut area, mut last) = (0.0, 0.0);
+    for (x, enters, low, high) in edges {
+        area += tree.first().map_or(0.0, |root| root.1) * (x - last);
+        last = x;
+        cover(&mut tree, &ys, 0, (0, ys.len().saturating_sub(1)), (low, high), enters);
+    }
+    area
+}
+
+/// Add or remove one cover of the heights `ys[span.0]..ys[span.1]` below tree node `node`,
+/// which stands for `ys[over.0]..ys[over.1]`. Each node holds how often its whole range is
+/// covered and how much of the range is covered.
+fn cover(tree: &mut [(u32, f64)], ys: &[f64], node: usize, over: (usize, usize), span: (usize, usize), enters: bool) {
+    let (from, to) = over;
+    if span.1 <= from || to <= span.0 {
+        return;
+    }
+    let (left, right) = (2 * node + 1, 2 * node + 2);
+    if span.0 <= from && to <= span.1 {
+        if let Some(n) = tree.get_mut(node) {
+            n.0 = if enters { n.0.saturating_add(1) } else { n.0.saturating_sub(1) };
+        }
+    } else {
+        let middle = (from + to) / 2;
+        cover(tree, ys, left, (from, middle), span, enters);
+        cover(tree, ys, right, (middle, to), span, enters);
+    }
+    let below = if to - from > 1 { tree.get(left).map_or(0.0, |n| n.1) + tree.get(right).map_or(0.0, |n| n.1) } else { 0.0 };
+    let whole = ys.get(to).zip(ys.get(from)).map_or(0.0, |(a, b)| a - b);
+    if let Some(n) = tree.get_mut(node) {
+        n.1 = if n.0 > 0 { whole } else { below };
+    }
 }
 
 /// A page's "has text" probe for skip-text: at least one non-blank text run. A failed probe
@@ -769,11 +840,30 @@ impl OcrJob {
     /// batch flow's "Skip files that already contain text" probe. A failed probe never
     /// enables a skip, so a page whose text cannot be read counts as no text there.
     pub fn has_text(&self) -> bool {
+        self.pages_with_text().contains(&true)
+    }
+
+    /// Whether "Skip files that already contain text" passes this file over: it has text, and
+    /// none of its pages is a picture without any (a scanned page among typed ones, #9151).
+    /// Such a file is read instead, where the page skip leaves its typed pages alone and the
+    /// scanned ones get their text. A page without text whose images cover less than
+    /// [`PICTURE_PAGE_SHARE`] of it (none, a logo, a stamp) decides nothing.
+    pub fn is_text_file(&self) -> bool {
+        let text = self.pages_with_text();
+        let unread_picture = |(&page, &has_text): (&usize, &bool)| !has_text && self.picture.get(page) == Some(&true);
+        text.contains(&true) && !self.pages.iter().zip(&text).any(unread_picture)
+    }
+
+    /// Per page of the job, in its order: the "has text" probe ([`page_has_text`]).
+    fn pages_with_text(&self) -> Vec<bool> {
         let mut r = PageRenderer::new(self.bytes.clone(), RenderConfig { password: self.password.as_deref().map(Arc::from), ..Default::default() });
-        self.pages.iter().any(|&page| {
-            let t = r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
-            page_has_text(t.text.as_ref())
-        })
+        self.pages
+            .iter()
+            .map(|&page| {
+                let t = r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
+                page_has_text(t.text.as_ref())
+            })
+            .collect()
     }
 
     /// Read the pages. `progress(done, total)` is called before each page; returning `false`
@@ -1045,12 +1135,15 @@ impl Session {
             }
             deduped
         };
-        let native = (0..all)
+        // Only the skip-files probe asks what each page shows.
+        let probes_pictures = settings.skip_text_files && !settings.force_ocr;
+        let (native, picture) = (0..all)
             .map(|p| {
                 if seen.get(p) != Some(&true) {
-                    return None;
+                    return (None, false);
                 }
-                doc.page_images(p)
+                let native = doc
+                    .page_images(p)
                     .iter()
                     .filter(|i| i.width > 1 && i.height > 1)
                     .map(|i| {
@@ -1058,11 +1151,25 @@ impl Session {
                         let (w, h) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
                         (i.width as f64 / w.max(1e-6)).max(i.height as f64 / h.max(1e-6)) as f32
                     })
-                    .reduce(f32::max)
+                    .reduce(f32::max);
+                // A page whose pictures can't be listed may be a scan: it must not let the
+                // file be skipped.
+                let picture =
+                    probes_pictures && doc.info.pages.get(p).is_some_and(|info| doc.shown_images(p).is_none_or(|i| covers_page(&i, info.crop)));
+                (native, picture)
             })
-            .collect();
+            .unzip();
         let guard = OcrGuard { doc: id, pages: all, revisions: doc.revision_ends().len(), bytes: doc.bytes.clone() };
-        Some(OcrJob { bytes: doc.bytes.clone(), password: doc.password.clone(), infos: doc.info.pages.clone(), native, pages, settings, guard })
+        Some(OcrJob {
+            bytes: doc.bytes.clone(),
+            password: doc.password.clone(),
+            infos: doc.info.pages.clone(),
+            native,
+            picture,
+            pages,
+            settings,
+            guard,
+        })
     }
 
     /// Add the words found by [`OcrJob::run`] as one undoable step. Returns the number of words.
@@ -1330,8 +1437,9 @@ impl FileJob {
         let (session, id) = open_file(name, bytes.clone(), password, javascript)?;
         let job = session.ocr_job(id, &[], settings.clone()).ok_or("the document could not be read")?;
         // The skip-files probe runs before any engine work: a file with text needs no engine at
-        // all, and the original bytes come back unchanged.
-        if settings.skip_text_files && !settings.force_ocr && job.has_text() {
+        // all, and the original bytes come back unchanged. A file that also holds a scanned
+        // page without text is not such a file: it is read (#9151).
+        if settings.skip_text_files && !settings.force_ocr && job.is_text_file() {
             let pages = job
                 .pages
                 .iter()
@@ -1880,6 +1988,130 @@ mod tests {
         assert_eq!(out.bytes.as_ptr(), bytes.as_ptr(), "the original bytes came back");
         assert_eq!(out.file_skipped.as_deref(), Some("the file already contains text"));
         assert!(out.skipped() && out.words() == 0);
+    }
+
+    /// Skip-files reads a file that holds a scanned page among typed ones (#9151): the typed
+    /// page is left alone by the page skip, the scanned one gets its text, and the result is
+    /// an OCR success. A blank page beside typed ones does not make the file one to read.
+    #[test]
+    fn skip_files_reads_a_text_file_that_holds_a_scanned_page() {
+        let s = Session::new();
+        let typed = s.create_from_text("t", "Already typed here").unwrap();
+        let picture = export::encode_png(200, 300, &vec![255; 200 * 300 * 4]).unwrap();
+        let scan = s.create_from_images(&[("scan.png".into(), picture)]).unwrap();
+        let mixed = s.combine(&[("t.pdf".into(), typed.clone()), ("scan.pdf".into(), scan)]).unwrap();
+        let (r, fake) = fake_recognizers();
+        let settings = OcrSettings { skip_text_files: true, ..Default::default() };
+        let out = recognize_file("mixed.pdf", mixed, None, settings.clone(), &r, true, |_, _| true).unwrap();
+        assert_eq!(fake.calls(), 1, "only the scanned page was read");
+        assert_eq!(out.file_skipped, None);
+        assert_eq!(out.pages[0].skipped.as_deref(), Some("the page already contains text"));
+        assert_eq!((out.pages[1].skipped.clone(), out.pages[1].words.len()), (None, 1));
+
+        let mut s = s;
+        let blank = s.create_blank(200.0, 300.0, 1).unwrap();
+        let stamped = s.open("stamped.pdf", None, blank.clone(), None).unwrap();
+        let stamp = export::encode_png(20, 20, &vec![0; 20 * 20 * 4]).unwrap();
+        s.apply(
+            stamped,
+            Edit::AddImage { page: 0, rect: Some([10.0, 10.0, 30.0, 30.0]), name: "stamp.png".into(), bytes: std::sync::Arc::new(stamp) },
+        )
+        .unwrap();
+        let stamped = s.save_bytes(stamped).unwrap();
+        let with_stamp = s.combine(&[("t.pdf".into(), typed.clone()), ("stamped.pdf".into(), stamped)]).unwrap();
+        let out = recognize_file("stamp.pdf", with_stamp, None, settings.clone(), &r, true, |_, _| true).unwrap();
+        assert_eq!(out.file_skipped.as_deref(), Some("the file already contains text"), "a stamp is not a scan");
+
+        let with_blank = s.combine(&[("t.pdf".into(), typed), ("blank.pdf".into(), blank)]).unwrap();
+        let out = recognize_file("blank.pdf", with_blank, None, settings, &r, true, |_, _| true).unwrap();
+        assert_eq!(fake.calls(), 1, "the engine did not run again");
+        assert_eq!(out.file_skipped.as_deref(), Some("the file already contains text"));
+    }
+
+    /// A two-page file: a typed page, then a page without text that runs `content` with the
+    /// XObjects `xobjects` (name, dictionary entries, stream), numbered from object 7.
+    fn typed_page_then(size: &str, content: &str, xobjects: &[(&str, &str, &str)]) -> Vec<u8> {
+        let stream = |dict: &str, data: &str| format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len());
+        let names: String = xobjects.iter().enumerate().map(|(i, (name, ..))| format!("/{name} {} 0 R ", i + 7)).collect();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!("<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [{size}] >>"),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>"
+                .to_string(),
+            stream("", "BT /F 12 Tf 20 20 Td (Already typed here) Tj ET"),
+            format!("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /XObject << {names}>> >> >>"),
+            stream("", content),
+        ];
+        objects.extend(xobjects.iter().map(|(_, dict, data)| stream(dict, data)));
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+        }
+        let xref = pdf.len();
+        pdf += &format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for offset in offsets {
+            pdf += &format!("{offset:010} 00000 n \n");
+        }
+        pdf += &format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1);
+        pdf.into_bytes()
+    }
+
+    const GRAY_10X10: &str = "/Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8";
+
+    /// Whether "Skip files that already contain text" reads `bytes` instead of passing it over.
+    fn skip_files_reads(bytes: Vec<u8>) -> bool {
+        let (r, _) = fake_recognizers();
+        let settings = OcrSettings { skip_text_files: true, ..Default::default() };
+        recognize_file("t.pdf", bytes.into(), None, settings, &r, true, |_, _| true).unwrap().file_skipped.is_none()
+    }
+
+    /// A scan drawn inside a form is a scan (#9151); a form that only draws vectors is not.
+    #[test]
+    fn skip_files_looks_for_pictures_inside_forms() {
+        let pixels = "f".repeat(100);
+        let form = "/Subtype /Form /BBox [0 0 200 200] /Resources << /XObject << /Im 8 0 R >> >>";
+        let scan = typed_page_then("0 0 200 200", "/Fm Do", &[("Fm", form, "q 200 0 0 200 0 0 cm /Im Do Q"), ("Im", GRAY_10X10, &pixels)]);
+        assert!(skip_files_reads(scan));
+        let drawing = typed_page_then("0 0 200 200", "/Fm Do", &[("Fm", "/Subtype /Form /BBox [0 0 200 200]", "0 0 200 200 re f")]);
+        assert!(!skip_files_reads(drawing));
+    }
+
+    /// A scan stored as one-pixel-high strips is a scan (#9151); a single pixel stretched over
+    /// the page is a background fill.
+    #[test]
+    fn skip_files_counts_a_scan_stored_in_one_pixel_strips() {
+        let strip = "/Subtype /Image /Width 100 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+        let content: String = (0..100).map(|y| format!("q 200 0 0 2 0 {} cm /Im Do Q ", y * 2)).collect();
+        assert!(skip_files_reads(typed_page_then("0 0 200 200", &content, &[("Im", strip, &"f".repeat(100))])));
+        let pixel = "/Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+        assert!(!skip_files_reads(typed_page_then("0 0 200 200", "q 200 0 0 200 0 0 cm /Im Do Q", &[("Im", pixel, "f")])));
+    }
+
+    /// A page whose pictures can't be listed (here, too many clipping paths) may be a scan:
+    /// the file is read, not skipped (#9151).
+    #[test]
+    fn skip_files_reads_a_page_whose_pictures_cannot_be_listed() {
+        let pixels = "f".repeat(100);
+        let content = format!("{}q 200 0 0 200 0 0 cm /Im Do Q", "0 0 200 200 re W n ".repeat(300));
+        assert!(skip_files_reads(typed_page_then("0 0 200 200", &content, &[("Im", GRAY_10X10, &pixels)])));
+    }
+
+    /// A logo drawn twice in one place covers what it covers once (#9151).
+    #[test]
+    fn skip_files_does_not_count_an_overlap_twice() {
+        let pixels = "f".repeat(100);
+        let logo = "q 50 0 0 48 10 10 cm /Im Do Q ";
+        assert!(!skip_files_reads(typed_page_then("0 0 200 200", &logo.repeat(2), &[("Im", GRAY_10X10, &pixels)])));
+    }
+
+    /// A picture of exactly a tenth of the page counts, though the crop box is held in `f32`.
+    #[test]
+    fn skip_files_counts_a_picture_of_exactly_a_tenth() {
+        let pixels = "f".repeat(100);
+        let band = typed_page_then("0 0 595.28 841.89", "q 595.28 0 0 84.189 0 0 cm /Im Do Q", &[("Im", GRAY_10X10, &pixels)]);
+        assert!(skip_files_reads(band));
     }
 
     /// Force OCR overrides the file skip: the file is read even though it has text, and the

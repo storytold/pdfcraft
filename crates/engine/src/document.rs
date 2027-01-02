@@ -393,6 +393,12 @@ impl Document {
         Ok(offset)
     }
 
+    /// The images `page` shows (0-based), including those drawn inside form XObjects. Read-only:
+    /// these indexes are not [`Self::page_images`] indexes. `None` when they can't be listed.
+    pub(crate) fn shown_images(&self, page: usize) -> Option<Vec<pdfcraft_edit::PageImage>> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::reading_images(&e.cos, page).ok())
+    }
+
     /// Save image as: image `index` on `page` as a file (extension, bytes).
     pub fn page_image_file(&self, page: usize, index: usize) -> Result<(&'static str, Vec<u8>), String> {
         self.check_copying().map_err(|e| e.to_string())?;
