@@ -221,11 +221,12 @@ same happens with other apps that are not Apple's, so it is not a PdfCraft setti
 To open such a PDF by double-click, make PdfCraft the app that opens every PDF: select a PDF
 in Finder, choose **File → Get Info**, pick PdfCraft under **Open with** and press
 **Change All…**. The PDF then opens, with or without its own choice. **File → Open** inside
-PdfCraft does not go through Finder and is not affected.
+PdfCraft does not go through Finder, so it is expected to be unaffected.
 
 Observed on macOS 27.3 with PdfCraft 0.23.2, with the attributes written from Terminal.
-Which mark Finder's own **Always Open With** leaves on the file was not checked, and
-earlier macOS versions are reported to differ (#3371).
+Which mark Finder's own **Always Open With** leaves on the file was not checked, nor was
+**File → Open** with a PDF that meets all three conditions, and earlier macOS versions are
+reported to differ (#3371).
 
 ## Renderer fallback
 
