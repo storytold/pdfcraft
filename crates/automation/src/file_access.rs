@@ -84,6 +84,11 @@ impl AutomationRoots {
         self.write.as_ref().map(|r| r.shown.as_path())
     }
 
+    /// Compare with other canonical roots before stripping the Windows verbatim prefix for display.
+    pub(crate) fn resolved_write_root(&self) -> Option<&Path> {
+        self.write.as_ref().map(|r| r.resolved.as_path())
+    }
+
     /// May the file or folder at `path` be read (or written)? `Err` says why not.
     pub fn check(&self, path: &str, access: Access) -> Result<(), String> {
         self.check_path(path, Path::new(path), access)

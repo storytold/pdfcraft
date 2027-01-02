@@ -51,6 +51,12 @@ impl PdfCraftApp {
     pub(crate) fn select_tool(&mut self, ctx: &egui::Context, id: &'static str) {
         // The tool's panel shows, not the expanded All tools view over it.
         self.all_tools_full = false;
+        // Email is a single action. Use the same command as File, including its
+        // document picker on Home and the check for unapplied redactions.
+        if id == "send_email" {
+            self.run_command(ctx, "file.send_email");
+            return;
+        }
         // Edit a PDF turns on Edit text & images at once, as the Edit tab does (`enter_mode`), so
         // the page is editable without a second click. Leaving it for another tool from All tools
         // puts editing down again; under the Edit tab the workspace keeps it, as before. Read mode

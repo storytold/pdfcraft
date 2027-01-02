@@ -7029,9 +7029,12 @@ name = "pdfcraft-platform"
 version = "0.24.0"
 dependencies = [
  "async-channel",
+ "cap-primitives",
+ "craft",
  "futures-lite",
  "log",
  "rustix 1.1.6",
+ "tempfile",
  "zbus",
 ]
 
