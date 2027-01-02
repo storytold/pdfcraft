@@ -94,6 +94,9 @@ pub struct FieldDraft {
     /// `/MK /R`: 0, 90, 180 or 270 degrees counterclockwise.
     pub rotation: i64,
     pub look: Option<FieldLook>,
+    /// None keeps the setting, true saves the look and false restores the built-in appearance.
+    pub(super) default_action: Option<bool>,
+    pub(super) supports_defaults: bool,
     /// Check boxes and radio buttons: the mark when on (Options tab).
     pub check_style: Option<pdfcraft_engine::CheckStyle>,
     pub format: Format,
@@ -168,6 +171,8 @@ impl Default for FieldDraft {
             position: [0.0; 4],
             rotation: 0,
             look: None,
+            default_action: None,
+            supports_defaults: false,
             check_style: None,
             format: Format::default(),
             validate: Validate::default(),
@@ -232,6 +237,9 @@ impl FieldDraft {
             position: [r[0], r[1], r[2] - r[0], r[3] - r[1]],
             rotation: f.widgets.get(widget).map(|w| w.rotation).unwrap_or(0),
             look: None,
+            default_action: None,
+            supports_defaults: f.kind != FormFieldKind::Signature
+                && !matches!(f.button, Some(pdfcraft_engine::form_scripts::ButtonAction::ImportIcon)),
             check_style: None,
             format: f.actions.format.clone(),
             validate: f.actions.validate.clone(),

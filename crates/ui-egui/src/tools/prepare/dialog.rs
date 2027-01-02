@@ -99,6 +99,7 @@ pub(crate) fn finish(ctx: &egui::Context, app: &mut PdfCraftApp) {
     dialog.recent = recent;
     let request = dialog.pending_colour.take();
     let filed = dialog.held.take();
+    let default = dialog.draft.default_action.map(|save| (dialog.draft.kind, if save { dialog.draft.look } else { None }));
     let (field, widget, typed) = (dialog.draft.field.clone(), dialog.draft.widget, dialog.draft.name.trim().to_string());
     if let Some(request) = request {
         let key = request.key.clone();
@@ -109,6 +110,14 @@ pub(crate) fn finish(ctx: &egui::Context, app: &mut PdfCraftApp) {
         });
     }
     let Some(props) = filed else { return };
+    if let Some((kind, Some(look))) = default
+        && pdfcraft_engine::Session::validate_field_default(kind, look).is_err()
+    {
+        if let Some(dialog) = app.dialogs.get_mut::<FieldPropsDialog>() {
+            dialog.held.answer(Err(Label::from(tl!("The default appearance could not be saved."))));
+        }
+        return;
+    }
 
     let form = |app: &PdfCraftApp| app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|doc| doc.form.clone());
     // A rename also renames the field in the formulas that read it.
@@ -116,11 +125,15 @@ pub(crate) fn finish(ctx: &egui::Context, app: &mut PdfCraftApp) {
     // The widget being edited, by object: a radio button that joins a group by its new name
     // is appended after the group's own buttons, so its index changes.
     let object = before.as_ref().and_then(|all| all.iter().find(|f| f.name == field)?.widgets.get(widget).map(|w| w.obj));
-    let applied = app.apply_edit(ctx, Edit::SetFieldProps { name: field.clone(), props: Box::new(props) });
+    let changed = props != FieldProps::default();
+    let applied = !changed || app.apply_edit(ctx, Edit::SetFieldProps { name: field.clone(), props: Box::new(props) });
     // A refused edit (its reason is in the notice) keeps the dialog open with what was typed, as the
     // several-fields dialog does, so nothing is lost meanwhile.
     let refused = !applied && app.active_ids().is_some();
-    if applied && let Some(i) = app.active {
+    if applied
+        && changed
+        && let Some(i) = app.active
+    {
         // Keep the (possibly renamed) field selected.
         // A dotted name is the full name; a plain one renames the field within its parent.
         let prefix = field.rsplit_once('.').filter(|_| !typed.contains('.')).map(|(p, _)| format!("{p}.")).unwrap_or_default();
@@ -143,7 +156,13 @@ pub(crate) fn finish(ctx: &egui::Context, app: &mut PdfCraftApp) {
             view.session.prepare.selected = Some((name, index));
         }
     }
-    let answer = if refused { Err(Label::from(tl!("The field properties could not be changed."))) } else { Ok(()) };
+    let answer = if refused {
+        Err(Label::from(tl!("The field properties could not be changed.")))
+    } else if let Some((kind, look)) = default {
+        app.session.set_field_default(kind, look).map_err(|_| Label::from(tl!("The default appearance could not be saved.")))
+    } else {
+        Ok(())
+    };
     if let Some(dialog) = app.dialogs.get_mut::<FieldPropsDialog>() {
         dialog.held.answer(answer);
     }
@@ -190,7 +209,7 @@ impl StackDialog for FieldPropsDialog {
         // OK was pressed, by its button or by Enter: file the answer for the app; the dialog stays open.
         let pressed = out.picked == Some(OK_BUTTON) || out.accepted.is_some();
         if pressed && !finish_held && !waiting {
-            if let Some(props) = props {
+            if let Some(props) = props.or_else(|| draft.default_action.map(|_| FieldProps::default())) {
                 self.held.file(props);
             } else {
                 return Some(DialogResult::Cancel);
@@ -219,7 +238,7 @@ impl StackDialog for FieldPropsDialog {
         if self.held.is_waiting() {
             return None;
         }
-        let props = self.draft.props()?;
+        let props = self.draft.props().or_else(|| self.draft.default_action.map(|_| FieldProps::default()))?;
         self.held.file(props);
         None
     }
@@ -253,6 +272,7 @@ impl StackDialog for FieldPropsDialog {
             "fill": look.and_then(|l| l.fill),
             "line_width": look.map(|l| l.width),
             "line_style": look.map(|l| l.style.label()),
+            "make_default": d.default_action,
             "check_style": d.check_style.map(|s| s.label()),
             "format": format!("{:?}", d.format),
             "validate": format!("{:?}", d.validate),

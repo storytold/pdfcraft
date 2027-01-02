@@ -196,18 +196,6 @@ fn format_json(f: &Format) -> Value {
     }
 }
 
-fn kind_name(k: FormFieldKind) -> &'static str {
-    match k {
-        FormFieldKind::Text => "text",
-        FormFieldKind::CheckBox => "checkbox",
-        FormFieldKind::Radio => "radio",
-        FormFieldKind::PushButton => "button",
-        FormFieldKind::Combo => "combo",
-        FormFieldKind::List => "list",
-        FormFieldKind::Signature => "signature",
-    }
-}
-
 /// A JSON number as the radio option it names: its integer spelling when it is a whole number
 /// (`1`, `1.0` and `1e0` are all `1`; `-0` is `0`), otherwise JSON's own spelling (`1.5`), which
 /// names only an option exported as exactly that text. A whole number at or past 2^53, where a
@@ -308,7 +296,7 @@ impl Automation {
                 let mut v = json!({
                     "name": f.name,
                     "field_id": pdfcraft_engine::js::field_object_id(f.obj),
-                    "type": kind_name(f.kind),
+                    "type": f.kind.key(),
                     "value": match f.kind {
                         FormFieldKind::CheckBox => json!(!f.value.is_empty()),
                         FormFieldKind::List if f.has(field_flags::MULTI_SELECT) => json!(f.value),
@@ -456,6 +444,41 @@ impl Automation {
     pub(crate) fn form_reset(&mut self, a: &Args) -> Result<Value> {
         let names = a.get("fields").map(|_| a.strs("fields").map(|v| v.into_iter().map(str::to_owned).collect::<Vec<_>>())).transpose()?;
         self.apply(a, Edit::ResetForm { names })
+    }
+
+    pub(crate) fn form_field_default(&mut self, a: &Args) -> Result<Value> {
+        match (a.opt_str("field")?, a.opt_str("reset")?) {
+            (Some(name), None) => {
+                let doc = self.doc(a)?;
+                let mut fields = doc.form.iter().filter(|f| f.name == name);
+                let field = fields.next().ok_or_else(|| bad("No field with that name."))?;
+                if fields.next().is_some() {
+                    return Err(bad("The field name is ambiguous."));
+                }
+                if matches!(field.button, Some(pdfcraft_engine::form_scripts::ButtonAction::ImportIcon)) {
+                    return Err(bad("Image fields keep their own appearance."));
+                }
+                let look = doc.field_look(name).ok_or_else(|| bad("The field has no available appearance."))?;
+                self.session.set_field_default(field.kind, Some(look)).map_err(bad)?;
+            }
+            (None, Some(key)) => {
+                let kind = FormFieldKind::from_key(key).ok_or_else(|| bad("Unknown field type."))?;
+                self.session.set_field_default(kind, None).map_err(bad)?;
+            }
+            (Some(_), Some(_)) => return Err(bad("Choose either field or reset.")),
+            (None, None) => {}
+        }
+        let defaults: Vec<_> = self
+            .session
+            .field_defaults()
+            .map(|(kind, l)| {
+                json!({
+                    "type": kind.key(), "border": l.border, "fill": l.fill, "width": l.width,
+                    "style": l.style.label(), "text_color": l.text, "font": l.font.label(),
+                })
+            })
+            .collect();
+        Ok(json!({"defaults": defaults}))
     }
 
     pub(crate) fn form_add_field(&mut self, a: &Args) -> Result<Value> {

@@ -25,6 +25,22 @@ fn widget_dict(page: ObjRef, rect: [f64; 4]) -> Dict {
 
 /// Add a field on `page` (0-based) in `rect` (user space). Returns its full name.
 pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewField, name: Option<&str>) -> Result<String, FormError> {
+    add_field_with_look(doc, page, rect, kind, name, None)
+}
+
+/// Apply a default only to the new field. Joining a radio group must not restyle its other buttons.
+pub fn add_field_with_look(
+    doc: &mut Document,
+    page: usize,
+    rect: [f64; 4],
+    kind: &NewField,
+    name: Option<&str>,
+    look: Option<super::Look>,
+) -> Result<String, FormError> {
+    let patch = look.filter(|_| !matches!(kind, NewField::Image | NewField::Signature)).map(|l| l.patch(kind.kind()));
+    if let Some(patch) = &patch {
+        patch.validate()?;
+    }
     let pages = page_refs(doc);
     let page_ref = *pages.get(page).ok_or_else(|| FormError::Invalid(format!("page {} does not exist", page + 1)))?;
     let rect = [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])];
@@ -177,12 +193,22 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
                 list: None,
                 round: true,
             };
+            if let Some(patch) = &patch {
+                super::look::patch_widget_look(doc, &w, patch)?;
+                let da = super::look::patch_da("/ZaDb 0 Tf 0 g", None, patch);
+                doc.update_dict(widget, |d| d.set(b"DA".to_vec(), PdfString::literal(da.into_bytes())))?;
+            }
             let ap = appearance::check_box_states(doc, &w, FieldKind::Radio, export, "/ZaDb 0 Tf 0 g");
             doc.update_dict(widget, |d| d.set(b"AP".to_vec(), Object::Dict(ap)))?;
         }
         _ => attach(doc, af, widget, &parts)?,
     }
     add_to_page(doc, page_ref, widget)?;
+    if let Some(patch) = patch
+        && !matches!(kind, NewField::Radio { .. })
+    {
+        return super::set_props(doc, &field_name, &super::FieldProps { appearance: Some(patch), ..Default::default() });
+    }
     redraw_field(doc, &field_name)?;
     Ok(field_name)
 }

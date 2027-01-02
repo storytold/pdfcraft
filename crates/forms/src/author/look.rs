@@ -24,8 +24,22 @@ pub struct LookPatch {
     pub font: Option<FieldFont>,
 }
 
+impl Look {
+    pub fn patch(self, kind: FieldKind) -> LookPatch {
+        LookPatch {
+            border: Some(self.border),
+            fill: Some(self.fill),
+            width: Some(self.width),
+            style: Some(self.style),
+            text: Some(self.text),
+            // Check boxes and radio buttons use a symbol font for their marks.
+            font: (!matches!(kind, FieldKind::CheckBox | FieldKind::Radio)).then_some(self.font),
+        }
+    }
+}
+
 impl LookPatch {
-    pub(super) fn validate(&self) -> Result<(), FormError> {
+    pub fn validate(&self) -> Result<(), FormError> {
         for c in self.border.flatten().into_iter().chain(self.fill.flatten()).chain(self.text) {
             if !c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)) {
                 return invalid("appearance colours must be finite RGB values between 0 and 1");

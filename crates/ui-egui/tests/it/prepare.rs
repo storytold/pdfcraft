@@ -696,6 +696,42 @@ fn appearance_tab_restyles_the_field() {
 }
 
 #[test]
+fn default_appearance_survives_settings_and_cancel_leaves_it_alone() {
+    use pdfcraft_engine::FormFieldKind;
+    let mut h = harness();
+    h.execute("form.prepare");
+    h.run_steps(2);
+    open_props(&mut h, "city");
+    tab(&mut h, "Appearance");
+    h.get_by_label("Make Properties Default").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let app = h.state();
+    let look = app.session.get(app.views[0].id).unwrap().field_look("city").unwrap();
+    assert_eq!(app.session.field_default(FormFieldKind::Text), Some(look));
+    let saved = app.settings_snapshot();
+    let text = serde_json::to_string(&saved).unwrap();
+    let settings = serde_json::from_str(&text).unwrap();
+    let mut fresh = harness();
+    fresh.state_mut().apply_settings(&settings);
+    assert_eq!(fresh.state().session.field_default(FormFieldKind::Text), Some(look));
+    let mut invalid = settings;
+    let mut defaults: serde_json::Value = serde_json::from_str(invalid.view.field_defaults.as_ref().unwrap()).unwrap();
+    defaults[0]["width"] = serde_json::json!(13);
+    invalid.view.field_defaults = Some(defaults.to_string());
+    fresh.state_mut().apply_settings(&invalid);
+    assert_eq!(fresh.state().session.field_default(FormFieldKind::Text), Some(look));
+    open_props(&mut h, "city");
+    tab(&mut h, "Appearance");
+    h.get_by_label("Reset default appearance").click();
+    h.run_steps(2);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.field_default(FormFieldKind::Text), Some(look));
+}
+
+#[test]
 fn appearance_tab_keeps_auto_font_size() {
     let mut h = harness();
     h.execute("form.prepare");
