@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
-use crate::{EditError, check, n, page_list, place_tagged};
+use crate::{EditError, check, matrix_number, page_list, place_tagged};
 
 const HIDDEN: i64 = 2;
 const NO_ROTATE: i64 = 16;
@@ -82,13 +82,18 @@ fn placement(doc: &Document, form: &Dict, rect: [f64; 4]) -> Option<[f64; 6]> {
     let m = nums(doc, form.get(b"Matrix")).filter(|m| m.len() == 6).unwrap_or_else(|| vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
     let pts = [(bbox[0], bbox[1]), (bbox[2], bbox[1]), (bbox[0], bbox[3]), (bbox[2], bbox[3])]
         .map(|(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
+    if !pts.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+        return None;
+    }
     let (x0, x1) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
     let (y0, y1) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
-    if x1 - x0 < 1e-9 || y1 - y0 < 1e-9 {
+    let (w, h) = (x1 - x0, y1 - y0);
+    if !w.is_finite() || !h.is_finite() || w < 1e-9 || h < 1e-9 {
         return None; // empty appearance (e.g. replies): nothing to draw
     }
-    let (sx, sy) = ((rect[2] - rect[0]) / (x1 - x0), (rect[3] - rect[1]) / (y1 - y0));
-    Some([sx, 0.0, 0.0, sy, rect[0] - x0 * sx, rect[1] - y0 * sy])
+    let (sx, sy) = ((rect[2] - rect[0]) / w, (rect[3] - rect[1]) / h);
+    let out = [sx, 0.0, 0.0, sy, rect[0] - x0 * sx, rect[1] - y0 * sy];
+    out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
 /// `m` followed by a turn of `degrees` (the page's /Rotate) about the upper-left corner of
@@ -515,7 +520,7 @@ fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<usize
                         added_properties.set(name.into_bytes(), membership.clone());
                     }
                     let name = xobject_name(&existing_xo, &xobjects, &mut name_n);
-                    content.push_str(&format!("q {} {} {} {} {} {} cm /{name} Do Q\n", n(m[0]), n(m[1]), n(m[2]), n(m[3]), n(m[4]), n(m[5])));
+                    content.push_str(&format!("q {} cm /{name} Do Q\n", m.map(matrix_number).join(" ")));
                     if d.contains(b"OC") {
                         content.push_str("EMC\n");
                     }
