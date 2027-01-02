@@ -528,24 +528,42 @@ fn tiff_pages(name: &str, bytes: &[u8], wanted: usize) -> Result<Vec<Embedded>, 
     tiff_pages_within(name, bytes, wanted, MAX_DECODED_TOTAL)
 }
 
+/// Selects the directories in `pages` that become PDF pages:
+/// - Full-resolution main-chain directories (`Page`, `parent == None`), skipping thumbnails,
+///   pyramid levels and transparency masks.
+/// - Otherwise full-resolution SubIFDs (`Page`), for layouts such as TIFF/EP that put a
+///   thumbnail in IFD0 and the full-resolution image in a SubIFD.
+/// - Otherwise non-mask reduced-resolution directories (main chain first, then SubIFDs), so a
+///   thumbnail-only or pyramid-stripped TIFF still produces a valid PDF instead of zero pages.
+/// - Transparency masks (`Mask`) are never selected; an empty result tells the caller to refuse
+///   the file rather than build an invalid 0-page PDF.
+fn tiff_selected_pages(pages: &[craft_image_codecs::TiffPage]) -> Vec<(usize, &craft_image_codecs::TiffPage)> {
+    use craft_image_codecs::TiffPageKind as K;
+    for (kind, main_only) in [(K::Page, true), (K::Page, false), (K::ReducedResolution, true), (K::ReducedResolution, false)] {
+        let selected: Vec<_> = pages.iter().enumerate().filter(|(_, p)| p.kind == kind && (!main_only || p.parent.is_none())).collect();
+        if !selected.is_empty() {
+            return selected;
+        }
+    }
+    Vec::new()
+}
+
 /// [`tiff_pages`], refused once the pages kept take more than `budget` bytes.
 fn tiff_pages_within(name: &str, bytes: &[u8], wanted: usize, budget: usize) -> Result<Vec<Embedded>, CreateError> {
     use craft_image_codecs::ChannelLayout as L;
     let bad = |m: String| CreateError::Image(name.into(), m);
     let info = craft_image_codecs::tiff_info(bytes).map_err(|e| bad(e.to_string()))?;
+    let selected = tiff_selected_pages(&info.pages);
+    if selected.is_empty() {
+        return Err(bad("the TIFF has no image pages".into()));
+    }
     let opts = craft_image_codecs::DecodeOptions {
         keep_orientation: true,
         limits: craft_image_codecs::Limits { max_alloc: MAX_DECODED_BYTES as u64, ..Default::default() },
     };
     let mut out = Vec::new();
     let mut kept = 0usize;
-    for (idx, p) in info.pages.iter().enumerate() {
-        if out.len() >= wanted {
-            break;
-        }
-        if p.kind == craft_image_codecs::TiffPageKind::ReducedResolution {
-            continue;
-        }
+    for (idx, p) in selected.into_iter().take(wanted) {
         let img = craft_image_codecs::decode_tiff_page(bytes, idx, &opts).map_err(|e| bad(e.to_string()))?;
         let (w, h) = (img.width(), img.height());
         let dpi = img.meta.dpi.map(|(x, y)| (f64::from(x), f64::from(y))).filter(|&(x, y)| x > 0.0 && y > 0.0).unwrap_or((72.0, 72.0));
