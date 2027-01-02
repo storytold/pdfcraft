@@ -435,6 +435,7 @@ impl PdfCraftApp {
             let before: Option<(String, Vec<String>)> = self.views[i].session.forms.focus.as_ref().and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
+            let generation = self.session.get(id).map(|d| d.edit_generation());
             let run = if timers {
                 self.session.run_timers_while(id, now_ms, pdfcraft_engine::MAX_TIMER_RUNS, &mut within_frame)
             } else {
@@ -444,6 +445,12 @@ impl PdfCraftApp {
                 continue;
             }
             if run.edited {
+                if timers
+                    && let Some(before) = generation
+                    && let Some(after) = self.session.get(id).map(|d| d.edit_generation())
+                {
+                    self.follow_timer_edit(id, before, after);
+                }
                 if let Some(info) = self.session.get(id).map(|d| d.info.clone()) {
                     self.views[i].document_changed(ctx, &info);
                 }
