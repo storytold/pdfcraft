@@ -76,7 +76,10 @@ pub(crate) fn open(app: &mut PdfCraftApp, name: &str, widget: usize, tab: FieldT
     let mut d = FieldDraft::new(&f, widget);
     d.tab = tab;
     d.look = doc.field_look(name);
-    d.check_style = doc.field_check_style(name);
+    // Each widget has its own mark (#6682): show the first, marked mixed when they differ.
+    let styles = doc.field_check_styles(name).unwrap_or_default();
+    d.check_style = styles.first().copied();
+    d.check_mixed = styles.iter().any(|s| Some(*s) != d.check_style);
     let others: Vec<String> = doc.form.iter().filter(|x| x.name != name).map(|x| x.name.clone()).collect();
     d.others = others.clone();
     d.actions = doc.field_actions(name);
@@ -84,6 +87,7 @@ pub(crate) fn open(app: &mut PdfCraftApp, name: &str, widget: usize, tab: FieldT
     if let Some(o) = d.original.as_mut() {
         o.look = d.look;
         o.check_style = d.check_style;
+        o.check_mixed = d.check_mixed;
         o.others = others;
         o.actions = d.actions.clone();
     }
@@ -254,6 +258,7 @@ impl StackDialog for FieldPropsDialog {
             "line_width": look.map(|l| l.width),
             "line_style": look.map(|l| l.style.label()),
             "check_style": d.check_style.map(|s| s.label()),
+            "check_mixed": d.check_mixed,
             "format": format!("{:?}", d.format),
             "validate": format!("{:?}", d.validate),
             "calculate": format!("{:?}", d.calculate),
