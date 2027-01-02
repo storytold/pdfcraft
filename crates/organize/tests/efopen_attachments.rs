@@ -42,6 +42,12 @@ fn efopen_pdf() -> Vec<u8> {
 
 /// [`efopen_pdf`] with `catalog` as its catalog, and `more` as objects 7, 8…
 fn efopen_pdf_with(catalog: &str, more: &[&str]) -> Vec<u8> {
+    efopen_pdf_labelled(catalog, more, "/Type /EmbeddedFile ")
+}
+
+/// [`efopen_pdf_with`] whose attached file's stream dictionary starts with `label`: the
+/// `/Type /EmbeddedFile` entry is optional (ISO 32000-2 Table 44), so it may be `""`.
+fn efopen_pdf_labelled(catalog: &str, more: &[&str], label: &str) -> Vec<u8> {
     let encrypt = format!(
         "<< /Filter /Standard /V 5 /R 6 {} /P -4 /CF << /StdCF << /AuthEvent /EFOpen /CFM /AESV3 /Length 32 >> >> /StmF /Identity /StrF /Identity /EFF /StdCF >>",
         r6_password_values()
@@ -51,7 +57,7 @@ fn efopen_pdf_with(catalog: &str, more: &[&str]) -> Vec<u8> {
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_string(),
         "<< /Type /Filespec /F (note.txt) /EF << /F 5 0 R >> >>".to_string(),
-        "<< /Type /EmbeddedFile /Length 32 >>\nstream\n0123456789abcdef0123456789abcdef\nendstream".to_string(),
+        format!("<< {label}/Length 32 >>\nstream\n0123456789abcdef0123456789abcdef\nendstream"),
         encrypt,
     ];
     objs.extend(more.iter().map(|o| o.to_string()));
@@ -95,4 +101,28 @@ fn combining_does_not_copy_attachments_held_encrypted_through_the_tags() {
         Err(other) => panic!("{other}"),
         Ok(_) => panic!("an encrypted attachment was copied as the file"),
     }
+}
+
+const TAGGED: &str = "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R /MarkInfo << /Marked true >> >>";
+const TAG_OBJECTS: [&str; 2] = ["<< /Type /StructTreeRoot /K 8 0 R >>", "<< /Type /StructElem /S /Sect /P 7 0 R /AF [4 0 R] >>"];
+
+fn assert_refused(src: &Document) {
+    assert!(src.embedded_files_locked());
+    match combine(&[("efopen.pdf", src)]) {
+        Err(OrganizeError::Invalid(why)) => assert!(why.contains("password"), "{why}"),
+        Err(other) => panic!("{other}"),
+        Ok(_) => panic!("an encrypted attachment was copied as the file"),
+    }
+}
+
+#[test]
+fn combining_does_not_copy_an_attachment_whose_stream_has_no_type() {
+    let label = "";
+    let catalog = "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(note.txt) 4 0 R] >> >> >>";
+    assert_refused(&Document::open(Arc::new(efopen_pdf_labelled(catalog, &[], label))).unwrap());
+}
+
+#[test]
+fn combining_does_not_copy_an_unlabelled_attachment_held_encrypted_through_the_tags() {
+    assert_refused(&Document::open(Arc::new(efopen_pdf_labelled(TAGGED, &TAG_OBJECTS, ""))).unwrap());
 }
