@@ -1107,6 +1107,24 @@ fn revert_preserves_the_saved_pages_after_undo() {
 }
 
 #[test]
+fn undo_restores_save_epoch_but_next_full_save_gets_a_fresh_one() {
+    let (mut s, id) = session_with(2);
+    let initial = s.get(id).unwrap().save_generation();
+    s.apply(id, Edit::DeletePages { pages: vec![0] }).unwrap();
+    let full = s.save_full_bytes(id).unwrap();
+    s.mark_saved(id, full, None).unwrap();
+    let saved = s.get(id).unwrap().save_generation();
+    assert_ne!(saved, initial, "a full save starts an epoch");
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().save_generation(), initial, "undo restores the snapshot's epoch");
+    let full = s.save_full_bytes(id).unwrap();
+    s.mark_saved(id, full, None).unwrap();
+    let again = s.get(id).unwrap().save_generation();
+    assert_ne!(again, saved, "a later full save must not reuse the epoch of another numbering state");
+    assert_ne!(again, initial);
+}
+
+#[test]
 fn full_save_is_readable_and_smaller_after_deletes() {
     let (mut s, id) = session_with(5);
     let original = s.save_bytes(id).unwrap();
@@ -3531,6 +3549,20 @@ fn a_typed_password_value_survives_save_and_mark_saved() {
     assert_eq!(value(&s), ["hunter2"], "the open document keeps the value after Save");
     assert!(!s.get(id).unwrap().dirty, "restoring it is not an unsaved change");
     assert!(!appears_in_pdf(&s.save_bytes(id).unwrap(), "hunter2"), "the next save still omits it");
+}
+
+/// A file can load a Password value longer than its `/MaxLen`, which putting it back after a
+/// save refuses. The refusal must leave the open document as it was, typed value included.
+#[test]
+fn a_refused_password_restore_leaves_the_open_document_intact() {
+    let fixture = String::from_utf8(form_fixture()).unwrap().replace("/T (name)", "/T (name) /Ff 8192 /MaxLen 3 /V (hunter2)");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, Arc::new(fixture.into_bytes()), None).unwrap();
+    for saved in [s.save_bytes(id).unwrap(), s.save_full_bytes(id).unwrap()] {
+        assert!(s.mark_saved(id, saved, None).is_err(), "the over-long value is refused");
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        assert_eq!(pdfcraft_forms::password_values(cos), [("name".to_string(), "hunter2".to_string())]);
+    }
 }
 
 /// #3926 / #3943 review: signing writes the signed file from the same copy a save does, so a
@@ -13887,6 +13919,20 @@ fn undo_and_redo_roll_back_on_a_refresh_panic_or_error() {
     // Redo now succeeds cleanly.
     assert_eq!(s.redo(id).unwrap().as_str(), "Rotate page");
     assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 90);
+
+    // After a full save, a rolled-back undo or redo keeps the save generation of the state it stays in.
+    let full = s.save_full_bytes(id).unwrap();
+    s.mark_saved(id, full, None).unwrap();
+    let saved = s.get(id).unwrap().save_generation();
+    panic_on_refresh(1);
+    assert_eq!(s.undo(id), Err(EditError::Reopen("injected refresh panic".into())));
+    assert_eq!(s.get(id).unwrap().save_generation(), saved, "a failed undo keeps the saved state's generation");
+    s.undo(id).unwrap();
+    let undone = s.get(id).unwrap().save_generation();
+    panic_on_refresh(1);
+    assert_eq!(s.redo(id), Err(EditError::Reopen("injected refresh panic".into())));
+    assert_eq!(s.get(id).unwrap().save_generation(), undone, "a failed redo keeps the undone state's generation");
+    s.redo(id).unwrap();
     rolls_back_metadata_scope(&mut s, id);
     rolls_back_protection_keys(&mut s, id);
 }

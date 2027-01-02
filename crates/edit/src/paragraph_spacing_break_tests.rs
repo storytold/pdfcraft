@@ -207,3 +207,58 @@ fn single_style_spacing_that_is_set_replaces_the_gap_a_row_had() {
     let s = steps(&doc);
     assert!(close(&s, &[22.0, 22.0]), "{s:?}");
 }
+
+/// Uneven row steps: `One` to `Two` is 14 pt (the line step the single-style writer adds),
+/// `Three` sits 20 pt below `Two`, set apart, and `Four` 12 pt below `Three`. With the first row
+/// edited and every break kept, each row stays on its source baseline (700, 686, 666, 654) on
+/// both paths. The single-style gaps were measured against the smallest step (12) while the
+/// writer adds 14, and could not go below nothing: `Two` went to 684, `Three` to 662.
+#[test]
+fn kept_paragraph_stays_on_its_baseline_with_uneven_row_steps() {
+    let source = "BT /F1 10 Tf 72 700 Td (One) Tj 0 -14 Td (Two) Tj 0 -20 Td (Three) Tj 0 -12 Td (Four) Tj ET";
+    let unset = text::BlockStyle { paragraph_spacing: None, ..styled(0.0) };
+    for style in [single(None), unset] {
+        let mut doc = page(source);
+        text::rewrite_block(&mut doc, 0, 0, Some("Uno\nTwo\nThree\nFour"), &style).unwrap();
+        let lines = text::text_lines(&crate::paragraph_spacing_tests::reopen(&doc), 0).unwrap();
+        for (row, want) in [("Uno", 700.0), ("Two", 686.0), ("Three", 666.0), ("Four", 654.0)] {
+            let line = lines.iter().find(|l| l.text.contains(row)).expect(row);
+            let baseline = line.frame_origin().1;
+            assert!((baseline - want).abs() < 0.01, "{row}: {baseline}");
+        }
+    }
+}
+
+/// A line spacing that is set replaces the source's step, so no row goes above the one before it.
+/// Rows 15, 20 and 9 pt apart, set at half their size (5 pt), keep only the space each had beyond
+/// the ordinary 9 pt step: 6, 11 and none. The signed correction kept for the source's 15 pt step
+/// (9 - 15) would put `Four` 1 pt above `Three`.
+#[test]
+fn a_set_line_spacing_keeps_every_row_below_the_one_before() {
+    let mut doc = page("BT /F1 10 Tf 72 700 Td (One) Tj 0 -15 Td (Two) Tj 0 -20 Td (Three) Tj 0 -9 Td (Four) Tj ET");
+    let style = text::BlockStyle { line_spacing: Some(0.5), ..single(None) };
+    text::rewrite_block(&mut doc, 0, 0, Some("One\nTwo\nThree\nFour"), &style).unwrap();
+    let lines = text::text_lines(&crate::paragraph_spacing_tests::reopen(&doc), 0).unwrap();
+    let baseline = |row: &str| lines.iter().find(|l| l.text.contains(row)).expect(row).frame_origin().1;
+    let rows = [baseline("One"), baseline("Two"), baseline("Three"), baseline("Four")];
+    let steps: Vec<f64> = rows.windows(2).map(|pair| pair[0] - pair[1]).collect();
+    assert!(close(&steps, &[11.0, 16.0, 5.0]), "every row below the one before: {rows:?}");
+}
+
+/// A smaller size scales the kept paragraph gaps with the line step: 20 pt rows 32, 24 and 24 pt
+/// apart, rewritten in another family at 5 pt, step 8, 6 and 6. The signed gap at its full source
+/// value (24 - 32) would put the lower rows on one baseline, and at 4 pt above each other.
+#[test]
+fn a_smaller_size_scales_every_kept_row_step() {
+    let source = "BT /F1 20 Tf 72 700 Td (One) Tj 0 -32 Td (Two) Tj 0 -24 Td (Three) Tj 0 -24 Td (Four) Tj ET";
+    for (size, want) in [(10.0, [16.0, 12.0, 12.0]), (5.0, [8.0, 6.0, 6.0]), (4.0, [6.4, 4.8, 4.8])] {
+        let mut doc = page(source);
+        let style = text::BlockStyle { size: Some(size), ..single(None) };
+        text::rewrite_block(&mut doc, 0, 0, Some("One\nTwo\nThree\nFour"), &style).unwrap();
+        let lines = text::text_lines(&crate::paragraph_spacing_tests::reopen(&doc), 0).unwrap();
+        let baseline = |row: &str| lines.iter().find(|l| l.text.contains(row)).expect(row).frame_origin().1;
+        let rows = [baseline("One"), baseline("Two"), baseline("Three"), baseline("Four")];
+        let steps: Vec<f64> = rows.windows(2).map(|pair| pair[0] - pair[1]).collect();
+        assert!(close(&steps, &want), "{size} pt: {rows:?}");
+    }
+}

@@ -503,6 +503,8 @@ fn the_spaces_a_deleted_word_leaves_keep_the_scan() {
     for (draft, scan, drawn) in [
         ("John  Example", vec!["John", "Example"], vec![]),
         ("  John Example", vec!["John", "Example"], vec![]),
+        // Backspacing over the last word leaves a space at the end.
+        ("John Smith ", vec!["John Smith"], vec![]),
         ("John   Smyth  Example", vec!["John", "Example"], vec!["Smyth"]),
     ] {
         let (mut s, id) = uneven_phrase();

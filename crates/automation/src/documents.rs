@@ -1,7 +1,7 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, nest_rows, security, summary};
 use super::paths::{child, read_input, write_atomic};
-use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
+use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Listing, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
 const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
@@ -210,7 +210,12 @@ impl Automation {
             self.evicted.extend(self.listed.keys().map(|(d, _)| *d));
             self.listed.clear();
         }
-        self.listed.insert((doc, page), blocks.iter().map(BlockKey::of).collect());
+        let page_object = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
+        let save_generation = self.session.get(doc).map_or(0, |d| d.save_generation());
+        self.last_listing += 1;
+        let id = self.last_listing;
+        self.listed
+            .insert((doc, page), Listing { id, stamps: vec![(page_object, save_generation)], keys: blocks.iter().map(BlockKey::of).collect() });
     }
 
     /// The index in `blocks` (the page's paragraphs now) of paragraph number `k` (1-based).
@@ -221,36 +226,120 @@ impl Automation {
     /// and lose its text (#2516). So is any number on a page of a document whose listings were
     /// dropped at the cap, until the page is listed again.
     pub(crate) fn paragraph_index(&self, doc: DocId, page: usize, k: i64, blocks: &[TextBlock]) -> Result<usize> {
-        let keys = self.listed.get(&(doc, page));
-        if keys.is_none() && self.evicted.contains(&doc) {
+        let entry = self.listed.get(&(doc, page));
+        if entry.is_none() && self.evicted.contains(&doc) {
             return Err(ToolError::InvalidArgs(format!(
                 "page {} has no paragraph listing any more: too many pages were listed and the oldest listings were dropped. List the page again with text_paragraphs",
                 page + 1
             )));
         }
-        let n = keys.map_or(blocks.len(), Vec::len);
+        let keys = entry.map(|l| l.keys.as_slice());
+        let n = keys.map_or(blocks.len(), |keys| keys.len());
         let i = usize::try_from(k)
             .ok()
             .and_then(|k| k.checked_sub(1))
             .filter(|i| *i < n)
             .ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range: page {} has {n} paragraphs", page + 1)))?;
         let Some(keys) = keys else { return Ok(i) };
-        keys.get(i).and_then(|key| key.find(blocks, i)).ok_or_else(|| {
+        let current_page = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
+        let current_save = self.session.get(doc).map_or(0, |d| d.save_generation());
+        let same_page = entry.is_some_and(|l| l.names(current_page, current_save, true));
+        if same_page && keys.len() == blocks.len() && keys.iter().zip(blocks).all(|(key, block)| key.matches(block)) {
+            return Ok(i);
+        }
+        let found = same_page.then_some(()).and_then(|()| keys.get(i)).and_then(|key| key.find_unique(blocks));
+        found.ok_or_else(|| {
             ToolError::InvalidArgs(format!(
-                "paragraph {k} of page {} is no longer a paragraph of its own: an edit changed it or how the page is grouped. List the page again with text_paragraphs",
+                "paragraph {k} of page {} is no longer a paragraph of its own: an edit or a full save changed it, or how the page is grouped. List the page again with text_paragraphs",
                 page + 1
             ))
         })
     }
 
+    /// Replay what undoable step `step` did to the listed numbers of `doc`, after undo
+    /// (`forward` false: each moved key goes back to the paragraph it named before the step) or
+    /// redo (`forward` true: it moves to the paragraph the step wrote again). A key moves only
+    /// when it still names what the step left it naming and the listing still names the same
+    /// physical page (page object and save epoch, one of its stamps). Keys no step moved stay as
+    /// they are, so a number that was stale stays refused, and a restore that changed a page by
+    /// other means (a page replaced in place, a line edit) never rebinds a number by position.
+    pub(crate) fn replay_listing_effects(&mut self, doc: DocId, step: Option<pdfcraft_engine::HistoryStep>, forward: bool) {
+        let Some(step) = step else { return };
+        let Some(effects) = self.listing_effects.get(&step).cloned() else { return };
+        let Some(current) = self.session.get(doc) else { return };
+        let pages = current.page_objects();
+        let save = current.save_generation();
+        let ordered: Box<dyn Iterator<Item = &crate::ListingEffect>> =
+            if forward { Box::new(effects.iter()) } else { Box::new(effects.iter().rev()) };
+        for effect in ordered.filter(|e| e.doc == doc) {
+            let page_object = pages.as_ref().and_then(|p| p.get(effect.page).copied());
+            let Some(listing) = self.listed.get_mut(&(doc, effect.page)) else { continue };
+            if listing.id != effect.listing || !listing.names(page_object, save, false) {
+                continue;
+            }
+            let (from, to) = if forward { (&effect.before, &effect.after) } else { (&effect.after, &effect.before) };
+            if let Some(key) = listing.keys.get_mut(effect.slot).filter(|key| *key == from) {
+                *key = to.clone();
+            }
+        }
+    }
+
+    /// Re-stamp the remembered listings after a full save renumbered the document's objects (and
+    /// so changed its page objects and save epoch). A listing that was valid before the save and
+    /// whose page still has the same paragraphs, by position, is moved to the new page object and
+    /// epoch, so its numbers keep naming the same paragraphs. Any other listing is left as it
+    /// is, so the next number lookup refuses it instead of rebinding it.
+    pub(crate) fn restamp_listings_after_save(&mut self, doc: DocId, before_epoch: u64, before_pages: &[pdfcraft_cos::ObjRef]) {
+        let Some(current) = self.session.get(doc) else { return };
+        let current_epoch = current.save_generation();
+        if current_epoch == before_epoch {
+            return;
+        }
+        let current_pages = current.page_objects();
+        let pages: Vec<usize> = self.listed.keys().filter_map(|(d, page)| (*d == doc).then_some(*page)).collect();
+        for page in pages {
+            let Some(listing) = self.listed.get_mut(&(doc, page)) else { continue };
+            if !listing.names(before_pages.get(page).copied(), before_epoch, true) {
+                continue;
+            }
+            let blocks = current.text_blocks(page);
+            if listing.keys.len() == blocks.len() && listing.keys.iter().zip(&blocks).all(|(key, block)| key.matches(block)) {
+                listing.add_stamp(current_pages.as_ref().and_then(|pages| pages.get(page).copied()), current_epoch);
+            }
+        }
+    }
+
     /// Update the listing after paragraph `k` was edited into `edited`, one of the page's
     /// paragraphs `after`. Returns the numbers of the listed paragraphs that are gone.
     pub(crate) fn follow_edit(&mut self, doc: DocId, page: usize, k: i64, edited: Option<&TextBlock>, after: &[TextBlock]) -> Vec<usize> {
-        let Some(keys) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
-        if let (Some(edited), Some(key)) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i))) {
-            *key = BlockKey::of(edited);
+        let step = self.session.get(doc).and_then(|d| d.undo_step());
+        let Some(listing) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
+        let listing_id = listing.id;
+        let keys = &mut listing.keys;
+        let slot = usize::try_from(k).ok().and_then(|k| k.checked_sub(1));
+        if let (Some(edited), Some(slot)) = (edited, slot)
+            && let Some(key) = keys.get_mut(slot)
+        {
+            let after = BlockKey::of(edited);
+            if *key != after {
+                let before = std::mem::replace(key, after.clone());
+                // Remember the move under the step this edit made, for undo and redo to replay.
+                if let Some(step) = step {
+                    self.listing_effects.entry(step).or_default().push(crate::ListingEffect { doc, page, listing: listing_id, slot, before, after });
+                }
+            }
         }
-        keys.iter().enumerate().filter(|(i, key)| key.find(after, *i).is_none()).map(|(i, _)| i + 1).collect()
+        if let Some(current) = self.session.get(doc) {
+            // Steps that left the document's history (dropped past its limit, or replaced by a new
+            // edit after an undo) are never replayed again.
+            self.listing_effects.retain(|step, effects| effects.iter().all(|e| e.doc != doc) || current.holds_step(*step));
+        }
+        let Some(listing) = self.listed.get(&(doc, page)) else { return Vec::new() };
+        let keys = &listing.keys;
+        if keys.len() == after.len() && keys.iter().zip(after).all(|(key, block)| key.matches(block)) {
+            return Vec::new();
+        }
+        keys.iter().enumerate().filter(|(_, key)| key.find_unique(after).is_none()).map(|(i, _)| i + 1).collect()
     }
 
     /// The document, if its security allows copying text and images out of it (Table 22, bit 5).
@@ -313,6 +402,10 @@ impl Automation {
         self.renderers.remove(&id);
         self.texts.remove(&id);
         self.listed.retain(|(d, _), _| *d != id);
+        self.listing_effects.retain(|_, effects| {
+            effects.retain(|e| e.doc != id);
+            !effects.is_empty()
+        });
         self.evicted.remove(&id);
         self.ocr_reviews.remove(&id);
         Ok(json!({ "closed": id.0 }))
@@ -407,7 +500,11 @@ impl Automation {
         self.session.check_save(id, &bytes).map_err(failed)?;
         write(target, &bytes)?;
         let path = target.to_string_lossy().into_owned();
+        let before = self.session.get(id).map(|d| (d.save_generation(), d.page_objects()));
         self.session.mark_saved(id, bytes.clone(), Some(path.clone())).map_err(failed)?;
+        if let Some((before_epoch, before_pages)) = before {
+            self.restamp_listings_after_save(id, before_epoch, before_pages.as_deref().unwrap_or(&[]));
+        }
         let doc = self.session.get(id).ok_or_else(|| failed("the saved document is no longer open"))?;
         Ok(json!({ "path": path, "bytes": bytes.len(), "incremental": incremental, "document": summary(doc) }))
     }
