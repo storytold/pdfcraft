@@ -208,8 +208,8 @@ pub(super) fn field_event(activity: &str) -> (&str, Option<&'static str>) {
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,
 /// `resolveNode` and more; `xfa.event`'s target is that node and its name the XFA event name), a
 /// separate global `event` named as [`field_event`] gives, whose target is a document offering
-/// `numPages` and `exportDataObject`, `app`, `console`, `util`, and the nodes in scope by name,
-/// with `_name` for each repeatable one's instance manager.
+/// `numPages` and `exportDataObject`, `app`, `console`, `util`, `Collab`, and the nodes in scope
+/// by name, with `_name` for each repeatable one's instance manager.
 pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current: usize) -> JsResult<()> {
     let rw = Attribute::CONFIGURABLE;
     let form = node_object(ctx, 0)?;
@@ -350,6 +350,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(scand), js_string!("scand"), 2)
         .build();
     ctx.register_global_property(js_string!("util"), util, rw)?;
+    let mut collab_node = None;
     // Unqualified names: the current node's children, its siblings, then each ancestor's
     // children, the nearest first. Instance managers as `_name`.
     let scopes: Vec<usize> = {
@@ -421,6 +422,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         "DataView",
         "Intl",
     ];
+    // Bare names the host owns, whose `_name` instance manager is still free: a node called
     let mut defined: HashSet<String> = RESERVED.iter().map(ToString::to_string).collect();
     for scope in scopes {
         let kids: Vec<(usize, String, bool)> = {
@@ -435,7 +437,11 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
                 continue;
             }
             let obj = node_object(ctx, c)?;
-            ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
+            if name == "Collab" {
+                collab_node = Some(obj.to_object(ctx)?);
+            } else {
+                ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
+            }
             // The instance manager's name is resolved nearest first too: a nearer `_name`
             // keeps it, and a farther one doesn't replace it.
             let alias = format!("_{name}");
@@ -447,7 +453,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
             defined.insert(name);
         }
     }
-    Ok(())
+    crate::globals::install_collab(ctx, collab_node)
 }
 
 /// A name a script can write bare. JavaScript names take any Unicode letter, and forms name
