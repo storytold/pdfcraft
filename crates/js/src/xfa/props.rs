@@ -20,6 +20,7 @@ use boa_engine::property::Attribute;
 use boa_engine::{Context, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string};
 
 use super::host::host;
+use super::model::MAX_VALUE;
 use super::nodes::node_object;
 use super::{XHost, XfaKind};
 use crate::host::text_line;
@@ -445,6 +446,32 @@ pub(crate) fn list_entries(h: &XHost, node: usize, list: usize) -> Vec<(String, 
     template_prop(h, node, &join("", "items", list))
         .map(|p| p.children.iter().map(|c| (c.tag.clone(), c.text.as_deref().unwrap_or_default().to_string())).collect())
         .unwrap_or_default()
+}
+
+/// `editValue`: the value as the field shows it for typing: for a choice list the text of the entry whose saved value it
+/// is, one line per value picked, else the value itself.
+pub(crate) fn edit_value(h: &XHost, node: usize) -> String {
+    let value = h.nodes.get(node).map(|n| n.value.clone()).unwrap_or_default();
+    // An unset field shows nothing, whatever entry saves the empty value; other widgets show their value as it is.
+    if value.is_empty() || one_of_child(h, node, "ui#0").as_deref() != Some("choiceList") {
+        return value;
+    }
+    // Which list is shown and which is saved, as the parser of the drawn field picks them (`parse_items` in pdfcraft-xfa).
+    let is_saved = |p: &XfaProp| p.attrs.iter().any(|(k, v)| (k == "save" && v == "1") || (k == "presence" && v == "hidden"));
+    let marks: Vec<bool> = template_children(h, node, "").iter().filter(|p| p.tag == "items").map(is_saved).collect();
+    let shown = marks.iter().position(|saved| !saved).unwrap_or(0);
+    let Some(saved) = marks.iter().enumerate().position(|(i, saved)| *saved && i != shown) else { return value };
+    let (shown, saved) = (list_entries(h, node, shown), list_entries(h, node, saved));
+    // The first entry with a value is the one that counts. A long label under many picks is cut to what a value may hold.
+    let mut labels: HashMap<&str, &str> = HashMap::new();
+    for ((_, code), (_, label)) in saved.iter().zip(&shown) {
+        labels.entry(code).or_insert(label);
+    }
+    let lines = value.split('\n').enumerate().flat_map(|(i, one)| {
+        let text = labels.get(one).copied().unwrap_or(one);
+        (i > 0).then_some('\n').into_iter().chain(text.chars())
+    });
+    lines.take(MAX_VALUE.max(value.len())).collect()
 }
 
 /// How many `<items>` lists the field has: the list state's, else the template's.

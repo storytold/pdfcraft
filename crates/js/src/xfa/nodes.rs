@@ -43,9 +43,15 @@ fn sink_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         return Ok(JsValue::undefined());
     }
     match text(&key, ctx)?.as_str() {
-        "value" | "toString" | "valueOf" => Ok(s("")),
+        "value" => Ok(s("")),
+        // Made text (`"a" + this.thing`), it is empty, not an error.
+        "toString" | "valueOf" => Ok(function(ctx, NativeFunction::from_fn_ptr(empty_text)).into()),
         _ => sink(ctx),
     }
+}
+
+fn empty_text(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(s(""))
 }
 
 fn sink_set(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
@@ -304,6 +310,7 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
                 // name clash in favor of the explicit naming" (XFA 3.3 p. 99).
                 // Property objects (p. 78): read with the spec's defaults, written for this run
                 // only.
+                None if other == "editValue" => s(&props::edit_value(&host(ctx)?.borrow(), idx)),
                 None if props::NODE_PROPS.contains(&other) => props::prop_object(ctx, idx, &props::node_prop_path(other))?,
                 // Members not modelled yet take any read or write without complaint.
                 None if SINK_MEMBERS.contains(&other) => sink(ctx)?,
@@ -379,7 +386,6 @@ const SINK_MEMBERS: &[&str] = &[
     "colSpan",
     "dataNode",
     "defaultValue",
-    "editValue",
     "selectedIndex",
     "event",
     "traversal",

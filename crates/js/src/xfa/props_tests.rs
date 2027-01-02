@@ -1024,3 +1024,51 @@ fn assist_speak_reads_its_text_and_attributes() {
     assert_eq!(eval_on(&root, expr, "spoken"), "Say this|toolTip|1|speak");
     assert_eq!(eval_on(&root, "this.assist.speak.value + '|' + this.assist.isPropertySpecified('speak')", "plain"), "|false");
 }
+
+/// `editValue` is what the field shows: a choice list's entry for the value it saves, whichever list is marked as the saved
+/// one, and any other field's value. A member the host only stands in for reads as empty text.
+#[test]
+fn edit_value_is_the_text_the_field_shows() {
+    let items = |attrs: &[(&str, &str)], entries: &[&str]| p("items", attrs, entries.iter().map(|e| t("text", &[], e)).collect());
+    let widget = |name: &str, value: &str, ui: &str, mut props: Vec<_>| {
+        props.push(p("ui", &[], vec![p(ui, &[], vec![])]));
+        let mut n = node(name, XfaKind::Field, &[], props);
+        n.value = value.into();
+        n
+    };
+    let list = |name: &str, value: &str, lists: Vec<_>| widget(name, value, "choiceList", lists);
+    let long = "L".repeat(1000);
+    let root = XfaNode {
+        name: "form1".into(),
+        som: "form1[0]".into(),
+        kind: Some(XfaKind::Subform),
+        children: vec![
+            list("country", "FR", vec![items(&[], &["Canada", "France"]), items(&[("save", "1")], &["CA", "FR"])]),
+            list("first", "1", vec![items(&[("save", "1")], &["1", "2"]), items(&[], &["One", "Two"])]),
+            list("other", "Mars", vec![items(&[], &["Canada"]), items(&[("save", "1")], &["CA"])]),
+            list("size", "M", vec![items(&[], &["S", "M"])]),
+            list("hidden", "FR", vec![items(&[("presence", "hidden")], &["CA", "FR"]), items(&[], &["Canada", "France"])]),
+            list("unmarked", "FR", vec![items(&[], &["Canada", "France"]), items(&[], &["CA", "FR"])]),
+            list("several", "CA\nMars\nFR", vec![items(&[], &["Canada", "France"]), items(&[("save", "1")], &["CA", "FR"])]),
+            list("empty", "", vec![]),
+            list("unset", "", vec![items(&[], &["Choose a country", "France"]), items(&[("save", "1")], &["", "FR"])]),
+            widget("typed", "FR", "textEdit", vec![items(&[], &["France"]), items(&[("save", "1")], &["FR"])]),
+            list("many", "", vec![items(&[], &[&long]), items(&[("save", "1")], &["X"])]),
+        ],
+        ..Default::default()
+    };
+    let shown = [("country", "France"), ("first", "One"), ("other", "Mars"), ("size", "M"), ("empty", "")];
+    // A hidden list holds what the entries save too; a second list with no mark does not. Several picks are one per line.
+    let marked = [("hidden", "France"), ("unmarked", "FR"), ("several", "Canada\nMars\nFrance")];
+    for (field, want) in shown.into_iter().chain(marked) {
+        assert_eq!(eval_on(&root, "this.editValue", field), want, "{field}");
+    }
+    assert_eq!(eval_on(&root, "'Chosen: ' + this.editValue", "country"), "Chosen: France");
+    assert_eq!(eval_on(&root, "'[' + this.locale + ']'", "country"), "[]");
+    // An unset list shows nothing, not the entry that saves nothing; a text field shows its value, whatever lists it has.
+    assert_eq!(eval_on(&root, "this.editValue", "unset"), "");
+    assert_eq!(eval_on(&root, "this.editValue", "typed"), "FR");
+    // Many picks of a long entry stay within what a value may hold.
+    let many = "this.rawValue = new Array(32768).join('X\\n') + 'X'; var t = this.editValue; t.length + '|' + t.charAt(1000).charCodeAt(0)";
+    assert_eq!(eval_on(&root, many, "many"), "65536|10");
+}
