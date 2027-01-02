@@ -855,6 +855,24 @@ mod tests {
         assert_eq!(session.run(removed, &[]).result.as_deref(), Some("true"));
     }
 
+    /// Legacy Doc text properties follow edits and removal in a retained realm (#8692).
+    #[test]
+    fn legacy_document_text_reads_the_live_snapshot() {
+        let mut session = ScriptSession::default();
+        let mut first = job("[this.title, author, subject, keywords, creator, producer].join('|')");
+        first.doc.info =
+            ["title", "author", "subject", "keywords", "creator", "producer"].into_iter().map(|name| (name.into(), name.to_uppercase())).collect();
+        let out = session.run(first, &[]);
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some("TITLE|AUTHOR|SUBJECT|KEYWORDS|CREATOR|PRODUCER"));
+        let mut next = job("var copy=Object.create(this); copy.title='local'; this.title + '|' + typeof this.author + '|' + copy.title");
+        next.doc.info = vec![("title".into(), "Updated".into())];
+        assert_eq!(session.run(next, &[]).result.as_deref(), Some("Updated|undefined|local"));
+        let mut shadow = job("var title='script'; title+'|'+this.info.title");
+        shadow.doc.info = vec![("title".into(), "Document".into())];
+        assert_eq!(session.run(shadow, &[]).result.as_deref(), Some("script|Document"));
+    }
+
     /// Observe real address-space growth for four simultaneously live document workers.
     #[cfg(target_os = "linux")]
     #[test]
