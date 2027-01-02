@@ -27,7 +27,8 @@ let report = import(&mut doc, &bytes)?;                 // XFDF, FDF, XML, CSV o
   `STRING`/`NULL` elements with stream data in `DATA` (XFDF 3.0 "Stream encoding": `filtered`/`ascii`
   or `raw`/`hex`), the shape XFDF files from other tools carry. Copy and paste carries every
   comment's appearance but a redaction mark's, which PdfCraft always draws and import never
-  reads. Import keeps an appearance it can read and otherwise draws the comment and records the reason in
+  reads. A note that replies to another comment and comes without an appearance gets an empty one, so
+  no icon covers the comment it answers. Import keeps an appearance it can read and otherwise draws the comment and records the reason in
   `Report::skipped` (the engine puts it in the repair log); it refuses one over 16 MiB, 64 MiB per
   import, 64 nesting levels or 100,000 values. Export leaves out one past those limits or whose
   rect has no area, and stops at the 64 MiB an import reads; where `/AS` selects one of several

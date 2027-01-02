@@ -1,5 +1,5 @@
 use super::common::{MAX_DEPTH, rect_strict, text_of};
-use super::xfdf::{add_popup, apply_values, find_on_page, find_other, place};
+use super::xfdf::{add_popup, apply_values, draw_notes, find_on_page, find_other, place};
 use super::*;
 use craft_xfdf::grammar::fdf_annot_skip_key;
 
@@ -539,6 +539,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     let mut placed: HashMap<ObjRef, ObjRef> = HashMap::new();
     let mut later: HashMap<ObjRef, (ObjRef, Option<ObjRef>, Option<String>)> = HashMap::new();
     let mut copied_streams: HashMap<ObjRef, ObjRef> = HashMap::new();
+    let mut comments: Vec<ObjRef> = Vec::new();
     for a in body.get(b"Annots").map(|a| fdf.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default() {
         let Some(mut src) = fdf.resolve(&a).as_dict().cloned() else { continue };
         // Only a comment of a known type on a page of this document is copied in: its streams
@@ -590,6 +591,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         d.set(b"P".to_vec(), Object::Ref(page));
         let r = place(doc, page, d)?;
         later.remove(&r);
+        comments.push(r);
         if let Some(rect) = popup.as_ref().and_then(|p| rect_strict(&fdf, p.get(b"Rect"))) {
             let open = popup.as_ref().and_then(|p| p.get(b"Open")).is_some_and(|o| matches!(&*fdf.resolve(o), Object::Bool(true)));
             add_popup(doc, page, r, &rect, open)?;
@@ -613,6 +615,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
             doc.update_dict(r, |d| d.set(b"IRT".to_vec(), Object::Ref(parent)))?;
         }
     }
+    draw_notes(doc, &comments)?;
     apply_values(doc, &values, &mut report);
     Ok(report)
 }

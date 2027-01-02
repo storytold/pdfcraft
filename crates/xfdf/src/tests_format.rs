@@ -417,6 +417,96 @@ fn fdf_carries_only_stamp_appearances() {
     assert!(export_fdf(&stamp, true, false, "src.pdf").unwrap().windows(3).any(|w| w == b"/AP"));
 }
 
+/// An imported reply, or a review status, draws nothing: a note icon there covers the comment it
+/// answers in viewers that draw every annotation. It keeps its own rectangle too.
+#[test]
+fn an_imported_reply_draws_no_icon_over_its_parent() {
+    let mut src = pages(1);
+    let rect = [100.0, 500.0, 300.0, 512.0];
+    let mut mark = annot("Highlight", "mark", rect);
+    mark.set(b"QuadPoints".to_vec(), nums(&[100.0, 512.0, 300.0, 512.0, 100.0, 500.0, 300.0, 500.0]));
+    mark.set(b"C".to_vec(), nums(&[1.0, 1.0, 0.0]));
+    put(&mut src, mark);
+    let meta = |id: &str| pdfcraft_annot::Meta { date: None, id: id.into() };
+    pdfcraft_annot::add_reply(&mut src, 0, 0, "Agreed", "B", &meta("reply")).unwrap();
+    pdfcraft_annot::set_review_state(&mut src, 0, 0, pdfcraft_annot::ReviewState::Accepted, "C", &meta("status")).unwrap();
+    let xfdf = export_xfdf(&src, true, false, "src.pdf");
+    assert!(!xfdf.contains("<appearance>"), "the file holds no appearance: {xfdf}");
+    for data in [xfdf.into_bytes(), export_fdf(&src, true, false, "src.pdf").unwrap()] {
+        let mut dst = pages(1);
+        assert_eq!(import(&mut dst, &data).unwrap().comments, 3);
+        let dst = Document::open(Arc::new(write_full(&dst, &SaveOptions::default()).unwrap())).unwrap();
+        assert!(!appearance_of(&dst, &named(&dst, "mark")).0.is_empty(), "the highlight is drawn");
+        for name in ["reply", "status"] {
+            let d = named(&dst, name);
+            assert_eq!(appearance_of(&dst, &d).0, b"", "{name} is drawn");
+            assert_eq!(f64s(&dst, d.get(b"Rect")), rect, "{name} was resized to a note icon");
+        }
+    }
+}
+
+/// Only a reply goes without an icon: a note, a note grouped with another comment (`/RT /Group`)
+/// and a reply whose parent isn't there are drawn.
+#[test]
+fn imported_notes_that_are_not_replies_keep_their_icon() {
+    let xfdf = concat!(
+        r#"<xfdf><annots><text page="0" name="note" rect="10,10,30,30"/>"#,
+        r#"<text page="0" name="grouped" rect="40,10,60,30" inreplyto="note" replyType="group"/>"#,
+        r#"<text page="0" name="orphan" rect="70,10,90,30" inreplyto="gone"/></annots></xfdf>"#,
+    );
+    let fdf = concat!(
+        "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [2 0 R 3 0 R 4 0 R] >> >>\nendobj\n",
+        "2 0 obj\n<< /Subtype /Text /Rect [10 10 30 30] /NM (note) /Page 0 >>\nendobj\n",
+        "3 0 obj\n<< /Subtype /Text /Rect [40 10 60 30] /NM (grouped) /IRT 2 0 R /RT /Group /Page 0 >>\nendobj\n",
+        "4 0 obj\n<< /Subtype /Text /Rect [70 10 90 30] /NM (orphan) /IRT 9 0 R /Page 0 >>\nendobj\n",
+        "trailer\n<< /Root 1 0 R >>\n%%EOF\n",
+    );
+    for data in [xfdf, fdf] {
+        let mut dst = pages(1);
+        assert_eq!(import(&mut dst, data.as_bytes()).unwrap().comments, 3);
+        assert!(named(&dst, "grouped").contains(b"IRT"));
+        for name in ["note", "grouped", "orphan"] {
+            assert!(!appearance_of(&dst, &named(&dst, name)).0.is_empty(), "{name} has no icon");
+        }
+    }
+}
+
+/// Notes that answer each other in a loop have no parent that shows their text, so they keep their
+/// icons, and so does a note that answers one of them. A reply to a reply still goes without.
+#[test]
+fn imported_notes_that_answer_each_other_keep_their_icon() {
+    let note = |name: &str, x: u32, parent: &str| format!(r#"<text page="0" name="{name}" rect="{x},10,{},30" {parent}/>"#, x + 20);
+    let xfdf = [
+        note("a", 10, r#"inreplyto="b""#),
+        note("b", 40, r#"inreplyto="a""#),
+        note("c", 70, r#"inreplyto="a""#),
+        note("note", 100, ""),
+        note("reply", 130, r#"inreplyto="note""#),
+        note("second", 160, r#"inreplyto="reply""#),
+    ]
+    .concat();
+    let fdf = concat!(
+        "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [2 0 R 3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] >> >>\nendobj\n",
+        "2 0 obj\n<< /Subtype /Text /Rect [10 10 30 30] /NM (a) /IRT 3 0 R /Page 0 >>\nendobj\n",
+        "3 0 obj\n<< /Subtype /Text /Rect [40 10 60 30] /NM (b) /IRT 2 0 R /Page 0 >>\nendobj\n",
+        "4 0 obj\n<< /Subtype /Text /Rect [70 10 90 30] /NM (c) /IRT 2 0 R /Page 0 >>\nendobj\n",
+        "5 0 obj\n<< /Subtype /Text /Rect [100 10 120 30] /NM (note) /Page 0 >>\nendobj\n",
+        "6 0 obj\n<< /Subtype /Text /Rect [130 10 150 30] /NM (reply) /IRT 5 0 R /Page 0 >>\nendobj\n",
+        "7 0 obj\n<< /Subtype /Text /Rect [160 10 180 30] /NM (second) /IRT 6 0 R /Page 0 >>\nendobj\n",
+        "trailer\n<< /Root 1 0 R >>\n%%EOF\n",
+    );
+    for data in [format!("<xfdf><annots>{xfdf}</annots></xfdf>"), fdf.to_string()] {
+        let mut dst = pages(1);
+        assert_eq!(import(&mut dst, data.as_bytes()).unwrap().comments, 6);
+        for (name, parent, drawn) in
+            [("a", true, true), ("b", true, true), ("c", true, true), ("note", false, true), ("reply", true, false), ("second", true, false)]
+        {
+            let d = named(&dst, name);
+            assert_eq!((d.contains(b"IRT"), !appearance_of(&dst, &d).0.is_empty()), (parent, drawn), "{name}");
+        }
+    }
+}
+
 /// The intent (/IT) goes out under both spellings XFDF files use, and either comes back.
 #[test]
 fn the_intent_is_written_and_read_as_intent_or_it() {

@@ -1150,6 +1150,7 @@ pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, mut d: Dict) -> Result
     // A redaction mark with an area removes something when applied.
     let marks = redact && d.contains(b"QuadPoints");
     let keep_appearance = !redact && super::appearance::has_appearance(doc, &d);
+    let note = d.name(b"Subtype") == Some(b"Text".as_slice());
     let nm = d.get(b"NM").and_then(|n| n.as_string().map(|s| s.to_text()));
     let annots: Vec<Object> = doc
         .get(page_ref)
@@ -1197,7 +1198,8 @@ pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, mut d: Dict) -> Result
         None => doc.add(Object::Dict(d)),
     };
     // Otherwise our own appearance where we can draw one; others keep none (viewers draw a default).
-    if !keep_appearance {
+    // A note waits for `draw_notes`: whether it is a reply is known once the comments are linked.
+    if !keep_appearance && !note {
         let drawn = pdfcraft_annot::set_appearance(doc, r);
         // A redaction mark that removes something but shows nothing is refused: applying it
         // would remove content the reviewer never saw marked.
@@ -1210,6 +1212,50 @@ pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, mut d: Dict) -> Result
     kept.push(Object::Ref(r));
     doc.update_dict(page_ref, |p| p.set(b"Annots".to_vec(), Object::Array(kept)))?;
     Ok(r)
+}
+
+/// Draw the notes among the imported comments `placed` that came without an appearance, once the
+/// replies are linked (`/IRT`). A reply gets an empty one, as a reply written in PdfCraft has: its
+/// text shows with the comment it answers, and an icon would cover that comment. A member of a
+/// group (`/RT /Group`, ISO 32000-2 Table 172) is not a reply and keeps its icon, as does a note
+/// whose parent was not found, or that answers comments which answer each other in a loop: no
+/// comment shows their text then.
+pub(crate) fn draw_notes(doc: &mut Document, placed: &[ObjRef]) -> Result<(), DataError> {
+    let mut looped = HashMap::new();
+    for r in placed {
+        let held = doc.get(*r);
+        let Some(d) = held.as_dict().filter(|d| d.name(b"Subtype") == Some(b"Text".as_slice())) else { continue };
+        if super::appearance::has_appearance(doc, d) {
+            continue;
+        }
+        if d.contains(b"IRT") && !pdfcraft_annot::is_group_subordinate(d) && !answers_a_loop(doc, *r, &mut looped) {
+            let blank = pdfcraft_annot::blank_appearance(doc);
+            doc.update_dict(*r, |d| d.set(b"AP".to_vec(), blank))?;
+        } else {
+            // One that can't be drawn keeps none (viewers draw a default).
+            let _ = pdfcraft_annot::set_appearance(doc, *r);
+        }
+    }
+    Ok(())
+}
+
+/// Whether the comments that `r` answers, one after the other, go round in a loop. `known` keeps what
+/// each of them comes to, so a long thread is followed once.
+fn answers_a_loop(doc: &Document, r: ObjRef, known: &mut HashMap<ObjRef, bool>) -> bool {
+    let mut passed = HashSet::new();
+    let mut next = Some(r);
+    let looped = loop {
+        let Some(at) = next else { break false };
+        if let Some(&looped) = known.get(&at) {
+            break looped;
+        }
+        if !passed.insert(at) {
+            break true;
+        }
+        next = doc.get(at).as_dict().and_then(|d| d.get(b"IRT")).and_then(Object::as_ref);
+    };
+    known.extend(passed.into_iter().map(|at| (at, looped)));
+    looped
 }
 
 /// A pop-up window for the comment `parent`, on its page.
@@ -1287,6 +1333,7 @@ pub(crate) fn import_xfdf_with(
     // Comments: parents first, then replies (whose /IRT needs the parent's reference).
     let mut by_name = Named::default();
     let mut later: HashMap<ObjRef, (ObjRef, Option<usize>, String)> = HashMap::new();
+    let mut placed: Vec<ObjRef> = Vec::new();
     let root_ns: Vec<(String, String)> = root.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())).collect();
     if let Some(annots) = root.child(craft_xml::Local("annots")) {
         let mut annot_ns = root_ns;
@@ -1335,6 +1382,7 @@ pub(crate) fn import_xfdf_with(
             let r = place(doc, page, d)?;
             // A later same-name record replaces this comment, including its reply relation.
             later.remove(&r);
+            placed.push(r);
             // By the name the file gives it, which is what a reply's `inreplyto` holds.
             if let Some(name) = node.attr("name") {
                 by_name.add(own_page, name, r);
@@ -1382,6 +1430,7 @@ pub(crate) fn import_xfdf_with(
             doc.update_dict(r, |d| d.set(b"IRT".to_vec(), Object::Ref(parent)))?;
         }
     }
+    draw_notes(doc, &placed)?;
     // Comments placed as copies: the file's field values are not part of the paste.
     if comments_only {
         return Ok(report);
