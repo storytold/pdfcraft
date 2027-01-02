@@ -406,7 +406,7 @@ pub(crate) fn page_content_within(doc: &Document, page: &Dict, budget: &mut Deco
     out
 }
 
-fn union(a: Option<[f64; 4]>, b: [f64; 4]) -> [f64; 4] {
+pub(crate) fn union(a: Option<[f64; 4]>, b: [f64; 4]) -> [f64; 4] {
     match a {
         Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
         None => b,
@@ -422,9 +422,8 @@ fn intersect(a: [f64; 4], clip: Option<[f64; 4]>) -> Option<[f64; 4]> {
 }
 
 /// The box a form's `/BBox` clips its content to, transformed by the form's `/Matrix` and `top`.
-fn form_bbox(d: &Dict, m: &Matrix, top: &Matrix) -> Option<[f64; 4]> {
-    let bb: Vec<f64> = d.get(b"BBox").and_then(|b| b.as_array().map(|a| a.iter().filter_map(Object::as_f64).collect())).unwrap_or_default();
-    match bb[..] {
+fn form_bbox(doc: &Document, d: &Dict, m: &Matrix, top: &Matrix) -> Option<[f64; 4]> {
+    match numbers(doc, d, b"BBox")[..] {
         [a, b, c, d] => Some(m.then(top).bbox([a, b, c, d])),
         _ => None,
     }
@@ -458,16 +457,30 @@ fn close(marks: &mut Vec<Mark>, matching: &mut usize, out: &mut HashMap<ContentR
     draw(marks, b, None);
 }
 
+/// The numbers of array entry `key` of `d`, the array and each element resolved; empty when any
+/// element is not a number.
+pub(crate) fn numbers(doc: &Document, d: &Dict, key: &[u8]) -> Vec<f64> {
+    let Some(v) = d.get(key) else { return Vec::new() };
+    let v = doc.resolve(v);
+    // A /BBox or /Matrix has 4 or 6 entries; a longer array is malformed and isn't read through.
+    let Some(a) = v.as_array().filter(|a| a.len() <= 6) else { return Vec::new() };
+    a.iter().map(|e| doc.resolve(e).as_f64()).collect::<Option<Vec<f64>>>().unwrap_or_default()
+}
+
+/// A form XObject's `/Matrix`, resolved; identity when it is missing or malformed.
+pub(crate) fn form_matrix(doc: &Document, d: &Dict) -> Matrix {
+    match numbers(doc, d, b"Matrix")[..] {
+        [a, b, c, e, f, g] => Matrix([a, b, c, e, f, g]),
+        _ => Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+    }
+}
+
 /// The page-space box a `Do` operator paints: a form's transformed `/BBox`, or the unit square for an image.
 /// `None` when the operand is not a resolvable XObject or the form's box is malformed.
-fn xobject_bbox(doc: &Document, xobjects: &Dict, op: &pdfcraft_content::Op, top: &Matrix) -> Option<[f64; 4]> {
+pub(crate) fn xobject_bbox(doc: &Document, xobjects: &Dict, op: &pdfcraft_content::Op, top: &Matrix) -> Option<[f64; 4]> {
     let r = op.name(0).and_then(|n| xobjects.get(n)).and_then(Object::as_ref)?;
     Some(match &*doc.get(r) {
-        Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form") => {
-            let m =
-                Matrix::from_operands(s.dict.get(b"Matrix").and_then(|m| m.as_array()).map(Vec::as_slice).unwrap_or(&[])).unwrap_or(Matrix::IDENTITY);
-            form_bbox(&s.dict, &m, top)?
-        }
+        Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form") => form_bbox(doc, &s.dict, &form_matrix(doc, &s.dict), top)?,
         _ => top.bbox([0.0, 0.0, 1.0, 1.0]),
     })
 }
@@ -610,8 +623,8 @@ impl Bounds<'_> {
         if s.dict.name(b"Subtype") != Some(b"Form") || !self.budget.enter_form() {
             return;
         }
-        let m = Matrix::from_operands(s.dict.get(b"Matrix").and_then(|m| m.as_array()).map(Vec::as_slice).unwrap_or(&[])).unwrap_or(Matrix::IDENTITY);
-        let clip = match form_bbox(&s.dict, &m, top) {
+        let m = form_matrix(self.doc, &s.dict);
+        let clip = match form_bbox(self.doc, &s.dict, &m, top) {
             Some(bb) => match intersect(bb, clip) {
                 Some(c) => Some(c),
                 None => return,
