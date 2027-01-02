@@ -11938,3 +11938,37 @@ fn a_to_unicode_cmap_reads_its_mappings_past_a_token_it_cannot_parse() {
     let unclosed = format!("{body}{}{}", "(".repeat(4096), "x".repeat(1 << 16));
     assert!(CMap::parse(unclosed.as_bytes(), |_| None).is_some_and(|c| c.lookup_bf_string(0x48).is_some()));
 }
+
+#[test]
+fn gb1_print_preview_and_raster_draw_without_installed_fonts() {
+    if pdfcraft_fonts::ui_chinese_fonts().is_empty() {
+        return; // Optional build input, absent in minimal builds.
+    }
+    for name in ["STSong-Light", "STSongStd-Light"] {
+        let ops = "BT /F 32 Tf 8 12 Td <4E2D6587> Tj ET";
+        let pdf = format!("%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 90 60] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >> endobj
+4 0 obj << /Length {} >> stream\n{ops}\nendstream endobj
+5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /{name}-UniGB-UCS2-H /Encoding /UniGB-UCS2-H /DescendantFonts [6 0 R] >> endobj
+6 0 obj << /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /FontDescriptor 7 0 R /DW 1000 >> endobj
+7 0 obj << /Type /FontDescriptor /FontName /{name} /Flags 6 /FontBBox [0 -141 1000 859] /ItalicAngle 0 /Ascent 859 /Descent -141 /CapHeight 700 /StemV 80 >> endobj
+trailer << /Root 1 0 R >>
+%%EOF", ops.len());
+        let bytes = Arc::new(pdf.into_bytes());
+        let mut preview = PageRenderer::new(bytes.clone(), RenderConfig::default());
+        let mut print = PageRenderer::new(bytes, RenderConfig { for_print: true, ..Default::default() });
+        let req = RenderRequest { page: 0, scale: 1.0, ..Default::default() };
+        let before = preview.render(req);
+        let page = preview.render(RenderRequest { tag: PRINT_TAG, ..req });
+        let output = print.render(req);
+        for result in [&before, &page, &output] {
+            assert!(result.error.is_none(), "{:?}", result.error);
+        }
+        let ink = output.rgba.as_chunks::<4>().0.iter().filter(|c| c[3] > 128 && c[0] < 180).count();
+        assert!(ink > 100, "{name} missing in print output ({ink} dark pixels)");
+        assert!(page.rgba == output.rgba, "{name} preview differs from print");
+        assert!(before.rgba == preview.render(req).rgba, "preview changed the non-print cache");
+    }
+}
