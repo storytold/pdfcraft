@@ -311,8 +311,10 @@ pub struct PdfCraftApp {
     pub units: units::Unit,
     /// Whether page-defined art, trim and bleed boxes are shown.
     pub show_page_boxes: bool,
-    /// The paper Create ▸ Blank page makes (#5644): the system region's.
+    /// The system region's paper, also used to initialise the page resize dialog.
     pub blank_paper: paper::Paper,
+    /// An explicit size for Create ▸ Blank page. None follows the region.
+    pub(crate) blank_paper_override: Option<paper::Paper>,
     /// Explicit CLI/control mode lasts for this session and is never persisted.
     mode_override: Option<Mode>,
     pub left: LeftPanel,

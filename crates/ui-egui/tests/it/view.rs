@@ -880,6 +880,32 @@ fn preferences_with_always_default_view_on_toggling_continuous_preserves_custom_
 }
 
 #[test]
+fn blank_document_paper_survives_restart_and_can_follow_the_region_again() {
+    use pdfcraft_ui_egui::paper::Paper;
+    let mut h = harness(&[]);
+    for (choice, region, expected) in
+        [("A4", Paper::Letter, Paper::A4), ("US Letter", Paper::A4, Paper::Letter), ("System region", Paper::A4, Paper::A4)]
+    {
+        h.state_mut().blank_paper = region;
+        assert!(h.execute("app.preferences"));
+        h.run_steps(3);
+        pick_in_documents_preferences(&mut h, "Paper size for new blank documents", choice);
+        let mut next = crate::control::new_app();
+        // A switch back to System must follow the next session's region too.
+        next.blank_paper = if choice == "System region" { Paper::Letter } else { region };
+        next.apply_settings(&h.state().settings_snapshot());
+        let after_restart = if choice == "System region" { next.blank_paper } else { expected };
+        for (app, size) in [(h.state_mut(), expected), (&mut next, after_restart)] {
+            assert!(app.execute(&egui::Context::default(), "create.blank"));
+            let crop = app.session.docs().last().unwrap().info.pages[0].crop;
+            let (w, h) = size.points();
+            assert!((f64::from(crop[2] - crop[0]) - w).abs() < 0.01, "{choice}: {crop:?}");
+            assert!((f64::from(crop[3] - crop[1]) - h).abs() < 0.01, "{choice}: {crop:?}");
+        }
+    }
+}
+
+#[test]
 fn preferences_set_the_default_zoom() {
     let mut h = harness(&[]);
     assert!(h.execute("app.preferences"));

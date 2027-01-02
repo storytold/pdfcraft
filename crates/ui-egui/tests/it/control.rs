@@ -348,7 +348,10 @@ fn ui_set_keys_change_what_ui_state_reports() {
     assert_eq!(s["active"]["grid_zoom"], 1.0);
     ok(&mut h, &c, "ui.set", json!({"key": "panel", "value": "pages"}));
     // The key, a value it takes, the field that changes and what it holds, and a value it refuses.
-    let rows: [(&str, Value, &[&str], Value, Value); 6] = [
+    let rows: [(&str, Value, &[&str], Value, Value); 9] = [
+        ("blank-paper", json!("a4"), &["blank_paper"], json!("a4"), json!("a5")),
+        ("blank-paper", json!("letter"), &["blank_paper"], json!("letter"), json!("")),
+        ("blank-paper", json!("system"), &["blank_paper"], json!("system"), json!("region")),
         ("thumbnail-zoom", json!("50"), &["active", "thumbnail_zoom"], json!(0.5), json!("NaN")),
         ("page", json!(4), &["active", "page"], json!(4), json!("not a page")),
         ("panel", json!("bookmarks"), &["side_panels", "side_panel"], json!("Bookmarks"), json!("nonsense")),

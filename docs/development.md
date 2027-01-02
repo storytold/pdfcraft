@@ -240,6 +240,11 @@ the app logs the failure and continues using the original preferences folder.
 The existing PrintCraft-to-PdfCraft migration runs first. macOS, Windows and portable
 copies retain their current preferences locations.
 
+Preferences ▸ Documents and view ▸ **Paper size for new blank documents** sets the size
+used by Create ▸ Blank page. System region follows the operating system. A4 and US Letter
+override it for new blank documents only. The opt-in UI control channel accepts `ui.set`
+with `key=blank-paper` and `value=system|a4|letter`. `ui.state.blank_paper` reports the choice.
+
 Preferences ▸ Documents and view ▸ **Show form field reminder** controls the ordinary
 "This document contains … interactive form fields" notice. Closing that notice turns the
 preference off for all open and future documents, including after a restart. Turn the checkbox
