@@ -45,6 +45,7 @@ pub struct FieldChange {
     pub formatted: bool,
     pub read_only: Option<bool>,
     pub required: Option<bool>,
+    pub commit_on_sel_change: Option<bool>,
     /// `display.visible` 0, `hidden` 1, `noPrint` 2, `noView` 3.
     pub display: Option<i32>,
     /// Normal push-button caption, applied to every widget of the field.
@@ -301,6 +302,9 @@ fn apply_one_change(
     let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else {
         return Ok(());
     };
+    if c.commit_on_sel_change.is_some() && !matches!(f.kind, FieldKind::Combo | FieldKind::List) {
+        return Err(FormError::Invalid("commitOnSelChange requires a combo box or list box".into()));
+    }
     // New items go first, so a value among them is written against them.
     let reread;
     let f = match &c.options {
@@ -333,7 +337,7 @@ fn apply_one_change(
         }
     }
     let mut ff = f.flags;
-    for (on, bit) in [(c.read_only, flags::READ_ONLY), (c.required, flags::REQUIRED)] {
+    for (on, bit) in [(c.read_only, flags::READ_ONLY), (c.required, flags::REQUIRED), (c.commit_on_sel_change, flags::COMMIT_ON_SEL_CHANGE)] {
         match on {
             Some(true) => ff |= bit,
             Some(false) => ff &= !bit,

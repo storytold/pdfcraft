@@ -7973,6 +7973,45 @@ fn calculation_order_cache_refreshes_after_inserting_pages() {
 }
 
 #[test]
+fn javascript_choice_commit_mode_preserves_other_flags_and_undo() {
+    let mut s = Session::new();
+    let bytes = s.create_blank(200.0, 300.0, 1).unwrap();
+    let id = s.open("choice.pdf", None, bytes, None).unwrap();
+    for (name, y, kind) in [
+        ("list", 10.0, NewField::List { options: vec!["A".into(), "B".into()], multi: true }),
+        ("combo", 50.0, NewField::Combo { options: vec!["A".into()], editable: true }),
+        ("note", 90.0, NewField::Text { multiline: false }),
+    ] {
+        s.apply(id, Edit::AddField { page: 0, rect: [10.0, y, 150.0, y + 30.0], kind, name: Some(name.into()) }).unwrap();
+    }
+    let flags = |s: &Session| s.get(id).unwrap().form.iter().map(|f| f.flags).collect::<Vec<_>>();
+    let original = flags(&s);
+    let code = "['list','combo'].map(function(n) { var f=getField(n); f.commitOnSelChange = true; return f.commitOnSelChange; }).join(',')";
+    let out = s.run_javascript(id, code, None).unwrap();
+    assert_eq!((out.error, out.result.as_deref()), (None, Some("true,true")));
+    let changed = flags(&s);
+    assert_ne!(original, changed);
+    assert_eq!(changed.len(), original.len());
+    for (f, &before) in s.get(id).unwrap().form.iter().zip(&original) {
+        let added = if f.name == "note" { 0 } else { pdfcraft_forms::flags::COMMIT_ON_SEL_CHANGE };
+        assert_eq!(f.flags, before | added, "{}", f.name);
+    }
+    s.undo(id).unwrap();
+    assert_eq!(flags(&s), original);
+    s.redo(id).unwrap();
+    assert_eq!(flags(&s), changed);
+    let saved = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    assert_eq!(pdfcraft_forms::fields(&saved).iter().map(|f| f.flags).collect::<Vec<_>>(), changed);
+    let read = s.run_javascript(id, "getField('list').commitOnSelChange && getField('combo').commitOnSelChange", None).unwrap();
+    assert_eq!(read.result.as_deref(), Some("true"));
+    let out = s.run_javascript(id, "getField('list').commitOnSelChange = getField('combo').commitOnSelChange = false;", None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(flags(&s), original);
+    let bad = s.run_javascript(id, "getField('note').commitOnSelChange = true;", None).unwrap();
+    assert!(bad.error.is_some_and(|e| e.contains("commitOnSelChange")));
+}
+
+#[test]
 fn javascript_field_rect_moves_first_widget_and_undoes() {
     let mut s = Session::new();
     let id = s.open("rect.pdf", None, Arc::new(scripted_form()), None).unwrap();

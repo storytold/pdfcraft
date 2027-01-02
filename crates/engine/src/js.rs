@@ -319,6 +319,7 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     s.default_known = pdfcraft_forms::default_value_known(doc, f);
     s.readonly = f.read_only();
     s.required = f.has(pdfcraft_forms::flags::REQUIRED);
+    s.commit_on_sel_change = f.has(pdfcraft_forms::flags::COMMIT_ON_SEL_CHANGE);
     s.display = display(doc, f);
     let look = pdfcraft_forms::look(doc, f);
     s.text_color = Some(std::iter::once("RGB".to_string()).chain(look.text.map(|v| v.to_string())).collect());
@@ -415,6 +416,7 @@ fn changes(
                 formatted: a.value != b.value && formatted.contains(&a.name),
                 read_only: (a.readonly != b.readonly).then_some(a.readonly),
                 required: (a.required != b.required).then_some(a.required),
+                commit_on_sel_change: (a.commit_on_sel_change != b.commit_on_sel_change).then_some(a.commit_on_sel_change),
                 display: (a.display != b.display).then_some(a.display),
                 rect: (a.rect != b.rect).then(|| a.rect.map(|r| pdfcraft_js::unrotate_rect(r, b.page_crop, b.page_rotation))).flatten(),
                 stroke_color: a.stroke_color.as_deref().filter(|_| a.stroke_color != b.stroke_color).map(<[_]>::to_vec),
@@ -433,6 +435,7 @@ fn changes(
             (c.value.is_some()
                 || c.read_only.is_some()
                 || c.required.is_some()
+                || c.commit_on_sel_change.is_some()
                 || c.display.is_some()
                 || c.caption.is_some()
                 || c.text_color.is_some()
@@ -497,6 +500,7 @@ impl JsRunner {
                     || state.value != field.value
                     || state.readonly != field.read_only()
                     || state.required != field.has(pdfcraft_forms::flags::REQUIRED)
+                    || state.commit_on_sel_change != field.has(pdfcraft_forms::flags::COMMIT_ON_SEL_CHANGE)
             };
             if snapshot.iter().zip(fields).any(|(state, field)| stale(state, field)) {
                 for (state, field) in std::sync::Arc::make_mut(snapshot).iter_mut().zip(fields) {
@@ -505,6 +509,7 @@ impl JsRunner {
                         state.value.clone_from(&field.value);
                         state.readonly = field.read_only();
                         state.required = field.has(pdfcraft_forms::flags::REQUIRED);
+                        state.commit_on_sel_change = field.has(pdfcraft_forms::flags::COMMIT_ON_SEL_CHANGE);
                     }
                 }
             }
@@ -529,6 +534,7 @@ impl JsRunner {
                 state.value.clone_from(&field.value);
                 state.readonly = field.read_only();
                 state.required = field.has(pdfcraft_forms::flags::REQUIRED);
+                state.commit_on_sel_change = field.has(pdfcraft_forms::flags::COMMIT_ON_SEL_CHANGE);
                 state
             })
             .collect();
@@ -1261,6 +1267,7 @@ impl Session {
                 bound: _,
                 read_only,
                 required,
+                commit_on_sel_change,
                 display,
                 rect,
                 stroke_color,
@@ -1277,6 +1284,7 @@ impl Session {
             } = c;
             read_only.is_some()
                 || required.is_some()
+                || commit_on_sel_change.is_some()
                 || display.is_some()
                 || rect.is_some()
                 || stroke_color.is_some()
