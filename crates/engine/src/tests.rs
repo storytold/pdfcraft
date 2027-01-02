@@ -12086,6 +12086,7 @@ fn grouping_objects_is_one_undo_step_and_survives_save_reopen() {
     let targets: Vec<_> = before.iter().map(|o| o.target).collect();
     s.apply(id, Edit::GroupObjects { page: 0, objects: targets.clone() }).unwrap();
     assert_eq!(s.get(id).unwrap().can_undo(), Some("Group objects"));
+    assert!(crate::EDIT_LABELS.contains(&"Group objects"), "the label is listed for translation");
     let grouped = images(&s);
     assert_eq!(grouped.len(), 1, "two images are one object");
     assert!(grouped[0].rect[0] <= before[0].rect[0] && grouped[0].rect[2] >= before[1].rect[2]);
