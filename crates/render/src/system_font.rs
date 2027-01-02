@@ -184,10 +184,12 @@ fn named_face_in(name: &str, dir: &Path, table: &[(&str, &str)], bold: &[(&str, 
     let listed =
         |table: &[(&str, &str)]| table.iter().find(|(listed, _)| face_key(listed).as_deref() == Some(key.as_str())).map(|(_, file)| dir.join(file));
     if asks_for_bold(name)
-        && let Some(bytes) = listed(bold).and_then(|path| file_bytes(&path))
+        && let Some(path) = listed(bold)
+        && !matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     {
         // The bold file is installed, so it holds the face the CIDs number; the regular face
-        // would draw other characters.
+        // would draw other characters, also when the bold file can't be read.
+        let bytes = file_bytes(&path)?;
         let bold_key = format!("{key}bold");
         let index =
             face_named(&bytes, |id, n| n == bold_key || (n == key && matches!(id, StringId::FAMILY_NAME | StringId::TYPOGRAPHIC_FAMILY_NAME)))?;
@@ -790,7 +792,8 @@ mod tests {
     /// A `,Bold` name of a family with a bold face in a file of its own is drawn with that face
     /// when the file is installed: the font's CIDs are its glyph ids, and the regular face's would
     /// be other characters. Without the file, Windows emboldened the regular face, so it is that
-    /// one; a bold file without the face draws nothing rather than the regular face.
+    /// one; a bold file that can't be read or is without the face draws nothing rather than the
+    /// regular face.
     #[test]
     fn a_bold_name_draws_the_bold_face_of_its_family_where_one_is_installed() {
         const REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
@@ -812,6 +815,9 @@ mod tests {
         assert_eq!(len("Inter,Bold", &[]), Some(REGULAR.len()), "a family without a bold face");
         assert_eq!(len("Inter,Bold", &[("Inter", "absent.ttf")]), Some(REGULAR.len()), "its bold file isn't installed");
         assert_eq!(len("Inter,Bold", &[("Inter", "mono.ttf")]), None, "its bold file holds no such face");
+        // A folder under the file's name: there, but not a file that can be read.
+        std::fs::create_dir(dir.join("unreadable.ttf")).unwrap();
+        assert_eq!(len("Inter,Bold", &[("Inter", "unreadable.ttf")]), None, "its bold file is there but unreadable");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
