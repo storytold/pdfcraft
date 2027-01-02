@@ -44,7 +44,7 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ("parity", "Validate parity/acrobat-features.toml against the registry, tools and tests; report progress (--json, --partial)", parity::run),
     (
         "widgets",
-        "Hold the interface's literal sizes, raw colour constants and style changes at design-lint.baseline.toml (--list prints them, --write records lower counts)",
+        "Hold the interface's literal sizes, raw colour constants, style changes and stock tooltips at design-lint.baseline.toml (--list prints them, --write records lower counts)",
         widgets::run,
     ),
     (

@@ -1,5 +1,5 @@
 # craft-design-lint baseline: finding counts per file and rule.
-# `check --baseline` fails when a count rises; regenerate with `check --write-baseline`.
+# `cargo xtask widgets` fails when a count rises; after removing findings, lower it with `cargo xtask widgets --write`.
 
 ["apps/pdfcraft/src/window_frame.rs"]
 style-mutation = 1
