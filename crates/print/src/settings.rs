@@ -170,6 +170,8 @@ pub struct Settings {
     pub paper: (f64, f64),
     pub orientation: Orientation,
     pub layout: Layout,
+    /// For Poster only, margins in points on the oriented sheet, in left, top, right, bottom order.
+    pub poster_margins: [f64; 4],
     pub content: Content,
     /// For [`Layout::Label`], per source page: the area to keep (display space) and whether its
     /// text runs bottom-to-top (so a quarter turn clockwise makes it upright). `None` or a
@@ -227,6 +229,7 @@ impl Default for Settings {
             paper: PAPERS[0].1,
             orientation: Orientation::Auto,
             layout: Layout::default(),
+            poster_margins: [crate::MARGIN; 4],
             content: Content::default(),
             raster: None,
             crops: Vec::new(),

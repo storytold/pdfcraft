@@ -352,6 +352,55 @@ fn booklet_creep_is_refused_when_it_is_not_a_small_positive_amount() {
 }
 
 #[test]
+fn poster_margins_follow_the_oriented_sheet() {
+    let mut job = settings(vec![0], Layout::Poster { scale: 100.0, overlap: 0.0, cut_marks: false });
+    job.paper = PAPERS.iter().find(|(name, _)| *name == "A4").unwrap().1;
+    let a2 = PAPERS.iter().find(|(name, _)| *name == "A2").unwrap().1;
+    let default = layout(&[a2], &job).unwrap();
+    job.poster_margins = [0.0; 4];
+    let borderless = layout(&[a2], &job).unwrap();
+    assert_eq!(borderless.len(), 4, "two A4 sheets across and two down");
+    assert!(borderless.len() < default.len());
+    assert!(borderless.iter().all(|s| s.lines.is_empty()));
+    let preview = (f64::from(a2.0 as f32), f64::from(a2.1 as f32));
+    assert_eq!(layout(&[preview], &job).unwrap().len(), borderless.len());
+    assert!(layout(&[(a2.0 + 1.0, a2.1)], &job).unwrap().len() > borderless.len());
+
+    job.orientation = Orientation::Landscape;
+    job.poster_margins = [5.0, 10.0, 15.0, 20.0];
+    job.layout = Layout::Poster { scale: 100.0, overlap: 8.0, cut_marks: true };
+    let sheets = layout(&[a2], &job).unwrap();
+    let first = &sheets[0];
+    let p = &first.placed[0];
+    let [x0, y0, x1, y1] = p.clip;
+    let (left, bottom) = p.matrix.apply(x0, y0);
+    let (right, top) = p.matrix.apply(x1, y1);
+    assert!(close(left, 5.0) && close(first.size.1 - top, 10.0));
+    assert!(close(first.size.0 - right, 15.0) && close(bottom, 20.0));
+    assert!(close(x1 - sheets[1].placed[0].clip[0], 8.0));
+    assert!(!first.lines.is_empty());
+    for &[x, y, u, v] in &first.lines {
+        assert!(x.min(u) >= 0.0 && x.max(u) <= first.size.0 && y.min(v) >= 0.0 && y.max(v) <= first.size.1);
+    }
+    for invalid in [[f64::NAN, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, first.size.1]] {
+        job.poster_margins = invalid;
+        assert!(layout(&[a2], &job).is_err());
+    }
+}
+
+#[test]
+fn poster_preview_and_output_agree_at_a_rounded_page_boundary() {
+    let mut job = settings(vec![0], Layout::Poster { scale: 107.0, overlap: 8.0, cut_marks: false });
+    job.paper = PAPERS.iter().find(|(name, _)| *name == "A4").unwrap().1;
+    job.orientation = Orientation::Portrait;
+    let height = 1498.86;
+    let preview = layout(&[(100.0, f64::from(height as f32))], &job).unwrap();
+    let output = layout(&[(100.0, height)], &job).unwrap();
+    assert_eq!(output.len(), preview.len());
+    assert!(layout(&[(100.0, height + 1.0)], &job).unwrap().len() > output.len());
+}
+
+#[test]
 fn posters_tile_with_overlap() {
     // A 200×300 page at 400% = 800×1200 on Letter with 18 pt margins (576×756 tiles), overlap 36.
     let sheets = layout(&[(200.0, 300.0)], &settings(vec![0], Layout::Poster { scale: 400.0, overlap: 36.0, cut_marks: true })).unwrap();

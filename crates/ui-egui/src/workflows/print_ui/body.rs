@@ -26,6 +26,7 @@ const HANDLING: [(Handling, &str); 5] = [
     (Handling::Booklet, "booklet"),
     (Handling::Label, "label"),
 ];
+const POSTER_MARGINS: [&str; 4] = ["poster_left", "poster_top", "poster_right", "poster_bottom"];
 const SUBSET: [(Subset, &str); 3] = [(Subset::All, "all"), (Subset::Odd, "odd"), (Subset::Even, "even")];
 const ORIENTATION: [(Orientation, &str); 3] =
     [(Orientation::Auto, "auto"), (Orientation::Portrait, "portrait"), (Orientation::Landscape, "landscape")];
@@ -366,6 +367,14 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
     params.push(poster(number("poster_scale", row_label(tl!("Tile scale:")), (10.0, 1000.0), d.poster_scale, 1.0, 0, UnitKind::Percent)));
     params.push(poster(number("overlap", row_label(tl!("Overlap:")), (0.0, 144.0), d.overlap, 1.0, 0, UnitKind::Points)));
     params.push(poster(check("cut_marks", lbl(tl!("Cut marks")), d.cut_marks)));
+    let labels = [tl!("Left margin"), tl!("Top margin"), tl!("Right margin"), tl!("Bottom margin")];
+    for ((key, label), value) in POSTER_MARGINS.into_iter().zip(labels).zip(d.poster_margins) {
+        params.push(poster(number(key, lbl(label), (0.0, d.paper_size().0.max(d.paper_size().1)), value, 1.0, 2, UnitKind::Points)));
+    }
+    params.push(poster(note(
+        "note.poster_margins",
+        tl!("Set all margins to zero for borderless tiles. Cut marks need margins. The printer may still clip the edges."),
+    )));
 
     let mut per_sheet: Vec<(String, Label)> = PER_SHEET.iter().map(|n| (n.to_string(), lbl(n.to_string()))).collect();
     per_sheet.push((CUSTOM_GRID.to_owned(), lbl(tl!("Custom"))));
@@ -468,6 +477,9 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("binding", id_of(&BINDING, d.binding));
     f.set("creep", d.creep);
     f.set("poster_scale", d.poster_scale);
+    for (key, value) in POSTER_MARGINS.into_iter().zip(d.poster_margins) {
+        f.set(key, value);
+    }
     f.set("overlap", d.overlap);
     f.set("cut_marks", d.cut_marks);
     f.set("label_flip", d.label_flip);
@@ -612,6 +624,13 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(v) = num("poster_scale")
     {
         d.poster_scale = v;
+    }
+    for (key, margin) in POSTER_MARGINS.into_iter().zip(&mut d.poster_margins) {
+        if on(key)
+            && let Some(value) = num(key)
+        {
+            *margin = value;
+        }
     }
     if on("overlap")
         && let Some(v) = num("overlap")
