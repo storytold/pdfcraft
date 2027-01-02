@@ -847,12 +847,41 @@ fn visible_signatures_show_a_drawn_typed_or_image_graphic() {
         assert_eq!(im.dict.get(b"SMask").is_some(), translucent);
     }
     // With no text at all, the graphic has the whole box (194 x 44): 176 x 44, centred.
-    let bare = Appearance { name: false, date: false, reason: false, location: false, distinguished_name: false, labels: false };
+    let bare = Appearance { name: false, date: false, ..Appearance::default() };
     let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { graphic: Some(picture(false)), appearance: bare, ..opts() }).unwrap();
     assert!(appearance_of(&signed, "Signature1").0.contains("q 176 0 0 44 12 3 cm /Im1 Do Q"));
     // An invisible signature has nothing to show: no image is embedded.
     let invisible = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { rect: None, graphic: Some(picture(false)), ..opts() }).unwrap();
     assert!(!invisible.windows(6).any(|w| w == b"/Image"));
+}
+
+#[test]
+fn graphic_above_details_keeps_its_proportions_and_leaves_room_for_text() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let options = SignOptions {
+        rect: Some([10.0, 10.0, 210.0, 150.0]),
+        graphic: Some(picture(false)),
+        appearance: pdfcraft_sign::Appearance { graphic_above: true, reason: true, ..Default::default() },
+        reason: Some("Approved".into()),
+        ..opts()
+    };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &options).unwrap();
+    let (content, _) = appearance_of(&signed, "Signature1");
+    let image = content.lines().find(|line| line.contains("/Im1 Do")).unwrap();
+    let matrix: Vec<f64> = image.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+    assert!((matrix[0] - 4.0 * matrix[3]).abs() < 0.05, "{image}");
+    assert!(matrix[4] > 0.0 && matrix[4] + matrix[0] < 200.0 && matrix[5] + matrix[3] < 140.0, "{image}");
+    assert!(content.contains("Approved") && content.contains("Date:"), "{content}");
+    for line in content.lines().filter(|line| line.contains(" Tm ")) {
+        let before = line.split_once(" Tm ").unwrap().0;
+        let mut parts = before.split_whitespace().rev();
+        let y: f64 = parts.next().unwrap().parse().unwrap();
+        let x: f64 = parts.next().unwrap().parse().unwrap();
+        assert!(x > 0.0 && x < 100.0 && y > 0.0 && y < matrix[5], "{content}");
+    }
+    let tiny = SignOptions { rect: Some([10.0, 10.0, 210.0, 22.0]), ..options };
+    let err = pdfcraft_sign::sign(&open(&fixture()), &id, &tiny).unwrap_err();
+    assert!(err.to_string().contains("larger box"), "{err}");
 }
 
 /// [`fixture`]'s page and "Approval" widget with extra entries: `page` (a `/Rotate`, say) and
