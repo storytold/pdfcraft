@@ -264,3 +264,28 @@ fn a_zoom_drag_zooms_the_pane_it_is_in_when_the_other_is_active() {
     h.run_steps(2);
     assert!((h.state().views[other].zoom() - before.1).abs() < 1e-4, "Escape takes it back");
 }
+
+#[test]
+fn a_zoom_drag_in_either_half_of_a_comparison_zooms_both() {
+    let mut h = crate::compare::side_by_side();
+    h.state_mut().middle_button_action = MiddleButtonAction::Zoom;
+    let compare = h.state().compare.as_ref().expect("a comparison");
+    let [old, new] = [compare.old, compare.new].map(|id| h.state().views.iter().position(|v| v.id == id).expect("an open half"));
+    // The new file's half leads at first, so the drag in the old one comes first.
+    for (dragged, other) in [(old, new), (new, old)] {
+        let before = h.state().views[dragged].zoom();
+        let centre = h.state().views[dragged].viewport_rect().center();
+        drag_up(&mut h, centre, 75.0);
+        one_frame(&mut h, [middle(centre - egui::vec2(0.0, 75.0), false)]);
+        h.run_steps(3);
+        let after = h.state().views[dragged].zoom();
+        assert!(after > before * 1.3, "the zoom stays after the release: {before} -> {after}");
+        assert!((h.state().views[other].zoom() - after).abs() < 1e-4, "the other half follows");
+
+        drag_up(&mut h, centre, 75.0);
+        one_frame(&mut h, [escape()]);
+        h.run_steps(2);
+        assert!((h.state().views[dragged].zoom() - after).abs() < 1e-4, "Escape takes the second drag back");
+        one_frame(&mut h, [middle(centre - egui::vec2(0.0, 75.0), false)]);
+    }
+}

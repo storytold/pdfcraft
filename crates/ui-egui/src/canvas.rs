@@ -612,6 +612,11 @@ impl DocView {
         self.middle_zoom.cancel();
     }
 
+    /// Whether a middle-button drag is zooming this view.
+    pub(crate) fn middle_zooming(&self) -> bool {
+        self.middle_zoom.zooming()
+    }
+
     /// Whether a held middle-button pan is active, outside Linux (tests and automation).
     pub fn middle_panning(&self) -> bool {
         // PLAN: `CanvasOutput` reports one `auto_scrolling` for a latched and a held middle scroll (CV-C6) and no
