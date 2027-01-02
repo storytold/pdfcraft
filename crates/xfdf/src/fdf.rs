@@ -228,7 +228,7 @@ pub fn export_fdf(doc: &Document, comments: bool, fields: bool, file: &str) -> R
     // Comment dictionaries, written after the root as objects 2, 3, …
     if fields {
         body.extend_from_slice(b"/Fields [");
-        for f in pdfcraft_forms::fields(doc) {
+        for f in pdfcraft_forms::joined_fields(&pdfcraft_forms::fields(doc)) {
             if matches!(f.kind, FieldKind::PushButton | FieldKind::Signature) {
                 continue;
             }

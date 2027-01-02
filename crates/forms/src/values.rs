@@ -1,8 +1,8 @@
 use super::appearances::{declares_pdfa, need_appearances};
 use super::read::{acroform, field_flags, fields, listed_indices, listing_fields_named, page_refs, selected_options};
 use super::{
-    Dict, Document, Field, FieldEvent, FieldKind, FieldValue, FormError, NoScripts, ObjRef, Object, PdfString, Scripts, Widget, af, appearance,
-    author, calc_order, flags, invalid, name_obj, scripting,
+    Dict, Document, Field, FieldEvent, FieldKind, FieldValue, FormError, JoinedField, NoScripts, ObjRef, Object, PdfString, Scripts, Widget, af,
+    appearance, author, calc_order, check_boxes, flags, invalid, joined_fields, name_obj, scripting,
 };
 
 // ── writing ─────────────────────────────────────────────────────────────────────────────────
@@ -91,6 +91,13 @@ impl NamedFields {
 fn fill(doc: &mut Document, all: &[Field], named: &[usize], name: &str, value: &FieldValue, scripts: &mut dyn Scripts) -> Result<(), FormError> {
     let mut same = named.iter().filter_map(|&i| all.get(i));
     let first = same.clone().next().ok_or_else(|| FormError::NoSuchField(name.into()))?;
+    if first.kind == FieldKind::CheckBox {
+        let boxes = joined_fields(same.clone().filter(|f| f.kind == first.kind));
+        if let Some(joined) = boxes.first().filter(|f| f.is_joined()) {
+            fill_check_boxes(doc, joined, value, scripts)?;
+            return author::form_fonts_as_objects(doc, all);
+        }
+    }
     // Fields with the same fully qualified name are one field (ISO 32000-2 §12.7.4.2), so a radio
     // option any of them draws is an option of the name: it is written through the first one
     // that draws it, and the others turn off below.
@@ -133,6 +140,18 @@ fn fill(doc: &mut Document, all: &[Field], named: &[usize], name: &str, value: &
     Ok(())
 }
 
+/// Fill the check boxes that share a name as the one field `joined`. Read-only ones follow the
+/// value, but a state that only they have can't be picked.
+fn fill_check_boxes(doc: &mut Document, joined: &JoinedField<'_>, value: &FieldValue, scripts: &mut dyn Scripts) -> Result<(), FormError> {
+    // A widget picked by its number is checked as it is written.
+    let picked = if matches!(value, FieldValue::Widget(_)) { None } else { check_box_state(joined, value)? };
+    if joined.is_locked(picked.as_deref()) {
+        return Err(FormError::ReadOnly(joined.name.clone()));
+    }
+    write_value(doc, joined, value, scripts)?;
+    joined.share_value(doc)
+}
+
 /// Give `twin` the value `source` (a field and its options) holds: its `/V`, and a choice's `/I`
 /// mapped to the twin's own options, drawn in the twin's own widgets.
 fn share_value(
@@ -143,10 +162,6 @@ fn share_value(
     scripts: &mut dyn Scripts,
 ) -> Result<(), FormError> {
     match twin.kind {
-        FieldKind::CheckBox => {
-            let state = twin.widgets.iter().find_map(|w| w.on_state.clone()).unwrap_or_else(|| "Yes".into());
-            set_states(doc, twin, (!value.is_empty()).then_some(state.as_str()), None)
-        }
         FieldKind::Radio => {
             let choice = value.first().filter(|c| twin.widgets.iter().any(|w| w.on_state.as_deref() == Some(c.as_str())));
             set_states(doc, twin, choice.map(String::as_str), None)?;
@@ -191,7 +206,8 @@ fn share_value(
             }
             redraw(doc, &shown, value, scripts)
         }
-        FieldKind::PushButton | FieldKind::Signature => Ok(()),
+        // Check boxes sharing a name are written as one field (`fill_check_boxes`).
+        FieldKind::CheckBox | FieldKind::PushButton | FieldKind::Signature => Ok(()),
     }
 }
 
@@ -226,7 +242,8 @@ fn recalculate_values(
         let Some(f) = all.iter().find(|f| f.obj == obj).cloned() else { continue };
         let lookup = |n: &str| -> Vec<String> {
             let prefix = format!("{n}.");
-            all.iter().filter(|x| x.name == n || x.name.starts_with(&prefix)).flat_map(|x| x.value.first().cloned()).collect()
+            let named = all.iter().filter(|x| x.name == n || x.name.starts_with(&prefix));
+            joined_fields(named).iter().filter_map(|x| x.value.first().cloned()).collect()
         };
         let current = f.value.first().cloned().unwrap_or_default();
         let v = if let Some(js) = &f.actions.scripts.calculate {
@@ -362,32 +379,7 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
             set_states(doc, f, Some(&state), Some(*i))
         }
         (FieldKind::CheckBox, v) => {
-            // The kids of one check box field can have different on states, and the field's
-            // value is the on state of the kid that is on (ISO 32000-2 §12.7.5.2.3, Table 230).
-            // "Checked" keeps the state that is on, else takes the first kid's.
-            let first = f.widgets.iter().find_map(|w| w.on_state.clone()).unwrap_or_else(|| "Yes".into());
-            let checked = || (0..f.widgets.len()).find(|&i| f.widget_on(i)).and_then(|i| f.widgets.get(i)?.on_state.clone()).unwrap_or(first.clone());
-            let state = match v {
-                FieldValue::Check(on) => on.then(checked),
-                // An on-state name (or `/Opt` export value) turns on the kids that have it; a
-                // yes/no word also works (agents, FDF-style data).
-                FieldValue::Text(t) | FieldValue::Radio(Some(t)) => {
-                    let t = t.trim();
-                    if let Some(s) = f.state_for(t) {
-                        Some(s.to_owned())
-                    } else if t == first || ["yes", "true", "on", "1", "x", "checked"].contains(&t.to_lowercase().as_str()) {
-                        Some(checked())
-                    } else if t.is_empty() || ["no", "false", "off", "0", "unchecked"].contains(&t.to_lowercase().as_str()) {
-                        None
-                    } else {
-                        return invalid(format!("{:?} is a check box: use true or false", f.name));
-                    }
-                }
-                FieldValue::Radio(None) => None,
-                FieldValue::Choice(_) | FieldValue::ChoiceIndices(_) | FieldValue::Widget(_) => {
-                    return invalid(format!("{:?} is a check box: use true or false", f.name));
-                }
-            };
+            let state = check_box_state(f, v)?;
             set_states(doc, f, state.as_deref(), None)
         }
         (FieldKind::Radio, v) => {
@@ -511,6 +503,38 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
         (FieldKind::Signature, _) => invalid(format!("{:?} is a signature field; sign it with Fill & Sign or a digital ID", f.name)),
         (kind, v) => invalid(format!("{:?} is a {kind:?} field and can't take {v:?}", f.name)),
     }
+}
+
+/// The on state that `v` gives check box `f`, `None` for off.
+fn check_box_state(f: &Field, v: &FieldValue) -> Result<Option<String>, FormError> {
+    // The kids of one check box field can have different on states, and the field's
+    // value is the on state of the kid that is on (ISO 32000-2 §12.7.5.2.3, Table 230).
+    // "Checked" keeps the state that is on, else takes the first kid's.
+    let first = f.widgets.iter().find_map(|w| w.on_state.clone()).unwrap_or_else(|| check_boxes::DEFAULT_ON.into());
+    let checked = || (0..f.widgets.len()).find(|&i| f.widget_on(i)).and_then(|i| f.widgets.get(i)?.on_state.clone()).unwrap_or(first.clone());
+    Ok(match v {
+        FieldValue::Check(on) => on.then(checked),
+        // An on-state name (or `/Opt` export value) turns on the kids that have it; a
+        // yes/no word also works (agents, FDF-style data).
+        FieldValue::Text(t) | FieldValue::Radio(Some(t)) => {
+            // As written first: a name can end in a space.
+            let named = f.state_for(t);
+            let t = t.trim();
+            if let Some(s) = named.or_else(|| f.state_for(t)) {
+                Some(s.to_owned())
+            } else if t == first || ["yes", "true", "on", "1", "x", "checked"].contains(&t.to_lowercase().as_str()) {
+                Some(checked())
+            } else if t.is_empty() || ["no", "false", "off", "0", "unchecked"].contains(&t.to_lowercase().as_str()) {
+                None
+            } else {
+                return invalid(format!("{:?} is a check box: use true or false", f.name));
+            }
+        }
+        FieldValue::Radio(None) => None,
+        FieldValue::Choice(_) | FieldValue::ChoiceIndices(_) | FieldValue::Widget(_) => {
+            return invalid(format!("{:?} is a check box: use true or false", f.name));
+        }
+    })
 }
 
 /// Redraw a script-set value through its Format script without running input validation or
@@ -933,14 +957,19 @@ pub fn clear_password_values(doc: &mut Document) -> Result<usize, FormError> {
 
 /// Whether `field`'s `key` (`/V` or `/DV`, its own or inherited) is a stream with data, which
 /// [`fields`] reads as empty once its value budget is spent.
-fn unread_stream(doc: &Document, field: ObjRef, key: &[u8]) -> bool {
+pub(crate) fn unread_stream(doc: &Document, field: ObjRef, key: &[u8]) -> bool {
+    holds(doc, field, key, |value| matches!(value, Object::Stream(s) if !s.raw.is_empty()))
+}
+
+/// Whether `field` has a `key`, its own or inherited, that passes `test`.
+pub(crate) fn holds(doc: &Document, field: ObjRef, key: &[u8], test: impl Fn(&Object) -> bool) -> bool {
     let mut node = Some(field);
     for _ in 0..64 {
         let Some(r) = node else { break };
         let obj = doc.get(r);
         let Some(d) = obj.as_dict() else { break };
         if let Some(value) = d.get(key) {
-            return matches!(&*doc.resolve(value), Object::Stream(s) if !s.raw.is_empty());
+            return test(&doc.resolve(value));
         }
         node = d.reference(b"Parent");
     }
@@ -990,12 +1019,13 @@ pub fn reset_with_formatting(
     let named: Option<std::collections::HashSet<&str>> = names.map(|n| n.iter().map(String::as_str).collect());
     let mut changed = 0;
     let mut redraw_fields = std::collections::HashSet::new();
-    for f in all.iter().filter(|f| named.as_ref().is_none_or(|n| n.contains(f.name.as_str()))) {
+    for joined in joined_fields(all.iter().filter(|f| named.as_ref().is_none_or(|n| n.contains(f.name.as_str())))) {
+        let f: &Field = &joined;
         // A default the reading didn't decode (its budget spent) is unknown, not empty: clearing
         // the field to nothing would lose the value it should go back to. A value it didn't decode
         // isn't known to be the default, so it is reset.
         let unread = |key: &[u8], read: &[String]| read.is_empty() && unread_stream(doc, f.obj, key);
-        if !default_value_known(doc, f) || (f.value == f.default && !unread(b"V", &f.value)) {
+        if !joined.default_known(doc) || (f.value == f.default && joined.is_settled(doc) && !unread(b"V", &f.value)) {
             continue;
         }
         let v = match f.kind {
@@ -1011,6 +1041,7 @@ pub fn reset_with_formatting(
         match write_value_impl(doc, &tmp, &v, scripts, true) {
             Ok(()) => {
                 changed += 1;
+                joined.share_value(doc)?;
                 if matches!(f.kind, FieldKind::Text | FieldKind::Combo | FieldKind::List) {
                     redraw_fields.insert(f.obj);
                 }

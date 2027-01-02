@@ -47,7 +47,6 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let value_set = {
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
             let vals = value_for(kind_of(c, name)?, strings(&arg(args, 0), c)?);
-            charge(c, name, |f| text_bytes(&f.value), text_bytes(&vals))?;
             write_value(c, name, vals)?;
             Ok(JsValue::undefined())
         }
@@ -277,13 +276,14 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         let i = arg(args, 0).to_number(c)? as usize;
         let on = args.get(1).is_none_or(JsValue::to_boolean);
         let export = f.options.get(i).map(|o| o.0.clone()).ok_or_else(|| error(format!("{} has no widget {i}", f.name)))?;
-        write(c, name, |f| {
-            if on {
-                f.value = vec![export];
-            } else if f.value.first() == Some(&export) {
-                f.value.clear();
-            }
-        })?;
+        let value = if on {
+            vec![export]
+        } else if f.value.first() == Some(&export) {
+            Vec::new()
+        } else {
+            f.value
+        };
+        crate::host::assign(c, name, &value)?;
         Ok(JsValue::undefined())
     }
     fn set_focus(_: &JsValue, _: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
@@ -453,8 +453,12 @@ pub(crate) fn reset_form(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
     // Keep the live shadow and the bounded host request in agreement, including clipped names.
     let Some(Request::Reset(names)) = h.requests.get(queued).cloned() else { return Ok(JsValue::undefined()) };
     let super::host::Host { fields, changed, .. } = &mut *h;
+    // Check boxes sharing a name are one field: one unknown default leaves them all as they are.
+    let unknown: std::collections::HashSet<String> =
+        fields.iter().filter(|f| f.kind == FieldType::CheckBox && !f.default_known).map(|f| f.name.clone()).collect();
     for (i, field) in std::sync::Arc::make_mut(fields).iter_mut().enumerate() {
         if field.default_known
+            && !(field.kind == FieldType::CheckBox && unknown.contains(&field.name))
             && !matches!(field.kind, FieldType::Button | FieldType::Signature)
             && (names.is_empty() || names.iter().any(|n| field.name == *n || field.name.strip_prefix(n).is_some_and(|rest| rest.starts_with('.'))))
         {

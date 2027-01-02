@@ -6,11 +6,11 @@
 //! calculation order, Format when the appearance is drawn — and applies what the script asks
 //! for: the event's value, `rc`, and changes to other fields.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
 
-use crate::{Field, FieldKind, FieldValue, FormError, fields, flags};
+use crate::{Field, FieldKind, FieldValue, FormError, fields, flags, joined_fields};
 
 /// The field events forms run scripts for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +273,30 @@ fn write_changed_value(doc: &mut Document, f: &Field, c: &FieldChange, value: &F
     crate::write_value(doc, &tmp, value, &mut NoScripts)
 }
 
+/// Write the value `v` that change `c` gives field `f` of `all`, without running its scripts. Check
+/// boxes sharing its name are one field, which takes the value. `/Ff` read-only stops a user, not a
+/// script, whichever box has the value. Returns whether it was written.
+fn write_script_value(doc: &mut Document, all: &[Field], f: &Field, c: &FieldChange, v: &[String]) -> Result<bool, FormError> {
+    let boxes = if f.kind == FieldKind::CheckBox { joined_fields(all.iter().filter(|x| x.kind == f.kind && x.name == f.name)) } else { Vec::new() };
+    let joined = boxes.first();
+    let f = joined.map_or(f, |boxes| boxes);
+    if f.value == v && joined.is_none_or(|boxes| boxes.is_settled(doc)) {
+        return Ok(false);
+    }
+    let value = match f.kind {
+        FieldKind::Text => FieldValue::Text(v.first().cloned().unwrap_or_default()),
+        FieldKind::CheckBox => f.check_box_value(v.first().map(String::as_str)),
+        FieldKind::Radio => FieldValue::Radio(v.first().cloned()),
+        FieldKind::Combo | FieldKind::List => FieldValue::Choice(v.to_vec()),
+        FieldKind::PushButton | FieldKind::Signature => return Ok(false),
+    };
+    write_changed_value(doc, f, c, &value)?;
+    if let Some(boxes) = joined {
+        boxes.share_value(doc)?;
+    }
+    Ok(true)
+}
+
 /// Collect the `/MK` object owners for any colour change in `changes`.
 fn mk_owners_for(doc: &Document, all: &[Field], changes: &[FieldChange]) -> std::collections::HashMap<ObjRef, Vec<ObjRef>> {
     let mut mk_owners: std::collections::HashMap<ObjRef, Vec<ObjRef>> = std::collections::HashMap::new();
@@ -316,21 +340,10 @@ fn apply_one_change(
     }
     if let Some(v) = &c.value
         && !except_object.map_or(c.name == except_name, |obj| f.obj == obj)
-        && *v != f.value
+        && write_script_value(doc, all, f, c, v)?
+        && c.formatted
     {
-        let value = match f.kind {
-            FieldKind::Text => Some(FieldValue::Text(v.first().cloned().unwrap_or_default())),
-            FieldKind::CheckBox => Some(f.check_box_value(v.first().map(String::as_str))),
-            FieldKind::Radio => Some(FieldValue::Radio(v.first().cloned())),
-            FieldKind::Combo | FieldKind::List => Some(FieldValue::Choice(v.clone())),
-            _ => None,
-        };
-        if let Some(value) = value {
-            write_changed_value(doc, f, c, &value)?;
-            if c.formatted {
-                crate::redraw_calculated_value(doc, f, v, scripts)?;
-            }
-        }
+        crate::redraw_calculated_value(doc, f, v, scripts)?;
     }
     let mut ff = f.flags;
     for (on, bit) in [(c.read_only, flags::READ_ONLY), (c.required, flags::REQUIRED)] {
@@ -446,6 +459,29 @@ fn apply_one_change(
     Ok(())
 }
 
+/// The value the last change of a batch gave the check boxes of each name.
+type Ticked<'a> = HashMap<&'a str, &'a [String]>;
+
+/// The value `c` gives the check box it targets.
+fn check_box_change<'a>(all: &[Field], c: &'a FieldChange) -> Option<&'a [String]> {
+    let f = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj))?;
+    c.value.as_deref().filter(|_| f.kind == FieldKind::CheckBox)
+}
+
+/// Whether `c` only gives a check box the value its name already got: check boxes sharing a name
+/// are one field, and a script that ticks one changes each of them.
+fn repeats_a_tick(all: &[Field], ticked: &Ticked, c: &FieldChange) -> bool {
+    let only_value = || FieldChange {
+        name: c.name.clone(),
+        object: c.object,
+        value: c.value.clone(),
+        formatted: c.formatted,
+        bound: c.bound,
+        ..FieldChange::default()
+    };
+    check_box_change(all, c).is_some_and(|v| ticked.get(c.name.as_str()) == Some(&v)) && *c == only_value()
+}
+
 /// Re-read `all` when `c` targets a field already mutated in this batch so value comparisons
 /// see the current state rather than the initial snapshot.
 fn refresh_if_touched(
@@ -494,10 +530,18 @@ pub(crate) fn apply_changes(
     let mut touched_objs = HashSet::new();
     let mut touched_names = HashSet::new();
 
+    let mut ticked = Ticked::new();
     for c in changes {
+        if repeats_a_tick(&all, &ticked, c) {
+            continue;
+        }
         refresh_if_touched(doc, &mut all, &mut touched_objs, &mut touched_names, c);
         apply_one_change(doc, &all, &mk_owners, c, (except, except_object), scripts)?;
         mark_touched(&all, &mut touched_objs, &mut touched_names, c);
+        // The event sets its own field's value, not this change.
+        if let Some(v) = check_box_change(&all, c).filter(|_| c.name != except) {
+            ticked.insert(&c.name, v);
+        }
     }
     Ok(())
 }
@@ -556,7 +600,12 @@ pub fn apply_script_changes_each(
     let mut touched_names = HashSet::new();
     let mut results = Vec::with_capacity(changes.len());
     let mut value_changed = false;
+    let mut ticked = Ticked::new();
     for c in changes {
+        if repeats_a_tick(&all, &ticked, c) {
+            results.push(Ok(()));
+            continue;
+        }
         refresh_if_touched(doc, &mut all, &mut touched_objs, &mut touched_names, c);
         let res = (|| -> Result<(), FormError> {
             for color in [&c.text_color, &c.fill_color, &c.stroke_color].into_iter().flatten() {
@@ -566,6 +615,11 @@ pub fn apply_script_changes_each(
         })();
         mark_touched(&all, &mut touched_objs, &mut touched_names, c);
         value_changed |= c.value.is_some() && res.is_ok();
+        match check_box_change(&all, c) {
+            Some(v) if res.is_ok() => drop(ticked.insert(&c.name, v)),
+            Some(_) => drop(ticked.remove(c.name.as_str())),
+            None => {}
+        }
         results.push(res);
     }
     if value_changed {

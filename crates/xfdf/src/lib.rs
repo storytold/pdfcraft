@@ -108,7 +108,7 @@ pub struct Report {
 
 /// Form data as XML, CSV or tab-delimited text (Acrobat's Export data formats).
 pub fn export_data(doc: &Document, format: Format) -> String {
-    let fields: Vec<(String, String)> = pdfcraft_forms::fields(doc)
+    let fields: Vec<(String, String)> = pdfcraft_forms::joined_fields(&pdfcraft_forms::fields(doc))
         .into_iter()
         .filter(|f| !matches!(f.kind, FieldKind::PushButton | FieldKind::Signature))
         .map(|f| {
@@ -116,7 +116,7 @@ pub fn export_data(doc: &Document, format: Format) -> String {
                 FieldKind::CheckBox | FieldKind::Radio if f.value.is_empty() => "Off".to_string(),
                 _ => f.export_values().join(", "),
             };
-            (f.name, v)
+            (f.name.clone(), v)
         })
         .collect();
     match format {
@@ -177,7 +177,7 @@ pub fn data_values(bytes: &[u8]) -> Result<Vec<(String, Vec<String>)>, DataError
     }
     if bytes.starts_with(b"%PDF") || bytes.windows(5).take(1024).any(|w| w == b"%PDF-") {
         let doc = Document::open(std::sync::Arc::new(bytes.to_vec())).map_err(|e| DataError::Malformed(e.to_string()))?;
-        return Ok(pdfcraft_forms::fields(&doc)
+        return Ok(pdfcraft_forms::joined_fields(&pdfcraft_forms::fields(&doc))
             .into_iter()
             .filter(|f| !matches!(f.kind, FieldKind::PushButton | FieldKind::Signature))
             .map(|f| {
@@ -186,7 +186,7 @@ pub fn data_values(bytes: &[u8]) -> Result<Vec<(String, Vec<String>)>, DataError
                 } else {
                     f.export_values()
                 };
-                (f.name, v)
+                (f.name.clone(), v)
             })
             .collect());
     }

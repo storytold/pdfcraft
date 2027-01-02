@@ -264,23 +264,46 @@ pub(crate) fn read(ctx: &Context, name: &FieldKey) -> JsResult<FieldState> {
 }
 
 pub(crate) fn write(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<()> {
-    write_index(ctx, name, change).map(|_| ())
-}
-
-/// [`write`] a new value, which the field shows through its Format script, as it shows a
-/// calculated one.
-pub(crate) fn write_value(ctx: &Context, name: &FieldKey, vals: Vec<String>) -> JsResult<()> {
-    let i = write_index(ctx, name, |f| f.value = vals)?;
-    host(ctx)?.borrow_mut().formatted.insert(i);
-    Ok(())
-}
-
-fn write_index(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<usize> {
     let i = field_index(ctx, name)?;
     let mut h = host(ctx)?.borrow_mut();
     let field = Arc::make_mut(&mut h.fields).get_mut(i).ok_or_else(|| error("the field is no longer available"))?;
     change(field);
     h.changed.insert(i);
+    Ok(())
+}
+
+/// [`assign`] a new value, which the field shows through its Format script, as it shows a
+/// calculated one.
+pub(crate) fn write_value(ctx: &Context, name: &FieldKey, vals: Vec<String>) -> JsResult<()> {
+    let i = assign(ctx, name, &vals)?;
+    host(ctx)?.borrow_mut().formatted.insert(i);
+    Ok(())
+}
+
+/// Give field `name` the value `vals`, and with a check box the others sharing its name: they are
+/// one field (ISO 32000-2 §12.7.4.2). Without room for them all in the text budget none changes.
+pub(crate) fn assign(ctx: &Context, name: &FieldKey, vals: &[String]) -> JsResult<usize> {
+    let i = field_index(ctx, name)?;
+    let mut h = host(ctx)?.borrow_mut();
+    let places: Vec<usize> = match h.fields.get(i) {
+        Some(own) if own.kind == FieldType::CheckBox => {
+            h.fields.iter().enumerate().filter(|(_, f)| f.kind == own.kind && f.name == own.name).map(|(j, _)| j).collect()
+        }
+        _ => vec![i],
+    };
+    let freed = places.iter().filter_map(|&j| h.fields.get(j)).fold(0usize, |n, f| n.saturating_add(text_bytes(&f.value)));
+    retain(&mut h, freed, text_bytes(vals).saturating_mul(places.len()))?;
+    let Host { fields, changed, .. } = &mut *h;
+    let shared = places.len() > 1;
+    for j in places {
+        if let Some(f) = Arc::make_mut(fields).get_mut(j) {
+            f.value = vals.to_vec();
+            f.value_written = shared;
+            if j == i || f.value_mixed {
+                changed.insert(j);
+            }
+        }
+    }
     Ok(i)
 }
 
@@ -310,6 +333,11 @@ pub(crate) fn charge(ctx: &Context, name: &FieldKey, old: impl FnOnce(&FieldStat
     let i = field_index(ctx, name)?;
     let mut h = host(ctx)?.borrow_mut();
     let freed = old(&h.fields[i]);
+    retain(&mut h, freed, new_bytes)
+}
+
+/// Count `new_bytes` of text in the place of `freed` ones in the run's retained-text budget.
+fn retain(h: &mut Host, freed: usize, new_bytes: usize) -> JsResult<()> {
     let total = h.retained.saturating_sub(freed).saturating_add(new_bytes);
     if total > xfa::MAX_PAYLOAD {
         return Err(error(format!("the fields' values and colours hold more than {} bytes of text", xfa::MAX_PAYLOAD)));
