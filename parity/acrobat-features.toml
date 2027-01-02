@@ -1009,8 +1009,8 @@ milestone = "M3"
 status = "shipped"
 commands = ["view.fit_width_scrolling"]
 tools = []
-evidence = ["crates/ui-egui/tests/it/view.rs::actual_size_fit_width_and_fit_page", "crates/ui-egui/tests/it/view.rs::rail_page_display_menu_offers_acrobats_view_choices"]
-notes = "View ▸ Fit to width (⌘2) and the rail's Page display menu's Fit to width scrolling (continuous scrolling at Fit width)"
+evidence = ["crates/ui-egui/tests/it/viewer.rs::fit_width_opens_with_the_first_narrow_page_in_view", "crates/ui-egui/tests/it/view.rs::actual_size_fit_width_and_fit_page", "crates/ui-egui/tests/it/view.rs::rail_page_display_menu_offers_acrobats_view_choices"]
+notes = "Continuous Fit Width brings an off-screen first page into view on open beside much wider pages. View ▸ Fit to width (⌘2) and the rail's Page display menu's Fit to width scrolling (continuous scrolling at Fit width)"
 
 [[feature]]
 id = "view.zoom-fit-height"
