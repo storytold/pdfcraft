@@ -13,8 +13,12 @@ pub struct ImportNode {
     pub ns: Option<String>,
     /// `(namespace, name, value)`.
     pub attrs: Vec<(Option<String>, String, String)>,
+    /// The text before the first child (all of it when there is none).
     pub text: String,
     pub children: Vec<ImportNode>,
+    /// The text after this element and before its next sibling: mixed content keeps its order,
+    /// as the data loader keeps it (XFA 3.3 p. 137, "Data Values Containing Mixed Content").
+    pub tail: String,
 }
 
 /// Deepest data an import keeps.
@@ -59,21 +63,28 @@ fn import_node(n: crate::xml::Node, depth: usize, budget: &mut ImportBudget) -> 
         budget.take_bytes(a.namespace().map_or(0, str::len).saturating_add(a.name().len()).saturating_add(a.value().len()))?;
         attrs.push((a.namespace().map(str::to_string), a.name().to_string(), a.value().to_string()));
     }
-    let mut children = Vec::new();
+    let mut children: Vec<ImportNode> = Vec::new();
     let mut text = String::new();
     for c in n.children() {
         if c.is_element() {
             children.push(import_node(c, depth + 1, budget)?);
         } else if let Some(t) = c.text() {
             budget.take_bytes(t.len())?;
-            text.push_str(t);
+            // Text after a child stays after it.
+            match children.last_mut() {
+                Some(prev) => prev.tail.push_str(t),
+                None => text.push_str(t),
+            }
         }
     }
     // A group's own text is layout whitespace.
-    if !children.is_empty() && text.trim().is_empty() {
+    if !children.is_empty() && text.trim().is_empty() && children.iter().all(|c| c.tail.trim().is_empty()) {
         text.clear();
+        for c in &mut children {
+            c.tail.clear();
+        }
     }
-    Ok(ImportNode { name: name.to_string(), ns: ns.map(str::to_string), attrs, text, children })
+    Ok(ImportNode { name: name.to_string(), ns: ns.map(str::to_string), attrs, text, children, tail: String::new() })
 }
 
 /// `nodes` as markup for a packet whose XFA data namespace prefix is `xfa` (declared where
@@ -135,6 +146,7 @@ fn serialize_node(n: &ImportNode, xfa: &str, out: &mut String, depth: usize) {
     out.push_str(&escape(&n.text).0);
     for c in &n.children {
         serialize_node(c, xfa, out, depth + 1);
+        out.push_str(&escape(&c.tail).0);
     }
     out.push_str(&format!("</{tag}>"));
 }
@@ -275,6 +287,17 @@ pub(super) fn datasets_packet(doc: &Document) -> Result<Option<String>, XfaError
         }
         Object::Stream(_) => text_of(&xfa),
         _ => Ok(None),
+    }
+}
+
+/// The `xfa:datasets` element as written (the namespaces it uses declared on it), as scripts
+/// read it (`xfa.datasets.saveXML()`), whether the XFA is split in packets or one XDP stream:
+/// `Ok(None)` when the form has none, an error when it can't be read.
+pub fn datasets_text(doc: &Document) -> Result<Option<String>, XfaError> {
+    let Some(packet) = datasets_packet(doc)? else { return Ok(None) };
+    match datasets_markup(&packet) {
+        Ok(m) => Ok(m.map(|(datasets, _)| datasets)),
+        Err(()) => Err(XfaError::Malformed("the XFA data could not be read".into())),
     }
 }
 
