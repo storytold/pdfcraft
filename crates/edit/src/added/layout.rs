@@ -1,4 +1,4 @@
-use super::types::{AddedImage, AddedText};
+use super::types::{AddedImage, AddedText, Family};
 use super::{
     Content, Document, EditError, GlyphError, Level, ObjRef, Object, ParagraphBidiInfo, ShapedScript, shape_arabic, shape_hebrew, shape_thai,
 };
@@ -200,10 +200,26 @@ fn undrawable_char(c: char) -> bool {
         && !pdfcraft_fonts::document_latin_fonts(false).into_iter().next().is_some_and(|f| pdfcraft_fonts::embedding::covers(f.bytes, &c.to_string()))
 }
 
-/// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding and not drawn
-/// with the bundled Inter face (Greek, Cyrillic), or not drawn with the craft-fonts Arabic (#125)
-/// or Hebrew (#128) face, or Arabic or Hebrew that the face can't draw (or that has no face to
-/// draw it). Page-content tools refuse such text; the Add-text editor keeps it open.
+/// The encoding `t` is drawn with in its own standard font when it has Central European letters
+/// (č ć đ ł ő …) the font carries but WinAnsi has no code for (#2098): WinAnsiEncoding with those
+/// letters at codes of their own in `/Differences`. `None` when the text is all WinAnsi, has a
+/// character the standard fonts lack (Greek, Cyrillic, comma-below letters ș ț, or Arabic, Hebrew
+/// and Thai), has more of the letters than codes to spare, or is in Courier, whose stand-in in a
+/// widely used viewer has no glyphs for them (review on #3076). Text with a letter outside WinAnsi
+/// and no such encoding is drawn whole in the bundled Inter face (#9016), or, with Arabic, Hebrew
+/// or Thai, laid out by `draw_shaped`.
+pub(super) fn latin_encoding(t: &AddedText) -> Option<pdfcraft_fonts::LatinEncoding> {
+    if t.family == Family::Courier || t.font_resource.is_some() {
+        return None;
+    }
+    pdfcraft_fonts::LatinEncoding::for_text(&t.text)
+}
+
+/// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding, the Central
+/// European letters its standard font carries ([`latin_encoding`], #2098) and the bundled Inter
+/// face (Greek, Cyrillic), or not drawn with the craft-fonts Arabic (#125) or Hebrew (#128) face,
+/// or Arabic or Hebrew that the face can't draw (or that has no face to draw it). Page-content
+/// tools refuse such text; the Add-text editor keeps it open.
 pub fn first_undrawable(t: &AddedText) -> Option<char> {
     if t.font_resource.is_some() {
         return None;
@@ -222,9 +238,13 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
         return Some(c);
     }
     if !shaped_by_a_face(t) {
-        // Drawn line by line in the item's standard font or the bundled Inter face (`\n` splits
-        // lines). Without the face that is also how `draw` redraws an existing item, so it's
-        // checked that way.
+        // Drawn line by line in the item's standard font, with codes of their own for the
+        // Central European letters it carries (#2098), or else whole in the bundled Inter face
+        // (`\n` splits lines). Without the face that is also how `draw` redraws an existing
+        // item, so it's checked that way.
+        if latin_encoding(t).is_some() {
+            return None;
+        }
         return t.text.split('\n').find_map(|line| line.chars().find(|c| undrawable_char(*c)));
     }
     // What `shaped_layout` leaves to the standard font or the bundled Inter face, exactly as
