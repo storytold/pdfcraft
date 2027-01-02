@@ -44,6 +44,9 @@ fmv-macos-events = "=0.1.0"
 # drawn on that one (src/compositor_gpu.rs). Both are already in the tree through winit.
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
+# Asks the X server which driver owns the screen (RandR providers), for the same choice. Already in
+# the tree through winit, with this feature.
+x11rb = { version = "0.13", default-features = false, features = ["randr"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # Whether the window is on Wayland, where it can't bring itself forward (src/single_instance.rs).
