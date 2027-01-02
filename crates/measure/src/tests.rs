@@ -881,3 +881,73 @@ fn listing_angles_without_a_scale_walks_the_page_tree_once() {
     // The public lookup still finds its page.
     assert_eq!(scale_at(&d, 0, [100.0, 100.0]).unwrap().unit, "in");
 }
+
+#[test]
+fn viewport_without_measure_falls_through_to_page_default_and_user_unit() {
+    // ISO 32000-1 Table 260 makes `/Measure` optional in a `/Viewport` dictionary;
+    // `/Measure null` (direct or indirect) is equivalent to omitting it (§7.3.9).
+    let d = fixture("", "/UserUnit 2 /VP [<< /Type /Viewport /BBox [0 0 300 300] /Name (Region) >>]", &[]);
+    let scale = scale_at(&d, 0, [50.0, 50.0]).unwrap();
+    close(scale.x, 2.0 / 72.0);
+    assert_eq!(scale.unit, "in");
+    assert_eq!(scale.ratio, format!("1 pt = {} in", 1.0 / 72.0));
+    let mm = scale_at_or(&d, 0, [50.0, 50.0], 25.4 / 72.0, "mm").unwrap();
+    close(mm.x, 2.0 * 25.4 / 72.0);
+    assert_eq!(mm.unit, "mm");
+
+    let direct_null = fixture("", "/UserUnit 3 /VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure null >>]", &[]);
+    close(scale_at(&direct_null, 0, [50.0, 50.0]).unwrap().x, 3.0 / 72.0);
+
+    let indirect_null = fixture("", "/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure 5 0 R >>]", &["null"]);
+    let scale = scale_at(&indirect_null, 0, [50.0, 50.0]).unwrap();
+    close(scale.x, 1.0 / 72.0);
+    assert_eq!(scale.unit, "in");
+}
+
+#[test]
+fn viewport_without_measure_falls_through_to_earlier_scaled_viewport() {
+    let measure = "<< /Type /Measure /Subtype /RL /R (1 pt = 2 m) /X [<< /Type /NumberFormat /U (m) /C 2 /D 100 /RD (,) >>] /D [<< /Type /NumberFormat /U (m) /C 1 /D 100 /RD (,) >>] /A [<< /Type /NumberFormat /U (sq m) /C 1 /RD (,) >>] >>";
+    let vps = format!(
+        "/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure {measure} >> << /Type /Viewport /BBox [50 50 250 250] /Name (NoMeasure) >> << /Type /Viewport /BBox [80 80 220 220] /Measure null >> << /Type /Viewport /BBox [90 90 210 210] /Measure 5 0 R >>]"
+    );
+    let angle = "<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle /Vertices [200 100 100 100 100 200] >>";
+    let mut d = fixture("", &format!("/Annots [6 0 R] {vps}"), &["null", angle]);
+
+    // Resolving a scale inside the later unscaled viewports uses the earlier scaled viewport.
+    let scale = scale_at(&d, 0, [100.0, 100.0]).unwrap();
+    close(scale.x, 2.0);
+    assert_eq!(scale.unit, "m");
+
+    // An angle without `/Measure` inside the unscaled top viewport picks up the earlier viewport's decimal comma.
+    let listing = list(&d);
+    assert!(listing.unsupported.is_empty(), "{:?}", listing.unsupported);
+    assert_eq!(listing.measurements.len(), 1);
+    assert_eq!(listing.measurements[0].reading.label, "90,0\u{b0}");
+
+    // Adding a distance measurement using the resolved scale inside the unscaled top viewport succeeds.
+    let mut m = new(Kind::Distance, vec![[100.0, 100.0], [103.0, 104.0]]);
+    m.scale = scale_at(&d, 0, m.points[0]).unwrap();
+    add(&mut d, &m, &Meta { date: None, id: "in-unscaled-vp".into() }).unwrap();
+    let listing = list(&d);
+    assert!(listing.unsupported.is_empty(), "{:?}", listing.unsupported);
+    assert_eq!(listing.measurements.len(), 2);
+    close(listing.measurements[1].reading.value, 10.0);
+}
+
+#[test]
+fn viewport_with_malformed_non_null_measure_still_errors() {
+    let valid = "<< /Type /Measure /Subtype /RL /R (1 pt = 2 m) /X [<< /Type /NumberFormat /U (m) /C 2 /D 100 >>] /D [<< /Type /NumberFormat /U (m) /C 1 /D 100 >>] /A [<< /Type /NumberFormat /U (sq m) /C 1 >>] >>";
+    let non_dict = fixture("", "/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure 42 >>]", &[]);
+    assert!(scale_at(&non_dict, 0, [50.0, 50.0]).is_err());
+
+    let incomplete = fixture("", "/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure << /Type /Measure /Subtype /RL >> >>]", &[]);
+    assert!(scale_at(&incomplete, 0, [50.0, 50.0]).is_err());
+
+    // Even over an earlier valid viewport, a malformed non-null `/Measure` on the top viewport still errors.
+    let indirect_geo = fixture(
+        "",
+        &format!("/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure {valid} >> << /Type /Viewport /BBox [50 50 200 200] /Measure 5 0 R >>]"),
+        &["<< /Type /Measure /Subtype /GEO >>"],
+    );
+    assert!(scale_at(&indirect_geo, 0, [100.0, 100.0]).unwrap_err().to_string().contains("rectilinear"));
+}
