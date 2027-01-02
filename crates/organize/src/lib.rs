@@ -27,6 +27,7 @@ mod pdfx;
 mod prune;
 mod scale;
 mod separation;
+mod structure;
 mod templates;
 mod transition;
 pub mod view;
@@ -294,7 +295,8 @@ pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organiz
     labels::drop_deleted_pages(doc, indices)?;
     // The deleted pages go for good: bookmarks, links and widgets that still point at one would
     // otherwise keep it, with its content, in the saved file. Their form widgets leave the form,
-    // and bookmarks and links that went to them lose that destination.
+    // bookmarks and links that went to them lose that destination, and their tagged content
+    // leaves the structure tree.
     let gone: Vec<ObjRef> = all.iter().map(|(r, _)| *r).filter(|r| !keep.iter().any(|(k, _)| k == r)).collect();
     // A widget a kept page still lists stays in the form: one signature widget can sit in the
     // /Annots of every page (a signature placed on all pages), and a page shows the
@@ -327,6 +329,7 @@ pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organiz
     }
     drop_widgets(doc, widgets)?;
     drop_destinations_to(doc, &gone, &keep)?;
+    structure::drop_structure_of(doc, &gone)?;
     // The plates of a preseparated page that stay list only each other.
     separation::drop_deleted_plates(doc, &keep.iter().map(|(r, _)| *r).collect::<Vec<_>>(), &gone)?;
     for r in gone {
