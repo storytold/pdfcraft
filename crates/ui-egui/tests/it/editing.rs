@@ -2357,11 +2357,21 @@ fn files_dropped_on_the_pages_panel_are_inserted_there() {
         app.set_option(&egui::Context::default(), "thumbnail-zoom", "50").unwrap();
     });
     // The top half of page 2's thumbnail: between pages 1 and 2.
+    let first = panel_thumb_rect(&h, "Page 1");
     let thumb = panel_thumb_rect(&h, "Page 2");
     h.hover_at(thumb.center() - egui::vec2(0.0, thumb.height() * 0.25));
     h.run_steps(2);
     h.input_mut().hovered_files = vec![egui::HoveredFile { path: Some("extra.pdf".into()), mime: String::new() }];
-    h.run_steps(2);
+    h.step();
+    // The drag runtime paints the insertion line at the end of the first hover pass.
+    // The grid reports the winning gap on the next pass.
+    let Some(craft::ui::runtime::drag::DropMark::Line { from, to, .. }) = craft::ui::runtime::drag::mark(&h.ctx) else {
+        panic!("the first hover should show an insertion line");
+    };
+    assert_eq!(from.y, to.y);
+    assert!(from.x.min(to.x) < thumb.center().x && thumb.center().x < from.x.max(to.x));
+    assert!(first.center().y < from.y && from.y < thumb.center().y);
+    h.step();
     assert_eq!(h.state().views[0].panel_gap, Some(1));
     drop_files(&mut h, vec![Dropped("extra.pdf", fixture(2)), Dropped("note.txt", b"a note".to_vec())]);
     h.run_steps(4);

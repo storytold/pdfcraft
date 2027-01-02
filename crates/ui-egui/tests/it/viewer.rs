@@ -2465,6 +2465,41 @@ fn pages_panel_harness(sizes: &[(u32, u32)]) -> Harness<'static, PdfCraftApp> {
     h
 }
 
+#[test]
+fn pages_panel_size_controls_span_the_header_actions() {
+    use craft::behavior::dock::{Action, Permissions};
+    use egui::accesskit::Role;
+
+    let mut h = pages_panel_harness(&[(200, 300); 12]);
+    for width in [None, Some(340.0), Some(260.0)] {
+        if let Some(width) = width {
+            Arc::make_mut(&mut h.state_mut().dock)
+                .apply(Action::resize_column(PanelId::Pages, width), false, |_| Permissions::ALL)
+                .expect("resize the Pages panel");
+            h.run_steps(6);
+        }
+        let panel = h.get_by_role_and_label(Role::TabPanel, "Page thumbnails").rect();
+        if let Some(width) = width {
+            assert!((panel.width() - width).abs() <= 1.0, "the panel resized to {width}: {panel:?}");
+        }
+        let close = h.get_by_label("Close Page thumbnails").rect();
+        let menu = h
+            .get_all_by_label("Panel Menu")
+            .map(|node| node.rect())
+            .find(|rect| panel.contains_rect(*rect) && rect.y_range().contains(close.center().y))
+            .expect("Pages menu on the same row as Close");
+        let smaller = h.get_by_label("Smaller Thumbnails").rect();
+        let larger = h.get_by_label("Larger Thumbnails").rect();
+        assert!(menu.right() < close.left());
+        assert!((menu.center().y - close.center().y).abs() <= 1.0);
+        assert!(smaller.x_range().contains(menu.center().x));
+        assert!(larger.x_range().contains(close.center().x));
+        assert!(smaller.y_range().contains(larger.center().y));
+        let (left, right) = (smaller.left() - panel.left(), panel.right() - larger.right());
+        assert!((left - right).abs() <= 1.0, "unequal insets: {left} and {right} in {panel:?}");
+    }
+}
+
 /// A thumbnail in the Pages panel (the panel lists pages as "Page n" buttons).
 fn thumbnail(h: &Harness<'static, PdfCraftApp>, label: &str) -> egui::Pos2 {
     h.get_all_by_label(label).find(is_thumbnail).expect("the Pages panel thumbnail").rect().center()
