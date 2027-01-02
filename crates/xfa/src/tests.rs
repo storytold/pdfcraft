@@ -2525,6 +2525,141 @@ fn xfa_bytes(doc: &Document) -> Vec<u8> {
     s.decoded_within(1 << 20).unwrap()
 }
 
+#[test]
+fn array_null_rules_use_only_the_named_template_packet() {
+    for (preamble, template) in [
+        ("", r#"<template><subform name="form"/></template>"#),
+        (
+            r#"<?xml version="1.0"?><p:xdp xmlns:p="http://ns.adobe.com/xdp/" xmlns:t="http://www.xfa.org/schema/xfa-template/3.3/">"#,
+            r#"<t:template><t:subform name="form"/></t:template>"#,
+        ),
+    ] {
+        check_null_packet(preamble, template);
+    }
+}
+
+fn check_null_packet(preamble: &str, template: &str) {
+    let data = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+        <d:dataDescription xmlns:d="http://ns.adobe.com/data-description/" name="form">
+        <master><stamp d:nullType="xsi"/></master></d:dataDescription>
+        <xfa:data><master><stamp>old</stamp></master></xfa:data></xfa:datasets>"#;
+    let mut doc = Document::open(Arc::new(shell(template))).unwrap();
+    let mut broken = Dict::new();
+    broken.set(b"Filter".to_vec(), Object::Name(b"FlateDecode".to_vec()));
+    let broken = pdfcraft_cos::Stream::from_raw(broken, b"broken".to_vec());
+    let mut parts = Vec::new();
+    for (name, packet) in [("preamble", Some(preamble)), ("template", Some(template)), ("config", None), ("datasets", Some(data))] {
+        let stream = packet.map_or_else(|| broken.clone(), |xml| pdfcraft_cos::Stream::flate(Dict::new(), xml.as_bytes()));
+        parts.push(Object::String(pdfcraft_cos::PdfString::literal(name.as_bytes().to_vec())));
+        parts.push(Object::Ref(doc.add(Object::Stream(stream))));
+    }
+    let template_ref = parts[3].as_ref().unwrap();
+    doc.update_dict(doc.root().unwrap(), |catalog| {
+        let mut acro = catalog.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+        acro.set(b"XFA".to_vec(), Object::Array(parts));
+        catalog.set(b"AcroForm".to_vec(), Object::Dict(acro));
+    })
+    .unwrap();
+    let path = som_to_path("master.stamp");
+    let report = write_data_value(&mut doc, &path, "").unwrap();
+    assert!(report.written && report.warnings.is_empty());
+    let packet = doc.get(report.stream.unwrap());
+    let Object::Stream(stream) = &*packet else { panic!("a stream") };
+    let xml = String::from_utf8(stream.decoded_within(1 << 20).unwrap()).unwrap();
+    let tree = crate::xml::Document::parse(&xml).unwrap();
+    let leaf = tree.descendants().find(|n| n.tag_name().name() == "data").unwrap().descendants().find(|n| n.tag_name().name() == "stamp").unwrap();
+    assert_eq!(leaf.attribute(("http://www.w3.org/2001/XMLSchema-instance", "nil")), Some("true"));
+
+    doc.set(template_ref, Object::Stream(broken));
+    let report = write_data_value(&mut doc, &path, "new").unwrap();
+    assert!(report.written && report.warnings.iter().any(|w| w.contains("template")));
+    let packet = doc.get(report.stream.unwrap());
+    let Object::Stream(stream) = &*packet else { panic!("a stream") };
+    let xml = String::from_utf8(stream.decoded_within(1 << 20).unwrap()).unwrap();
+    let tree = crate::xml::Document::parse(&xml).unwrap();
+    let leaf = tree.descendants().find(|n| n.tag_name().name() == "data").unwrap().descendants().find(|n| n.tag_name().name() == "stamp").unwrap();
+    assert_eq!(leaf.text(), Some("new"));
+    assert_eq!(leaf.attribute(("http://www.w3.org/2001/XMLSchema-instance", "nil")), None);
+    let report = remove_data_instance(&mut doc, &path).unwrap();
+    assert!(report.written && report.warnings.is_empty());
+}
+
+#[test]
+fn single_stream_reports_null_rules_skipped_without_a_root_name() {
+    let path = som_to_path("form[0].page1[0].country[0]");
+    let data = "<form><page1><country>CA</country></page1></form>";
+    let xdp = fields_template(data).replace(
+        "<xfa:data>",
+        r#"<d:dataDescription xmlns:d="http://ns.adobe.com/data-description/" name="form">
+          <form><page1 d:nullType="xsi"><country/></page1></form></d:dataDescription><xfa:data>"#,
+    );
+    let mut named = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let report = write_data_value(&mut named, &path, "").unwrap();
+    assert!(report.written && report.warnings.is_empty(), "{:?}", report.warnings);
+    let unnamed = xdp.replace(r#"<subform name="form" layout="tb">"#, r#"<subform layout="tb">"#);
+    assert_ne!(unnamed, xdp);
+    let mut doc = Document::open(Arc::new(shell(&unnamed))).unwrap();
+    let report = write_data_value(&mut doc, &path, "").unwrap();
+    assert!(report.written);
+    assert_eq!(report.warnings.iter().filter(|w| w.contains("template root could not be identified")).count(), 1, "{:?}", report.warnings);
+}
+
+#[test]
+fn cleared_data_uses_the_matching_descriptions_null_mode() {
+    let path = som_to_path("form[0].page1[0].country[0]");
+    let data = "<form><page1><country>CA</country><code>123</code></page1></form>";
+    let xdp = fields_template(data).replace(
+        "<xfa:data>",
+        r#"
+        <d:dataDescription xmlns:d="http://ns.adobe.com/data-description/" name="other"><form/></d:dataDescription>
+        <d:dataDescription xmlns:d="http://ns.adobe.com/data-description/" name="form">
+          <form><page1 d:nullType="xsi"><country/><code d:nullType="empty"/></page1></form>
+        </d:dataDescription><xfa:data>"#,
+    );
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    assert!(write_data_value(&mut doc, &path, "").unwrap().written);
+    assert!(write_data_value(&mut doc, &som_to_path("form[0].page1[0].code[0]"), "").unwrap().written);
+    let read = |doc: &Document, name: &str| {
+        let xml = String::from_utf8(xfa_bytes(doc)).unwrap();
+        let tree = crate::xml::Document::parse(&xml).unwrap();
+        let data = tree.descendants().find(|n| n.tag_name().name() == "data").unwrap();
+        let leaf = data.descendants().find(|n| n.tag_name().name() == name).unwrap();
+        (leaf.attribute(("http://www.w3.org/2001/XMLSchema-instance", "nil")).map(str::to_owned), leaf.text().unwrap_or_default().to_owned())
+    };
+    assert_eq!(read(&doc, "country"), (Some("true".into()), String::new()));
+    assert_eq!(read(&doc, "code"), (None, String::new()));
+    assert!(!write_data_value(&mut doc, &path, "").unwrap().written);
+    let mut saved = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    assert!(write_data_value(&mut saved, &path, "A&B").unwrap().written);
+    assert_eq!(read(&saved, "country"), (None, "A&B".into()));
+
+    let marked =
+        xdp.replace("<country>CA</country>", r#"<country xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="true" other="a&amp;b"/>"#);
+    let mut doc = Document::open(Arc::new(shell(&marked))).unwrap();
+    assert!(write_data_value(&mut doc, &path, "A&B").unwrap().written);
+    assert_eq!(read(&doc, "country"), (None, "A&B".into()));
+    assert!(String::from_utf8(xfa_bytes(&doc)).unwrap().contains(r#"other="a&amp;b""#));
+
+    let qualified = xdp.replace(r#"/" name="form">"#, r#"/" d:name="form">"#);
+    let mut doc = Document::open(Arc::new(shell(&qualified))).unwrap();
+    let field =
+        |value: &str| FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: "form.page1.country".into(), data: FieldData::Text(value.into()) };
+    let report = write_datasets(&mut doc, &[field("FR"), field("")]).unwrap();
+    assert!(!report.warnings.is_empty());
+    assert_eq!(read(&doc, "country"), (None, "FR".into()));
+    assert!(write_data_value(&mut doc, &path, "").unwrap().written);
+    assert_eq!(read(&doc, "country").0.as_deref(), Some("true"));
+
+    let page_data = qualified
+        .replace("<form/>", r#"<master><stamp d:nullType="xsi"/></master>"#)
+        .replace(r#"name="other""#, r#"name="master""#)
+        .replace("<form><page1 d:nullType", r#"<master><stamp d:nullType="empty"/></master><form><page1 d:nullType"#)
+        .replace("<xfa:data>", "<xfa:data><master><stamp>old</stamp></master>");
+    let mut doc = Document::open(Arc::new(shell(&page_data))).unwrap();
+    assert!(write_data_value(&mut doc, &som_to_path("master.stamp"), "").unwrap().written);
+    assert_eq!(read(&doc, "stamp"), (None, String::new()));
+}
+
 /// Writing field values into the datasets keeps every data node no field binds to as written,
 /// changes the bound values in place and adds a missing one beside them. Writing the same values
 /// again changes nothing, and a field bound to structured content is reported, not flattened.

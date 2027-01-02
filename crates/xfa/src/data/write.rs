@@ -197,6 +197,27 @@ fn put_stream(doc: &mut Document, old: Option<&Object>, reuse: Option<ObjRef>, b
 /// Longest packet text written (the packets together are read up to 64 MB).
 pub(super) const MAX_PACKET_WRITE: usize = 48 << 20;
 
+/// A template may use prefixes declared on the XDP root. Only read the preamble
+/// if the template cannot stand alone. No unrelated packet has to decode.
+fn array_template_name(doc: &Document, items: &[Object]) -> Option<String> {
+    let packet = |name: &str| {
+        let pair = items.chunks_exact(2).find(|pair| pair[0].as_string().is_some_and(|s| s.to_text() == name))?;
+        packet_text(doc, &pair[1], &mut Vec::new()).map(|(text, _)| text)
+    };
+    let template = packet("template")?;
+    super::merge::packet_template_name(&template).or_else(|| {
+        let preamble = packet("preamble")?;
+        let options = craft_xml::Options { strict: true, doctype: craft_xml::Doctype::Reject, ..Default::default() };
+        let mut events = options.events(preamble.as_bytes());
+        let craft_xml::Event::Start { name, .. } = events.next().ok()?? else { return None };
+        let open = preamble.get(events.span())?;
+        if open.len() + template.len() + name.len() + 3 > crate::packets::MAX_TEMPLATE_TEXT {
+            return None;
+        }
+        super::merge::packet_template_name(&format!("{open}{template}</{name}>"))
+    })
+}
+
 pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
     let mut report = DatasetsWrite::default();
     if ops.is_empty() {
@@ -220,7 +241,18 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
                     let Some((text, encoding)) = packet_text(doc, &existing, warnings) else { return Ok(report) };
-                    let Some(t) = merge_all(&text, Within::Packet, ops, warnings, &mut removed) else { return Ok(report) };
+                    // Only a value write needs the optional template. Other
+                    // packets may be unreadable or lack an enclosing XDP.
+                    let root_name = if text.contains("dataDescription") && ops.iter().any(|op| matches!(op, Op::Values(_))) {
+                        let name = array_template_name(doc, &items);
+                        if name.is_none() {
+                            warnings.push(super::merge::NO_TEMPLATE_ROOT.into());
+                        }
+                        name
+                    } else {
+                        None
+                    };
+                    let Some(t) = merge_all(&text, Within::Packet, root_name.as_deref(), ops, warnings, &mut removed) else { return Ok(report) };
                     if !readable(&t, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -236,7 +268,8 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                     let Some(first) = ops.iter().position(|op| matches!(op, Op::Values(_))) else { return Ok(report) };
                     let Some(Op::Values(wants)) = ops.get(first) else { return Ok(report) };
                     let fresh = fresh_datasets(&build_children(wants, warnings));
-                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed).unwrap_or(fresh);
+                    let text =
+                        merge_all(&fresh, Within::Packet, None, ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed).unwrap_or(fresh);
                     if !readable(&text, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -251,7 +284,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
         }
         Object::Stream(_) => {
             let Some((text, encoding)) = packet_text(doc, &xfa, warnings) else { return Ok(report) };
-            let Some(new) = merge_all(&text, Within::Xdp, ops, warnings, &mut removed) else { return Ok(report) };
+            let Some(new) = merge_all(&text, Within::Xdp, None, ops, warnings, &mut removed) else { return Ok(report) };
             if !readable(&new, Within::Xdp, warnings) {
                 return Ok(report);
             }
