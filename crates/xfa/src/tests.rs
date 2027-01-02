@@ -2470,6 +2470,37 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn non_interactive_percentage_pictures_scale_exact_decimal_values() {
+    let field = |name: &str, picture: &str| {
+        format!(
+            r#"
+        <field name="{name}" access="nonInteractive" w="4in" h="20pt"><ui><numericEdit/></ui>
+        <value><decimal>0.075</decimal></value><format><picture>{picture}</picture></format></field>"#
+        )
+    };
+    let body = [
+        field("share", "num{zz9%}"),
+        field("gain", "num(en_US){zzz,zz9.99%}"),
+        field("default", "num{zz9.99%}"),
+        field("raw", "num{{bad}}"),
+        field("precise", "num{zz9.9%}"),
+    ]
+    .concat();
+    let xml = one_area_form(r#"layout="tb""#, &body).replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+        <form><share>0.37</share><gain>23.456</gain><raw>0.18</raw><precise>0.123456</precise></form>
+        </xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    assert_eq!(texts(&form.pages[0]), ["37%", "2,345.60%", "7.50%", "0.18", "0.123456"]);
+    let data = parse_datasets(&xml).unwrap();
+    let (tpl, _) = parse(&xml).unwrap();
+    let scripts = form_tree(&tpl, Some(&data), &Overrides::default());
+    assert_eq!(node_at(&scripts.root, "form[0].share[0]").unwrap().value, "0.37");
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));

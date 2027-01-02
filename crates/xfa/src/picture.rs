@@ -5,6 +5,53 @@ use crate::data::{date_letters, iso_to_pattern, pattern_to_iso, template_field};
 use crate::layout::date_pattern;
 use crate::model::{Template, Ui};
 
+/// Exact, unsigned percentages with optional leading digits and fixed decimal places
+/// (XFA 3.3, example 26.27). Leave a value that needs rounding or a wider picture as is.
+pub(crate) fn percentage(picture: &str, value: &str) -> Option<String> {
+    let (locale, body) = picture.trim().split_once('{')?;
+    if !matches!(locale, "num" | "num(en_US)") || body.len() > 64 {
+        return None;
+    }
+    let mask = body.strip_suffix("%}")?;
+    let (whole, places) = match mask.split_once('.') {
+        Some((w, f)) if !f.is_empty() && f.bytes().all(|b| b == b'9') => (w, f.len()),
+        Some(_) => return None,
+        None => (mask, 0),
+    };
+    let grouped = whole == "zzz,zz9";
+    if !grouped && !whole.strip_suffix('9')?.bytes().all(|b| b == b'z') {
+        return None;
+    }
+    // Move the decimal point in text to keep every significant digit.
+    let value = value.trim();
+    let (integer, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if integer.is_empty() || !integer.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let integer = integer.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    let width = whole.len() - usize::from(grouped);
+    if integer.len() > width || fraction.len() > places + 2 {
+        return None;
+    }
+    let padded = format!("{fraction:0<length$}", length = places + 2);
+    let scaled = format!("{integer}{}", padded.get(..2)?);
+    let digits = scaled.trim_start_matches('0');
+    if digits.len() > width {
+        return None;
+    }
+    let mut shown = if digits.is_empty() { "0".into() } else { digits.to_string() };
+    if grouped && shown.len() > 3 {
+        shown.insert(shown.len() - 3, ',');
+    }
+    if places > 0 {
+        shown.push('.');
+        shown.push_str(padded.get(2..)?);
+    }
+    shown.push('%');
+    Some(shown)
+}
+
 /// The alternatives of a picture clause: its parts between `|`s that aren't inside braces or
 /// quotes.
 pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
