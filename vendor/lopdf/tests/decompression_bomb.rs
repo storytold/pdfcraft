@@ -316,3 +316,27 @@ fn object_stream_bomb_is_rejected_with_limit() {
         Ok(_) => panic!("object stream bomb was not caught"),
     }
 }
+
+#[test]
+fn lenient_load_propagates_object_stream_limits() {
+    let mut doc = Document::with_version("1.5");
+    let mut catalog = Dictionary::new();
+    catalog.set("Type", "Catalog");
+    let root = doc.add_object(catalog);
+    doc.trailer.set("Root", root);
+    let mut stream = flate_stream(flate_bomb(MIB));
+    // save_to skips ObjStm dictionaries. Use an equal-length type until after serialization.
+    stream.dict.set("Type", "TmpStm");
+    stream.dict.set("N", 1i64);
+    stream.dict.set("First", 0i64);
+    doc.add_object(stream);
+    let mut pdf = Vec::new();
+    doc.save_to(&mut pdf).unwrap();
+    let at = pdf.windows(6).position(|word| word == b"TmpStm").unwrap();
+    pdf[at..at + 6].copy_from_slice(b"ObjStm");
+    let options = LoadOptions::with_max_decompressed_size(4096);
+    assert!(matches!(
+        Document::load_mem_with_options(&pdf, options),
+        Err(Error::Decompress(DecompressError::MemoryLimitExceeded { limit: 4096 }))
+    ));
+}

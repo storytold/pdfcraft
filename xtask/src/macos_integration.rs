@@ -179,7 +179,9 @@ fn write_pdf_report(report: &mut String, pdf: &Path) -> anyhow::Result<()> {
         bail!("PDF {} exceeds the {MAX_PDF_BYTES}-byte diagnostic limit", pdf.display());
     }
     let bytes = fs::read(pdf).with_context(|| format!("read PDF {}", pdf.display()))?;
-    let doc = lopdf::Document::load_mem(&bytes).with_context(|| format!("parse PDF {}", pdf.display()))?;
+    // A stream that inflates past the limit while loading is refused, not decompressed in full.
+    let doc = lopdf::Document::load_mem_with_options(&bytes, lopdf::LoadOptions::with_max_decompressed_size(256 << 20))
+        .with_context(|| format!("parse PDF {}", pdf.display()))?;
     let pages = doc.get_pages();
     writeln!(report, "pdf: {} ({} bytes)", pdf.display(), bytes.len())?;
     writeln!(report, "  pages: {}", pages.len())?;
