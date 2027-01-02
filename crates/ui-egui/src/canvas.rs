@@ -342,6 +342,8 @@ pub struct PageSession {
     /// Addresses written as plain text on a page (#4207), with the text layer they were found in.
     pub(crate) text_links: HashMap<usize, (Arc<PageText>, Arc<[TextLink]>)>,
     pub(crate) text_failed: HashSet<usize>,
+    /// Whether each text markup covers text on its page's layer, for the menus' "Copy text" rows.
+    pub(crate) mark_cover: crate::app::MarkCover,
     /// The background jobs that extract text layers, made on the first pass that has the app's job host.
     // PLAN: pdf-canvas-w10's `want_text` and `cache.rs` read `text_queue` as a `JobQueue`; they take this `Option`
     // (`as_mut()`), since a `JobQueue` needs the host's jobs and `DocView::new` has none.
@@ -473,6 +475,7 @@ impl PageSession {
             selection_footer_percent: 0,
             text_links: HashMap::new(),
             text_failed: HashSet::new(),
+            mark_cover: Default::default(),
             text_queue: None,
             text_renderer: Default::default(),
             highlight_fields,
@@ -2444,6 +2447,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         )
     };
     let mut open_props: Option<(usize, usize)> = None;
+    let mut copy_text: Option<(usize, usize)> = None;
     let mut recolour: Option<pdfcraft_engine::Rgb> = None;
     let mut image_action = pick.image;
     match pick.canvas {
@@ -2457,10 +2461,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         }
         Some(comments::CanvasAction::Properties(p, i)) => open_props = Some((p, i)),
         Some(comments::CanvasAction::Colour(c)) => recolour = Some(c),
-        Some(comments::CanvasAction::CopyText(text)) => {
-            // A refused write says why itself.
-            app.put_text(&text);
-        }
+        Some(comments::CanvasAction::CopyText(p, i)) => copy_text = Some((p, i)),
         // Other…: the picker's answer colours every selected comment, as a colour cell does.
         Some(comments::CanvasAction::ColourRequest(request)) => {
             app.open_colour_picker(crate::colour_picker::PickerHost::App, request, |app: &mut PdfCraftApp, ctx: &egui::Context, colour| {
@@ -2480,6 +2481,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let link_open = follow_link(app, ui.ctx(), index, clicked_link, javascript_link);
     let tool = finish_sign_requests(app, ui.ctx(), index, tool, body_out.area_choice);
     app.quick_tool = tool;
+    if let Some((p, i)) = copy_text {
+        app.copy_comment_text(index, p, i);
+    }
     let requests = FrameRequests {
         open_props,
         field_props,

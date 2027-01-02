@@ -1,9 +1,12 @@
 use craft::host::queue::Priority;
 // PLAN: needs the `platform-clipboard` feature on the `craft` dependency in crates/ui-egui/Cargo.toml (owner: pdf-hub-w1); `craft::platform::clipboard` exists only with it
-use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
+use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT, Written};
 
 #[cfg(target_os = "linux")]
 mod wayland;
+
+mod marked;
+pub(crate) use marked::{CopyText, Mark, MarkCover, TextFields};
 
 use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
 use crate::state::CopyStep;
@@ -104,14 +107,41 @@ impl PdfCraftApp {
     /// Writes `text` to the clipboard; says why when it can't. Silent when automation's input is
     /// fenced off from the user's clipboard.
     pub(crate) fn put_text(&mut self, text: &str) -> bool {
+        self.write_text(text).is_some()
+    }
+
+    fn write_text(&mut self, text: &str) -> Option<Written> {
         match self.clipboard.write_text(text) {
-            Ok(_) => true,
+            Ok(written) => Some(written),
             Err(e) => {
                 if let Some(t) = e.text() {
                     self.notify(crate::i18n::platform_text(t));
                 }
-                false
+                None
             }
+        }
+    }
+
+    /// A note or marked-text write supersedes pending text only when it actually lands.
+    fn put_text_superseding(&mut self, text: &str) -> bool {
+        if matches!(self.write_text(text), Some(Written::Written)) {
+            self.cancel_text_copies();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Writes `image` to the clipboard. A write that lands supersedes a whole-document text copy
+    /// still being read; one that fails, or is fenced off from the user's clipboard, leaves it.
+    pub(crate) fn put_image(&mut self, image: &ClipboardImage) -> Result<(), String> {
+        match self.clipboard.write_image(image) {
+            Ok(Written::Written) => {
+                self.cancel_text_copies();
+                Ok(())
+            }
+            Ok(Written::Fenced) => Ok(()),
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -123,7 +153,7 @@ impl PdfCraftApp {
 
     /// Queues `job`, the copy of document `id`'s text: run whole on a lane, or a page read at a
     /// time when the app runs it itself ([`Self::drain_text_copies`]).
-    fn submit_text_copy(&self, id: DocId, job: DocumentCopyJob) {
+    pub(super) fn submit_text_copy(&self, id: DocId, job: DocumentCopyJob) {
         let reads = if self.text_copies_inline { 1 } else { usize::MAX };
         self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.run(cancel, reads).unwrap_or(CopyStep::Done(String::new())));
     }
@@ -149,8 +179,9 @@ impl PdfCraftApp {
                     }
                     self.put_text(&text);
                 }
+                CopyStep::Marked(text) if wanted => self.put_marked(text.as_deref().map_err(|e| *e)),
                 CopyStep::More(job) if wanted => self.submit_text_copy(done.key, *job),
-                CopyStep::Done(_) | CopyStep::More(_) => {}
+                CopyStep::Done(_) | CopyStep::Marked(_) | CopyStep::More(_) => {}
             }
         }
         let views = &self.views;
