@@ -137,6 +137,17 @@ impl Layouter<'_> {
             // it is typed in.
             let time = crate::data::is_time_field(f)
                 .then(|| f.display_picture.as_deref().and_then(crate::data::time_letters).unwrap_or_else(|| crate::data::time_pattern(f)));
+            let date_picture = f.display_picture.as_deref().or(f.picture.as_deref());
+            let months = date_picture.filter(|p| p.len() <= 1024 && p.contains("MMMM")).and_then(|picture| {
+                let locale = picture
+                    .split_once('{')
+                    .and_then(|(head, _)| head.trim().split_once('('))
+                    .filter(|(category, _)| category.trim().eq_ignore_ascii_case("date"))
+                    .and_then(|(_, locale)| locale.strip_suffix(')'))
+                    .map(str::trim)
+                    .or_else(|| f.common.props.attrs.iter().find(|(k, _)| k == "locale").map(|(_, v)| v.as_str()))?;
+                self.tpl.month_names.get(locale)
+            });
             let data_value = f
                 .draws_data_as_text()
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
@@ -146,9 +157,10 @@ impl Layouter<'_> {
                     Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
-                    Ui::DateTimeEdit => Value::Text(iso_to_pattern(
+                    Ui::DateTimeEdit => Value::Text(crate::data::date_with_months(
                         &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
-                        &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
+                        &date_pattern(date_picture),
+                        months,
                     )),
                     Ui::ChoiceList => Value::Text(labels(&v)),
                     _ => Value::Text(v.to_string()),
@@ -159,12 +171,9 @@ impl Layouter<'_> {
             let shown_default = match (&data_value, &f.value) {
                 (None, Value::Text(v)) if f.ui == Ui::ChoiceList => Some(Value::Text(labels(v))),
                 (None, Value::Text(v)) if let Some(pattern) = &time => Some(Value::Text(crate::data::canonical_to_pattern(v, pattern))),
-                (None, Value::Text(v)) if f.ui == Ui::DateTimeEdit => f
-                    .display_picture
-                    .as_deref()
-                    .or(f.picture.as_deref())
-                    .and_then(crate::data::date_letters)
-                    .map(|pattern| Value::Text(canonical_date_in(v, &pattern))),
+                (None, Value::Text(v)) if f.ui == Ui::DateTimeEdit => {
+                    date_picture.and_then(crate::data::date_letters).map(|pattern| Value::Text(canonical_date_with_months(v, &pattern, months)))
+                }
                 _ => None,
             };
             let value = data_value.as_ref().or(shown_default.as_ref()).unwrap_or(&f.value);
@@ -382,8 +391,12 @@ fn widget_border(b: Option<&Border>, check: bool) -> WidgetBorder {
 /// A template's canonical date `v` (ISO `2016-10-11`, or its basic form `20161011`) written in
 /// `pattern`; anything else as it is.
 pub(super) fn canonical_date_in(v: &str, pattern: &str) -> String {
+    canonical_date_with_months(v, pattern, None)
+}
+
+fn canonical_date_with_months(v: &str, pattern: &str, months: Option<&[String; 12]>) -> String {
     match ["yyyy-mm-dd", "yyyymmdd"].iter().find_map(|p| pattern_to_iso(v, p)) {
-        Some(iso) => iso_to_pattern(&iso, pattern),
+        Some(iso) => crate::data::date_with_months(&iso, pattern, months),
         None => v.to_string(),
     }
 }
