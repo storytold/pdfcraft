@@ -157,17 +157,58 @@ fn query_flag(key: &str) -> bool {
     params.has(key) && params.get(key).as_deref() != Some("0") && params.get(key).as_deref() != Some("false")
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn check_content_length(header: Option<&str>, limit: u64) -> Result<Option<usize>, String> {
+    let Some(raw) = header else { return Ok(None) };
+    let Ok(len) = raw.trim().parse::<u64>() else { return Ok(None) };
+    if len > limit {
+        return Err(format!("file is {len} bytes, over the {} MiB limit", limit >> 20));
+    }
+    Ok(usize::try_from(len).ok())
+}
+
 #[cfg(target_arch = "wasm32")]
 async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
-    use eframe::wasm_bindgen::JsCast;
+    use eframe::wasm_bindgen::{JsCast, JsValue};
     let window = web_sys::window().ok_or("no window")?;
     let resp = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url)).await.map_err(|e| format!("{e:?}"))?;
     let resp: web_sys::Response = resp.dyn_into().map_err(|_| "not a response")?;
     if !resp.ok() {
         return Err(format!("HTTP {}", resp.status()));
     }
+    let content_length = resp.headers().get("content-length").ok().flatten();
+    let declared_len = check_content_length(content_length.as_deref(), host::MAX_OPEN_BYTES)?;
+    let max_bytes = usize::try_from(host::MAX_OPEN_BYTES).unwrap_or(usize::MAX);
+    if let Some(body) = resp.body() {
+        let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().dyn_into().map_err(|_| "not a stream reader")?;
+        let mut out = Vec::with_capacity(declared_len.unwrap_or(0).min(max_bytes));
+        let done_key = JsValue::from_str("done");
+        let value_key = JsValue::from_str("value");
+        loop {
+            let next = wasm_bindgen_futures::JsFuture::from(reader.read()).await.map_err(|e| format!("{e:?}"))?;
+            let done = js_sys::Reflect::get(&next, &done_key).map_err(|e| format!("{e:?}"))?.as_bool().unwrap_or(false);
+            if done {
+                break;
+            }
+            let value = js_sys::Reflect::get(&next, &value_key).map_err(|e| format!("{e:?}"))?;
+            let chunk: js_sys::Uint8Array = value.dyn_into().map_err(|_| "unexpected stream chunk")?;
+            let chunk_len = usize::try_from(chunk.byte_length()).map_err(|_| format!("file exceeds the {} MiB limit", host::MAX_OPEN_BYTES >> 20))?;
+            if out.len().saturating_add(chunk_len) > max_bytes {
+                let _ = reader.cancel();
+                return Err(format!("file exceeds the {} MiB limit", host::MAX_OPEN_BYTES >> 20));
+            }
+            let start = out.len();
+            out.resize(start + chunk_len, 0);
+            chunk.copy_to(&mut out[start..]);
+        }
+        return Ok(out);
+    }
     let buf = wasm_bindgen_futures::JsFuture::from(resp.array_buffer().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("{e:?}"))?;
-    Ok(js_sys::Uint8Array::new(&buf).to_vec())
+    let view = js_sys::Uint8Array::new(&buf);
+    if u64::from(view.byte_length()) > host::MAX_OPEN_BYTES {
+        return Err(format!("file is {} bytes, over the {} MiB limit", view.byte_length(), host::MAX_OPEN_BYTES >> 20));
+    }
+    Ok(view.to_vec())
 }
 
 /// The app's canvas: the one element `index.html` and every embedding page must provide, with
@@ -283,4 +324,25 @@ mod host {
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
     eprintln!("pdfcraft-web targets wasm32: run `trunk serve` or `trunk build --release` in apps/pdfcraft-web");
+}
+
+#[cfg(test)]
+mod fetch_limit_tests {
+    use super::check_content_length;
+
+    const LIMIT: u64 = 512 << 20;
+
+    #[test]
+    fn accepts_missing_or_within_limit_content_length() {
+        assert_eq!(check_content_length(None, LIMIT), Ok(None));
+        assert_eq!(check_content_length(Some("not-a-number"), LIMIT), Ok(None));
+        assert_eq!(check_content_length(Some("1024"), LIMIT), Ok(Some(1024)));
+        assert_eq!(check_content_length(Some(&LIMIT.to_string()), LIMIT), Ok(usize::try_from(LIMIT).ok()));
+    }
+
+    #[test]
+    fn rejects_content_length_above_limit() {
+        let over = (LIMIT + 1).to_string();
+        assert!(check_content_length(Some(&over), LIMIT).is_err());
+    }
 }
