@@ -84,6 +84,8 @@ Directory precedence stays the same: `$PDFCRAFT_MODELS`, the release-package loc
 The first directory with a complete supported pair wins, even if an earlier legacy pair precedes a later ONNX pair.
 
 The release-package locations are `models\` beside `pdfcraft.exe` (MSI, portable zip), `PdfCraft.app/Contents/Resources/models` (macOS), and `share/pdfcraft/models` beside `bin/` (deb, rpm, tar.gz, AppImage, Flatpak, FreeBSD).
+The standalone macOS CLI zip and Linux CLI tarball also carry a `models/` folder beside `pdfcraft-cli`, including the models' licence files and `ATTRIBUTION.txt`.
+They reuse the verified models staged for the desktop package; keep the folder beside the executable when installing the CLI.
 The web build does not include these models, and OCR remains limited to the Latin alphabet without accents.
 
 ### macOS
@@ -198,8 +200,8 @@ Locally: `dotnet tool install -g wix --version 5.0.2`, then `pwsh packaging/wind
 AppStream metainfo) and makes every format from it: an **AppImage** (any distribution, nothing to
 install), a **.deb** and an **.rpm** (built with [nfpm](https://nfpm.goreleaser.com) from
 `nfpm.yaml`; they integrate with the menu, MIME and icon caches), a **.tar.gz**, and a CLI-only
-**`pdfcraft-cli-<v>-linux-<arch>.tar.gz`** (the stripped `pdfcraft-cli` plus the licences and
-README, for servers, CI and agent sandboxes). `--formats` picks a subset (`appimage deb rpm tar cli`).
+**`pdfcraft-cli-<v>-linux-<arch>.tar.gz`** (the stripped `pdfcraft-cli` plus the OCR models
+in `models/`, the licences and README, for servers, CI and agent sandboxes). `--formats` picks a subset (`appimage deb rpm tar cli`).
 
 The tree also carries the file managers' own entries that add "Combine files in PdfCraft" to the right-click menu of
 selected PDFs and pictures (#585): a KDE service menu for Dolphin (`kio-servicemenus/`, `usr/share/kio/servicemenus/`),
