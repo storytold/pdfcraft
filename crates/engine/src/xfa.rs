@@ -810,7 +810,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // pp. 221–222): a page area's, or one another field shares, as well.
         // A bound non-interactive field draws its data as text, with no widget to update: a new
         // value there is drawn only by laying the form out again.
-        let embedded = self.write_redraws(som, &path);
+        let embedded = self.write_redraws(&path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
@@ -970,7 +970,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
             let path = pdfcraft_xfa::data_path(self.tpl, &som);
-            self.reset_data(&som, path, text);
+            self.reset_data(path, text);
         }
         // Names no widget answers to may still name a floating field (below).
         let widgets = !listed.as_ref().is_some_and(Vec::is_empty);
@@ -989,7 +989,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let path = pdfcraft_xfa::data_path(self.tpl, som);
-            self.reset_data(som, path, data_text(info));
+            self.reset_data(path, data_text(info));
         }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
@@ -1012,22 +1012,21 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
-    /// Whether a new value in the data at `path`, the data of the field at `som`, changes what
-    /// the page draws, so the form is laid out again: text that embeds the field, or the field
-    /// drawn as text. A script may also have made the field non-interactive after the template
-    /// was read, which the template's own paths don't show.
-    fn write_redraws(&self, som: &str, path: &pdfcraft_xfa::DataPath) -> bool {
+    /// Whether a new value in the data at `path` changes what the page draws, so the form is laid
+    /// out again: text that embeds the field, or the field drawn as text. A script may also have
+    /// made a field bound to that data non-interactive after the template was read, which the
+    /// template's own paths don't show.
+    fn write_redraws(&self, path: &pdfcraft_xfa::DataPath) -> bool {
         pdfcraft_xfa::path_is_embedded(self.tpl, path)
             || pdfcraft_xfa::path_is_drawn(self.tpl, path)
-            || self.ov.access.get(som).is_some_and(|a| a == "nonInteractive")
+            || pdfcraft_xfa::path_is_made_non_interactive(self.tpl, &self.ov, path)
     }
 
-    /// Put a reset's `text` in the data at `path` of the field at `som`, unless it already holds
-    /// it: a multi-select list's picks (`value` elements) are compared as its lines (the write
-    /// replaces them).
-    fn reset_data(&mut self, som: &str, path: pdfcraft_xfa::DataPath, text: String) {
+    /// Put a reset's `text` in the data at `path`, unless it already holds it: a multi-select
+    /// list's picks (`value` elements) are compared as its lines (the write replaces them).
+    fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
         if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
-            self.embedded_changed |= self.write_redraws(som, &path);
+            self.embedded_changed |= self.write_redraws(&path);
             self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
             self.changes.values += 1;
         }
@@ -1426,10 +1425,13 @@ pub(crate) fn relayout_changed_text(
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
         None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(current).map_err(|e| e.to_string())?),
     };
+    let ov = pdfcraft_xfa::overrides(current);
     let reflow = changed.any(|som| {
+        let path = pdfcraft_xfa::data_path(&template, &som);
         pdfcraft_xfa::field_grows_with_text(&template, &som)
             || pdfcraft_xfa::field_is_embedded(&template, &som)
-            || pdfcraft_xfa::path_is_drawn(&template, &pdfcraft_xfa::data_path(&template, &som))
+            || pdfcraft_xfa::path_is_drawn(&template, &path)
+            || pdfcraft_xfa::path_is_made_non_interactive(&template, &ov, &path)
     });
     drop(changed);
     if !reflow {

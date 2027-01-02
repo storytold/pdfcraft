@@ -937,6 +937,14 @@ pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.drawn_paths.is_empty() && tpl.drawn_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
 
+/// Does `path` hold the data of a field that `ov` makes non-interactive, whatever the template
+/// says? Its data is then drawn as text, so a new value there needs the form laid out again. Any
+/// field bound to the same data counts, not only the one written: an area between two fields
+/// leaves their data path the same.
+pub fn path_is_made_non_interactive(tpl: &Template, ov: &Overrides, path: &crate::DataPath) -> bool {
+    ov.access.iter().any(|(som, access)| access == "nonInteractive" && data_path(tpl, som) == *path)
+}
+
 /// The display picture a script's snapshot formats the field's value through, if it has one.
 /// Only a date-time field shows a time through its picture; the same fallback as its page
 /// applies when the display picture is missing or unsupported.
