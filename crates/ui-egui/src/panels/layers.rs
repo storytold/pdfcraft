@@ -2,12 +2,13 @@
 //! menu's rows.
 // PLAN: assumed `super::right::PanelResult` (pdf-chrome-w13).
 
-use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, SelectionChange};
+use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Mixed, SelectionChange};
 use craft::keymap::CommandRef;
-use craft::ui::contract::{CollectionEvent, ColumnSpec, SelectMode, ShowCollection as _};
+use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::list::{List, ListRow, RowInk, ToggleCell};
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::env::Label;
+use craft::ui::text::TextField;
 use pdfcraft_render::{DocInfo, LayerItem};
 
 use super::empty_state;
@@ -20,6 +21,8 @@ const EYE: ColumnKey = ColumnKey::new("eye");
 const NAME: ColumnKey = ColumnKey::new("name");
 /// The deepest level of `/Order` shown indented; deeper rows stay at it.
 const MAX_DEPTH: usize = 8;
+/// /Order can repeat a long name thousands of times. Bound the text folded per row.
+const SEARCH_CHARS: usize = 1024;
 
 /// The `/Order` rows, keyed by their position in `info.layer_order`.
 struct Order<'a>(&'a DocInfo);
@@ -31,6 +34,10 @@ impl Order<'_> {
             Some(LayerItem::Layer(li)) => Some(*li),
             _ => None,
         }
+    }
+
+    fn name(&self, at: usize) -> Option<&str> {
+        self.0.layers.get(self.layer(at)?).map(|l| l.name.as_str())
     }
 
     fn visible(&self, at: usize) -> bool {
@@ -45,6 +52,12 @@ impl DisplayOrder<usize> for Order<'_> {
 
     fn key(&self, at: usize) -> usize {
         at
+    }
+
+    // The filter needs the real depth to retain each matching layer's ancestors,
+    // even where the panel stops indenting deeper rows.
+    fn depth(&self, at: usize) -> usize {
+        self.0.layer_order.get(at).map_or(0, |row| row.depth)
     }
 
     fn index_of(&self, key: &usize) -> Option<usize> {
@@ -82,11 +95,29 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         return result;
     }
     let order = Order(info);
+    let query = ui
+        .push_id(("layer-search", id.0), |ui| match TextField::search(tl!("Search layers"), Bind::<String>::kept()).show(ui).shown {
+            Some(Mixed::Same(text)) => text.as_str().to_owned(),
+            _ => String::new(),
+        })
+        .inner;
+    if !query.trim().is_empty()
+        && (0..order.len()).filter_map(|at| order.name(at)).any(|name| name.len() > SEARCH_CHARS && name.chars().nth(SEARCH_CHARS).is_some())
+    {
+        craft::ui::display::Text::new(crate::i18n::fmt(
+            tl!("Search uses the first {n} characters of each layer name."),
+            &[("n", &SEARCH_CHARS.to_string())],
+        ))
+        .show(ui);
+    }
     let columns = vec![
         ColumnSpec::toggle(EYE, Label::Empty, craft::ui::contract::ToggleColumn::sweepable()).icon(IconId::new("eye")),
         ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
     ];
     let out = List::<usize>::new(tl!("Layers").to_string())
+        .id(egui::Id::unique(("layer-list", id.0)))
+        .empty(tl!("No matches."))
+        .filter(&query, |key| order.name(*key).map(|name| vec![name.chars().take(SEARCH_CHARS).collect::<String>().into()]).unwrap_or_default())
         .header(false)
         .tree(true)
         .natural_height(true)

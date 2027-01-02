@@ -166,3 +166,24 @@ fn the_layers_panel_shows_the_order_tree() {
     assert!(h.query_by_label("Red").is_none() && h.query_by_label("Green").is_none(), "no /Order: none presented");
     h.get_by_label("This document lists no layers to show.");
 }
+
+#[test]
+fn searching_layer_names_keeps_the_heading_and_original_toggle_target() {
+    let mut h =
+        harness_with(fixture_with("/Order [[(Colours) 5 0 R 6 0 R]]"), |app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
+    h.run_steps(2);
+    h.get_by_label("Search layers").click();
+    h.run_steps(1);
+    h.get_by_label("Search layers").type_text("gRÉe");
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TreeItem, "Colours");
+    assert!(h.query_by_role_and_label(Role::TreeItem, "Red").is_none());
+    assert_eq!(shown(&h), layers(true, false));
+    h.get_by_role_and_label(Role::TreeItem, "Green").click();
+    h.run_steps(3);
+    assert_eq!(shown(&h), layers(true, true));
+    h.get_by_label("Clear").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TreeItem, "Red");
+    assert_eq!(shown(&h), layers(true, true));
+}
