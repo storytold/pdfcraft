@@ -201,3 +201,59 @@ fn callout_restyle_preserves_custom_knee_and_handles_edge_cases() {
         assert!(stream.contains("(Check this)") && ys.len() == 1 && ys[0] > tb[1] + 6.0, "text stays unclipped: {ys:?}");
     }
 }
+
+#[test]
+fn border_width_change_ignores_callout_line_unless_intent_is_callout() {
+    // Non-callout FreeText annotations carrying `/CL` (direct typewriter, indirect typewriter, or
+    // omitted `/IT`) draw no leader line and must keep their `/Rect` without synthesizing `/RD`
+    // when the border width changes.
+    let non_callout_cases: [(&str, &str, &[u8]); 3] = [
+        ("direct typewriter", "/IT /FreeTextTypeWriter", b"null"),
+        ("indirect typewriter", "/IT 5 0 R", b"/FreeTextTypeWriter"),
+        ("omitted intent", "", b"null"),
+    ];
+    for (label, it, indirect_it) in non_callout_cases {
+        let annot = format!(
+            "<< /Type /Annot /Subtype /FreeText {it} /Rect [100 300 250 400] /CL [50 50 300 600] /LE /OpenArrow /DA (0 g /Helv 10 Tf) /Contents (typed) >>"
+        );
+        let mut doc = Document::open(Arc::new(pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+            annot.as_bytes(),
+            indirect_it,
+        ])))
+        .expect("opens");
+
+        set_style(&mut doc, 0, 0, StyleChange::new(None, None, Some(2.0), None), &meta("nc-1")).expect("widens border");
+
+        let d = first_annot(&doc);
+        let rect: [f64; 4] = nums(&doc, &d, b"Rect").expect("/Rect").try_into().expect("four numbers");
+        assert_box_near(rect, [100.0, 300.0, 250.0, 400.0], &format!("{label}: /Rect unchanged"));
+        assert!(d.get(b"RD").is_none(), "{label}: /RD not added");
+        let cl: [f64; 4] = nums(&doc, &d, b"CL").expect("/CL").try_into().expect("four numbers");
+        assert_box_near(cl, [50.0, 50.0, 300.0, 600.0], &format!("{label}: /CL unchanged"));
+        let stream = normal_appearance(&doc, &d);
+        assert!(stream.contains("(typed)"), "{label}: appearance still draws text");
+        assert!(!stream.contains("50 50 m"), "{label}: appearance draws no leader line");
+    }
+
+    // Conversely, a callout whose `/IT /FreeTextCallout` is given by indirect reference still
+    // expands its text box cleanly when the border thickens.
+    let mut indirect_callout = Document::open(Arc::new(pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /FreeText /IT 5 0 R /Rect [129.5 680.5 280 701.5] /RD [70.5 1.5 0 1.5] /CL [140 691 188 691 200 691] /LE /OpenArrow /BS << /W 1 /S /S >> /DA (0 0 0 rg /Helv 10 Tf) /Contents (Check this) >>",
+        b"/FreeTextCallout",
+    ])))
+    .expect("opens");
+    set_style(&mut indirect_callout, 0, 0, StyleChange::new(None, None, Some(6.0), None), &meta("ic-1")).expect("thickens border");
+    let d = first_annot(&indirect_callout);
+    let (_, rd, tb) = text_box_from_dict(&indirect_callout, &d);
+    assert!(rd.iter().all(|v| *v >= 0.0), "indirect /IT callout /RD stays non-negative: {rd:?}");
+    assert_box_near(tb, [195.0, 677.0, 285.0, 705.0], "indirect /IT callout text box grew by 5");
+    let stream = normal_appearance(&indirect_callout, &d);
+    let ys = tm_baselines(&stream);
+    assert!(stream.contains("(Check this)") && ys.len() == 1 && ys[0] > tb[1] + 6.0, "text stays unclipped: {ys:?}");
+}

@@ -1519,7 +1519,7 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
         let rect = grow(text_box_of(&d)?, by);
         (by != 0.0 && finite(&rect) && rect[2] - rect[0] >= 1.0 && rect[3] - rect[1] >= 1.0).then_some((rect, w.max(0.0)))
     });
-    let callout_regrow = width.filter(|_| free_text && d.contains(b"CL")).and_then(|w| callout_for_width(doc, &d, old_width, w.max(0.0)));
+    let callout_regrow = width.filter(|_| appearance::is_callout(&direct)).and_then(|w| callout_for_width(doc, &d, old_width, w.max(0.0)));
     let circle_style = regrow.and_then(|_| circle_text_style(doc, &direct, shape));
     let before = d;
     doc.update_dict(r, |d| {
