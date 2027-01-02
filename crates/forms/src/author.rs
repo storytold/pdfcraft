@@ -94,7 +94,8 @@ pub struct FieldProps {
     pub required: Option<bool>,
     pub multiline: Option<bool>,
     pub max_len: Option<Option<usize>>,
-    /// Choice options (display texts; export values equal them).
+    /// Choice options, as display texts: an item the field already has keeps its export value, a new
+    /// one exports its text.
     pub options: Option<Vec<String>>,
     /// Change one button widget's export value without changing its appearance state.
     /// Widgets sharing that state are kept in sync. The index is zero-based.
