@@ -279,6 +279,19 @@ pub(crate) const MAX_FIELD_NAME_BYTES: usize = 4096;
 /// parent's, so under the caps above one long name over many kids would still come to 80 MB.
 pub(super) const MAX_NAME_BYTES: usize = 4 << 20;
 
+/// Whether the field's `/T` is stored in more bytes than a name within [`MAX_FIELD_NAME_BYTES`] can
+/// take: even as UTF-16 that is at most twice its length plus a two-byte mark. Such a `/T` is passed
+/// over undecoded, whatever it would trim to: a long string named by many fields would otherwise be
+/// decoded once for each.
+pub(super) fn stored_name_too_long(doc: &Document, field: &Dict) -> bool {
+    let stored = field.get(b"T").map(|t| doc.resolve(t)).map_or(0, |t| match &*t {
+        Object::String(s) => s.bytes.len(),
+        Object::Name(n) => n.len(),
+        _ => 0,
+    });
+    stored > 2 * MAX_FIELD_NAME_BYTES + 2
+}
+
 /// Every signature field the walk reads ([`walk_sig_fields`] has its caps), depth first in
 /// `/Fields` order.
 pub(super) fn sig_fields(doc: &Document) -> Vec<Field> {
@@ -346,15 +359,7 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
         // Passed over for its name, a leaf of another type hides no signature: it is none, and
         // has no kids to hold one.
         let hides = sig || d.contains(b"Kids");
-        // Even as UTF-16, a name within the cap takes at most twice its length plus a two-byte
-        // mark. A /T stored in more is passed over undecoded, whatever it would trim to: a long
-        // string named by many fields would otherwise be decoded once for each.
-        let stored = d.get(b"T").map(|t| doc.resolve(t)).map_or(0, |t| match &*t {
-            Object::String(s) => s.bytes.len(),
-            Object::Name(n) => n.len(),
-            _ => 0,
-        });
-        if stored > 2 * MAX_FIELD_NAME_BYTES + 2 {
+        if stored_name_too_long(doc, &d) {
             whole &= !hides;
             continue;
         }

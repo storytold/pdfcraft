@@ -272,6 +272,23 @@ fn a_new_signature_field_is_added_only_where_the_walk_reads_it_back() {
     assert!(sign(&form_with_text_fields(MAX_FIELDS), &id, &existing).is_ok(), "a field the walk reads is signed as before");
 }
 
+/// Fields of one name must be of one type (ISO 32000-2 §12.7.4.2), so a new signature field takes
+/// no name that a field of another type has.
+#[test]
+fn a_new_signature_field_does_not_take_the_name_of_a_text_field() {
+    let (id, opts) = signer();
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R << /T (Signature2) /Kids [<< /T (name) /FT /Tx >>] >> 5 0 R] >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R] >>")
+        .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (Signature1) /Rect [10 10 110 60] /P 3 0 R >>")
+        // A parent without a name, which also lists itself: its kid is a top-level name.
+        .obj("<< /Kids [<< /T (Signature3) /FT /Tx >> 5 0 R] >>");
+    let signed = sign(&Document::open(Arc::new(pdf.build())).unwrap(), &id, &opts).unwrap();
+    let names: Vec<String> = sig_fields(&Document::open(Arc::new(signed)).unwrap()).into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["Signature4"]);
+}
+
 /// The walk lists no field without a name, so a new signature field named only with spaces or NULs
 /// would be a signature nothing shows: signing refuses it.
 #[test]
