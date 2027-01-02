@@ -5133,6 +5133,34 @@ fn marker_indexes_match_after_open_and_save_when_requested() {
 }
 
 #[test]
+fn comment_deletion_keeps_viewer_links_at_their_current_annotation_positions() {
+    let (mut session, id) = session_with(1);
+    session.apply(id, rect_comment(0, [20.0, 20.0, 60.0, 60.0])).unwrap();
+    for path in ["first", "second"] {
+        let action = LinkAction::Uri(format!("https://example.org/{path}"));
+        session.apply(id, Edit::AddLink { page: 0, rect: [10.0, 10.0, 80.0, 30.0], action, style: LinkStyle::default() }).unwrap();
+    }
+    take_full_refreshes();
+    session.apply(id, rect_comment(0, [100.0, 100.0, 130.0, 130.0])).unwrap();
+    assert_eq!(take_full_refreshes(), 0, "appending a comment leaves both links in place");
+    let check = |session: &Session| {
+        let doc = session.get(id).unwrap();
+        let inspected = pdfcraft_render::inspect(doc.bytes.clone(), None).unwrap();
+        assert_eq!(inspected.links.len(), 2);
+        assert_eq!(doc.info.links.len(), inspected.links.len());
+        for (link, expected) in doc.info.links.iter().zip(&inspected.links) {
+            assert_eq!((link.page, link.index, &link.target), (expected.page, expected.index, &expected.target));
+        }
+    };
+    session.apply(id, Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+    check(&session);
+    session.undo(id).unwrap();
+    check(&session);
+    session.redo(id).unwrap();
+    check(&session);
+}
+
+#[test]
 fn secondary_indexes_load_once_and_follow_edit_scopes() {
     reset_secondary_scan_counts();
     let (mut session, id) = session_with(1);
