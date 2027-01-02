@@ -108,6 +108,18 @@ mod tests {
     }
 
     #[test]
+    fn compact_pictures_reserve_the_following_fixed_width_components() {
+        let tpl = tpl_with_pictures(&[("month", "date{YYYY-MM-DD}|date{YYYYMDD}"), ("day", "date{YYYY-MM-DD}|date{DMMYYYY}")]);
+        assert_eq!(typed_date(&tpl, "form[0].month[0]", "2026123").as_deref(), Some("2026-01-23"));
+        assert_eq!(typed_date(&tpl, "form[0].month[0]", "20261203").as_deref(), Some("2026-12-03"));
+        assert_eq!(typed_date(&tpl, "form[0].day[0]", "3052026").as_deref(), Some("2026-05-03"));
+        // A short final component used to be padded into a different date.
+        assert_eq!(pattern_to_iso("2026012", "yyyymmdd"), None);
+        assert_eq!(pattern_to_iso("1/2/26", "m/d/yyyy"), None);
+        assert_eq!(pattern_to_iso("1/2/26", "m/d/yy").as_deref(), Some("2026-01-02"));
+    }
+
+    #[test]
     fn typed_date_requires_the_whole_alternative_to_be_a_date() {
         let tpl = tpl_with_pictures(&[
             ("first", "date{YYYYMMDD} time{HH:MM}|date{YYMMDD}"),

@@ -153,16 +153,22 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
     for (i, t) in tokens.iter().enumerate() {
         match t.as_str() {
             "yyyy" | "yy" | "mm" | "m" | "dd" | "d" => {
-                // Digits up to the next literal (or a fixed width).
-                let fixed = matches!(t.as_str(), "yyyy" | "yy" | "mm" | "dd");
-                let width =
-                    if fixed { t.len() } else { rest.chars().take_while(char::is_ascii_digit).count().min(if t == "d" || t == "m" { 2 } else { 4 }) };
-                let digits: String = rest.chars().take(width).collect();
-                if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+                let width = if t.len() == 1 {
+                    // In MDD, 123 means January 23. Leave both digits of DD
+                    // for the next step, likewise for a longer fixed suffix.
+                    let suffix: usize =
+                        tokens[i + 1..].iter().take_while(|next| matches!(next.as_str(), "yyyy" | "yy" | "mm" | "dd")).map(String::len).sum();
+                    let available = rest.bytes().take(suffix + 2).take_while(u8::is_ascii_digit).count();
+                    available.checked_sub(suffix)?
+                } else {
+                    t.len()
+                };
+                let digits = rest.get(..width)?;
+                if !digits.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
                 }
                 let v: u32 = digits.parse().ok()?;
-                rest = &rest[digits.len()..];
+                rest = &rest[width..];
                 match t.as_str() {
                     "yyyy" => y = Some(v),
                     "yy" => y = Some(if v < CENTURY_SPLIT { 2000 + v } else { 1900 + v }),
@@ -185,7 +191,6 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
                 rest = rest.strip_prefix(lit)?;
             }
         }
-        let _ = i;
     }
     if !rest.is_empty() {
         return None;
