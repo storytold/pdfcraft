@@ -2963,6 +2963,52 @@ fn page_label_limits_refuse_reference_only_cycles_without_rewriting() {
     assert_eq!(d.modified_objects(), before);
 }
 
+fn labels_with_indirect_key(value: Object) -> (Document, pdfcraft_cos::ObjRef) {
+    let mut d = doc_a();
+    crate::insert_blank_page(&mut d, 3, 300.0, 400.0).unwrap();
+    let key = d.add(value);
+    let mut front = Dict::new();
+    front.set(b"S".to_vec(), Object::name("r"));
+    let mut appendix = Dict::new();
+    appendix.set(b"S".to_vec(), Object::name("D"));
+    appendix.set(b"P".to_vec(), Object::String(PdfString::text("A-")));
+    appendix.set(b"St".to_vec(), Object::Int(9));
+    let mut tree = Dict::new();
+    tree.set(
+        b"Nums".to_vec(),
+        Object::Array(vec![Object::Int(0), Object::Ref(d.add(Object::Dict(front))), Object::Ref(key), Object::Ref(d.add(Object::Dict(appendix)))]),
+    );
+    d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Dict(tree))).unwrap();
+    (d, key)
+}
+
+#[test]
+fn number_pages_preserves_an_indirect_label_key() {
+    let (mut d, _) = labels_with_indirect_key(Object::Int(2));
+    crate::number_pages(&mut d, 0, 0, crate::LabelStyle::None, "Front", 1).unwrap();
+    for saved in [write_incremental(&d, &SaveOptions::default()).unwrap(), write_full(&d, &SaveOptions::default()).unwrap()] {
+        assert_eq!(crate::page_labels(&open(saved)).unwrap(), ["Front", "ii", "A-9", "A-10"]);
+    }
+}
+
+#[test]
+fn invalid_indirect_label_keys_are_skipped_like_direct_keys() {
+    for key in [Object::Int(-1), Object::name("not-an-index")] {
+        let (mut d, _) = labels_with_indirect_key(key);
+        crate::number_pages(&mut d, 0, 0, crate::LabelStyle::None, "Front", 1).unwrap();
+        assert_eq!(crate::page_labels(&d).unwrap(), ["Front", "ii", "iii", "iv"]);
+    }
+}
+
+#[test]
+fn cyclic_indirect_label_key_is_refused_before_rewriting() {
+    let (mut d, key) = labels_with_indirect_key(Object::Null);
+    d.set(key, Object::Ref(key));
+    let before = d.modified_objects();
+    assert!(crate::number_pages(&mut d, 0, 0, crate::LabelStyle::None, "Front", 1).is_err());
+    assert_eq!(d.modified_objects(), before);
+}
+
 /// Relabeling a subset preserves indirect scalar values, shared objects and both save modes.
 #[test]
 fn number_pages_preserves_indirect_label_style_and_start() {
