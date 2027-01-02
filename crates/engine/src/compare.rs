@@ -412,10 +412,11 @@ impl Session {
     }
 }
 
-/// Export a PDF ▸ Word, PowerPoint, HTML or RTF.
+/// Export a PDF ▸ Word, OpenDocument Text, PowerPoint, HTML or RTF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OfficeFormat {
     Docx,
+    Odt,
     Pptx,
     Html,
     /// CSS-free HTML that preserves text and inline images but drops colours and layout styling.
@@ -428,6 +429,7 @@ impl OfficeFormat {
     pub fn extension(self) -> &'static str {
         match self {
             OfficeFormat::Docx => "docx",
+            OfficeFormat::Odt => "odt",
             OfficeFormat::Pptx => "pptx",
             OfficeFormat::Html => "html",
             OfficeFormat::HtmlSimple => "html",
@@ -439,6 +441,7 @@ impl OfficeFormat {
     pub fn from_extension(ext: &str) -> Option<OfficeFormat> {
         match ext.to_ascii_lowercase().as_str() {
             "docx" => Some(OfficeFormat::Docx),
+            "odt" => Some(OfficeFormat::Odt),
             "pptx" => Some(OfficeFormat::Pptx),
             "html" | "htm" => Some(OfficeFormat::Html),
             "rtf" => Some(OfficeFormat::Rtf),
@@ -448,7 +451,7 @@ impl OfficeFormat {
     }
 }
 
-/// A Word, PowerPoint, HTML, RTF or Markdown export ([`crate::Document::export_office_checked`]).
+/// A Word, OpenDocument Text, PowerPoint, HTML, RTF or Markdown export ([`crate::Document::export_office_checked`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OfficeExport {
     /// The exported file.
@@ -456,9 +459,10 @@ pub struct OfficeExport {
     /// Pages (0-based) that draw forms nested deeper than [`MAX_FORM_DEPTH`] or more of them
     /// than [`MAX_FORM_VISITS`], or pictures past [`MAX_EXPORT_IMAGE_BYTES`] or past what one export
     /// may decode: export stops reading there to stay bounded on hostile files, so the text and images of those forms, or
-    /// those pictures, are missing from `bytes`. RTF also lists the pages that lost a picture to
-    /// its own limits (it repeats a picture's data at every placement) or one whose rotation it
-    /// couldn't bake in; their other content is kept. A picture no format can encode (a JPX image,
+    /// those pictures, are missing from `bytes`.
+    /// RTF and OpenDocument Text also list pages that lost a picture to the shared picture
+    /// limits or because its rotation could not be baked in. The other content is kept.
+    /// A picture no format can encode (a JPX image,
     /// say) is left out of every format without being listed.
     pub truncated_pages: Vec<usize>,
 }
@@ -585,14 +589,14 @@ impl crate::Document {
         (pages, truncated)
     }
 
-    /// The document as a Word, PowerPoint, HTML or RTF file.
-    pub fn export_office(&self, format: OfficeFormat) -> Vec<u8> {
-        self.export_office_checked(format).bytes
+    /// The document as a Word, OpenDocument Text, PowerPoint, HTML or RTF file.
+    pub fn export_office(&self, format: OfficeFormat) -> Result<Vec<u8>, EditError> {
+        Ok(self.export_office_checked(format)?.bytes)
     }
 
     /// [`Self::export_office`], and the pages whose text it had to leave out
     /// ([`OfficeExport::truncated_pages`]).
-    pub fn export_office_checked(&self, format: OfficeFormat) -> OfficeExport {
+    pub fn export_office_checked(&self, format: OfficeFormat) -> Result<OfficeExport, EditError> {
         // Markdown leaves pictures out.
         let (pages, mut truncated_pages) = self.export_pages_checked(!matches!(format, OfficeFormat::Markdown), MAX_EXPORT_IMAGE_BYTES);
         let title = self.info.title.clone().unwrap_or_else(|| self.name.trim_end_matches(".pdf").to_string());
@@ -603,16 +607,22 @@ impl crate::Document {
             OfficeFormat::Pptx => pdfcraft_export::pptx(&pages, &title),
             OfficeFormat::Html => pdfcraft_export::html_with_language(&pages, &title, language.as_deref()).into_bytes(),
             OfficeFormat::HtmlSimple => pdfcraft_export::html_simple_with_language(&pages, &title, language.as_deref()).into_bytes(),
-            OfficeFormat::Rtf => {
-                let (rtf, omitted) = pdfcraft_export::rtf_with_title_checked(&pages, &title);
+            OfficeFormat::Rtf | OfficeFormat::Odt => {
+                let (bytes, omitted) = if format == OfficeFormat::Odt {
+                    pdfcraft_export::odt(&pages, &title, language.as_deref())
+                        .map_err(|e| EditError::Invalid(format!("could not create the OpenDocument text file: {e}")))?
+                } else {
+                    let (rtf, omitted) = pdfcraft_export::rtf_with_title_checked(&pages, &title);
+                    (rtf.into_bytes(), omitted)
+                };
                 truncated_pages.extend(omitted);
                 truncated_pages.sort_unstable();
                 truncated_pages.dedup();
-                rtf.into_bytes()
+                bytes
             }
             OfficeFormat::Markdown => pdfcraft_export::markdown(&pages).into_bytes(),
         };
-        OfficeExport { bytes, truncated_pages }
+        Ok(OfficeExport { bytes, truncated_pages })
     }
 }
 
