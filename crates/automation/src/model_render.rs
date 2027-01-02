@@ -3,7 +3,7 @@
 use craft_prc::PrcFile;
 use pdfcraft_engine::model3d::Model3dKind;
 use pdfcraft_prc_render::nav::{Axis, NamedView, Orbit, Upright, reach};
-use pdfcraft_prc_render::{Bounds, Camera, RenderOptions, ViewLens, ViewSide, WorldMesh, assemble, render};
+use pdfcraft_prc_render::{Bounds, Camera, Lighting, LightingScheme, RenderOptions, ViewLens, ViewSide, WorldMesh, assemble, render};
 use pdfcraft_render::{Dimension3d, Projection3d};
 use serde_json::Value;
 
@@ -25,6 +25,7 @@ impl Automation {
         let page = self.page(a)?;
         let (width_arg, height_arg) = (side(a, "width")?, side(a, "height")?);
         let perspective = a.opt_bool("perspective")?.unwrap_or(true);
+        let lighting = lighting(a)?;
         let doc = self.doc(a)?;
         let found = doc.model_3d_annotations(page).map_err(failed)?;
         let index = match a.opt_int("model")? {
@@ -70,7 +71,7 @@ impl Automation {
         let shape = saved.map(|(_, m)| [f64::from(m.rect[2] - m.rect[0]), f64::from(m.rect[3] - m.rect[1])]);
         let (width, height) = image_size(width_arg, height_arg, shape)?;
         let aspect = f64::from(width) / f64::from(height);
-        let mut options = RenderOptions { width, height, ..RenderOptions::default() };
+        let mut options = RenderOptions { width, height, lighting, ..RenderOptions::default() };
         let camera = match (saved, a.get("orbit")) {
             (Some((view, _)), _) => {
                 // The lens is converted for the image's own sides, so the view's scaled side
@@ -93,6 +94,25 @@ impl Automation {
         let data = encode_png(image.width, image.height, &premultiplied(image.rgba))?;
         Ok(vec![Content::Png { data, width: image.width, height: image.height }])
     }
+}
+
+/// `lighting`: `headlight` (default), `unlit`, or a lighting scheme's name in lower case.
+fn lighting(a: &Args) -> Result<Lighting> {
+    let Some(name) = a.opt_str("lighting")? else { return Ok(Lighting::Headlight) };
+    match name {
+        "headlight" => Ok(Lighting::Headlight),
+        "unlit" => Ok(Lighting::Unlit),
+        _ => LightingScheme::ALL
+            .into_iter()
+            .find(|s| s.name().to_ascii_lowercase() == name)
+            .map(Lighting::Scheme)
+            .ok_or_else(|| Args::wrong("lighting", &format!("headlight, unlit or one of {}", scheme_names().join(", ")))),
+    }
+}
+
+/// The scheme names `lighting` takes.
+fn scheme_names() -> Vec<String> {
+    LightingScheme::ALL.iter().map(|s| s.name().to_ascii_lowercase()).collect()
 }
 
 fn side(a: &Args, key: &str) -> Result<Option<u32>> {

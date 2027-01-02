@@ -329,12 +329,14 @@ reference) to a PNG, without the viewer. `model` picks the page's Nth 3D model (
 default 3D view (`/3DV`, else the stream's `/DV`, else its first view), with that view's camera,
 projection and background, in an image of the annotation's shape (512 pixels on its longer
 side) unless `width` or `height` is given; a side that would pass 4096 pixels that way is an
-error. `"fit"` frames the model to fill the image and shades it by a headlight on white. With
+error. `"fit"` frames the model to fill the image and lights it by `lighting` (a headlight by default) on white. With
 no `view`, the saved view is used when the annotation has one and none of `direction`,
 `perspective` and `orbit` is given, else `"fit"`; with `"saved"` they are an error.
 `width` and `height` are 1 to 4096 (default 512); `direction` is the view direction from the eye
 (default `[-1, 1, -1]`, with Z up unless the view looks along Z); `perspective` defaults to true.
-Under `"fit"`, `orbit`, instead of
+`lighting` is `headlight` (default), `unlit`, or a 3D view's lighting scheme (`white`, `day`, `night`,
+`hard`, `primary`, `blue`, `red`, `cube`, `cad`, `headlamp`), whose lights stay fixed to the camera;
+it applies to a saved view too. Under `"fit"`, `orbit`, instead of
 `direction`, frames it as a viewer's orbit control would: `{view, up, front, turn, zoom,
 zoom_at, pan}`, all optional. `view` is `iso` (default), `front`, `right`, `top` or `back`
 about the `up` axis (default `+z`) and the `front` axis (perpendicular to `up`); `turn` is
