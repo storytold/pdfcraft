@@ -519,6 +519,13 @@ impl Automation {
                         "bring_forward" => ImageEdit::Arrange(pdfcraft_engine::ArrangeOrder::BringForward),
                         "send_backward" => ImageEdit::Arrange(pdfcraft_engine::ArrangeOrder::SendBackward),
                         "remove_crop" => ImageEdit::RemoveCrop,
+                        "restore_proportions" => ImageEdit::Transform(
+                            self.doc(&a)?
+                                .page_images(page)
+                                .get(index)
+                                .and_then(pdfcraft_engine::PageImage::restore_proportions)
+                                .ok_or_else(|| ToolError::InvalidArgs("the image already has its original proportions".into()))?,
+                        ),
                         "ungroup" => ImageEdit::Ungroup,
                         "opacity" => ImageEdit::Opacity(
                             a.get("opacity")
@@ -797,6 +804,9 @@ impl Automation {
             "links_remove" => self.links_remove(&a)?,
             "object_list" => self.object_list(&a)?,
             "object_move" => self.object_move(&a)?,
+            "graphic_delete" => self.graphic_delete(&a)?,
+            "graphic_resize" => self.graphic_resize(&a)?,
+            "object_restack" => self.object_restack(&a)?,
             "object_copy" => self.object_copy(&a)?,
             "object_paste" => self.object_paste(&a)?,
             "content_list" => self.content_list(&a)?,

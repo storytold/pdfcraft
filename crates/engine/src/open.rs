@@ -396,6 +396,8 @@ impl Session {
             password: render_password,
             dirty: false,
             generation: 0,
+            layer_visibility_generation: 0,
+            moved_graphics: None,
             xfa_removal_epoch: 0,
             xfa_recent_removals: Default::default(),
             content_generation: 0,
@@ -424,6 +426,7 @@ impl Session {
             fonts_stale: true,
             xfa_warnings: Vec::new(),
             edit_notices: Vec::new(),
+            restacked: Vec::new(),
             alpha: Default::default(),
         }
     }

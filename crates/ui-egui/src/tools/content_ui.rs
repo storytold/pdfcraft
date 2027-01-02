@@ -256,6 +256,23 @@ impl ContentView {
         std::mem::take(&mut self.done)
     }
 
+    /// Move the page references this view holds across a page reversal, so an open draft or
+    /// selected item stays with the page content it names instead of acting on another page.
+    pub(crate) fn remap_pages(&mut self, remap: impl Fn(usize) -> usize) {
+        if let Some((page, _)) = &mut self.selected {
+            *page = remap(*page);
+        }
+        if let Some((page, _)) = &mut self.select_added {
+            *page = remap(*page);
+        }
+        if let Some(draft) = &mut self.draft {
+            draft.page = remap(draft.page);
+        }
+        if let Some(preview) = &mut self.preview {
+            preview.page = remap(preview.page);
+        }
+    }
+
     /// Paints the open box's paper and text, under the editor's caret: called by the page control's
     /// content painter after the page, the document's own pixels being content.
     pub(crate) fn paint_draft(&self, content: &ContentPainterCx<'_>) {
@@ -303,6 +320,8 @@ impl ContentView {
 #[derive(Default)]
 pub(crate) struct MoveBackground {
     key: Option<(u64, usize, usize)>,
+    /// The last topmost check, including negative results, keyed by `(edit_generation, page, index)`.
+    topmost: Option<(u64, usize, usize, bool)>,
     renderer: Option<pdfcraft_render::RenderPool>,
     /// The two rasters live in this store, which keeps what the painter shows from being evicted.
     store: Option<TextureStore<Raster>>,
@@ -333,8 +352,25 @@ impl MoveBackground {
 
     pub fn prepare(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document, cv: &ContentView, scale: f32) {
         let picture = |page, index| on_page(doc.added(), page).into_iter().any(|(i, a)| i == index && matches!(a.content, AddedContent::Image(_)));
+        let generation = doc.edit_generation();
         // Text resized by a corner rewraps, so only a picture's pixels can follow the corner.
-        let key = cv.preview.filter(|p| !p.resizing || picture(p.page, p.index)).map(|p| (doc.edit_generation(), p.page, p.index));
+        let key = cv
+            .preview
+            .filter(|p| {
+                if p.resizing && !picture(p.page, p.index) {
+                    return false;
+                }
+                let identity = (generation, p.page, p.index);
+                match self.topmost {
+                    Some((g, page, index, topmost)) if (g, page, index) == identity => topmost,
+                    _ => {
+                        let topmost = doc.added_content_is_topmost(p.page, p.index);
+                        self.topmost = Some((generation, p.page, p.index, topmost));
+                        topmost
+                    }
+                }
+            })
+            .map(|p| (generation, p.page, p.index));
         if !(key.is_none() && self.settling.is_some()) && self.key != key {
             *self = Self { key, ..Default::default() };
             if let Some((_, page, index)) = key {

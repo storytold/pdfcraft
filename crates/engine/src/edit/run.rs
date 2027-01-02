@@ -143,6 +143,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::AddImage { .. }
         | Edit::UpdateContent { .. }
         | Edit::MoveObjects { .. }
+        | Edit::RestackObject { .. }
+        | Edit::RestackObjects { .. }
         | Edit::DeleteObjects { .. }
         | Edit::DeleteContent { .. }
         | Edit::ReplaceImage { .. }
@@ -194,6 +196,9 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::PrepareText { .. }
         | Edit::RegisterTextFont { .. }
         | Edit::EditPageImage { .. }
+        | Edit::DeletePageGraphic { .. }
+        | Edit::DeletePageGraphics { .. }
+        | Edit::ResizePageGraphic { .. }
         | Edit::Flatten { .. }
         | Edit::FlattenFillSign
         // It changes the pages' content, not only which pages there are (Table 22, bit 4).
@@ -355,6 +360,10 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_ran_away: bool,
     /// An XFA enter or exit event whose scripts changed nothing: no edit to keep.
     pub(crate) xfa_unchanged: bool,
+    /// A restack found every object already where it was sent: no edit to keep.
+    pub(crate) restack_unchanged: bool,
+    /// Where that restack put what it moved ([`pdfcraft_edit::restack_objects_mapped_with_layers`]).
+    pub(crate) restack_mapping: Vec<(pdfcraft_edit::ObjectTarget, pdfcraft_edit::ObjectTarget)>,
     /// What the XFA scripts' time limits are multiplied by ([`Session::with_xfa_time_scale`]).
     pub(crate) xfa_time_scale: u32,
     /// The answers the edit's XFA event takes ([`Session::xfa_answers`](crate::Session)).
@@ -400,6 +409,15 @@ pub(crate) struct EditCtx {
     /// What the opening password allows (`None`: no restrictions): an import is checked against
     /// it by what it brought in ([`check_import_permission`]).
     pub(crate) permissions: Option<pdfcraft_cos::Permissions>,
+    /// Viewer layer visibility, so graphic indexes resolve as listed in the inventory.
+    pub(crate) layers: Vec<(pdfcraft_cos::ObjRef, bool)>,
+    /// Verified graphic index mapping from a successful [`Edit::MoveObjects`] on a page, with the
+    /// document generation the mapping starts from.
+    pub(crate) moved_graphics: Option<(u64, usize, crate::document::GraphicMoves)>,
+    /// Document generation before the edit, bound to the graphic mapping when one is kept.
+    pub(crate) source_generation: u64,
+    /// Visibility generation before the edit, bound to the graphic mapping when one is kept.
+    pub(crate) source_visibility_generation: u64,
 }
 
 impl EditCtx {
@@ -438,6 +456,8 @@ impl EditCtx {
             xfa_datasets: None,
             xfa_ran_away: false,
             xfa_unchanged: false,
+            restack_unchanged: false,
+            restack_mapping: Vec::new(),
             xfa_time_scale: 1,
             xfa_answers: Default::default(),
             xfa_relaid: false,
@@ -458,6 +478,10 @@ impl EditCtx {
             prepared: None,
             unembedded: None,
             permissions: None,
+            layers: Vec::new(),
+            moved_graphics: None,
+            source_generation: 0,
+            source_visibility_generation: 0,
         }
     }
 
@@ -558,11 +582,22 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
         },
     };
 
+    let target_occurrence = match page_model.dict.get(b"Contents") {
+        Some(c) => match &*doc.resolve(c) {
+            pdfcraft_cos::Object::Array(a) => {
+                a.iter().take(img.stream.saturating_add(1)).filter(|entry| entry.as_ref() == target_stream_obj).count().saturating_sub(1)
+            }
+            _ => 0,
+        },
+        None => 0,
+    };
     let added_items: Vec<(usize, pdfcraft_edit::Added)> = pdfcraft_edit::list_added(doc).into_iter().filter(|a| a.page == page).enumerate().collect();
     // Ownership belongs to the drawing stream, not the XObject: original and added images may
-    // show the same resource without sharing an editable item.
+    // show the same resource without sharing an editable item. A shared stream may occur more
+    // than once on the page, so select the occurrence the image was found in.
     let shows_image = |a: &pdfcraft_edit::Added| img.object.is_some_and(|t| matches!(&a.content, AddedContent::Image(ai) if ai.image == t));
-    let matched_added = added_items.iter().find(|(_, a)| target_stream_obj == Some(a.obj) && (img.object.is_none() || shows_image(a)));
+    let matched_added =
+        added_items.iter().filter(|(_, a)| target_stream_obj == Some(a.obj) && (img.object.is_none() || shows_image(a))).nth(target_occurrence);
 
     let mut ai_to_update = None;
     if let Some((added_idx, added_item)) = matched_added
@@ -1139,9 +1174,33 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::EnhanceScan { images } => crate::scan_clean::write_back(doc, images)?,
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,
-        Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,
+        Edit::DeletePageGraphic { page, index } => {
+            pdfcraft_edit::delete_graphic_with_layers(doc, *page, *index, &cx.layers)?;
+        }
+        Edit::DeletePageGraphics { page, indexes } => {
+            if indexes.is_empty() || indexes.len() > pdfcraft_edit::MAX_MOVE_OBJECTS {
+                return Err(EditError::Invalid("select between 1 and 10000 graphics to delete".into()));
+            }
+            pdfcraft_edit::delete_graphics_with_layers(doc, *page, indexes, &cx.layers)?;
+        }
+        Edit::ResizePageGraphic { page, index, rect } => {
+            pdfcraft_edit::resize_graphic_with_layers(doc, *page, *index, *rect, &cx.layers)?;
+            cx.moved_graphics = Some((cx.source_generation, *page, vec![(*index, Some(*index))]));
+        }
+        Edit::MoveObjects { page, objects, offset } => {
+            let moved = pdfcraft_edit::move_objects_with_layers(doc, *page, objects, *offset, &cx.layers)?;
+            cx.moved_graphics = Some((cx.source_generation, *page, moved));
+        }
+        Edit::RestackObject { page, object, direction } => {
+            let (moved, mapping) = pdfcraft_edit::restack_objects_mapped_with_layers(doc, *page, &[*object], *direction, &cx.layers)?;
+            (cx.restack_unchanged, cx.restack_mapping) = (!moved, mapping);
+        }
+        Edit::RestackObjects { page, objects, direction } => {
+            let (moved, mapping) = pdfcraft_edit::restack_objects_mapped_with_layers(doc, *page, objects, *direction, &cx.layers)?;
+            (cx.restack_unchanged, cx.restack_mapping) = (!moved, mapping);
+        }
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,
-        Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset)?,
+        Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset, &cx.layers)?,
         Edit::EditTextBlock { page, block, text, style } => {
             pdfcraft_edit::rewrite_block(doc, *page, *block, Some(text), style)?;
         }
@@ -1411,6 +1470,40 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
     Ok(())
 }
 
+/// Whether an edit leaves page graphics untouched, so a graphic mapping verified earlier in a
+/// batch stays valid after it (comment edits do not change paths or graphic indexes).
+fn keeps_graphic_mapping(edit: &Edit) -> bool {
+    match edit {
+        Edit::AddMeasurement(_)
+        | Edit::AddAnnotation(_)
+        | Edit::PasteComments { .. }
+        | Edit::AddCustomStamp { .. }
+        | Edit::AddModel3d { .. }
+        | Edit::DeleteAnnotation { .. }
+        | Edit::SetAnnotationContents { .. }
+        | Edit::ReplyToAnnotation { .. }
+        | Edit::SetAnnotationStatus { .. }
+        | Edit::MarkAnnotation { .. }
+        | Edit::LockAnnotation { .. }
+        | Edit::MoveAnnotation { .. }
+        | Edit::ReshapeAnnotation { .. }
+        | Edit::SetAnnotationPopup { .. }
+        | Edit::SetMarkupRange { .. }
+        | Edit::ResizeAnnotation { .. }
+        | Edit::StyleAnnotation { .. }
+        | Edit::FillAnnotation { .. }
+        | Edit::PartOpacity { .. }
+        | Edit::FontSizeAnnotation { .. }
+        | Edit::BorderColorAnnotation { .. }
+        | Edit::BorderShapeAnnotation { .. }
+        | Edit::SetAnnotationInfo { .. }
+        | Edit::SetMeasurementScale { .. }
+        | Edit::MeasurementGroup(_) => true,
+        Edit::Batch { edits, .. } => edits.iter().all(keeps_graphic_mapping),
+        _ => false,
+    }
+}
+
 /// Apply an edit batch while keeping reset deferral scoped to adjacent script writeback.
 fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx) -> Result<(), EditError> {
     // A form-script event runs on its own: in a batch, its scripts and those the batch's
@@ -1430,9 +1523,28 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         }
     }
     let deferred = cx.defer_reset_callbacks;
+    // A mapping describes the pre-edit inventory to the post-edit one. More than one
+    // graphic-changing child in one batch means a child's mapping is intermediate and cannot
+    // describe the whole batch, so suppress it; a single move or resize surrounded by
+    // graphics-preserving edits keeps its mapping.
+    let keep_mapping = edits.iter().filter(|e| !keeps_graphic_mapping(e)).count() <= 1;
+    // A batch of only no-op restacks must leave no undo step either; any other edit, or a restack
+    // that moved, makes it effective.
+    let mut all_restacks_unchanged = true;
     for (index, e) in edits.iter().enumerate() {
         cx.defer_reset_callbacks = script_writeback[index];
+        // A later batch edit can change graphic indexes or page content, so an earlier move's
+        // mapping is no longer verified for the final document. Comment edits leave graphics
+        // untouched, so a comment batch keeps the graphic move's mapping.
+        if !keeps_graphic_mapping(e) {
+            cx.moved_graphics = None;
+        }
+        cx.restack_unchanged = matches!(e, Edit::RestackObject { .. } | Edit::RestackObjects { .. } | Edit::Batch { .. });
         let result = run_edit(doc, e, cx);
+        if !keep_mapping {
+            cx.moved_graphics = None;
+        }
+        all_restacks_unchanged &= cx.restack_unchanged;
         cx.defer_reset_callbacks = deferred;
         result?;
         if let Some(js) = cx.js.as_mut() {
@@ -1442,5 +1554,6 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
             js.refresh_after_batch_edit(doc, e);
         }
     }
+    cx.restack_unchanged = all_restacks_unchanged;
     Ok(())
 }

@@ -279,7 +279,7 @@ pub(crate) fn coincident_ops(lines: &[TextLine], targets: &[&TextLine]) -> std::
     for line in lines {
         let copy = targets.iter().any(|target| {
             let same_text = line.text.trim() == target.text.trim() || (line.origin.state.render_mode == 3) != (target.origin.state.render_mode == 3);
-            same_text && overlaps_half(line.rect, target.rect, area) && on_same_baseline(line, target)
+            same_text && overlaps_half(line.rect, target.rect, area) && line.on_same_baseline(target)
         });
         if copy {
             drop.extend(line.ops.iter().copied());
@@ -293,21 +293,6 @@ fn overlaps_half(a: [f64; 4], b: [f64; 4], area: impl Fn([f64; 4]) -> f64) -> bo
     let iy = (b[3].min(a[3]) - b[1].max(a[1])).max(0.0);
     let small = area(b).min(area(a));
     small > 0.0 && ix * iy / small > 0.5
-}
-
-/// Perpendicular distance between baselines, in user space. Horizontal text compares height;
-/// turned text compares the distance across the writing direction.
-fn on_same_baseline(line: &TextLine, target: &TextLine) -> bool {
-    let (dir, target_dir) = (line.direction(), target.direction());
-    let same_dir = (dir.0 - target_dir.0).abs() < 1e-3 && (dir.1 - target_dir.1).abs() < 1e-3;
-    let same_size = line.size.min(target.size) >= line.size.max(target.size) * 0.8;
-    let angle = target.rotation().to_radians();
-    let (sin, cos) = if angle.is_finite() { angle.sin_cos() } else { (0.0, 1.0) };
-    let dx = line.origin.x - target.origin.x;
-    let dy = line.origin.baseline - target.origin.baseline;
-    let offset = dx.mul_add(-sin, dy * cos).abs();
-    let size = line.size.min(target.size).max(1.0);
-    same_dir && same_size && offset.is_finite() && offset < size * 0.3
 }
 
 /// Rewrite paragraph `block` with new text (or its own) and formatting, rewrapped to its width.
@@ -1425,12 +1410,13 @@ pub(crate) fn reveal_ops(block: &TextBlock, lines: &[TextLine], style: &BlockSty
     Ok(ops)
 }
 
-/// Existing paragraph indexes, excluding streams owned by an added-content item.
-pub(crate) fn selectable_blocks(
+/// Existing paragraph indexes, excluding streams owned by an added-content item from one inventory pass.
+fn selectable_blocks_map<T>(
     doc: &Document,
     page: usize,
     excluded: &std::collections::BTreeSet<pdfcraft_cos::ObjRef>,
-) -> Result<Vec<(usize, TextBlock)>, EditError> {
+    mut map: impl FnMut(usize, TextBlock, &[TextLine]) -> T,
+) -> Result<Vec<T>, EditError> {
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let lines = text_lines(doc, page)?;
@@ -1443,7 +1429,31 @@ pub(crate) fn selectable_blocks(
                 .filter_map(|i| lines.get(*i))
                 .any(|l| streams.get(l.stream).and_then(|s| s.entry.as_ref()).is_some_and(|r| excluded.contains(&r)))
         })
+        .map(|(index, block)| map(index, block, &lines))
         .collect())
+}
+
+/// Existing paragraph indexes with their show operators, from one shared inventory pass:
+/// restacking a paragraph moves exactly the text it shows, and the index is the one before
+/// streams owned by an added-content item are filtered out.
+pub(crate) fn selectable_paragraphs(
+    doc: &Document,
+    page: usize,
+    excluded: &std::collections::BTreeSet<pdfcraft_cos::ObjRef>,
+) -> Result<Vec<(usize, TextBlock, Vec<usize>)>, EditError> {
+    selectable_blocks_map(doc, page, excluded, |index, block, lines| {
+        let ops = block.lines.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.ops.iter().copied()).collect();
+        (index, block, ops)
+    })
+}
+
+/// Existing paragraph indexes, excluding streams owned by an added-content item.
+pub(crate) fn selectable_blocks(
+    doc: &Document,
+    page: usize,
+    excluded: &std::collections::BTreeSet<pdfcraft_cos::ObjRef>,
+) -> Result<Vec<(usize, TextBlock)>, EditError> {
+    selectable_blocks_map(doc, page, excluded, |index, block, _| (index, block))
 }
 
 /// The vertical advance per unit of font size of a font that writes vertically: `/DW2`'s w1

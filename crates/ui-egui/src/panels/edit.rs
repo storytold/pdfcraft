@@ -3,7 +3,7 @@ use craft::keymap::mnemonic::literal;
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{
     Bind, CollectionEvent, Entry, Gap, Outcome as _, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Trigger, clicked,
+    TooltipSpec, Trigger, clicked,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -13,6 +13,8 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::sections::{HeaderAction, HeaderStrength, Panel, Section};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
+
+use pdfcraft_engine::RestackOutcome;
 
 use super::{Availability, PdfCraftApp, ToolGroup, ToolItem, catalog};
 
@@ -44,6 +46,9 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             Text::new(crate::i18n::trn(crate::i18n::current(), count as u64, "{n} object selected", "{n} objects selected")).show(ui);
             Text::new(tl!("Drag the selection to move it. Esc clears the selection.").to_string()).show(ui);
         }
+        // Manage levels: always shown, its four buttons enabled while Edit text & images has one
+        // object or a group selected (a paragraph opened for editing too).
+        levels_section(app, ui);
         // Format text at the top while text is selected or being added.
         format_section(app, ui);
 
@@ -474,5 +479,67 @@ impl PdfCraftApp {
             }
         }
         self.views[index].session.line_editor = Some(ed);
+    }
+}
+
+/// Why a level button is disabled for the selection, `up` for the two that raise it; `None` when the
+/// move would work.
+fn blocked_reason(outcome: RestackOutcome, up: bool) -> Option<String> {
+    let text = match outcome {
+        RestackOutcome::Moves => return None,
+        RestackOutcome::AtEnd if up => tl!("Already at the front"),
+        RestackOutcome::AtEnd => tl!("Already at the back"),
+        RestackOutcome::OneLevelRefused => {
+            tl!("Can't move just one level here: the next object is drawn together with another one. Try Bring to front or Send to back.")
+        }
+        RestackOutcome::Refused => tl!("This selection can't be moved between levels on this page."),
+        RestackOutcome::NotAllowed => tl!("This document doesn't allow changes."),
+    };
+    Some(text.to_owned())
+}
+
+/// Manage levels: Bring to front, Bring forward, Send backward and Send to back for what Edit text
+/// & images has selected, as one restack edit of the page's painting order. Disabled (still drawn)
+/// while nothing that can move between levels is selected; the selection stays, so the buttons can
+/// be pressed again to move it several levels.
+fn levels_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let active = app.active_ids();
+    let levels = active.filter(|_| app.quick_tool == crate::QuickTool::EditText).and_then(|(i, _)| {
+        let (page, objects) = app.restack_targets(i)?;
+        let id = app.views.get(i)?.id;
+        let doc = app.session.get(id)?;
+        let outcomes = app.views.get_mut(i)?.session.objects.restack_outcomes(doc, page, &objects);
+        Some((page, objects, outcomes))
+    });
+    // Unsaved typing leaves no targets to ask about, so it gives its own reason.
+    let unsaved = active.is_some_and(|(i, _)| app.quick_tool == crate::QuickTool::EditText && app.text_edit_unsaved(i));
+    let mut restack = None;
+    Section::fixed(tl!("Manage levels").to_string()).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            for (index, (icon, label, command)) in [
+                ("arrow-up-from-line", "Bring to front", "edit.restack_front"),
+                ("chevron_up", "Bring forward", "edit.restack_forward"),
+                ("chevron_down", "Send backward", "edit.restack_backward"),
+                ("arrow-down-from-line", "Send to back", "edit.restack_back"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let outcome = levels.as_ref().and_then(|(_, _, outcomes)| outcomes.get(index)).copied();
+                // A disabled button says why it is, instead of only greying out.
+                let why = outcome
+                    .and_then(|outcome| blocked_reason(outcome, index < 2))
+                    .or_else(|| unsaved.then(|| tl!("Apply or cancel the text edit first").to_owned()));
+                let name = tl!(label).to_owned();
+                let hint = TooltipSpec::new(name.clone()).disabled_text(why.unwrap_or_else(|| name.clone()));
+                let button = IconButton::new(IconId::new(icon)).label(name).tooltip(hint).enabled(outcome == Some(RestackOutcome::Moves));
+                if button.show(ui).clicked() {
+                    restack = Some(command);
+                }
+            }
+        });
+    });
+    if let Some(command) = restack {
+        app.run_command(ui.ctx(), command);
     }
 }

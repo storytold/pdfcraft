@@ -15,6 +15,17 @@ use pdfcraft_engine::commands::{self, CommandSpec, Shortcut};
 
 use crate::{Mode, PdfCraftApp, PropsTab, RightPanel, SaveTarget};
 
+/// The restack command id and its direction.
+fn restack_direction(id: &str) -> Option<pdfcraft_engine::Restack> {
+    match id {
+        "edit.restack_front" => Some(pdfcraft_engine::Restack::Front),
+        "edit.restack_forward" => Some(pdfcraft_engine::Restack::Forward),
+        "edit.restack_backward" => Some(pdfcraft_engine::Restack::Backward),
+        "edit.restack_back" => Some(pdfcraft_engine::Restack::Back),
+        _ => None,
+    }
+}
+
 /// Chords of the catalog's view commands, for the View menu, tooltips and Help ▸ Keyboard
 /// shortcuts. Keep them in step with the catalog's bindings.
 pub(crate) const ACTUAL_SIZE: Shortcut = Shortcut::cmd("1");
@@ -157,6 +168,8 @@ impl PdfCraftApp {
             && fired.source == craft::ui::runtime::commands::FireSource::Menu
         {
             craft::ui::runtime::overlay::close_popups(ctx);
+            // Always ask the platform for the current clipboard first: the paste event then decides
+            // whether it still holds PdfCraft's own objects or external content.
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             return;
         }
@@ -166,11 +179,40 @@ impl PdfCraftApp {
             crate::menus::PASTE => Some("page.paste"),
             _ => None,
         };
-        if !organize && id == crate::menus::PASTE && fired.pasted.is_some() {
-            if let Some(i) = self.active.filter(|&i| i < self.views.len()) {
-                self.paste_from_clipboard_at(ctx, i, fired.pasted.as_ref(), fired.paste_at);
+        if id == crate::menus::PASTE && fired.pasted.is_some() {
+            let pending = fired.paste_at.and_then(|pos| {
+                let index = self.pending_paste_target.iter().position(|(_, _, _, screen, _, _)| (pos - *screen).length() <= 1.0)?;
+                self.pending_paste_target
+                    .remove(index)
+                    .map(|(doc, page, at, _, view_key, edit_generation)| (doc, page, at, view_key, edit_generation))
+            });
+            if let Some((doc, page, at, view_key, edit_generation)) = pending {
+                let current = self.session.get(doc).is_some_and(|d| d.edit_generation() == edit_generation);
+                if organize {
+                    self.notify_tr("The document changed before the paste arrived, so nothing was pasted. Try again.");
+                } else if current
+                    && let Some(i) = self.views.iter().position(|view| view.id == doc && view.view_key() == view_key)
+                    && self.active == Some(i)
+                {
+                    if self.views.get(i).is_some_and(|view| view.organize) {
+                        self.notify_tr("The document changed before the paste arrived, so nothing was pasted. Try again.");
+                    } else {
+                        self.paste_from_clipboard_resolved(ctx, i, fired.pasted.as_ref(), Some((page, at)));
+                    }
+                } else {
+                    self.notify_tr("The document changed before the paste arrived, so nothing was pasted. Try again.");
+                }
+                return;
             }
-            return;
+            if !organize {
+                if let Some(i) = self.active.filter(|&i| i < self.views.len()) {
+                    self.paste_from_clipboard_at(ctx, i, fired.pasted.as_ref(), fired.paste_at);
+                }
+                return;
+            }
+        }
+        if id == crate::menus::PASTE && fired.pasted.is_none() && fired.source == craft::ui::runtime::commands::FireSource::Key {
+            self.pending_paste_target.clear();
         }
         self.execute(ctx, page_command.filter(|_| organize).unwrap_or(id));
     }
@@ -397,6 +439,55 @@ impl PdfCraftApp {
         };
         crate::dialogs::discard_inactive_password_drafts(self);
         done
+    }
+
+    pub(crate) fn text_edit_unsaved(&self, i: usize) -> bool {
+        self.views.get(i).is_some_and(|view| {
+            view.session.content.draft.is_some()
+                || view.session.pending_edit.is_some()
+                || view.session.line_editor.as_ref().is_some_and(|editor| editor.has_changes())
+        })
+    }
+
+    /// The page and references the restack commands can move: the objects selected together
+    /// first, then the one added item, picture or paragraph opened for editing. Added text being
+    /// typed, or a paragraph with unsaved typing, has none until it is applied.
+    pub(crate) fn restack_targets(&mut self, i: usize) -> Option<(usize, Vec<pdfcraft_engine::ObjectTarget>)> {
+        use pdfcraft_engine::{ObjectKind, ObjectTarget};
+        let selected_image = {
+            let session = &self.views.get(i)?.session;
+            if self.text_edit_unsaved(i) {
+                return None;
+            }
+            if let Some(targets) = session.objects.selection() {
+                return Some(targets);
+            }
+            session.image_selection.clone()
+        };
+        if let Some(selection) = selected_image {
+            let (page, index) = (selection.page, selection.index);
+            // The picture controller counts every picture on the page; an added one is not an Image
+            // in the inventory, so restacking it takes its Added entry instead. The inventory is the
+            // cached one: the buttons are drawn on every repaint and must not parse the page again.
+            let view_id = self.views.get(i)?.id;
+            let doc = self.session.get(view_id)?;
+            let (objects, added_images) = self.views.get_mut(i)?.session.objects.level_inventory(doc, page).ok()?;
+            if objects.iter().any(|o| o.target == ObjectTarget { kind: ObjectKind::Image, index }) {
+                return Some((page, vec![ObjectTarget { kind: ObjectKind::Image, index }]));
+            }
+            let target = ObjectTarget { kind: ObjectKind::Added, index: *added_images.get(&index)? };
+            return objects.iter().any(|o| o.target == target).then_some((page, vec![target]));
+        }
+        if let Some((page, index)) = self.views.get(i)?.session.content.selected {
+            return Some((page, vec![ObjectTarget { kind: ObjectKind::Added, index }]));
+        }
+        self.views
+            .get(i)?
+            .session
+            .line_editor
+            .as_ref()
+            .filter(|editor| !editor.has_changes())
+            .map(|editor| (editor.page, vec![ObjectTarget { kind: ObjectKind::Text, index: editor.block }]))
     }
 
     /// Why the command can't run right now, for the user.
@@ -934,6 +1025,20 @@ impl PdfCraftApp {
             }
             "edit.links_from_urls" => self.links_from_urls(ctx),
             "edit.remove_links" => self.remove_all_links(ctx),
+            id if restack_direction(id).is_some() => {
+                let Some(direction) = restack_direction(id) else { return Some(false) };
+                let Some(i) = active else { return Some(true) };
+                let Some((page, objects)) = self.restack_targets(i) else {
+                    self.notify_tr("Select a text block, picture or added item first");
+                    return Some(true);
+                };
+                let edit = if let [object] = objects.as_slice() {
+                    Edit::RestackObject { page, object: *object, direction }
+                } else {
+                    Edit::RestackObjects { page, objects, direction }
+                };
+                self.apply_edit(ctx, edit);
+            }
             "comment.import" => self.import_comments_dialog(),
             "form.import_data" => self.import_data_dialog(),
             "comment.stamp" => {

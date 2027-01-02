@@ -59,6 +59,19 @@ pub struct Composer {
     pub focus: bool,
 }
 
+/// A composer whose Post was queued: its draft and, for Replace Text, the quads its Post consumed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PostedComposer {
+    pub composer: Composer,
+    pub replace: Option<Vec<[f64; 8]>>,
+    /// The composer's page object when it was posted, so a page edit between the post and its
+    /// restore can't leave the draft on another page.
+    pub page_object: Option<pdfcraft_cos::ObjRef>,
+    /// For an edited comment, its annotation object when posted: its `/Annots` position and `/NM`
+    /// can't identify it once another pane has changed the page.
+    pub annotation: Option<pdfcraft_cos::ObjRef>,
+}
+
 /// A released drawing gesture waiting for the page raster to show its annotation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settling {

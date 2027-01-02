@@ -1,6 +1,6 @@
 use super::{
     Arc, BookmarkPage, BookmarkRow, DocId, Document, EditError, LayerOp, OpenError, ReadingColors, RenderConfig, RenderPool, Session, SummarySort,
-    apply_layer_state, comment_summary, display_config, local_utc_offset, outline_rows, parse_ymd, render_threads, use_layer_choices,
+    apply_layer_state, comment_summary, display_config, local_utc_offset, outline_rows, parse_ymd, render_threads,
 };
 
 impl Session {
@@ -270,7 +270,7 @@ impl Session {
             return false;
         }
         l.visible = visible;
-        use_layer_choices(doc);
+        crate::layers::apply_layer_visibility(doc);
         true
     }
 
@@ -284,7 +284,7 @@ impl Session {
         if !apply_layer_state(&mut doc.info.layers, &doc.info.layer_groups, changes, preserve_rb) {
             return false;
         }
-        use_layer_choices(doc);
+        crate::layers::apply_layer_visibility(doc);
         true
     }
 
@@ -299,7 +299,7 @@ impl Session {
             l.visible = l.initial;
         }
         if changed {
-            use_layer_choices(doc);
+            crate::layers::apply_layer_visibility(doc);
         }
         changed
     }

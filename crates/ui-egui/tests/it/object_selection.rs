@@ -1,7 +1,7 @@
 //! Multi-object editing through the real shell. Synthetic artwork and standard-font text only.
 use egui::{Key, Modifiers, Pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_engine::{AddedText, Edit, EditableObject};
 use pdfcraft_ui_egui::PdfCraftApp;
 
@@ -408,6 +408,433 @@ fn modifier_selection_picks_foreground_text_and_added_items_over_background_artw
     }
 }
 
+/// A page with one inline vector icon (two filled bars in their own `q … Q`) and a caption.
+fn graphics_fixture() -> Vec<u8> {
+    let stream = |body: &str, dict: &str| format!("<< {dict} /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        stream("q 1 0 0 1 40 340 cm .2 .2 .2 rg 0 0 20 20 re f 30 0 20 20 re f Q BT /F1 12 Tf 40 100 Td (Keep here) Tj ET", ""),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    out
+}
+
+fn graphics_harness() -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "graphics.pdf", None, graphics_fixture()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
+        app
+    });
+    crate::support::settle(&mut h);
+    h
+}
+
+/// Where a user-space box is drawn on screen (the graphics fixture page is 400 points wide).
+fn graphic_on_screen(h: &Harness<'static, PdfCraftApp>, r: [f64; 4]) -> egui::Rect {
+    let s = h.state();
+    let page = s.views[0].page_screen_rect(0).expect("on screen");
+    let k = page.width() / 400.0;
+    let info = &s.session.get(s.views[0].id).unwrap().info;
+    let height = info.pages[0].height;
+    let p = |x: f64, y: f64| page.min + egui::vec2(x as f32 * k, (height - y as f32) * k);
+    egui::Rect::from_two_pos(p(r[0], r[1]), p(r[2], r[3]))
+}
+
+/// Whether the last frame drew a closed outline round `r` (within two points on every side).
+fn outlines_round(h: &Harness<'static, PdfCraftApp>, r: egui::Rect) -> bool {
+    h.output().shapes.iter().any(|shape| match &shape.shape {
+        egui::Shape::Path(path) if path.closed && path.stroke.width > 0.0 => {
+            let b = egui::Rect::from_points(&path.points);
+            (b.min - r.min).length() < 3.0 && (b.max - r.max).length() < 3.0
+        }
+        _ => false,
+    })
+}
+
+/// An inline vector icon has no single-object tool of its own: an ordinary click selects it and
+/// Delete removes only its paths, leaving the caption selectable and undoable. Before the click
+/// its faint blue box says it is there and selectable.
+#[test]
+fn clicking_an_inline_vector_icon_selects_and_deletes_only_it() {
+    use pdfcraft_engine::ObjectKind;
+    let _gpu = crate::gpu();
+    let mut h = graphics_harness();
+    let before = objects(&h);
+    let icon_object = before.iter().find(|o| o.target.kind == ObjectKind::Graphic).expect("the inline icon is listed");
+    let icon = icon_object.target;
+    // Edit text & images draws a faint outline round it, as round the page's pictures.
+    let ring = graphic_on_screen(&h, icon_object.rect);
+    assert!(outlines_round(&h, ring), "the icon is boxed before it is selected");
+    let p = at(&h, 60.0, 150.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.get_by_label("1 object selected");
+    h.key_press(Key::Delete);
+    h.run_steps(4);
+    let after = objects(&h);
+    assert!(!after.iter().any(|o| o.target.kind == ObjectKind::Graphic), "{after:?}");
+    assert!(after.iter().any(|o| o.text.as_deref() == Some("Keep here")), "the caption stays");
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Delete graphic"));
+    assert!(h.execute("edit.undo"));
+    h.run_steps(4);
+    assert!(objects(&h).iter().any(|o| o.target == icon), "undo restores the icon");
+}
+
+/// Graphics are pointer-only like pictures and paragraphs: after a click on one, the selection's
+/// own keys still work, and the clicked part does not capture the arrow keys.
+#[test]
+fn arrow_keys_nudge_a_clicked_inline_vector_icon() {
+    use pdfcraft_engine::ObjectKind;
+    let _gpu = crate::gpu();
+    let mut h = graphics_harness();
+    let icon = objects(&h).into_iter().find(|o| o.target.kind == ObjectKind::Graphic).expect("the inline icon is listed");
+    let p = at(&h, 60.0, 150.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.get_by_label("1 object selected");
+    h.key_press(Key::ArrowRight);
+    h.run_steps(4);
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Move object"));
+    let moved = objects(&h).into_iter().find(|o| o.target == icon.target).expect("the icon is still listed");
+    assert!(moved.rect[0] > icon.rect[0] && moved.rect[2] > icon.rect[2], "{icon:?} -> {moved:?}");
+    h.get_by_label("1 object selected");
+}
+
+/// Clicking a graphic selects it and the same press starts a move: dragging translates only its
+/// paths, the caption stays, and one undo puts it back.
+#[test]
+fn dragging_an_inline_vector_icon_moves_only_it() {
+    use pdfcraft_engine::ObjectKind;
+    let _gpu = crate::gpu();
+    let mut h = graphics_harness();
+    let before = objects(&h);
+    let icon = before.iter().find(|o| o.target.kind == ObjectKind::Graphic).expect("the inline icon is listed").clone();
+    let caption = before.iter().find(|o| o.text.as_deref() == Some("Keep here")).unwrap().clone();
+    let p = at(&h, 60.0, 150.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.get_by_label("1 object selected");
+    let (a, b) = (at(&h, 60.0, 150.0), at(&h, 90.0, 130.0));
+    drag(&mut h, a, b);
+    let after = objects(&h);
+    let moved = after.iter().find(|o| o.target == icon.target).expect("the icon is still listed");
+    for i in 0..4 {
+        assert!((moved.rect[i] - icon.rect[i] - [30.0, 20.0][i % 2]).abs() < 0.01, "{icon:?} -> {moved:?}");
+    }
+    assert_eq!(after.iter().find(|o| o.target == caption.target).unwrap().rect, caption.rect, "the caption stays");
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Move object"));
+    h.get_by_label("1 object selected");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(objects(&h), before, "undo puts the icon back");
+}
+
+/// A single selected graphic shows the same corner handles as a picture: dragging one resizes
+/// the paths about the opposite corner, keeps its aspect ratio, and is one undo step.
+#[test]
+fn dragging_a_corner_handle_of_an_inline_vector_icon_resizes_it() {
+    use pdfcraft_engine::ObjectKind;
+    let _gpu = crate::gpu();
+    let mut h = graphics_harness();
+    let before = objects(&h);
+    let icon = before.iter().find(|o| o.target.kind == ObjectKind::Graphic).expect("the inline icon is listed").clone();
+    let caption = before.iter().find(|o| o.text.as_deref() == Some("Keep here")).unwrap().clone();
+    let p = at(&h, 60.0, 150.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.get_by_label("1 object selected");
+    // The icon is [40, 340, 90, 360] in user space: its bottom-right handle is at view (90, 160).
+    let (grip, end) = (at(&h, 90.0, 160.0), at(&h, 100.0, 164.0));
+    drag(&mut h, grip, end);
+    let after = objects(&h);
+    let resized = after.iter().find(|o| o.target == icon.target).expect("the icon is still listed");
+    for (i, want) in [40.0, 336.0, 100.0, 360.0].into_iter().enumerate() {
+        assert!((resized.rect[i] - want).abs() < 0.1, "{}: {resized:?}", resized.rect[i] - want);
+    }
+    assert_eq!(after.iter().find(|o| o.target == caption.target).unwrap().rect, caption.rect, "the caption stays");
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Resize graphic"));
+    h.get_by_label("1 object selected");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(objects(&h), before, "undo restores the box");
+}
+
+/// The midpoints of the sides are extra handles: they stretch one dimension and leave the other
+/// alone (no aspect-ratio lock), unlike the corners.
+#[test]
+fn dragging_a_side_handle_of_an_inline_vector_icon_stretches_one_axis() {
+    use pdfcraft_engine::ObjectKind;
+    let _gpu = crate::gpu();
+    let mut h = graphics_harness();
+    let before = objects(&h);
+    let icon = before.iter().find(|o| o.target.kind == ObjectKind::Graphic).expect("the inline icon is listed").clone();
+    let caption = before.iter().find(|o| o.text.as_deref() == Some("Keep here")).unwrap().clone();
+    let p = at(&h, 60.0, 150.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.get_by_label("1 object selected");
+    // The icon is [40, 340, 90, 360] in user space; its right side's midpoint is at view (90, 150).
+    let (grip, end) = (at(&h, 90.0, 150.0), at(&h, 110.0, 150.0));
+    drag(&mut h, grip, end);
+    let after = objects(&h);
+    let resized = after.iter().find(|o| o.target == icon.target).expect("the icon is still listed");
+    for (i, want) in [40.0, 340.0, 110.0, 360.0].into_iter().enumerate() {
+        assert!((resized.rect[i] - want).abs() < 0.1, "{}: {resized:?}", resized.rect[i] - want);
+    }
+    assert_eq!(after.iter().find(|o| o.target == caption.target).unwrap().rect, caption.rect, "the caption stays");
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Resize graphic"));
+    h.get_by_label("1 object selected");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(objects(&h), before, "undo restores the box");
+
+    // The top side's midpoint at view (65, 140) grows the icon upwards only. Undo cleared the
+    // selection, so select the icon again first.
+    let p = at(&h, 60.0, 150.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.get_by_label("1 object selected");
+    let (grip, end) = (at(&h, 65.0, 140.0), at(&h, 65.0, 120.0));
+    drag(&mut h, grip, end);
+    let after = objects(&h);
+    let resized = after.iter().find(|o| o.target == icon.target).expect("the icon is still listed");
+    for (i, want) in [40.0, 340.0, 90.0, 380.0].into_iter().enumerate() {
+        assert!((resized.rect[i] - want).abs() < 0.1, "{}: {resized:?}", resized.rect[i] - want);
+    }
+}
+
+const LEVEL_BUTTONS: [&str; 4] = ["Bring to front", "Bring forward", "Send backward", "Send to back"];
+
+/// The Edit panel's Manage levels button named `label` (the undo announcement after a restack reads the same words).
+fn level_button<'h>(h: &'h Harness<'static, PdfCraftApp>, label: &'h str) -> egui_kittest::Node<'h> {
+    h.get_by_role_and_label(egui::accesskit::Role::Button, label)
+}
+
+/// The harness over a one-page 400 x 500 document drawing `content` in Helvetica as `/F1`, under Edit text.
+fn levels_harness(content: &str) -> Harness<'static, PdfCraftApp> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    for (i, object) in objects.iter().enumerate() {
+        pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    pdf.extend_from_slice(b"trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n");
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::new(&cc.egui_ctx);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "levels.pdf", None, pdf.clone()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
+        app
+    });
+    crate::support::settle(&mut h);
+    h
+}
+
+/// The disabled button `label` says `reason` when the pointer rests on it.
+fn assert_level_reason(h: &mut Harness<'static, PdfCraftApp>, label: &str, reason: &str) {
+    assert!(level_button(h, label).accesskit_node().is_disabled(), "{label} is disabled");
+    assert!(h.query_by_label_contains(reason).is_none(), "nothing says why before the pointer is there");
+    let at = level_button(h, label).rect().center();
+    h.hover_at(at);
+    h.run_steps(12);
+    assert!(h.query_by_label_contains(reason).is_some(), "{label} explains itself: {reason}");
+    h.hover_at(Pos2::new(5.0, 895.0));
+    h.run_steps(12);
+}
+
+/// A greyed level button tells the move that is impossible from the one that is only refused.
+#[test]
+fn a_disabled_level_button_says_why() {
+    let _gpu = crate::gpu();
+    // The second and third lines lie in one marked sequence, so the first can't step over just one of them.
+    let mut h =
+        levels_harness("BT /F1 18 Tf 40 430 Td (Alpha) Tj ET /Span BMC BT /F1 12 Tf 40 300 Td (Beta) Tj ET BT /F1 12 Tf 40 150 Td (Gamma) Tj ET EMC");
+    let p = at(&h, 55.0, 70.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!level_button(&h, "Bring to front").accesskit_node().is_disabled());
+    assert_level_reason(&mut h, "Bring forward", "just one level");
+    assert_level_reason(&mut h, "Send backward", "Already at the back");
+}
+
+#[test]
+fn a_level_button_disabled_by_unsaved_typing_says_to_apply_or_cancel_it() {
+    let _gpu = crate::gpu();
+    let mut h = levels_harness("BT /F1 12 Tf 40 300 Td (Alpha) Tj ET BT /F1 12 Tf 40 150 Td (Beta) Tj ET");
+    let p = at(&h, 55.0, 200.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.state_mut().views[0].session.line_editor.as_mut().expect("the paragraph is open").text = "A draft still being edited".into();
+    h.run_steps(3);
+    assert_level_reason(&mut h, "Bring forward", "Apply or cancel the text edit first");
+}
+
+#[test]
+fn the_level_buttons_are_always_shown_and_follow_any_selection() {
+    let mut h = harness();
+    for label in LEVEL_BUTTONS {
+        assert!(level_button(&h, label).accesskit_node().is_disabled(), "{label} is shown but disabled with nothing selected");
+    }
+    // A paragraph opened for editing is a selection too: the buttons that can move it become
+    // usable, while directions that would leave it at the bottom stay disabled.
+    let p = at(&h, 55.0, 70.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().views[0].session.line_editor.is_some());
+    for label in ["Bring to front", "Bring forward"] {
+        assert!(!level_button(&h, label).accesskit_node().is_disabled(), "{label} is enabled for the first-painted text block");
+    }
+    for label in ["Send backward", "Send to back"] {
+        assert!(level_button(&h, label).accesskit_node().is_disabled(), "{label} is disabled for the first-painted text block");
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    // Esc leaves the text but selects the paragraph's box, as in Acrobat, so the same directions
+    // stay usable on it; a second Esc clears that selection and they all go back to disabled.
+    for label in ["Bring to front", "Bring forward"] {
+        assert!(!level_button(&h, label).accesskit_node().is_disabled(), "{label} follows the selected paragraph");
+    }
+    for label in ["Send backward", "Send to back"] {
+        assert!(level_button(&h, label).accesskit_node().is_disabled(), "{label} stays disabled for the first-painted paragraph");
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    for label in LEVEL_BUTTONS {
+        assert!(level_button(&h, label).accesskit_node().is_disabled(), "{label} goes back to disabled");
+    }
+}
+
+#[test]
+fn pressing_a_level_button_keeps_the_selection_for_the_next_press() {
+    let mut h = harness();
+    let p = at(&h, 245.0, 410.0);
+    click(&mut h, p, Modifiers::NONE);
+    let before = h.state().views[0].session.line_editor.clone().expect("the paragraph is open");
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().unwrap().block, before.block);
+    let generation = |h: &Harness<'static, PdfCraftApp>| {
+        let app = h.state();
+        app.session.get(app.views[0].id).unwrap().edit_generation()
+    };
+    for _ in 0..2 {
+        let pressed_at = generation(&h);
+        level_button(&h, "Send backward").click();
+        h.run_steps(4);
+        let editor = h.state().views[0].session.line_editor.as_ref().expect("the paragraph stays selected");
+        assert_eq!(editor.text, before.text);
+        assert_eq!(generation(&h), pressed_at + 1, "the paragraph moved");
+        assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo() == Some("Send backward"));
+    }
+    // The group path keeps every selected object too, through a move that changes the order.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    marquee(&mut h);
+    let selected = |h: &Harness<'static, PdfCraftApp>| {
+        let targets = h.state().views[0].session.selected_object_targets();
+        let inventory = objects(h);
+        let mut chosen: Vec<_> = targets
+            .iter()
+            .map(|t| {
+                let o = inventory.iter().find(|o| o.target == *t).expect("a selected object is in the inventory");
+                (o.target.kind, o.content_type, o.text.clone(), o.rect)
+            })
+            .collect();
+        chosen.sort_by_key(|(kind, ..)| *kind);
+        chosen
+    };
+    let before_group = selected(&h);
+    assert_eq!(before_group.len(), 3);
+    let pressed_at = generation(&h);
+    level_button(&h, "Send backward").click();
+    h.run_steps(4);
+    assert_eq!(generation(&h), pressed_at + 1, "the group moved");
+    h.get_by_label("3 objects selected");
+    assert_eq!(selected(&h), before_group, "the same objects stay selected");
+}
+
+/// Two pictures drawn in one box, so nothing in the inventory tells them apart but their place in
+/// the paint order.
+fn twin_pictures() -> Vec<u8> {
+    let stream = |body: &str, dict: &str| format!("<< {dict} /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /XObject << /Figure 5 0 R >> >> >>".into(),
+        stream("q 1 0 0 1 40 340 cm /Figure Do Q q 1 0 0 1 40 340 cm /Figure Do Q", ""),
+        stream("1 0.2 0.1 rg 0 0 60 30 re f", "/Type /XObject /Subtype /Form /BBox [0 0 60 30]"),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    out
+}
+
+/// One of two pictures that look alike, picked with Shift-click, stays the selected object when a
+/// level button moves it: the engine says which picture it became, where the picture's look can't.
+#[test]
+fn a_level_button_keeps_one_of_two_look_alike_pictures_selected() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = clipboard_app(&cc.egui_ctx, &Copies::default());
+        app.session = pdfcraft_engine::Session::new().with_clock(|| 1_700_000_000);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "twins.pdf", None, twin_pictures()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
+        app
+    });
+    crate::support::settle(&mut h);
+    let before = objects(&h);
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0].rect, before[1].rect, "the pictures look alike");
+    let p = at(&h, 70.0, 145.0);
+    click(&mut h, p, Modifiers::SHIFT);
+    h.get_by_label("1 object selected");
+    let picked = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.selected_object_targets();
+    let image = |index| pdfcraft_engine::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Image, index };
+    assert_eq!(picked(&h), [image(1)], "the front picture is the one picked");
+    level_button(&h, "Send backward").click();
+    h.run_steps(4);
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo() == Some("Send backward"), "the picture moved");
+    h.get_by_label("1 object selected");
+    assert_eq!(picked(&h), [image(0)], "the picked picture went to the back, and stays picked");
+    level_button(&h, "Bring forward").click();
+    h.run_steps(4);
+    h.get_by_label("1 object selected");
+    assert_eq!(picked(&h), [image(1)], "the picked picture came back to the front, and stays picked");
+}
+
 /// A press with Shift while a paragraph with changes is open is held until the button is up: it
 /// says why, the paragraph keeps its text, and nothing under the press is moved or selected, not
 /// even once the press turns into a drag.
@@ -630,18 +1057,26 @@ fn objects_copy_cut_and_paste_with_the_keys_on_the_page_and_into_another_documen
 /// paste only while it still holds the text their copy put there.
 #[test]
 fn a_newer_copy_elsewhere_wins_over_the_copied_objects() {
-    let (mut h, _copies) = harness_copying(false, false);
+    let (mut h, copies) = harness_copying(false, false);
     keys(&mut h, Modifiers::COMMAND, Key::A);
     keys(&mut h, Modifiers::COMMAND, Key::C);
-    let copied = h.state().object_clipboard.as_ref().unwrap().clip().text();
-    assert!(copied.contains("Group headline") && copied.contains("Added note"), "{copied}");
+    let plain = h.state().object_clipboard.as_ref().unwrap().clip().text();
+    assert!(plain.contains("Group headline") && plain.contains("Added note"), "{plain}");
+    let copied = copied_text(&copies).expect("the app wrote its clipboard text");
+    assert_eq!(copied, plain, "an event-backed clipboard holds plain text: no transfer marker");
     let before = can_undo(&h, 0);
     h.event(egui::Event::Paste("a word copied in another application".into()));
     h.run_steps(4);
     assert_eq!(can_undo(&h, 0), before, "the newer text is not the objects");
-    h.event(egui::Event::Paste(copied.replace('\n', "\r\n")));
+    h.event(egui::Event::Paste(copied));
     h.run_steps(4);
     assert_eq!(can_undo(&h, 0).as_deref(), Some("Paste"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(can_undo(&h, 0), before);
+    h.event(egui::Event::Paste(plain.replace('\n', "\r\n")));
+    h.run_steps(4);
+    assert_eq!(can_undo(&h, 0).as_deref(), Some("Paste"), "an event-backed clipboard matches the same normalized text");
 }
 
 /// A picture the platform answers a native Edit ▸ Paste with lands on the page, as a text answer
@@ -671,4 +1106,232 @@ fn a_picture_for_a_native_edit_paste_with_a_context_menu_open_lands_on_the_page(
     h.run_steps(3);
     assert_ne!(can_undo(&h, 0), before, "the picture was dropped");
     assert_eq!(can_undo(&h, 0).as_deref(), Some("Add image"), "the picture landed on the page");
+}
+
+/// The widest closed outline round `r` in the last frame, and its colour.
+fn box_round(h: &Harness<'static, PdfCraftApp>, r: egui::Rect) -> Option<(f32, egui::epaint::ColorMode)> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Path(path) if path.closed && path.stroke.width > 0.0 => {
+                let b = egui::Rect::from_points(&path.points);
+                ((b.min - r.min).length() < 3.0 && (b.max - r.max).length() < 3.0).then(|| (path.stroke.width, path.stroke.color.clone()))
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// A selected object's box is heavier than, and coloured unlike, the box of one that is not selected: for
+/// one paragraph held by its frame here, and for several objects below.
+#[test]
+fn a_selected_object_is_boxed_unlike_the_others() {
+    let _gpu = crate::gpu();
+    let mut h = harness();
+    let screen = |h: &Harness<'static, PdfCraftApp>, text: &str| {
+        let r = objects(h).into_iter().find(|o| o.text.as_deref() == Some(text)).expect("listed").rect;
+        let page = h.state().views[0].page_screen_rect(0).unwrap();
+        let k = page.width() / 400.0;
+        let p = |x: f64, y: f64| page.min + egui::vec2(x as f32 * k, (500.0 - y as f32) * k);
+        egui::Rect::from_two_pos(p(r[0], r[1]), p(r[2], r[3]))
+    };
+    let p = at(&h, 55.0, 70.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("1 object selected");
+    h.hover_at(at(&h, 390.0, 490.0));
+    h.run_steps(2);
+    let picked = box_round(&h, screen(&h, "Group headline")).expect("the selected paragraph is boxed");
+    let idle = box_round(&h, screen(&h, "Keep here")).expect("an unselected paragraph is boxed");
+    assert!(picked.0 > idle.0 * 1.5, "{picked:?} {idle:?}");
+    assert_ne!(picked.1, idle.1);
+}
+
+#[test]
+fn several_selected_objects_each_get_the_selected_box() {
+    let _gpu = crate::gpu();
+    let mut h = harness();
+    marquee(&mut h);
+    h.hover_at(at(&h, 390.0, 490.0));
+    h.run_steps(2);
+    let app = h.state();
+    let page = app.views[0].page_screen_rect(0).unwrap();
+    let k = page.width() / 400.0;
+    let screen = |r: [f64; 4]| {
+        let p = |x: f64, y: f64| page.min + egui::vec2(x as f32 * k, (500.0 - y as f32) * k);
+        egui::Rect::from_two_pos(p(r[0], r[1]), p(r[2], r[3]))
+    };
+    let (mut selected, mut idle) = (Vec::new(), Vec::new());
+    for object in objects(&h) {
+        let Some(found) = box_round(&h, screen(object.rect)) else { continue };
+        let inside = screen(object.rect).intersects(egui::Rect::from_two_pos(at(&h, 25.0, 45.0), at(&h, 235.0, 175.0)));
+        if inside { &mut selected } else { &mut idle }.push(found);
+    }
+    assert_eq!(selected.len(), 3, "{selected:?}");
+    let widest_idle = idle.iter().map(|b| b.0).fold(0.0, f32::max);
+    assert!(!idle.is_empty() && selected.iter().all(|b| b.0 > widest_idle * 1.5), "{selected:?} {idle:?}");
+}
+
+/// A 400 x 500 page with a 4 x 2 pixel picture 200 by 100 at the top and another below it, under
+/// Edit text.
+fn pictures_harness(content: &str) -> Harness<'static, PdfCraftApp> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 17 >>\nstream\n3060903060903060>\nendstream"
+            .to_string(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    for (i, object) in objects.iter().enumerate() {
+        pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    pdf.extend_from_slice(b"trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n");
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::new(&cc.egui_ctx);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "pictures.pdf", None, pdf.clone()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
+        app
+    });
+    crate::support::settle(&mut h);
+    h
+}
+
+/// The width and height of each picture's sides, in page points.
+fn picture_sides(h: &Harness<'static, PdfCraftApp>) -> Vec<(f64, f64)> {
+    let app = h.state();
+    let images = app.session.get(app.views[0].id).unwrap().page_images(0);
+    images.iter().map(|i| (i.matrix[0].hypot(i.matrix[1]), i.matrix[2].hypot(i.matrix[3]))).collect()
+}
+
+fn right_click(h: &mut Harness<'static, PdfCraftApp>, p: Pos2) {
+    h.hover_at(p);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(6);
+}
+
+/// A corner keeps a picture's proportions, a side stretches its one axis, and the menu brings the
+/// pixels' proportions back as one undo step.
+#[test]
+fn a_side_handle_stretches_a_picture_and_the_menu_restores_it() {
+    let _gpu = crate::gpu();
+    let mut h = pictures_harness("q 200 0 0 100 100 300 cm /Im0 Do Q");
+    let p = at(&h, 200.0, 150.0);
+    click(&mut h, p, Modifiers::NONE);
+    let (a, b) = (at(&h, 300.0, 150.0), at(&h, 340.0, 150.0));
+    drag(&mut h, a, b);
+    let (width, height) = picture_sides(&h)[0];
+    assert!(width > 225.0 && (height - 100.0).abs() < 0.5, "the right side stretches the width alone: {width} by {height}");
+    let (a, b) = (at(&h, 340.0, 200.0), at(&h, 372.0, 215.0));
+    drag(&mut h, a, b);
+    let (wider, taller) = picture_sides(&h)[0];
+    assert!(taller > height + 5.0 && (wider / taller - width / height).abs() < 0.01, "a corner keeps the ratio: {wider} by {taller}");
+    let p = at(&h, 200.0, 150.0);
+    right_click(&mut h, p);
+    h.get_by_label("Restore original proportions").click();
+    h.run_steps(6);
+    let (restored_width, restored_height) = picture_sides(&h)[0];
+    assert!((restored_width / restored_height - 2.0).abs() < 1e-6 && (restored_width - wider).abs() < 1e-6, "{restored_width} {restored_height}");
+    assert!(h.execute("edit.undo"));
+    h.run_steps(4);
+    let (w, hgt) = picture_sides(&h)[0];
+    assert!((w - wider).abs() < 1e-6 && (hgt - taller).abs() < 1e-6, "one undo step: {w} {hgt}");
+}
+
+/// A side is grabbed anywhere along it, not only at the handle in its middle.
+#[test]
+fn a_side_grabbed_off_its_middle_stretches_one_axis() {
+    let _gpu = crate::gpu();
+    let mut h = pictures_harness("q 200 0 0 100 100 300 cm /Im0 Do Q");
+    let p = at(&h, 200.0, 150.0);
+    click(&mut h, p, Modifiers::NONE);
+    let (a, b) = (at(&h, 150.0, 200.0), at(&h, 150.0, 230.0));
+    drag(&mut h, a, b);
+    let (width, height) = picture_sides(&h)[0];
+    assert!((width - 200.0).abs() < 0.5 && height > 115.0, "the bottom side stretches the height alone: {width} by {height}");
+}
+
+/// With several pictures selected the menu restores each of them in one step.
+#[test]
+fn restoring_proportions_applies_to_every_selected_picture() {
+    let _gpu = crate::gpu();
+    let mut h = pictures_harness("q 300 0 0 100 50 350 cm /Im0 Do Q q 100 0 0 150 50 100 cm /Im0 Do Q");
+    let (a, b) = (at(&h, 20.0, 20.0), at(&h, 380.0, 450.0));
+    drag(&mut h, a, b);
+    h.get_by_label("2 objects selected");
+    let p = at(&h, 200.0, 100.0);
+    right_click(&mut h, p);
+    h.get_by_label("Restore original proportions").click();
+    h.run_steps(6);
+    for (width, height) in picture_sides(&h) {
+        assert!((width / height - 2.0).abs() < 1e-6, "{width} by {height}");
+    }
+    assert!(h.execute("edit.undo"));
+    h.run_steps(4);
+    assert!(picture_sides(&h).iter().all(|(w, h)| (w / h - 2.0).abs() > 0.1), "one undo step brings both stretches back");
+}
+
+#[test]
+fn the_context_menu_copies_the_objects_selected_together() {
+    let (mut h, _copies) = harness_copying(false, false);
+    keys(&mut h, Modifiers::COMMAND, Key::A);
+    let p = at(&h, 55.0, 70.0);
+    h.hover_at(p);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(h.state().object_clipboard.is_none());
+    h.get_by_label("Copy").click();
+    h.run_steps(4);
+    assert!(h.state().object_clipboard.is_some(), "the selected objects are copied");
+}
+
+/// Replace Pages keeps the page object and rewrites its content, so a paragraph editor left open
+/// on it, unchanged, is closed: a restack would otherwise move whatever paragraph now has its
+/// number on the new content.
+#[test]
+fn replacing_a_page_closes_an_unchanged_paragraph_editor_on_it() {
+    let mut h = harness();
+    let p = at(&h, 55.0, 70.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().views[0].session.line_editor.is_some(), "the paragraph is open for typing");
+    let ctx_h = h.ctx.clone();
+    let replace = Edit::ReplacePages { pages: vec![0], name: "other.pdf".into(), bytes: std::sync::Arc::new(fixture(true)), src_pages: vec![0] };
+    assert!(h.state_mut().apply_edit(&ctx_h, replace));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.line_editor.is_none(), "the editor named a paragraph of the old content");
+}
+
+/// A selected vector graphic has the level buttons too, and keeps its selection across a press.
+#[test]
+fn the_level_buttons_move_a_selected_vector_graphic() {
+    let _gpu = crate::gpu();
+    let mut h = levels_harness("q 1 0 0 rg 100 200 90 90 re f Q q 0 1 0 rg 140 240 90 90 re f Q q 0 0 1 rg 180 280 90 90 re f Q");
+    // Only the middle square covers (150, 260) in user space: view (150, 240).
+    let p = at(&h, 150.0, 190.0);
+    click(&mut h, p, Modifiers::NONE);
+    let order = |h: &Harness<'static, PdfCraftApp>| objects(h).iter().map(|o| o.rect[0] as i32).collect::<Vec<_>>();
+    for (label, expected) in [
+        ("Bring forward", [100, 180, 140]),
+        ("Send backward", [100, 140, 180]),
+        ("Bring to front", [100, 180, 140]),
+        ("Send to back", [140, 100, 180]),
+    ] {
+        assert!(!level_button(&h, label).accesskit_node().is_disabled(), "{label} is enabled");
+        level_button(&h, label).click();
+        h.run_steps(6);
+        assert_eq!(order(&h), expected, "{label}");
+    }
 }

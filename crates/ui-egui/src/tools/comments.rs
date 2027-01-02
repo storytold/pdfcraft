@@ -41,7 +41,7 @@ mod tool;
 use bridge::hover_tip;
 /// The comment thread of the annotation at `(page, index)`: the key the Comments panel files it under.
 pub use bridge::thread_id;
-pub(crate) use bridge::{PageMap, delete_selected, id_of, key_of, kind_of, parts, pdf_date_seconds, rgb8};
+pub(crate) use bridge::{PageMap, delete_selected, edit_anchor, id_of, key_of, kind_of, parts, pdf_date_seconds, rgb8};
 pub(crate) use colours::{RecentColours, border_choice, fill_choice, palette, to_rgb};
 pub(crate) use composer::composer;
 pub(crate) use geometry::caret_snap;
@@ -54,6 +54,7 @@ pub(crate) use menu::{CommentMenuCx, MenuRights, context_rows, pin_button, popov
 pub(crate) use overlay::{Hover, show};
 pub(crate) use popups::note_popups;
 pub(crate) use state::PageCx;
+pub(crate) use state::PostedComposer;
 #[cfg(test)]
 use state::after_delete;
 use state::login_name;

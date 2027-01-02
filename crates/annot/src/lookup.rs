@@ -73,6 +73,19 @@ pub(crate) fn page_ref(doc: &Document, page: usize) -> Result<ObjRef, AnnotError
     page_refs(doc)?.get(page).copied().ok_or(AnnotError::NoSuchPage(page))
 }
 
+/// The indirect object of the annotation at `(page, index)` in the page's `/Annots`, read without
+/// changing the document. `None` for a missing page or entry, or an inline dictionary.
+pub fn annotation_object(doc: &Document, page: usize, index: usize) -> Option<ObjRef> {
+    let page = page_ref(doc, page).ok()?;
+    annots(doc, page).get(index)?.as_ref()
+}
+
+/// The position of the annotation `object` in the `/Annots` of the page object `page`, if it is
+/// still listed there.
+pub fn annotation_position(doc: &Document, page: ObjRef, object: ObjRef) -> Option<usize> {
+    annots(doc, page).iter().position(|entry| entry.as_ref() == Some(object))
+}
+
 /// The entries of a page's `/Annots` (references or inline dictionaries).
 pub(crate) fn annots(doc: &Document, page: ObjRef) -> Vec<Object> {
     let obj = doc.get(page);

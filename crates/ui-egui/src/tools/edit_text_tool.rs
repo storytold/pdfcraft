@@ -104,6 +104,9 @@ impl CanvasTool for EditTextTool<'_> {
                 if !self.has_selection() {
                     return false;
                 }
+                if self.button_held {
+                    return true;
+                }
                 let edit = object_ui::nudge(self.session, self.doc, *direction, mods.shift, self.geo);
                 self.queue(edit);
                 true
@@ -127,6 +130,12 @@ impl CanvasTool for EditTextTool<'_> {
                 if let Some(image) = &mut self.session.image_selection
                     && image.crop.take().is_some()
                 {
+                    return true;
+                }
+                // A paragraph left open without the keys (a panel button took the click) closes as its
+                // own Esc would: its box is selected, and the tool stays.
+                if let Some(ed) = self.session.line_editor.take() {
+                    self.session.objects.select_paragraph_next(ed.page, ed.block);
                     return true;
                 }
                 let had_objects = self.session.objects.count() > 0;

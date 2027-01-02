@@ -50,16 +50,32 @@ mod rules;
 pub use rules::page_rules;
 pub mod objects;
 pub use objects::{
-    CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, copy_objects, editable_objects, move_objects, paste_objects,
+    CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectInventory, ObjectKind, ObjectTarget, PastedGraphicsLoss, copy_objects,
+    copy_objects_with_layers, editable_objects, editable_objects_with_layers, move_objects, move_objects_with_layers, object_inventory,
+    object_inventory_with_layers, paste_objects, paste_objects_with_layers, pasted_graphics_loss, pasted_graphics_loss_objects, pasted_graphics_lost,
+    pasted_graphics_placement_loss,
+};
+mod restack;
+pub use restack::{
+    Restack, added_is_topmost, restack_object, restack_objects, restack_objects_mapped, restack_objects_mapped_with_layers,
+    restack_objects_with_layers, restack_refused_one_level,
 };
 
 mod flatten;
 pub use flatten::{flatten, flatten_fill_sign, is_reply};
+pub mod graphics;
 mod image_opacity;
+pub use graphics::{
+    GraphicPaints, MAX_PAGE_GRAPHICS, PageGraphic, delete_graphic, delete_graphic_with_layers, delete_graphics, delete_graphics_with_layers,
+    graphic_paints_in_rect, graphic_paints_in_rect_with_layers, page_graphics, page_graphics_with_layers, resize_graphic, resize_graphic_with_layers,
+};
 pub mod images;
 pub use image_opacity::image_opacities;
 mod ungroup;
-pub use images::{ArrangeOrder, ImageChange, PageImage, change_image, page_images, reading_images, rect_to_rect, turn_about_centre, turn_by_degrees};
+pub use images::{
+    ArrangeOrder, ImageChange, PageImage, added_image_indexes, added_index_for_image, change_image, page_images, reading_images, rect_to_rect,
+    turn_about_centre, turn_by_degrees,
+};
 pub mod bidi;
 pub mod indic;
 mod linebreak;

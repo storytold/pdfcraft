@@ -6182,6 +6182,14 @@ fn editing_page_images_through_tools() {
     assert_eq!(r["undo"], "Move image");
     let moved = ok(&mut a, "page_images", json!({ "doc": made, "page": 1 }))["images"][0]["rect"].clone();
     assert_eq!(moved, json!([5.0, 5.0, 25.0, 35.0]));
+    // A stretched picture gets its pixels' proportions back, once.
+    ok(&mut a, "image_edit", json!({ "doc": made, "page": 1, "image": 1, "action": "move", "rect": [5, 5, 95, 25] }));
+    let moved = ok(&mut a, "page_images", json!({ "doc": made, "page": 1 }))["images"][0]["rect"].clone();
+    let restore = json!({ "doc": made, "page": 1, "image": 1, "action": "restore_proportions" });
+    ok(&mut a, "image_edit", restore.clone());
+    assert_ne!(ok(&mut a, "page_images", json!({ "doc": made, "page": 1 }))["images"][0]["rect"], moved);
+    assert!(matches!(a.call("image_edit", &restore), Err(ToolError::InvalidArgs(_))));
+    ok(&mut a, "image_edit", json!({ "doc": made, "page": 1, "image": 1, "action": "move", "rect": [5, 5, 25, 35] }));
     // Crop keeps part of it in place: the placement stays, visible_rect says what shows.
     let r = ok(&mut a, "image_edit", json!({ "doc": made, "page": 1, "image": 1, "action": "crop", "rect": [10, 10, 25, 30] }));
     assert_eq!(r["undo"], "Crop image");
@@ -18686,6 +18694,407 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
 }
+#[test]
+fn a_vector_graphic_lists_deletes_and_round_trips_through_tools() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("vector-graphics");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    let content = "q 1 0 0 1 20 200 cm 0 0 0 rg 0 0 10 20 re f 20 0 10 20 re f Q \
+                   q 1 0 0 1 120 200 cm .5 .5 .5 rg 0 0 20 20 re f Q \
+                   BT /F1 12 Tf 20 100 Td (Keep me) Tj ET";
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("graphics.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"graphics.pdf"}))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let graphics: Vec<_> = before["objects"].as_array().unwrap().iter().filter(|o| o["kind"] == "graphic").collect();
+    assert_eq!(graphics.len(), 2, "{before}");
+    assert!(graphics.iter().all(|o| o["type"] == "graphic" && o["text"].is_null()));
+    assert_eq!(before["objects"].as_array().unwrap().iter().filter(|o| o["kind"] == "text").count(), 1);
+    let pixels = a.call("page_render", &json!({"doc":doc,"page":1,"dpi":72})).unwrap();
+
+    // The generation and reference are required to belong to the listed inventory.
+    assert!(a.call("graphic_delete", &json!({"doc":doc,"page":1,"index":graphics[0]["index"]})).is_err(), "missing generation is refused");
+    assert!(
+        a.call("object_move", &json!({"doc":doc,"page":1,"objects":[{"kind":"graphic","index":graphics[0]["index"]}],"offset":[4,5]})).is_err(),
+        "a graphic reference without generation is refused"
+    );
+    let graphic = graphics[0].clone();
+    assert!(a.call("graphic_delete", &json!({"doc":doc,"page":1,"generation":before["generation"],"index":99})).is_err());
+    assert!(
+        a.call(
+            "object_move",
+            &json!({"doc":doc,"page":1,"generation":before["generation"],"objects":[{"kind":"graphic","index":99}],"offset":[4,5]})
+        )
+        .is_err()
+    );
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), before, "refusals change nothing");
+
+    let deleted = ok(&mut a, "graphic_delete", json!({"doc":doc,"page":1,"generation":before["generation"],"index":graphic["index"]}));
+    assert_eq!(deleted["index"], graphic["index"]);
+    assert_eq!(deleted["rect"], graphic["rect"]);
+    let after = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(after["objects"].as_array().unwrap().iter().filter(|o| o["kind"] == "graphic").count(), 1, "{after}");
+    assert_eq!(after["objects"].as_array().unwrap().iter().filter(|o| o["kind"] == "text").count(), 1, "the caption stays");
+    assert_ne!(a.call("page_render", &json!({"doc":doc,"page":1,"dpi":72})).unwrap(), pixels, "the removed icon no longer renders");
+    assert!(
+        a.call("graphic_delete", &json!({"doc":doc,"page":1,"generation":before["generation"],"index":graphic["index"]})).is_err(),
+        "a stale generation is refused"
+    );
+
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1}))["objects"], before["objects"], "undo restores the icon");
+    assert_eq!(a.call("page_render", &json!({"doc":doc,"page":1,"dpi":72})).unwrap(), pixels);
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"out/deleted.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"out/deleted.pdf"}))["doc"].as_u64().unwrap();
+    let saved = ok(&mut a, "object_list", json!({"doc":reopened,"page":1}));
+    assert_eq!(saved["objects"].as_array().unwrap().iter().filter(|o| o["kind"] == "graphic").count(), 1);
+    assert!(page_text(&mut a, reopened)[0].contains("Keep me"));
+    assert_eq!(
+        a.call("page_render", &json!({"doc":reopened,"page":1,"dpi":72})).unwrap(),
+        a.call("page_render", &json!({"doc":doc,"page":1,"dpi":72})).unwrap()
+    );
+}
+
+/// A graphic reference belongs to the inventory that issued it: hiding a layer renumbers the
+/// graphics, so reusing an old reference with the listing's guard is refused.
+#[test]
+fn stale_graphic_references_are_refused_after_layer_visibility_changes() {
+    let dir = workdir("graphic-layer-generation");
+    std::fs::write(dir.join("layers.pdf"), layered_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"layers.pdf"}))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let graphics: Vec<_> = listed["objects"].as_array().unwrap().iter().filter(|o| o["kind"] == "graphic").collect();
+    assert_eq!(graphics.len(), 3, "{listed}");
+    let old_generation = listed["generation"].clone();
+    let old_index = graphics[0]["index"].clone();
+    ok(&mut a, "layer_set", json!({"doc":doc,"layer":"Walls","visible":false}));
+    let hidden = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_ne!(hidden["generation"], old_generation, "layer visibility advances the guard");
+    assert_eq!(hidden["objects"].as_array().unwrap().iter().filter(|o| o["kind"] == "graphic").count(), 1, "{hidden}");
+    for (tool, mut args) in [
+        ("graphic_delete", json!({"doc":doc,"page":1,"index":old_index.clone()})),
+        ("graphic_resize", json!({"doc":doc,"page":1,"index":old_index.clone(),"rect":[10,10,20,20]})),
+        ("object_move", json!({"doc":doc,"page":1,"objects":[{"kind":"graphic","index":old_index.clone()}],"offset":[4,5]})),
+        ("object_copy", json!({"doc":doc,"page":1,"objects":[{"kind":"graphic","index":old_index.clone()}]})),
+        ("object_copy", json!({"doc":doc,"page":1,"objects":[{"kind":"graphic","index":old_index.clone()}],"cut":true})),
+    ] {
+        args["generation"] = old_generation.clone();
+        assert!(matches!(a.call(tool, &args), Err(ToolError::Failed(_))), "{tool} with a stale layer generation is refused");
+    }
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), hidden, "refusals change nothing");
+}
+
+/// `all` is every object on the page; when the page's graphics can't be listed it would leave them
+/// out and still report success, so it is refused, while explicit references keep working.
+#[test]
+fn selecting_all_objects_is_refused_when_graphics_are_omitted() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("vector-select-all-omitted");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    let content = format!("BT /F1 12 Tf 20 100 Td (Keep) Tj ET {}", "q 0 0 1 1 re f Q ".repeat(12_000));
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("many.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"many.pdf"}))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(before["graphicsOmitted"], true, "{before}");
+    assert!(a.call("object_move", &json!({"doc":doc,"page":1,"all":true,"offset":[5,5]})).is_err());
+    assert!(a.call("object_copy", &json!({"doc":doc,"page":1,"all":true})).is_err());
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), before, "a refusal changes nothing");
+    let text = before["objects"].as_array().unwrap().iter().find(|o| o["kind"] == "text").unwrap().clone();
+    ok(&mut a, "object_move", json!({"doc":doc,"page":1,"objects":[{"kind":"text","index":text["index"]}],"offset":[5,5]}));
+}
+
+/// An existing `all: true` script must not start moving or deleting inline artwork: on a page that
+/// has graphics it needs the generation from object_list, while a page without graphics is unchanged.
+#[test]
+fn selecting_all_objects_includes_graphics_only_with_the_generation() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("vector-select-all-generation");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    let content = "q 0 0 0 rg 20 200 10 20 re f Q BT /F1 12 Tf 20 100 Td (Keep me) Tj ET";
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("graphics.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"graphics.pdf"}))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert!(before["objects"].as_array().unwrap().iter().any(|o| o["kind"] == "graphic"), "{before}");
+    assert!(matches!(a.call("object_move", &json!({"doc":doc,"page":1,"all":true,"offset":[5,5]})), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(a.call("object_copy", &json!({"doc":doc,"page":1,"all":true})), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(a.call("object_copy", &json!({"doc":doc,"page":1,"all":true,"cut":true})), Err(ToolError::InvalidArgs(_))));
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), before, "a refusal changes nothing");
+
+    let generation = before["generation"].clone();
+    let count = before["count"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "object_copy", json!({"doc":doc,"page":1,"all":true,"generation":generation}))["copied"], count);
+    ok(&mut a, "object_move", json!({"doc":doc,"page":1,"all":true,"generation":generation,"offset":[5,5]}));
+    let moved = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_ne!(moved["objects"], before["objects"], "the graphic moved with the rest");
+    let cut = ok(&mut a, "object_copy", json!({"doc":doc,"page":1,"all":true,"cut":true,"generation":moved["generation"]}));
+    assert_eq!(cut["copied"], count);
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1}))["count"], 0);
+
+    // A page with only text and images keeps accepting all: true without a generation.
+    let plain = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "object_list", json!({"doc":plain,"page":1}));
+    assert!(listed["objects"].as_array().unwrap().iter().all(|o| o["kind"] != "graphic"), "{listed}");
+    ok(&mut a, "object_move", json!({"doc":plain,"page":1,"all":true,"offset":[5,5]}));
+    assert_eq!(ok(&mut a, "object_copy", json!({"doc":plain,"page":1,"all":true}))["copied"], listed["count"]);
+}
+
+#[test]
+fn a_vector_graphic_moves_and_resizes_through_tools() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("vector-move-resize");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    let content = "q 1 0 0 1 20 200 cm 0 0 0 rg 0 0 10 20 re f 20 0 10 20 re f Q \
+                   BT /F1 12 Tf 20 100 Td (Keep me) Tj ET";
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("graphics.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"graphics.pdf"}))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let graphic = before["objects"].as_array().unwrap().iter().find(|o| o["kind"] == "graphic").unwrap().clone();
+    let rect_of = |list: &Value| -> [f64; 4] {
+        let r = list["objects"].as_array().unwrap().iter().find(|o| o["kind"] == "graphic").unwrap()["rect"].as_array().unwrap();
+        [r[0].as_f64().unwrap(), r[1].as_f64().unwrap(), r[2].as_f64().unwrap(), r[3].as_f64().unwrap()]
+    };
+    let old = rect_of(&before);
+    let object = json!({"kind":"graphic","index":graphic["index"]});
+
+    // A stale generation or an unlisted reference refuses the whole operation.
+    assert!(
+        a.call(
+            "object_move",
+            &json!({"doc":doc,"page":1,"generation":before["generation"].as_u64().unwrap()+1,"objects":[object],"offset":[15,-10]})
+        )
+        .is_err(),
+        "a stale generation is refused"
+    );
+    assert!(
+        a.call("graphic_resize", &json!({"doc":doc,"page":1,"index":graphic["index"],"rect":[0,0,10,10]})).is_err(),
+        "missing generation is refused"
+    );
+    assert!(a.call("graphic_resize", &json!({"doc":doc,"page":1,"index":99,"generation":before["generation"],"rect":[0,0,10,10]})).is_err());
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), before, "refusals change nothing");
+
+    let moved = ok(&mut a, "object_move", json!({"doc":doc,"page":1,"generation":before["generation"],"objects":[object],"offset":[15,-10]}));
+    assert_eq!(moved["moved"], 1);
+    let after_move = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let shifted = rect_of(&after_move);
+    for i in 0..4 {
+        assert!((shifted[i] - old[i] - [15.0, -10.0][i % 2]).abs() < 0.01, "{old:?} -> {shifted:?}");
+    }
+
+    let target = [shifted[0] + 5.0, shifted[1] + 3.0, shifted[2] + 25.0, shifted[3] + 18.0];
+    assert!(
+        a.call("graphic_resize", &json!({"doc":doc,"page":1,"index":graphic["index"],"generation":before["generation"],"rect":target})).is_err(),
+        "a stale generation is refused"
+    );
+    assert!(
+        a.call(
+            "graphic_resize",
+            &json!({"doc":doc,"page":1,"index":graphic["index"],"generation":after_move["generation"],"rect":[target[0],target[1],target[0],target[3]]})
+        )
+        .is_err(),
+        "a degenerate box is refused"
+    );
+    let resized =
+        ok(&mut a, "graphic_resize", json!({"doc":doc,"page":1,"index":graphic["index"],"generation":after_move["generation"],"rect":target}));
+    assert_eq!(resized["index"], graphic["index"]);
+    assert_eq!(resized["rect"], json!(target));
+    let after_resize = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(rect_of(&after_resize), target, "the displayed box is what was asked for");
+    assert!(page_text(&mut a, doc)[0].contains("Keep me"), "the caption stays");
+
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(rect_of(&ok(&mut a, "object_list", json!({"doc":doc,"page":1}))), shifted, "undo restores the moved box");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(rect_of(&ok(&mut a, "object_list", json!({"doc":doc,"page":1}))), old, "undo restores the original box");
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    assert_eq!(rect_of(&ok(&mut a, "object_list", json!({"doc":doc,"page":1}))), target);
+
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"out/moved.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"out/moved.pdf"}))["doc"].as_u64().unwrap();
+    let saved = ok(&mut a, "object_list", json!({"doc":reopened,"page":1}));
+    assert_eq!(rect_of(&saved), target, "the new box survives save and reopen");
+    assert!(page_text(&mut a, reopened)[0].contains("Keep me"));
+}
+
+#[test]
+fn objects_restack_through_tools_with_generation_undo_and_a_refusal() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("object-restack");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    // Three paragraphs; restacking changes their paint order.
+    let content = "BT /F1 12 Tf 20 300 Td (First) Tj ET \
+                   BT /F1 12 Tf 20 200 Td (Second) Tj ET \
+                   BT /F1 12 Tf 20 100 Td (Keep me) Tj ET";
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("restack.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"restack.pdf"}))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(before["count"], 3);
+    let first = before["objects"].as_array().unwrap().iter().find(|o| o["text"] == "First").unwrap().clone();
+    let order = |v: &serde_json::Value| -> Vec<String> {
+        v["objects"].as_array().unwrap().iter().filter_map(|o| o["text"].as_str().map(str::to_owned)).collect()
+    };
+    let texts = order(&before);
+
+    // A bad reference, direction or generation changes nothing.
+    for args in [
+        json!({"doc":doc,"page":1,"kind":"text","index":99,"direction":"front"}),
+        json!({"doc":doc,"page":1,"kind":"path","index":1,"direction":"front"}),
+        json!({"doc":doc,"page":1,"kind":"text","index":first["index"],"direction":"sideways"}),
+        json!({"doc":doc,"page":1,"kind":"text","index":first["index"],"direction":"front","generation":before["generation"].as_u64().unwrap()+1}),
+    ] {
+        assert!(a.call("object_restack", &args).is_err(), "{args}");
+        assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), before, "a refusal changes nothing");
+    }
+
+    let moved = ok(
+        &mut a,
+        "object_restack",
+        json!({"doc":doc,"page":1,"generation":before["generation"],"kind":"text","index":first["index"],"direction":"forward"}),
+    );
+    assert_eq!(moved["direction"], "forward");
+    let after = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(after["count"], 3, "nothing is lost or duplicated");
+    assert_ne!(order(&after), texts, "the paint order changed");
+    assert!(page_text(&mut a, doc)[0].contains("Keep me"));
+
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(order(&ok(&mut a, "object_list", json!({"doc":doc,"page":1}))), texts, "undo restores the order");
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    ok(&mut a, "object_restack", json!({"doc":doc,"page":1,"kind":"text","index":first["index"],"direction":"front"}));
+    // Several references move as one group, keeping their own order; bad groups change nothing.
+    let listed = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let pair: Vec<_> = listed["objects"].as_array().unwrap().iter().take(2).map(|o| json!({"kind":o["kind"],"index":o["index"]})).collect();
+    for bad in [json!([]), json!([pair[0], json!({"kind":"graphic","index":99})])] {
+        assert!(a.call("object_restack", &json!({"doc":doc,"page":1,"objects":bad,"direction":"back"})).is_err(), "{bad}");
+        assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), listed, "a refused group changes nothing");
+    }
+    let before_group = order(&listed);
+    let pair_texts: Vec<String> =
+        listed["objects"].as_array().unwrap().iter().take(2).filter_map(|o| o["text"].as_str().map(str::to_owned)).collect();
+    let expected_after: Vec<String> = before_group
+        .iter()
+        .filter(|t| !pair_texts.contains(t))
+        .cloned()
+        .chain(before_group.iter().filter(|t| pair_texts.contains(t)).cloned())
+        .collect();
+    let grouped = ok(&mut a, "object_restack", json!({"doc":doc,"page":1,"objects":pair,"direction":"front"}));
+    assert_eq!(grouped["direction"], "front");
+    let after_group = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(after_group["count"], 3, "the group is not duplicated");
+    assert_eq!(order(&after_group), expected_after, "the group moved as a block keeping its internal order");
+    assert_ne!(order(&after_group), before_group, "the group move changes the paint order");
+    assert_eq!(after_group["generation"].as_u64(), listed["generation"].as_u64().map(|g| g + 1), "the group move advances the generation");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(order(&ok(&mut a, "object_list", json!({"doc":doc,"page":1}))), before_group, "one undo restores the original order");
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"out/restacked.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"out/restacked.pdf"}))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":reopened,"page":1}))["count"], 3);
+    assert!(page_text(&mut a, reopened)[0].contains("Keep me"));
+}
+
+/// `object_list`'s generation also counts layer visibility changes: `object_restack` takes the
+/// current one and refuses one from before an edit.
+#[test]
+fn object_restack_checks_the_inventory_generation_after_a_layer_change() {
+    let dir = workdir("restack-layer-generation");
+    let content = "BT /F1 12 Tf 20 300 Td (First) Tj ET BT /F1 12 Tf 20 200 Td (Second) Tj ET\n";
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /Order [6 0 R] >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /OCG /Name (Extra) >>".into(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    std::fs::write(dir.join("layers.pdf"), pdf).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"layers.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "layer_set", json!({"doc":doc,"layer":"Extra","visible":false}));
+    let listed = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let restack = json!({"doc":doc,"page":1,"generation":listed["generation"],"kind":"text","index":1,"direction":"front"});
+    ok(&mut a, "object_restack", restack.clone());
+    let after = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let refused = a.call("object_restack", &restack);
+    assert!(matches!(&refused, Err(ToolError::Failed(m)) if m.contains("object_list")), "{refused:?}");
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), after, "a refusal changes nothing");
+}
+
+/// Two paragraphs drawn on top of one another with the same text are told apart only by their
+/// order, which a restack changes: an old number is refused, not resolved to the other copy.
+#[test]
+fn a_paragraph_number_shared_by_coincident_copies_is_refused_after_a_restack() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("coincident-restack");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    let content = "q 1 0 0 rg BT /F1 12 Tf 20 300 Td (Twin) Tj ET Q \
+                   q 0 0 1 rg BT /F1 12 Tf 20 300 Td (Twin) Tj ET Q \
+                   BT /F1 12 Tf 20 100 Td (Other) Tj ET";
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("twin.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"twin.pdf"}))["doc"].as_u64().unwrap();
+    let listing = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    let twins: Vec<u64> =
+        listing["paragraphs"].as_array().unwrap().iter().filter(|p| p["text"] == "Twin").map(|p| p["paragraph"].as_u64().unwrap()).collect();
+    assert_eq!(twins.len(), 2, "the fixture lists two coincident copies: {listing}");
+
+    let objects = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let twin = objects["objects"].as_array().unwrap().iter().find(|o| o["text"] == "Twin").unwrap().clone();
+    // Swap the two adjacent coincident copies: their paragraph keys still match in order.
+    ok(&mut a, "object_restack", json!({"doc":doc,"page":1,"kind":"text","index":twin["index"],"direction":"forward"}));
+
+    let refused = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":twins[0],"text":"Changed"}));
+    assert!(matches!(&refused, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{refused:?}");
+    assert!(!page_text(&mut a, doc)[0].contains("Changed"));
+
+    let again = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    let number = again["paragraphs"].as_array().unwrap().iter().find(|p| p["text"] == "Twin").unwrap()["paragraph"].as_u64().unwrap();
+    ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":number,"text":"Changed"}));
+    assert!(page_text(&mut a, doc)[0].contains("Changed"));
+}
 
 /// Scaling a page whose measuring scale a page left alone also uses: the query lists the shared
 /// scale and the existing one that matches; reusing it points the scaled page there, a scale that
@@ -18933,4 +19342,23 @@ fn extract_delete_requires_a_destination_and_preserves_its_output() {
         };
         assert_eq!(page_text(&mut a, extracted), ["Page 2"]);
     }
+}
+
+/// A refused delete says why the page's graphics were left out.
+#[test]
+fn graphic_delete_reports_why_the_graphics_are_left_out() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("vector-graphics-omitted");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), b"0 0 10 10 re q Q f")));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("omitted.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"omitted.pdf"}))["doc"].as_u64().unwrap();
+    let list = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(list["graphicsOmitted"], true, "{list}");
+    let err = a.call("graphic_delete", &json!({"doc":doc,"page":1,"generation":list["generation"],"index":1})).unwrap_err();
+    assert!(format!("{err:?}").contains("spans other operators"), "{err:?}");
 }

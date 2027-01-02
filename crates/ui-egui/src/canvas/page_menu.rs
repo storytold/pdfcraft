@@ -310,6 +310,19 @@ fn link_rows(ui: &mut egui::Ui, view: &mut DocView, can_modify: bool, page: usiz
     }
 }
 
+/// "Restore original proportions" for the pictures among the objects selected together.
+fn restore_rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>) {
+    let Some((page, targets)) = view.session.objects.selection() else { return };
+    let pictures: Vec<usize> = targets.iter().filter(|t| t.kind == pdfcraft_engine::ObjectKind::Image).map(|t| t.index).collect();
+    if pictures.is_empty() {
+        return;
+    }
+    let restore = crate::object_ui::restore_proportions(page, &cx.doc.page_images(page), &pictures);
+    if MenuItem::new(tl!("Restore original proportions").to_string()).enabled(restore.is_some()).show(ui).ran {
+        view.session.pending_edit = restore;
+    }
+}
+
 /// The rows of the menu, in the order of decisions: a field, a link, a picked picture, a comment, then the default rows.
 fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Option<Owner>, pick: &mut PageMenuPick) {
     let can_modify = cx.rights.can_modify;
@@ -344,6 +357,10 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
         pick.image = crate::edit_text_ui::picture_menu(ui, &mut view.session, &menu);
         return;
     }
+    // Over pictures selected together, the page menu also restores all of them.
+    if cx.tool == QuickTool::EditText && can_modify && matches!(menu_for, Some(Owner::Objects { .. })) {
+        restore_rows(ui, view, cx);
+    }
     // The comment the press went to, when it is the one selected, or connected lines being drawn.
     let on_selected_comment =
         matches!(view.session.menu_for, Some((page, Owner::Comment { index, .. })) if view.session.comments.is_selected((page, index)));
@@ -375,7 +392,9 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
     });
     // A text selection whose pages are still being read copies once they are.
     let has_text = view.selected_text().is_some() || view.selection_waits_for_text().is_some();
-    let can_copy_items = cx.can_copy && (view.session.image_selection.is_some() || has_text || picture_under.is_some());
+    // Objects selected together in Edit a PDF take the copy, as they do from the keyboard.
+    let has_objects = cx.tool == QuickTool::EditText && view.session.objects.count() > 0;
+    let can_copy_items = cx.can_copy && (view.session.image_selection.is_some() || has_text || picture_under.is_some() || has_objects);
     let perms = PageMenuPerms {
         can_modify,
         can_assemble: cx.doc.allows_assembly(),

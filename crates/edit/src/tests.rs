@@ -6,10 +6,14 @@ use super::*;
 
 #[path = "added_view_tests.rs"]
 mod added_view_tests;
+#[path = "graphic_tests.rs"]
+mod graphic_tests;
 #[path = "mark_transaction_tests.rs"]
 mod mark_transactions;
 #[path = "paragraph_grouping_tests.rs"]
 mod paragraph_grouping;
+#[path = "restack_tests.rs"]
+mod restack_tests;
 
 /// Three pages: an upright page with content that leaves the graphics state changed (an
 /// unbalanced `cm`), a page rotated 90° and one with inherited, shared resources.
@@ -2242,6 +2246,33 @@ fn added_text_and_images_are_page_content_that_stays_editable() {
     assert!(add_content(&mut doc, 0, &Content::Text(AddedText { rect: [0.0, 0.0, 100.0, 10.0], ..AddedText::default() })).is_err(), "empty text");
     // Page marks ignore added items.
     assert!(marks_present(&doc).is_empty());
+}
+
+#[test]
+fn added_pictures_map_to_their_own_stream_when_they_share_an_xobject_or_are_cropped() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] >>",
+    ]);
+    let mut d = Dict::new();
+    d.set(b"Type".to_vec(), Object::name("XObject"));
+    d.set(b"Subtype".to_vec(), Object::name("Image"));
+    d.set(b"Width".to_vec(), Object::Int(1));
+    d.set(b"Height".to_vec(), Object::Int(1));
+    d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+    d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+    let img = doc.add(Object::Stream(Stream::from_raw(d, vec![128])));
+    let plain = AddedImage::new([20.1234, 40.0, 120.1234, 90.0], img);
+    let cropped = AddedImage { crop: [0.1, 0.1, 0.1, 0.1], ..AddedImage::new([30.0, 50.0, 130.0, 100.0], img) };
+    add_content(&mut doc, 0, &Content::Image(plain)).unwrap();
+    add_content(&mut doc, 0, &Content::Image(cropped)).unwrap();
+    let images = page_images(&doc, 0).unwrap();
+    assert_eq!(images.len(), 2, "both added pictures share one XObject but draw in their own streams");
+    let mapped: Vec<usize> = (0..images.len())
+        .map(|index| crate::added_index_for_image(&doc, 0, index).unwrap().expect("an added picture has its own identity"))
+        .collect();
+    assert_eq!(mapped, [0, 1], "identity comes from the picture's own content stream, not its rounded or cropped box");
 }
 
 /// #6440: added text in a print file can be gray or CMYK, painted with `g` / `k`, so its black
@@ -5813,13 +5844,20 @@ fn remove_crop(doc: &mut Document, page: usize, index: usize) -> Result<(), Edit
 }
 
 fn image_page_with(content: &str) -> Document {
+    image_page_with_image(
+        content,
+        "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 8 >>\nstream\n\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\nendstream",
+    )
+}
+
+fn image_page_with_image(content: &str, image: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R] /D << /Order [7 0 R] >> >> >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 6 0 R >> /ExtGState << /GS0 << /Type /ExtGState /ca 0.5 /CA 0.5 >> /GSalpha << /Type /ExtGState /ca 0.6 >> /GSblend << /Type /ExtGState /BM /Multiply >> /GS_translucent << /Type /ExtGState /ca 0.5 >> >> /Properties << /L0 7 0 R >> >> >>".into(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
-        "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 8 >>\nstream\n\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\nendstream".into(),
+        image.into(),
         "<< /Type /OCG /Name (Layer 0) >>".into(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -5863,7 +5901,10 @@ fn stencil_page_with(content: &str) -> Document {
 }
 
 fn form_page_with(content: &str) -> Document {
-    let form_content = "0 0 100 100 re f";
+    form_page_with_form(content, "0 0 100 100 re f")
+}
+
+fn form_page_with_form(content: &str, form_content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
@@ -6055,6 +6096,52 @@ fn moving_an_image_moves_its_own_clip_too() {
     let mut doc = image_page_with(shared);
     images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform(images::rect_to_rect(before, target))).unwrap();
     assert!(close(first_rect_in_user_space(&doc), [100.0, 100.0, 300.0, 200.0]));
+}
+
+/// An image clipped in a scope that an unfinished outer path keeps from moving is refused, not
+/// moved without its clip.
+#[test]
+fn moving_an_image_with_a_private_clip_under_an_open_path_is_refused() {
+    let content = "0 0 m q 100 100 20 20 re W n 20 0 0 20 100 100 cm /Im0 Do Q";
+    let mut doc = image_page_with(content);
+    let before = page_content_bytes(&doc, 0);
+    let error = images::translate_images(&mut doc, 0, &[0], [30.0, 0.0]).unwrap_err();
+    assert!(error.to_string().contains("clip"), "{error}");
+    assert_eq!(page_content_bytes(&doc, 0), before);
+    let rect = images::page_images(&doc, 0).unwrap()[0].rect;
+    let error =
+        images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform(images::rect_to_rect(rect, [130.0, 100.0, 150.0, 120.0]))).unwrap_err();
+    assert!(error.to_string().contains("clip"), "{error}");
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+/// The first point of the first `m` on the page in user space, after the `cm`s before it.
+fn first_move_point_in_user_space(doc: &Document) -> [f64; 2] {
+    let mut ctm = pdfcraft_content::Matrix::IDENTITY;
+    for op in pdfcraft_content::parse(&page_content_bytes(doc, 0)).ops {
+        if op.is("cm") {
+            ctm = pdfcraft_content::Matrix(op.nums::<6>().unwrap()).then(&ctm);
+        } else if op.is("m") {
+            let [x, y] = op.nums::<2>().unwrap();
+            let r = ctm.bbox([x, y, x, y]);
+            return [r[0], r[1]];
+        }
+    }
+    panic!("no move-to");
+}
+
+/// A scope holding only the image but leaving a path open past its `Q` is not folded into: the
+/// path's first point belongs to the stroke after it, not to the image.
+#[test]
+fn moving_an_image_does_not_move_a_path_that_continues_after_its_scope() {
+    let content = "0 0 500 500 re W n q 20 0 0 20 100 100 cm /Im0 Do 0 0 m Q 200 200 l S";
+    let mut doc = image_page_with(content);
+    let before = first_move_point_in_user_space(&doc);
+    let moved = images::translate_images(&mut doc, 0, &[0], [30.0, 0.0]);
+    if moved.is_ok() {
+        let after = first_move_point_in_user_space(&doc);
+        assert!(close([after[0], after[1], 0.0, 0.0], [before[0], before[1], 0.0, 0.0]), "{before:?} -> {after:?}");
+    }
 }
 
 /// Dark pixels of page 0 (an 800 pt page rendered at scale 1) inside user-space box `r`.
@@ -9097,26 +9184,37 @@ fn an_image_whose_scope_closes_past_a_stream_not_read_whole_moves_alone() {
         for split in [false, true] {
             for clip in ["", "0 0 1 1 re W n ", "/PdfCraftImageCrop MP 0 0 1 1 re W n "] {
                 let what = format!("damaged: {damaged}, split: {split}, clip: {clip:?}");
+                let marked = clip.contains("PdfCraftImageCrop");
                 let mut doc = page(clip, damaged, split);
                 let later = later_streams(&doc);
-                images::change_image(&mut doc, 0, 0, &shift).unwrap();
-                assert_eq!(later_streams(&doc), later, "{what}: the streams after it as they were");
-                let first = first_stream(&doc);
-                assert!(first.contains("100 0 0 100 50 50 cm"), "{what}: the scope's cm stays: {first}");
-                assert!(close(images::page_images(&doc, 0).unwrap()[0].rect, [60.0, 50.0, 160.0, 150.0]), "{what}: the image moved");
+                if marked {
+                    let listed = contents(&doc);
+                    let refused = images::change_image(&mut doc, 0, 0, &shift).unwrap_err();
+                    assert!(refused.to_string().contains("cannot be moved independently"), "{what}: {refused}");
+                    assert_eq!(contents(&doc), listed, "{what}: refused transform left contents unchanged");
+                } else {
+                    images::change_image(&mut doc, 0, 0, &shift).unwrap();
+                    assert_eq!(later_streams(&doc), later, "{what}: the streams after it as they were");
+                    let first = first_stream(&doc);
+                    assert!(first.contains("100 0 0 100 50 50 cm"), "{what}: the scope's cm stays: {first}");
+                    assert!(close(images::page_images(&doc, 0).unwrap()[0].rect, [60.0, 50.0, 160.0, 150.0]), "{what}: the image moved");
+                }
 
                 let mut doc = page(clip, damaged, split);
-                images::change_image(&mut doc, 0, 0, &images::ImageChange::Crop([60.0, 60.0, 140.0, 140.0])).unwrap();
-                assert_eq!(later_streams(&doc), later, "{what}: cropped, the streams after it as they were");
-                let first = first_stream(&doc);
-                assert!(first.starts_with("q 100 0 0 100 50 50 cm"), "{what}: nothing put at the scope's start: {first}");
-
-                if clip.contains("PdfCraftImageCrop") {
-                    let mut doc = page(clip, damaged, split);
+                if marked {
                     let listed = contents(&doc);
+                    let refused = images::change_image(&mut doc, 0, 0, &images::ImageChange::Crop([60.0, 60.0, 140.0, 140.0])).unwrap_err();
+                    assert!(refused.to_string().contains("crop"), "{what}: {refused}");
+                    assert_eq!(contents(&doc), listed, "{what}: refused crop left contents unchanged");
+                    let mut doc = page(clip, damaged, split);
                     let refused = images::change_image(&mut doc, 0, 0, &images::ImageChange::RemoveCrop).unwrap_err();
-                    assert!(refused.to_string().contains("may also clip"), "{what}: {refused}");
-                    assert_eq!(contents(&doc), listed, "{what}");
+                    assert!(refused.to_string().contains("crop"), "{what}: {refused}");
+                    assert_eq!(contents(&doc), listed, "{what}: refused removal left contents unchanged");
+                } else {
+                    images::change_image(&mut doc, 0, 0, &images::ImageChange::Crop([60.0, 60.0, 140.0, 140.0])).unwrap();
+                    assert_eq!(later_streams(&doc), later, "{what}: cropped, the streams after it as they were");
+                    let first = first_stream(&doc);
+                    assert!(first.starts_with("q 100 0 0 100 50 50 cm"), "{what}: nothing put at the scope's start: {first}");
                 }
             }
         }
@@ -14428,7 +14526,7 @@ fn a_text_session_commits_what_a_rewrite_writes_whatever_it_laid_out_before() {
 }
 
 /// A one-page document whose resources have `/GS0` (30 % opacity) and `/L1`, a layer that is OFF.
-fn row_state_page(content: &str) -> Document {
+pub(crate) fn row_state_page(content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] /Order [5 0 R] >> >> >>".into(),
         "<< /Type /Pages /Kids [6 0 R] /Count 1 >>".into(),
@@ -16774,9 +16872,9 @@ startxref
 
 #[test]
 fn image_exclusive_scope_resets_path_on_scope_exit() {
-    // An earlier scope has a path operation closed by Q (with 'h' closepath).
+    // An earlier scope has a path operation explicitly ended (with 'h n') before Q.
     // The subsequent image in its own scope must cleanly extract and allow crop removal.
-    let content = "q 0 0 m 10 10 l h Q q 200 0 0 100 100 100 cm /Im0 Do Q";
+    let content = "q 0 0 m 10 10 l h n Q q 200 0 0 100 100 100 cm /Im0 Do Q";
     let mut doc = image_page_with(content);
     crop(&mut doc, 0, 0, [100.0, 100.0, 250.0, 180.0]).unwrap();
     let before = images::page_images(&doc, 0).unwrap();
@@ -16975,6 +17073,33 @@ fn hostile_page_with_many_gs_and_nested_q_does_not_hang_or_oom() {
     let imgs = images::page_images(&doc, 0).unwrap();
     assert_eq!(imgs.len(), 1);
     assert!(start.elapsed().as_secs() < 5, "page_images on hostile 10k gs must finish in under 5s, took {:?}", start.elapsed());
+}
+
+/// A move preview reads pages without the restack limits, so the saved states are bounded by size.
+#[test]
+fn hostile_deep_q_under_many_gs_fails_the_item_preview() {
+    let mut doc = fixture();
+    add_content(
+        &mut doc,
+        0,
+        &Content::Text(AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "Item".into(), size: 14.0, ..AddedText::default() }),
+    )
+    .unwrap();
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let entry = page.dict.get(b"Contents").map(|c| doc.resolve(c)).and_then(|c| c.as_array().and_then(|a| a.last().cloned())).unwrap();
+    let Object::Ref(item) = entry else { panic!("{entry:?}") };
+
+    let mut content: String = (0..256).map(|i| format!("/G{i} gs ")).collect();
+    content.push_str(&"q ".repeat(8_000));
+    let hostile = Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::default(), content.as_bytes()))));
+    let mut wrap = Dict::default();
+    wrap.set(b"PCWrap".to_vec(), Object::Bool(true));
+    wrap.set(b"PCOwner".to_vec(), Object::Ref(item));
+    let wrap = Object::Ref(doc.add(Object::Stream(Stream::flate(wrap, b""))));
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(vec![hostile, wrap, entry]))).unwrap();
+
+    let error = isolate_content(&mut doc, 0, 0).unwrap_err().to_string();
+    assert!(error.contains("saves too many graphics states"), "{error}");
 }
 
 #[test]
@@ -20687,6 +20812,43 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
     .unwrap();
     set_image_content(&mut doc, 0, &[b"q 200 0 0 100 100 100 cm /Im0 Do Q /Pattern cs /P scn 0 0 10 10 re f"]);
     assert!(payload_after_delete(&mut doc, PRIVATE), "an indirect pattern type still draws its image");
+}
+
+/// Restoring proportions keeps a stretched picture's centre and first side and sets the other from
+/// its own proportions: the pixels' for an image, an even scale for a form; turned ones along their
+/// own axes.
+#[test]
+fn restoring_proportions_undoes_a_stretch() {
+    let sides = |m: [f64; 6]| (m[0].hypot(m[1]), m[2].hypot(m[3]));
+    let content = "q 4 0 0 2 100 100 cm /Fm0 Do Q";
+    let form_page = Document::open(Arc::new(
+        format!(
+            "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /Fm0 5 0 R >> >> >>\nendobj\n\
+             4 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n\
+             5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 60 30] /Length 14 >>\nstream\n0 0 60 30 re f\nendstream\nendobj\n\
+             trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n",
+            content.len()
+        )
+        .into_bytes(),
+    ))
+    .unwrap();
+    // A form is in proportion when its placement scales both axes alike.
+    // The turned one: 30 degrees, then 300 by 100.
+    let turned = "q 259.8076211353316 150 -50 86.60254037844386 200 200 cm /Im0 Do Q";
+    for (mut doc, ratio) in [(image_page_with("q 300 0 0 100 100 100 cm /Im0 Do Q"), 2.0), (image_page_with(turned), 2.0), (form_page, 1.0)] {
+        let before = images::page_images(&doc, 0).unwrap().remove(0);
+        let t = before.restore_proportions().expect("stretched");
+        images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform(t)).unwrap();
+        let after = images::page_images(&doc, 0).unwrap().remove(0);
+        let (width, height) = sides(after.matrix);
+        assert!((width / height - ratio).abs() < 1e-6, "{width} by {height}");
+        assert!((width - sides(before.matrix).0).abs() < 1e-6, "the width stays");
+        let centre = |r: [f64; 4]| [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+        let (from, to) = (centre(before.rect), centre(after.rect));
+        assert!((from[0] - to[0]).abs() < 1e-6 && (from[1] - to[1]).abs() < 1e-6, "{from:?} {to:?}");
+        assert!(after.restore_proportions().is_none(), "nothing left to restore");
+    }
 }
 
 /// A Macintosh Roman (1, 0) format 6 subtable over codes 0..=255.

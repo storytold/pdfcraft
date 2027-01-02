@@ -156,6 +156,12 @@ fn drop_stale_measurement_entries(doc: &mut pdfcraft_cos::Document, cx: &mut Edi
         .map_err(|e| EditError::Invalid(format!("the measurement groups of a removed annotation couldn't be cleared: {e}")))
 }
 
+/// Whether `edit` was a restack that moved nothing (the object is already at the end it was sent
+/// to): it leaves no edit behind, so no undo step, the redo steps kept, nothing unsaved.
+fn restack_moved_nothing(cx: &EditCtx, edit: &Edit) -> bool {
+    cx.restack_unchanged && matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. } | Edit::Batch { .. })
+}
+
 /// Discard callback effects if PDF commit fails after any code entered the retained realm.
 fn discard_edit_callbacks(cx: &EditCtx) {
     if let Some(runner) = cx.js.as_ref()
@@ -308,10 +314,14 @@ impl Session {
             js::replace_runtime(&mut doc.js_runtime);
         }
         doc.edit_notices.clear();
+        doc.restacked.clear();
         let name = doc.name.clone();
         let is_xfa = doc.info.xfa.is_some();
         let scope = scope_of(&edit);
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
+        cx.source_generation = doc.generation;
+        cx.source_visibility_generation = doc.layer_visibility_generation;
+        cx.layers = doc.info.layers.iter().map(|l| (pdfcraft_cos::ObjRef::new(l.id.0, l.id.1), l.visible)).collect();
         if !js_off {
             cx.xfa = doc.xfa_template.clone();
         }
@@ -357,6 +367,23 @@ impl Session {
         Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation, comments_before }))
     }
 
+    /// Take back the edit just kept: it produced something that can't be displayed. The redo
+    /// steps and the oldest undo step are still here because history is trimmed only once the
+    /// refresh succeeds.
+    fn roll_back_edit(doc: &mut Document) {
+        if let Some(ed) = doc.editor.as_mut()
+            && let Some((_, prev, keys, _, lineage, _)) = ed.undo.pop()
+        {
+            ed.cos = prev;
+            ed.keys = keys;
+            ed.redaction_lineage = lineage;
+        }
+        Self::adopt_keys(doc);
+        if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
+            Self::show_released(doc);
+        }
+    }
+
     /// The last part of [`Session::apply`]: keep the edit [`Session::begin_edit`] prepared once
     /// it ran (`checked`), as one undo step, unless it failed or the document changed meanwhile
     /// (an XFA button click runs on a worker: [`Session::start_javascript_target`]).
@@ -380,6 +407,9 @@ impl Session {
         // a batch keeps the other edits it holds.
         if cx.xfa_unchanged && matches!(edit, Edit::XfaEvent { .. }) {
             take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
+            return Ok(None);
+        }
+        if restack_moved_nothing(&cx, &edit) {
             return Ok(None);
         }
         // Redaction removed what its own interpreter places under the marks. The marks were drawn
@@ -602,10 +632,6 @@ impl Session {
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
         editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone(), crate::HistoryStep::next()));
-        if editor.undo.len() > MAX_UNDO {
-            editor.undo.remove(0);
-        }
-        editor.redo.clear();
         Self::adopt_keys(doc);
         let refreshed = guard(|| match checked_bytes {
             Some(bytes) if scope == Scope::Full => Self::refresh_written(doc, bytes),
@@ -615,19 +641,14 @@ impl Session {
         .unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             discard_edit_callbacks(&cx);
-            // Roll back: the edit produced something we cannot display.
-            if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _, lineage, _)) = ed.undo.pop()
-            {
-                ed.cos = prev;
-                ed.keys = keys;
-                ed.redaction_lineage = lineage;
-            }
-            Self::adopt_keys(doc);
-            if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
-                Self::show_released(doc);
-            }
+            Self::roll_back_edit(doc);
             return Err(e);
+        }
+        if let Some(ed) = doc.editor.as_mut() {
+            if ed.undo.len() > MAX_UNDO {
+                ed.undo.remove(0);
+            }
+            ed.redo.clear();
         }
         doc.dirty = true;
         if let Ok(mut runtime) = doc.js_runtime.lock() {
@@ -635,12 +656,19 @@ impl Session {
         }
         doc.generation += 1;
         doc.content_generation += 1;
+        doc.moved_graphics = cx.moved_graphics.take().map(|(source, page, map)| (source, cx.source_visibility_generation, doc.generation, page, map));
         if crate::history::applies_redactions(&edit)
             && let Some(editor) = doc.editor.as_mut()
         {
             Arc::make_mut(&mut editor.redaction_lineage).push(doc.generation);
         }
         doc.edit_notices = notices;
+        // A batch holds no single restack to follow a selection through.
+        doc.restacked = if matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. }) {
+            std::mem::take(&mut cx.restack_mapping)
+        } else {
+            Vec::new()
+        };
         // Only this edit's exits are skipped on the next focus loss: one an earlier change ran is
         // no reason to skip a later one.
         doc.xfa_exited.clear();
@@ -689,6 +717,7 @@ impl Session {
             return Err(e);
         }
         doc.edit_notices.clear();
+        doc.restacked.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
             && let Some((_, previous, ..)) = editor.redo.last()
@@ -729,6 +758,7 @@ impl Session {
             return Err(e);
         }
         doc.edit_notices.clear();
+        doc.restacked.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
             && let Some((_, previous, ..)) = editor.undo.last()
@@ -890,7 +920,11 @@ impl Session {
                     | Edit::ReplaceImage { .. }
                     | Edit::PasteContent { .. }
                     | Edit::EditPageImage { .. }
-            ) || matches!(e, Edit::MoveObjects { objects, .. } | Edit::DeleteObjects { objects, .. } if objects.iter().any(|o| o.kind == ObjectKind::Added))
+            ) || matches!(
+                e,
+                Edit::MoveObjects { objects, .. } | Edit::DeleteObjects { objects, .. } | Edit::RestackObjects { objects, .. }
+                    if objects.iter().any(|o| o.kind == ObjectKind::Added)
+            ) || matches!(e, Edit::RestackObject { object, .. } if object.kind == ObjectKind::Added)
         });
         let touches_marks = edit.is_none_or(|e| {
             matches!(
@@ -902,7 +936,8 @@ impl Session {
                     | Edit::AddPrinterMarks { .. }
                     | Edit::RemoveMarks { .. }
                     | Edit::RemoveBates
-            )
+            ) || matches!(e, Edit::DeletePageGraphic { .. } | Edit::DeletePageGraphics { .. })
+                || matches!(e, Edit::DeleteObjects { objects, .. } if objects.iter().any(|o| o.kind == ObjectKind::Graphic))
         });
         (touches_added, touches_marks)
     }
