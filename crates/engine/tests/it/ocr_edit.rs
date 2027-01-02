@@ -23,12 +23,20 @@ fn scanned() -> (Session, pdfcraft_engine::DocId) {
 }
 
 fn scanned_with(words: Vec<PlacedWord>) -> (Session, pdfcraft_engine::DocId) {
+    scanned_in_colours(words, PAPER, INK)
+}
+
+fn scanned_in_colours(words: Vec<PlacedWord>, paper: [u8; 3], ink: [u8; 3]) -> (Session, pdfcraft_engine::DocId) {
+    scanned_with_ink(words, paper, |_, _| ink)
+}
+
+fn scanned_with_ink(words: Vec<PlacedWord>, paper: [u8; 3], ink: impl Fn(u32, u32) -> [u8; 3]) -> (Session, pdfcraft_engine::DocId) {
     let (w, h) = (200u32, 100u32);
     let mut rgba = Vec::new();
     for y in 0..h {
         for x in 0..w {
-            let ink = (WORD[0]..WORD[2]).contains(&x) && (WORD[1]..WORD[3]).contains(&y);
-            rgba.extend(if ink { INK } else { PAPER });
+            let in_word = (WORD[0]..WORD[2]).contains(&x) && (WORD[1]..WORD[3]).contains(&y);
+            rgba.extend(if in_word { ink(x, y) } else { paper });
             rgba.push(255);
         }
     }
@@ -77,6 +85,35 @@ fn editing_an_ocr_word_covers_the_scan_and_shows_the_new_text() {
     // The scanned word is covered in the paper's colour; the new letters are in the ink's.
     assert!(paper * 10 > px.len() * 4, "mostly paper now: {paper} of {}", px.len());
     assert!(ink * 100 > px.len() * 3, "the new text shows in the scan's ink colour: {ink} of {}", px.len());
+}
+
+#[test]
+fn a_light_ocr_word_stays_visible_on_dark_paper_after_editing() {
+    let paper = [21, 31, 48];
+    let ink = [166, 236, 216];
+    let words = vec![PlacedWord { up: [0.0, 20.0], ..word("John", 40.0, 100.0, 40.0) }];
+    let (mut s, id) = scanned_in_colours(words, paper, ink);
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "Jane".into(), style: Default::default() }).unwrap();
+
+    let px = word_pixels(&s, id);
+    let covered = px.iter().filter(|p| near(**p, paper)).count();
+    let letters = px.iter().filter(|p| near(**p, ink)).count();
+    assert!(covered * 10 > px.len() * 4, "the old word is covered in dark paper: {covered} of {}", px.len());
+    assert!(letters * 100 > px.len() * 3, "the replacement letters keep their light ink: {letters} of {}", px.len());
+}
+
+#[test]
+fn glare_on_a_faded_word_does_not_replace_it_with_less_legible_light_ink() {
+    // About 9% glare in a faded word. The second paper has luma 0.5: even a wider
+    // white reflection filling the entire light sample cannot beat black on that paper.
+    for (paper, glare) in [([112; 3], 52..61), ([135, 123, 131], 52..61), ([135, 123, 131], 52..74)] {
+        let words = vec![PlacedWord { up: [0.0, 20.0], ..word("John", 40.0, 100.0, 40.0) }];
+        let (mut s, id) = scanned_with_ink(words, paper, |x, _| if glare.contains(&x) { [255; 3] } else { paper.map(|v| v - 20) });
+        s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "Jane".into(), style: Default::default() }).unwrap();
+        let px = word_pixels(&s, id);
+        let black = px.iter().filter(|p| near(**p, [0; 3])).count();
+        assert!(black * 100 > px.len() * 3, "expected the black fallback on {paper:?}: {black} of {}", px.len());
+    }
 }
 
 #[test]
