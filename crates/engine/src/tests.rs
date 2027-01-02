@@ -6242,6 +6242,43 @@ trailer << /Root 1 0 R >>
     check(&s);
 }
 
+/// Sorted by date, comments come in the order they were changed, whatever time zone each program
+/// wrote and also within one minute.
+#[test]
+fn a_comment_summary_by_date_follows_the_time_of_each_change() {
+    let (mut s, id) = session_with(1);
+    s.apply(id, rect_comment(0, [40.0, 40.0, 90.0, 90.0])).unwrap();
+    let top = s.get(id).unwrap().info.annotations.iter().find(|a| a.is_comment()).unwrap().clone();
+    let at = |index: usize, date: &str, text: &str| pdfcraft_render::Annotation {
+        index,
+        modified: Some(pdfcraft_render::pretty_date(date)),
+        modified_pdf: Some(date.into()),
+        contents: Some(text.into()),
+        ..top.clone()
+    };
+    for (later, earlier) in [("D:20261001123000Z", "D:20261001140500+02'00'"), ("D:20261001123050Z", "D:20261001123010Z")] {
+        let text = comment_summary("doc.pdf", &[at(0, later, "LATER"), at(1, earlier, "EARLIER")], SummarySort::Date);
+        let (first, second) = (text.find("EARLIER"), text.find("LATER"));
+        assert!(first.is_some() && first < second, "{earlier} before {later}: {text}");
+    }
+    // A zone that is not a zone makes the date unreadable: the comment comes first, not at the time read as UTC.
+    let text = comment_summary("doc.pdf", &[at(0, "D:20261001133000+02'00'", "VALID"), at(1, "D:20261001123000+oops", "BROKEN")], SummarySort::Date);
+    assert!(text.find("BROKEN") < text.find("VALID"), "{text}");
+}
+
+/// The forms of a PDF date's zone that programs write are read; text that is not a zone is not.
+#[test]
+fn a_pdf_date_reads_the_usual_zones_and_refuses_broken_ones() {
+    let utc = crate::pdf_date_seconds("D:20261001103000Z");
+    for zone in ["+02'00'", "+02'00", "+0200", "+02"] {
+        assert_eq!(crate::pdf_date_seconds(&format!("D:20261001123000{zone}")), utc, "{zone}");
+    }
+    assert_eq!(crate::pdf_date_seconds("D:20261001123000"), crate::pdf_date_seconds("D:20261001123000Z"));
+    for zone in ["+", "-", "+oops", "+0x", "+2", "+02'0a'", "Zoops", "Q"] {
+        assert_eq!(crate::pdf_date_seconds(&format!("D:20261001123000{zone}")), None, "{zone}");
+    }
+}
+
 /// #820: the generated summary includes replies to replies, indented one level deeper.
 #[test]
 fn comment_summary_includes_replies_to_replies() {

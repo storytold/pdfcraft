@@ -147,7 +147,8 @@ pub fn comment_summary(name: &str, all: &[pdfcraft_render::Annotation], sort: Su
     match sort {
         SummarySort::Page => {}
         SummarySort::Author => numbered.sort_by(|x, y| x.1.author.cmp(&y.1.author)),
-        SummarySort::Date => numbered.sort_by(|x, y| x.1.modified.cmp(&y.1.modified)),
+        // The shown text has neither the zone nor the seconds.
+        SummarySort::Date => numbered.sort_by_key(|(_, a)| a.modified_pdf.as_deref().and_then(pdf_date_seconds)),
         SummarySort::Type => numbered.sort_by(|x, y| comment_kind(x.1).cmp(comment_kind(y.1))),
     }
     let mut out = format!("Summary of Comments on {name}\n\n");
@@ -173,4 +174,50 @@ pub fn comment_summary(name: &str, all: &[pdfcraft_render::Annotation], sort: Su
         out.push('\n');
     }
     out
+}
+
+/// A PDF date (`D:YYYYMMDDHHmmSS` with an optional `Z` or `±HH'mm'` zone) as Unix seconds. Missing parts take the PDF
+/// defaults (month and day 1, time 0, zone UTC); text that is not a date, or a zone that is not
+/// `Z` or a sign with hour digits (and optional minutes) and apostrophes, gives `None`.
+pub fn pdf_date_seconds(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let body = text.strip_prefix("D:").unwrap_or(text);
+    let digits_len = body.bytes().take_while(u8::is_ascii_digit).count();
+    let (digits, zone) = body.split_at_checked(digits_len)?;
+    if digits_len < 4 || digits_len % 2 != 0 {
+        return None;
+    }
+    let part = |from: usize, len: usize, default: u32| -> Option<u32> {
+        if digits_len <= from { Some(default) } else { digits.get(from..from + len)?.parse().ok() }
+    };
+    let year: i32 = digits.get(..4)?.parse().ok()?;
+    let local =
+        chrono::NaiveDate::from_ymd_opt(year, part(4, 2, 1)?, part(6, 2, 1)?)?.and_hms_opt(part(8, 2, 0)?, part(10, 2, 0)?, part(12, 2, 0)?)?;
+    local.and_utc().timestamp().checked_sub(zone_seconds(zone)?)
+}
+
+/// The seconds a PDF date's zone (`Z`, `+HH'mm'`, `-HH'mm'`, or none) lies east of UTC.
+fn zone_seconds(zone: &str) -> Option<i64> {
+    let mut chars = zone.chars();
+    let sign = match chars.next() {
+        None => return Some(0),
+        Some(c @ ('Z' | '+' | '-')) => c,
+        Some(_) => return None,
+    };
+    // Only digits and apostrophes may follow the sign, so text like `+oops` is not a zone.
+    let rest = chars.as_str();
+    if !rest.chars().all(|c| c.is_ascii_digit() || c == '\'') {
+        return None;
+    }
+    if sign == 'Z' {
+        return Some(0);
+    }
+    let sign = if sign == '-' { -1 } else { 1 };
+    let digits: String = rest.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() < 2 {
+        return None;
+    }
+    let part = |from: usize| -> Option<i64> { if digits.len() <= from { Some(0) } else { digits.get(from..from + 2)?.parse().ok() } };
+    let (hours, minutes) = (part(0)?, part(2)?);
+    (hours < 24 && minutes < 60).then_some(sign * (hours * 3600 + minutes * 60))
 }
