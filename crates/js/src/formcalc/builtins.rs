@@ -1,6 +1,7 @@
 use super::ast::Expr;
 use super::dates::{
     MAX_DAYS, civil_from_days, current_local_day, days_from_civil, format_date, parse_date, parse_date_to_last_digit, parse_iso_date,
+    parse_whole_date,
 };
 use super::parser::parse;
 use super::value::{Val, fixed, is_numeric_text, parse_num};
@@ -64,16 +65,20 @@ fn named_date(picture: &str, locale: Option<&str>) -> Option<&'static str> {
     }))
 }
 
-/// The numeric date parser takes a prefix. Check the entire named form, including
-/// the weekday in the full style, against the resulting calendar date.
+/// Read a date in a named style. The numeric pattern must use the whole text, with one or two
+/// digits for a month or day as it does elsewhere; the weekday in the full style must be the
+/// one the resulting calendar date falls on.
 fn parse_named_date(text: &str, pattern: &str) -> Option<(i64, u32, u32)> {
     let text = text.trim();
-    let (date, body) = match pattern.strip_prefix("EEEE, ") {
-        Some(body) => (text.split_once(", ")?.1, body),
-        None => (text, pattern),
+    let (weekday, date, body) = match pattern.strip_prefix("EEEE, ") {
+        Some(body) => {
+            let (weekday, date) = text.split_once(", ")?;
+            (Some(weekday.trim()), date, body)
+        }
+        None => (None, text, pattern),
     };
-    let (y, m, d) = if body.ends_with("YYYY") { parse_date_to_last_digit(date, body)? } else { parse_date(date, body)? };
-    format_date(y, m, d, pattern).eq_ignore_ascii_case(text).then_some((y, m, d))
+    let (y, m, d) = parse_whole_date(date, body, body.ends_with("YYYY"))?;
+    weekday.is_none_or(|w| w.eq_ignore_ascii_case(&format_date(y, m, d, "EEEE"))).then_some((y, m, d))
 }
 
 impl Interp<'_> {
