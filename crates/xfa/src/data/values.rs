@@ -199,6 +199,68 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
     }
 }
 
+/// Minimum and maximum integer digits and the fixed fraction width (XFA 3.3, pp. 1177–1182).
+fn percent_widths(field: &super::Field) -> Option<(usize, usize, usize)> {
+    if field.ui != crate::model::Ui::NumericEdit || field.data_picture.is_some() {
+        return None;
+    }
+    let picture = field.picture.as_deref()?.trim();
+    let mask = picture.strip_prefix("num{").or_else(|| picture.strip_prefix("num(en_US){"))?.strip_suffix("%}")?;
+    let (slots, decimals) = mask.split_once('.').unwrap_or((mask, ""));
+    let required = slots.trim_start_matches('z');
+    if required.is_empty() || !required.bytes().chain(decimals.bytes()).all(|b| b == b'9') || mask.ends_with('.') {
+        return None;
+    }
+    Some((required.len(), slots.len(), decimals.len()))
+}
+
+/// Move the decimal point without rounding. Leave a rate alone if the picture
+/// would lose any significant digits on a subsequent save.
+pub(crate) fn percent_edit_text(field: &super::Field, rate: &str) -> Option<String> {
+    let (min, max, places) = percent_widths(field)?;
+    let (whole, fraction) = rate.split_once('.').unwrap_or((rate, ""));
+    if whole.is_empty() || rate.ends_with('.') || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let fraction = fraction.trim_end_matches('0');
+    if fraction.len() > places + 2 {
+        return None;
+    }
+    let digits = format!("{whole}{fraction:0<width$}", width = places + 2);
+    let (units, rest) = digits.split_at(whole.len() + 2);
+    let units = units.trim_start_matches('0');
+    if units.len() > max {
+        return None;
+    }
+    let point = if places == 0 { "" } else { "." };
+    Some(format!("{units:0>min$}{point}{rest}%"))
+}
+
+/// The widget representation of a script or dataset rate at this field.
+pub fn percent_widget_value(tpl: &Template, som: &str, rate: &str) -> Option<String> {
+    percent_edit_text(super::template_field(tpl, som)?, rate)
+}
+
+/// Shift the digits, so even long decimal rates keep their exact value in the data.
+pub fn edited_percent(tpl: &Template, som: &str, text: &str) -> Option<String> {
+    let number = text.strip_suffix('%')?;
+    let (min, max, places) = percent_widths(super::template_field(tpl, som)?)?;
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    if !(min..=max).contains(&whole.len())
+        || fraction.len() != places
+        || number.ends_with('.')
+        || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let padded = format!("00{whole}{fraction}");
+    let (units, rest) = padded.split_at(whole.len());
+    let units = units.trim_start_matches('0');
+    let rest = rest.trim_end_matches('0');
+    let units = if units.is_empty() { "0" } else { units };
+    Some(if rest.is_empty() { units.to_string() } else { format!("{units}.{rest}") })
+}
+
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
@@ -225,7 +287,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                     Some(iso) => iso_to_data(iso, data_date_pattern(tpl, &som).as_deref()),
                     None => t.clone(),
                 },
-                None => t.clone(),
+                None => tpl.and_then(|tpl| edited_percent(tpl, &som, t)).unwrap_or_else(|| t.clone()),
             },
             FieldData::Check(on) => {
                 let (on_item, off_item) = items_of(doc, f);
@@ -273,7 +335,7 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
-                None => text.to_string(),
+                None => tpl.and_then(|t| percent_widget_value(t, &som, text)).unwrap_or_else(|| text.to_string()),
             }),
             FieldData::Check(_) => {
                 let (on, _) = items_of(doc, f);

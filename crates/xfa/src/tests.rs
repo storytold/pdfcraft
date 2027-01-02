@@ -4747,6 +4747,42 @@ fn date_fields_are_shown_through_their_display_picture() {
     assert_eq!(action("none", b"F"), r#"AFDate_FormatEx("dd/mm/yyyy");"#);
 }
 
+#[test]
+fn percent_edits_save_the_rate_only_when_the_whole_picture_matches() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+        <subform name="form" layout="tb">
+        <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+        <field name="rate" w="2in" h="0.3in"><ui><numericEdit/><picture>num(en_US){zz9.99%}</picture></ui><value><decimal/></value></field>
+        </subform></template></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    let rate = fields.iter().position(|f| f.name == "rate").unwrap();
+    for (typed, expected) in [
+        ("12.50%", "0.125"),
+        ("0.01%", "0.0001"),
+        ("100.00%", "1"),
+        ("0.125", "0.125"),
+        ("1.2%", "1.2%"),
+        ("1234.56%", "1234.56%"),
+        ("0.00001", "0.00001"),
+        ("10", "10"),
+    ] {
+        fields[rate].data = FieldData::Text(typed.into());
+        write_datasets(&mut doc, &fields).unwrap();
+        let data = parse_datasets(&read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+        let path = som_to_path("form[0].rate[0]");
+        assert_eq!(data.text_at(&path), Some(expected), "{typed}");
+        let saved = read_packets(&doc).unwrap().unwrap().xdp;
+        let mut reopened = Document::open(Arc::new(shell(&saved))).unwrap();
+        render_into(&mut reopened).unwrap();
+        let fresh = field_data(&reopened);
+        let shown = if typed == "0.125" { "12.50%" } else { typed };
+        assert_eq!(fresh[rate].data, FieldData::Text(shown.into()));
+        assert_eq!(read_values(&reopened, &fresh), [("rate".into(), FieldData::Text(shown.into()))]);
+    }
+}
+
 /// A date field with a format action but no keystroke action (as another tool may lay one out)
 /// keeps its data in the format action's pattern: the date it shows is written to the datasets as
 /// ISO and read back in that pattern, rather than kept as text.
