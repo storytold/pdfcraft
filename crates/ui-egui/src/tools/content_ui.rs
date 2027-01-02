@@ -1168,7 +1168,8 @@ fn draft_session(
             .filter(|_| !background_ready)
             .map(|source| if frame.rotation == 0 { source.union(r) } else { source })
             .map(|area| area.expand(1.0)),
-        fill: !background_ready,
+        // The page under an upright box over a turned one is not the text's own place, now empty.
+        fill: !background_ready || frame.rotation != 0,
         galley,
         origin,
     });

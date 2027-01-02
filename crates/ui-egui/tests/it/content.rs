@@ -1025,6 +1025,86 @@ fn the_text_box_stays_in_sight_at_the_side_of_a_turned_page() {
     assert!((editor.width() - width).abs() < 2.0, "the box is {} wide, its text wraps at {width}", editor.width());
 }
 
+/// The open box, by its editor.
+fn open_box(h: &Harness<'static, PdfCraftApp>) -> egui::Rect {
+    h.query_all_by_label("Added text").map(|n| n.rect()).max_by(|a, b| a.width().total_cmp(&b.width())).expect("the open box")
+}
+
+/// With rulers shown, a box whose text starts left of the document area stops at the ruler, not under it.
+#[test]
+fn the_text_box_stays_beside_the_ruler_in_a_turned_view() {
+    let mut h = harness_bytes(marked_page(0));
+    assert!(h.execute("view.rulers"));
+    h.set_option("rotate", "90").unwrap();
+    h.set_option("zoom", "300").unwrap();
+    h.run_steps(3);
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let viewport = h.state().views[0].viewport_rect();
+    click(&mut h, pos2(viewport.left() + 100.0, viewport.center().y));
+    h.event(egui::Event::Text("Hi".into()));
+    h.run_steps(2);
+    // Over the page, not over the box.
+    h.hover_at(pos2(viewport.center().x, viewport.bottom() - 60.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(-300.0, 0.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+    });
+    h.run_steps(6);
+    let viewport = h.state().views[0].viewport_rect();
+    let draft = h.state().views[0].session.content.draft.as_ref().expect("an open box").rect;
+    let map = page_map(&h);
+    let start = map.norm_to_screen(draft[0] as f32 / map.pw, 1.0 - draft[3] as f32 / map.ph);
+    assert!(start.x < viewport.left() - 50.0, "the text starts at {start:?}, in sight in {viewport:?}");
+    let editor = open_box(&h);
+    assert!(editor.width() < viewport.width(), "the box fits in the document area");
+    assert!((editor.left() - viewport.left()).abs() < 1.0, "the box starts at {}, the document area at {}", editor.left(), viewport.left());
+    // What lies under the ruler is cut off the editor's rectangle, so its whole width shows that nothing does.
+    let width = (draft[2] - draft[0]) as f32 * map.rect.height() / map.pw;
+    assert!((editor.width() - width).abs() < 2.0, "{} of the box's {width} are in sight", editor.width());
+}
+
+/// The upright box over a turned page lies across what is beside its text: its paper hides that,
+/// also once the page is drawn without the text.
+#[test]
+fn the_box_over_existing_text_hides_the_page_under_it_in_a_turned_view() {
+    let _gpu = gpu();
+    let content = "1 0 0 rg 0 0 300 400 re f";
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    );
+    for view in ["90", "180", "270"] {
+        let (mut h, jobs) = held_harness_bytes(pdf.clone().into_bytes());
+        h.set_option("rotate", view).unwrap();
+        h.run_steps(3);
+        let map = page_map(&h);
+        add_text_at(&mut h, map.norm_to_screen(100.0 / map.pw, 200.0 / map.ph), "MMMM");
+        crate::support::settle_held(&mut h, &jobs);
+        let on_text = turned_on_screen(&h, added(&h)[0].content.rect()).center();
+        assert!(h.execute("edit.edit_text"));
+        h.run_steps(3);
+        click(&mut h, on_text);
+        h.event(egui::Event::Text("M".into()));
+        crate::support::settle_held(&mut h, &jobs);
+        h.run_steps(2);
+        let draft = h.state().views[0].session.content.draft.as_ref().expect("an open box");
+        assert!(draft.index.is_some(), "view {view}: the box is over the text that is there");
+        let pixels = h.render().unwrap();
+        let red = |r: egui::Rect| {
+            (r.top() as u32..r.bottom() as u32)
+                .flat_map(|y| (r.left() as u32..r.right() as u32).map(move |x| (x, y)))
+                .filter(|(x, y)| matches!(pixels.get_pixel(*x, *y).0, [r, g, b, _] if r > 200 && g < 80 && b < 80))
+                .count()
+        };
+        assert!(red(map.rect.intersect(h.state().views[0].viewport_rect())) > 1000, "view {view}: the page is red");
+        assert_eq!(red(open_box(&h).shrink(2.0)), 0, "view {view}: the page shows through the box");
+    }
+}
+
 /// A box wider than the document area can't be in sight whole: its caret is, at either end of the line, whether
 /// the text keeps the box's left edge or its right one.
 #[test]
