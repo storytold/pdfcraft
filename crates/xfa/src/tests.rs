@@ -3546,6 +3546,119 @@ fn page_master_content_repeated_on_each_page_has_its_own_som_index() {
     assert_eq!(dp("Body[2].total[0]"), crate::som_to_path("Body[0].total[0]"), "a global field binds as instance 0 on each page");
 }
 
+#[test]
+fn single_page_retry_respects_explicit_breaks_nested_sets_and_overflowing_rows() {
+    let masters = r#"<pageSet relation="simplexPaginated">
+        <pageArea name="normal"><contentArea name="body" w="4in" h="100pt"/></pageArea>
+        <pageArea name="single" pagePosition="only"><contentArea w="4in" h="36pt"/></pageArea>
+        </pageSet>"#;
+    let field = r#"<field name="line" w="1in" h="20pt"><ui><textEdit/></ui></field>"#;
+    let select = |set: &str, body: &str| {
+        let xml = format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="form" layout="tb">{set}{body}</subform></template>"#
+        );
+        let form = layout_xml(&xml).unwrap();
+        assert_eq!(form.pages.len(), 1);
+        assert_eq!(widgets(&form.pages[0]).len(), 1);
+        form.pages[0].area.clone().unwrap()
+    };
+    assert_eq!(select(masters, field), "single");
+    let narrow = masters.replace(r#"w="4in" h="36pt""#, r#"w="50pt" h="36pt""#);
+    assert_eq!(select(&narrow, field), "normal");
+    let header = masters.replace(r#"h="36pt"/>"#, r#"h="36pt"/><draw x="5in" w="1in" h="10pt"><value><text>Header</text></value></draw>"#);
+    assert_eq!(select(&header, field), "single");
+    let taller = masters.replace("100pt", "30pt").replace("36pt", "100pt");
+    let xml = format!(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">{taller}
+        <subform layout="tb"><breakBefore targetType="pageArea" target="single"/>{field}{field}</subform></subform></template>"#
+    );
+    let form = layout_xml(&xml).unwrap();
+    assert_eq!(form.pages.len(), 1);
+    assert_eq!(form.pages[0].area.as_deref(), Some("single"));
+    assert_eq!(widgets(&form.pages[0]).len(), 2);
+    for (kind, name) in [("pageArea", "normal"), ("contentArea", "body")] {
+        let body = format!(r#"<subform layout="tb"><breakBefore targetType="{kind}" target="{name}"/>{field}</subform>"#);
+        assert_eq!(select(masters, &body), "normal");
+    }
+    let table = format!(r#"<subform layout="table" columnWidths="1in"><subform layout="row">{}</subform></subform>"#, field.replace("20pt", "60pt"));
+    assert_eq!(select(masters, &table), "normal");
+    // A row advances by its own height, so a field its positioned cell draws below the one-page
+    // area (ending at 70pt, inside the 100pt area) is seen only by the row's own check.
+    let cell = |y: u32| {
+        format!(
+            r#"<subform layout="table" columnWidths="1in"><subform layout="row" h="20pt"><subform layout="position" w="1in" h="20pt">{}</subform></subform></subform>"#,
+            field.replace("<field ", &format!(r#"<field y="{y}pt" "#))
+        )
+    };
+    assert_eq!(select(masters, &cell(0)), "single");
+    assert_eq!(select(masters, &cell(50)), "normal");
+    assert_eq!(select(&format!("<pageSet>{masters}</pageSet>"), field), "normal");
+}
+
+#[test]
+fn single_page_retry_checks_drawn_bounds_inside_a_fixed_height_block() {
+    let master = |child: &str| {
+        let xml = format!(
+            r#"<template><subform name="form" layout="tb"><pageSet relation="simplexPaginated">
+            <pageArea name="normal"><contentArea w="250pt" h="250pt"/></pageArea>
+            <pageArea name="single" pagePosition="only"><contentArea x="50pt" y="12pt" w="100pt" h="100pt"/></pageArea>
+            </pageSet><subform w="100pt" h="100pt">{child}</subform></subform></template>"#
+        );
+        let form = layout_xml(&xml).unwrap();
+        assert_eq!(form.pages.len(), 1);
+        assert!(!form.pages[0].items.is_empty());
+        form.pages[0].area.clone().unwrap()
+    };
+    let turned = |w, h| format!(r#"<draw x="80pt" y="{w}pt" rotate="90" w="{w}pt" h="{h}pt"><value><text>Label</text></value></draw>"#);
+    assert_eq!(master(&turned(100, 20)), "single");
+    assert_eq!(master(&turned(20, 100)), "normal");
+    let field = |y| format!(r#"<field name="line" y="{y}pt" w="1in" h="20pt"><ui><textEdit/></ui></field>"#);
+    assert_eq!(master(&field(80)), "single");
+    assert_eq!(master(&field(90)), "normal");
+    assert_eq!(master(&field(-20)), "normal");
+    let group =
+        |x| format!(r#"<exclGroup w="100pt" h="20pt"><field name="choice" x="{x}pt" w="10pt" h="10pt"><ui><checkButton/></ui></field></exclGroup>"#);
+    assert_eq!(master(&group(80)), "single");
+    assert_eq!(master(&group(120)), "normal");
+    let row = |y| {
+        format!(
+            r#"<subform layout="table" columnWidths="1in"><subform layout="row" h="20pt"><subform layout="position" w="1in" h="20pt"><field name="line" y="{y}pt" w="1in" h="20pt"><ui><textEdit/></ui></field></subform></subform></subform>"#
+        )
+    };
+    assert_eq!(master(&row(0)), "single");
+    assert_eq!(master(&row(90)), "normal");
+}
+
+#[test]
+fn single_page_master_reflows_only_when_the_body_still_fits() {
+    let pages = |relation: &str, height: u32, rows: usize| {
+        let blank = if relation == "orderedOccurrence" { "" } else { r#"<pageArea name="blank" pagePosition="only" blankOrNotBlank="blank"/>"# };
+        let body = r#"<field name="line" w="1in" h="0.4in"><ui><textEdit/></ui></field>"#.repeat(rows);
+        let xdp = format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><pageSet relation="{relation}">{blank}
+<pageArea name="normal"><contentArea x="0.2in" w="4in" h="1in"/></pageArea>
+<pageArea name="single" pagePosition="only"><contentArea x="1in" w="4in" h="{height}pt"/></pageArea>
+</pageSet>{body}</subform></template>"#
+        );
+        layout_xml(&xdp).unwrap().pages
+    };
+    for relation in ["simplexPaginated", "duplexPaginated"] {
+        let fit = pages(relation, 72, 2);
+        let spill = pages(relation, 36, 2);
+        assert_eq!(fit.len(), 1);
+        assert_eq!(fit[0].area.as_deref(), Some("single"));
+        assert_eq!(spill.len(), 1);
+        assert_eq!(spill[0].area.as_deref(), Some("normal"));
+        assert_eq!(widgets(&spill[0]).len(), 2);
+        assert!(widgets(&fit[0])[0].rect.x > widgets(&spill[0])[0].rect.x);
+        let multi = pages(relation, 200, 3);
+        assert!(multi.len() > 1 && multi.iter().all(|p| p.area.as_deref() == Some("normal")));
+    }
+    assert_eq!(pages("orderedOccurrence", 72, 2)[0].area.as_deref(), Some("normal"));
+}
+
 /// A page area's `occur min` is a page it must have even when the body never reaches it, and a
 /// body that already used it does not get another. An area with no `<occur>` needs none.
 #[test]

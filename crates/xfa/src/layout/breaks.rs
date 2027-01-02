@@ -38,6 +38,7 @@ impl Layouter<'_> {
             && idx.is_none()
             && !self.on_page_area(t)
         {
+            self.refit_valid = false;
             self.warn_once(format!("a break names {t}, which names no page area left to use; it moves to the next page"));
         }
         if let Some(idx) = idx {
@@ -68,6 +69,7 @@ impl Layouter<'_> {
         if let Some(t) = target
             && named.is_none()
         {
+            self.refit_valid = false;
             self.warn_once(format!("a break names {t}, which is no content area; it moves to the next one"));
         }
         let (Some(keys), Some((idx, i))) = (keys, named) else {

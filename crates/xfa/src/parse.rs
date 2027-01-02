@@ -7,8 +7,8 @@ use base64::Engine;
 use crate::XfaError;
 use crate::model::{
     Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
-    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, SinglePage,
+    Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -970,8 +970,10 @@ fn parse_occur(n: Option<XmlNode>) -> Occur {
     Occur { min, max, initial: max.map_or(initial, |m| initial.min(m)) }
 }
 
-fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageSet {
+fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize, nested: bool) -> PageSet {
     let mut areas = Vec::new();
+    let duplex = n.attribute("relation") == Some("duplexPaginated");
+    let qualified = !nested && (duplex || n.attribute("relation") == Some("simplexPaginated")) && child(n, "pageSet").is_none();
     for pa in children(n, "pageArea") {
         let medium = child(pa, "medium");
         let short = medium.and_then(|m| attr_measure(m, "short")).unwrap_or(612.0).clamp(1.0, 14_400.0);
@@ -1011,7 +1013,15 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
         // would exhaust it, and demand a page for every master).
         let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
         let (occur_min, occur_max) = occur.map_or((0, None), |o| (o.min, o.max));
+        let single_page = if !qualified || pa.attribute("pagePosition") != Some("only") {
+            SinglePage::Regular
+        } else if pa.attribute("blankOrNotBlank") == Some("blank") || (duplex && pa.attribute("oddOrEven") == Some("even")) {
+            SinglePage::Ineligible
+        } else {
+            SinglePage::Only
+        };
         areas.push(PageArea {
+            single_page,
             name: pa.attribute("name").map(str::to_string),
             id: pa.attribute("id").map(str::to_string),
             width,
@@ -1026,7 +1036,7 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
     // Nested page sets: take their areas too.
     for ps in children(n, "pageSet") {
         if depth < MAX_DEPTH {
-            areas.extend(parse_page_set(ps, warnings, depth + 1).areas);
+            areas.extend(parse_page_set(ps, warnings, depth + 1, true).areas);
         }
     }
     PageSet { areas }
@@ -1079,7 +1089,7 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
     let mut page_set = None;
     for c in n.children().filter(|c| c.is_element()) {
         match c.tag_name().name() {
-            "pageSet" => page_set = Some(parse_page_set(c, warnings, depth + 1)),
+            "pageSet" => page_set = Some(parse_page_set(c, warnings, depth + 1, false)),
             _ => {
                 if let Some(node) = parse_node(c, warnings, depth + 1, layout) {
                     children_out.push(node);
@@ -1460,7 +1470,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     let mut root_sf = parse_subform(sf, &mut warnings, 0, None);
     if root_sf.page_set.is_none() {
         // A page set may sit beside the root subform.
-        root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0));
+        root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0, false));
     }
     // The form packet beside the template holds the state the form was saved in.
     let saved = root

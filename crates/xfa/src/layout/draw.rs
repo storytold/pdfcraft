@@ -1,4 +1,4 @@
-use super::common::clean_name;
+use super::common::{clean_name, solid_extent};
 use super::items::{Item, Rounded, Turned};
 use super::{
     Arc, Border, Ctx, Draw, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_IMAGE_BYTES, Node, Para, Rect, SomIndices, Stroke,
@@ -34,11 +34,18 @@ impl Layouter<'_> {
         let inner = rect.inset(&row.common.margin);
         let (cells, _) = self.cells(row, cols, inner.w, &ctx, depth);
         let sibs = SomIndices::of(&row.children);
+        let first = self.item_count();
         for (i, r) in cells {
             if let Some(k) = row.children.get(i) {
                 // Cells stretch to the row height.
                 self.draw_node(k, Rect::new(inner.x + r.x, inner.y, r.w, inner.h), &ctx, depth + 1, sibs.at(i))?;
             }
+        }
+        // The row advances by its own height, so content a cell draws below the content area
+        // is not seen by the flow: reject the single-page retry for it.
+        let bottom = self.cursor().0.bottom();
+        if self.pages.last().and_then(|p| p.items.get(first..)).unwrap_or_default().iter().filter_map(solid_extent).any(|e| e.1 > bottom + 0.01) {
+            self.refit_valid = false;
         }
         Ok(())
     }
@@ -51,12 +58,14 @@ impl Layouter<'_> {
         let (w, h) = self.size_at(k, (inner.w - c.x.unwrap_or(0.0)).max(1.0), ctx, depth + 1, sib);
         let (x, y) = c.top_left(w, h);
         let rect = Rect::new(inner.x + x, inner.y + y, w, h);
-        let start = self.item_count();
-        self.draw_node(k, rect, ctx, depth + 1, sib)?;
         if c.rotate != 0 && matches!(k, Node::Draw(_)) {
+            let start = self.item_count();
             let stands = k.standing_box(w, h);
-            let extent = (inner.y + stands.y, inner.y + stands.bottom());
-            self.turn(start, (inner.x + c.x.unwrap_or(0.0), inner.y + c.y.unwrap_or(0.0)), c.rotate, extent);
+            let bounds = Rect::new(inner.x + stands.x, inner.y + stands.y, stands.w, stands.h);
+            self.draw_node_at(k, (rect, bounds), ctx, depth + 1, sib)?;
+            self.turn(start, (inner.x + c.x.unwrap_or(0.0), inner.y + c.y.unwrap_or(0.0)), c.rotate, (bounds.y, bounds.bottom()));
+        } else {
+            self.draw_node(k, rect, ctx, depth + 1, sib)?;
         }
         Ok(())
     }
@@ -77,6 +86,11 @@ impl Layouter<'_> {
     /// invisible object that `relevant` prints is drawn for print only, and one shown nowhere
     /// draws nothing.
     pub(super) fn draw_node(&mut self, node: &Node, rect: Rect, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
+        self.draw_node_at(node, (rect, rect), ctx, depth, sib)
+    }
+
+    /// Draw in the original rectangle, but check the bounds as they stand on the page.
+    fn draw_node_at(&mut self, node: &Node, (rect, bounds): (Rect, Rect), ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
         if depth > MAX_DEPTH {
             return Ok(());
         }
@@ -87,9 +101,18 @@ impl Layouter<'_> {
             return Ok(());
         }
         let outer = std::mem::replace(&mut self.views, views);
+        self.check_refit_bounds(bounds);
         let drawn = self.draw_node_in(node, rect, ctx, depth, sib);
         self.views = outer;
         drawn
+    }
+
+    /// A single-page refit holds only while positioned content stays inside the content area.
+    fn check_refit_bounds(&mut self, bounds: Rect) {
+        let area = self.cursor().0;
+        if bounds.right() > area.right() + 0.01 || bounds.x < area.x - 0.01 || bounds.y < area.y - 0.01 {
+            self.refit_valid = false;
+        }
     }
 
     /// [`Self::draw_node`] once where the node shows is set.
@@ -445,7 +468,9 @@ impl Layouter<'_> {
                     f
                 };
                 let outer = std::mem::replace(&mut self.views, views);
-                let drawn = self.draw_field(f, Rect::new(inner.x + r.x, inner.y + r.y, r.w, r.h), &ctx, Some((&group, &on, tip, chosen)), sibs.at(i));
+                let at = Rect::new(inner.x + r.x, inner.y + r.y, r.w, r.h);
+                self.check_refit_bounds(at);
+                let drawn = self.draw_field(f, at, &ctx, Some((&group, &on, tip, chosen)), sibs.at(i));
                 self.views = outer;
                 drawn?;
             }

@@ -903,8 +903,19 @@ pub struct PageSet {
     pub areas: Vec<PageArea>,
 }
 
+/// How a master participates in the single-page refit (XFA 3.3, example 8.29).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SinglePage {
+    #[default]
+    Regular,
+    Only,
+    /// An only master for a blank page or the other face of a sheet.
+    Ineligible,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageArea {
+    pub single_page: SinglePage,
     pub name: Option<String>,
     pub id: Option<String>,
     pub width: f64,
