@@ -313,6 +313,13 @@ impl Layouter<'_> {
             WidgetKind::Radio { on, .. } => vec![on.clone()],
             _ => Vec::new(),
         };
+        let rich_value = (f.ui == Ui::TextEdit && f.allow_rich_text).then(|| {
+            let rich = match &f.value {
+                Value::Rich(r) => Some(r),
+                _ => None,
+            };
+            rich_value(value.as_deref().unwrap_or_default(), rich)
+        });
         self.fields += 1;
         self.push(Item::Widget(Box::new(Widget {
             rect,
@@ -327,6 +334,7 @@ impl Layouter<'_> {
             read_only,
             border,
             value,
+            rich_value,
             default,
             action,
             items,
@@ -336,6 +344,83 @@ impl Layouter<'_> {
             views: Views::ALL,
             required: f.required,
         })))
+    }
+}
+
+/// Make the initial PDF rich value from the runs we understand. Saving a neighbouring
+/// field can materialize the default in the data, so compare the displayed text itself.
+fn rich_value(plain: &str, template: Option<&crate::model::RichText>) -> String {
+    let mut out = String::from(
+        r#"<body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:spec="2.0.2" xfa:contentType="text/html">"#,
+    );
+    let matching = template.and_then(|rich| {
+        let text = rich.plain();
+        let start = text.len() - text.trim_start().len();
+        (!plain.is_empty() && text.trim() == plain).then_some((rich, start, start + plain.len()))
+    });
+    if let Some((rich, start, end)) = matching {
+        // Intersect each run with the same trimmed range as /V. Offsets and lengths
+        // are UTF-8 bytes, including one separator between paragraphs.
+        let mut offset = 0;
+        for paragraph in &rich.paragraphs {
+            let next = offset + paragraph.runs.iter().map(|run| run.text.len()).sum::<usize>();
+            if next >= start && offset < end {
+                if let Some(align) = paragraph.h_align {
+                    let name = match align {
+                        HAlign::Left => "left",
+                        HAlign::Center => "center",
+                        HAlign::Right => "right",
+                        HAlign::Justify => "justify",
+                    };
+                    out.push_str(&format!(r#"<p style="text-align:{name}">"#));
+                } else {
+                    out.push_str("<p>");
+                }
+                for run in &paragraph.runs {
+                    let from = start.saturating_sub(offset);
+                    let to = end.saturating_sub(offset).min(run.text.len());
+                    if let Some(text) = run.text.get(from..to).filter(|s| !s.is_empty()) {
+                        rich_run(&mut out, text, run);
+                    }
+                    offset += run.text.len();
+                }
+                out.push_str("</p>");
+            }
+            offset = next + 1;
+        }
+    } else {
+        for line in plain.split('\n') {
+            out.push_str("<p>");
+            rich_run(&mut out, line, &crate::model::Run::default());
+            out.push_str("</p>");
+        }
+    }
+    out.push_str("</body>");
+    out
+}
+
+fn rich_run(out: &mut String, text: &str, run: &crate::model::Run) {
+    let mut style = String::new();
+    if let Some(bold) = run.bold {
+        style.push_str(if bold { "font-weight:bold;" } else { "font-weight:normal;" });
+    }
+    if let Some(italic) = run.italic {
+        style.push_str(if italic { "font-style:italic;" } else { "font-style:normal;" });
+    }
+    if let Some(underline) = run.underline {
+        style.push_str(if underline { "text-decoration:underline;" } else { "text-decoration:none;" });
+    }
+    if let Some(size) = run.size.filter(|s| s.is_finite() && *s > 0.0) {
+        style.push_str(&format!("font-size:{size}pt;"));
+    }
+    if text.starts_with(' ') || text.ends_with(' ') || text.contains("  ") {
+        style.push_str("xfa-spacerun:yes;");
+    }
+    let text = crate::data::escape(text).0;
+    if style.is_empty() {
+        out.push_str(&text);
+    } else {
+        out.push_str(&format!(r#"<span style="{style}">{text}</span>"#));
     }
 }
 

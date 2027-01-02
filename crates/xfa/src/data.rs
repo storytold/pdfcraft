@@ -27,6 +27,7 @@ mod write;
 
 use build::MAX_INDEX;
 pub use build::build_data;
+pub(crate) use build::escape;
 #[cfg(test)]
 pub(crate) use dates::iso_to_data;
 pub(crate) use dates::{data_date_letters, data_to_iso, date_letters, date_tokens};
