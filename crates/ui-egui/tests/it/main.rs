@@ -63,6 +63,7 @@ mod link_actions;
 mod links;
 mod macos_localizations;
 mod marks;
+mod middle_zoom;
 mod min_window;
 mod model_marks;
 mod object_properties;

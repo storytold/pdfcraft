@@ -458,6 +458,7 @@ pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
     for (i, view) in app.views.iter_mut().enumerate() {
         if !shown.contains(&i) {
             view.left_screen();
+            view.cancel_middle_zoom();
         }
     }
 }

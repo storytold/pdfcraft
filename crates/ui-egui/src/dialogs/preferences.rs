@@ -27,6 +27,7 @@ use crate::PdfCraftApp;
 use crate::canvas::{Fit, PageDisplay, ViewDefaults};
 use crate::colour_picker::PickerHost;
 use crate::i18n::{self, Lang};
+use crate::middle_button::MiddleButtonAction;
 use crate::scroll_speed::ScrollSpeed;
 use crate::state::Mode;
 use crate::ui_scale;
@@ -296,6 +297,7 @@ struct PrefsDraft {
     units: Unit,
     show_page_boxes: bool,
     scroll_speed: ScrollSpeed,
+    middle_button_action: MiddleButtonAction,
     invert_middle_drag: bool,
     author: String,
     hide_empty_highlight_hover: bool,
@@ -339,6 +341,7 @@ impl PrefsDraft {
             units: app.units,
             show_page_boxes: app.show_page_boxes,
             scroll_speed: app.scroll_speed,
+            middle_button_action: app.middle_button_action,
             invert_middle_drag: app.invert_middle_drag,
             author: app.comment_prefs.author.clone(),
             hide_empty_highlight_hover: app.comment_prefs.hide_empty_highlight_hover,
@@ -387,6 +390,7 @@ impl PrefsDraft {
             units: Unit::default(),
             show_page_boxes: false,
             scroll_speed: ScrollSpeed::default(),
+            middle_button_action: MiddleButtonAction::default(),
             invert_middle_drag: false,
             author: prefs.author,
             hide_empty_highlight_hover: prefs.hide_empty_highlight_hover,
@@ -445,6 +449,13 @@ impl PdfCraftApp {
     pub(crate) fn sync_open_show_page_boxes(&mut self) {
         if let Some(prefs) = self.preferences.as_mut() {
             prefs.draft.show_page_boxes = self.show_page_boxes;
+        }
+    }
+
+    /// Keep a control-channel middle-button change in an open Preferences draft.
+    pub(crate) fn sync_open_middle_button_action(&mut self) {
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.middle_button_action = self.middle_button_action;
         }
     }
 
@@ -663,6 +674,14 @@ fn speed_table<'a>() -> Table<'a, ScrollSpeed> {
     ]
 }
 
+fn middle_button_table<'a>() -> Table<'a, MiddleButtonAction> {
+    vec![
+        (MiddleButtonAction::Pan, "pan", tl!(MiddleButtonAction::Pan.label())),
+        (MiddleButtonAction::AutoScroll, "autoscroll", tl!(MiddleButtonAction::AutoScroll.label())),
+        (MiddleButtonAction::Zoom, "zoom", tl!(MiddleButtonAction::Zoom.label())),
+    ]
+}
+
 /// The reading-colour presets by the id `ReadingColors::mode_name` gives them.
 fn reading_presets() -> [(&'static str, &'static str, pdfcraft_render::ReadingColors); 5] {
     [
@@ -803,6 +822,9 @@ impl PreferencesModel for Prefs<'_> {
             ("view.show_page_boxes", PrefValue::Bool(on)) => d.show_page_boxes = on,
             ("view.units", PrefValue::Choice(id)) => d.units = lookup(&unit_table(), &id).unwrap_or(d.units),
             ("view.scroll_speed", PrefValue::Choice(id)) => d.scroll_speed = lookup(&speed_table(), &id).unwrap_or(d.scroll_speed),
+            ("view.middle_button", PrefValue::Choice(id)) => {
+                d.middle_button_action = lookup(&middle_button_table(), &id).unwrap_or(d.middle_button_action);
+            }
             ("view.invert_middle", PrefValue::Bool(v)) => d.invert_middle_drag = v,
             ("comment.author", PrefValue::Text(v)) => d.author = v.chars().take(crate::MAX_AUTHOR_CHARS).collect(),
             ("comment.hide_hover", PrefValue::Bool(v)) => d.hide_empty_highlight_hover = v,
@@ -919,6 +941,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.units = fresh.units;
                 d.show_page_boxes = fresh.show_page_boxes;
                 d.scroll_speed = fresh.scroll_speed;
+                d.middle_button_action = fresh.middle_button_action;
                 d.invert_middle_drag = fresh.invert_middle_drag;
             }
             "comment" => {
@@ -1023,6 +1046,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.units = d.units;
         self.app.show_page_boxes = d.show_page_boxes;
         self.app.scroll_speed = d.scroll_speed;
+        self.app.middle_button_action = d.middle_button_action;
         self.app.invert_middle_drag = d.invert_middle_drag;
         // A name of only spaces is no name, as it is when the settings are read back.
         self.app.comment_prefs.author = d.author.trim().to_string();
@@ -1218,8 +1242,10 @@ impl Prefs<'_> {
             RowSpec::new("view.show_page_boxes", tl!("Show art, trim and bleed boxes"), RowKind::Bool(d.show_page_boxes))
                 .help(tl!("Box edge marks: bleed has one tick, trim has two, and art has three.")),
             choice_row("view.scroll_speed", tl!("Scroll speed (mouse wheel and arrow keys)"), d.scroll_speed, &speed_table()),
+            choice_row("view.middle_button", tl!("Middle mouse button"), d.middle_button_action, &middle_button_table())
+                .help(tl!("Drag to pan, click to latch auto-scroll, or drag vertically to zoom smoothly.")),
             RowSpec::new("view.invert_middle", tl!("Invert middle-button drag"), RowKind::Bool(d.invert_middle_drag))
-                .help(tl!("Panning or auto-scrolling with the middle (wheel) button moves the page the other way.")),
+                .help(tl!("Panning, auto-scrolling or zooming with the middle (wheel) button moves the other way.")),
         ];
         PageSpec::new("documents", tl!("Documents and view"), rows)
     }

@@ -435,7 +435,8 @@ pub(crate) fn side_by_side(app: &PdfCraftApp, index: usize) -> Option<(usize, us
 }
 
 /// Side by side: the old file on the left, the new on the right, each a page view of its own
-/// with its shading. The pair keeps them scrolled and zoomed together, the half last pressed leading.
+/// with its shading. The pair keeps them scrolled and zoomed together, the half last pressed or zoomed
+/// by a middle-button drag leading.
 pub(crate) fn compare_area(app: &mut PdfCraftApp, old: usize, new: usize, ui: &mut egui::Ui) {
     let (Some(old_view), Some(new_view)) = (app.views.get(old), app.views.get(new)) else { return };
     let ids = [old_view.id, new_view.id];
@@ -463,6 +464,13 @@ pub(crate) fn compare_area(app: &mut PdfCraftApp, old: usize, new: usize, ui: &m
             output
         },
     );
+    // A middle press does not make a half lead, so the half a zoom drag is in is made to lead here: the other half's
+    // zoom would replace its own in the next pass.
+    for (id, half) in ids.into_iter().zip([Lead::Left, Lead::Right]) {
+        if app.views.iter().any(|v| v.id == id && v.middle_zooming()) {
+            pair.lead = half;
+        }
+    }
     // A half can close its own tab while it draws (#3915): each is found again by id.
     for (id, state) in ids.into_iter().zip([states.0, states.1]) {
         if let Some(v) = app.views.iter_mut().find(|v| v.id == id) {

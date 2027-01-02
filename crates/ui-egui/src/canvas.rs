@@ -41,6 +41,7 @@ mod navigation;
 pub(crate) mod organize;
 // PLAN: no sheet assigns the `mod` lines of the four new page-body files (pdf-canvas-w9 `page_parts.rs`,
 // `page_tools.rs`; pdf-canvas-w10 `pictures.rs`; pdf-canvas-w15 `page_overlays.rs`); the host writes them here.
+pub mod middle_button;
 pub(crate) mod page_overlays;
 pub(crate) mod page_parts;
 pub(crate) mod page_tools;
@@ -191,6 +192,8 @@ pub struct DocView {
     canvas: Option<CanvasView>,
     /// A latched or held middle-button scroll ran in the last pass (written by [`document_area_at`]).
     middle_scrolling: bool,
+    /// Active middle-button drag-to-zoom state when [`middle_button::MiddleButtonAction::Zoom`] is selected.
+    middle_zoom: middle_button::MiddleZoomDrag,
     pub organize: bool,
     pub page_input: String,
     /// Text was typed into the page box since it last showed a page's label: while the box keeps the focus,
@@ -604,6 +607,16 @@ impl DocView {
         self.middle_scrolling = false;
     }
 
+    /// Clear any active middle-button drag-to-zoom gesture when its view is hidden or blocked.
+    pub(crate) fn cancel_middle_zoom(&mut self) {
+        self.middle_zoom.cancel();
+    }
+
+    /// Whether a middle-button drag is zooming this view.
+    pub(crate) fn middle_zooming(&self) -> bool {
+        self.middle_zoom.zooming()
+    }
+
     /// Whether a held middle-button pan is active, outside Linux (tests and automation).
     pub fn middle_panning(&self) -> bool {
         // PLAN: `CanvasOutput` reports one `auto_scrolling` for a latched and a held middle scroll (CV-C6) and no
@@ -672,6 +685,7 @@ impl DocView {
             viewport: Rect::NOTHING,
             canvas: None,
             middle_scrolling: false,
+            middle_zoom: middle_button::MiddleZoomDrag::default(),
             organize: false,
             page_input: "1".into(),
             page_input_draft: false,
@@ -1679,8 +1693,11 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     let mut tool_view = None;
     if let Some(pass) = body.pass {
         if let PressPhase::Down { start, .. } = &pass.press.phase {
-            // A press nobody's part took, on the page or the gap between pages, ends Select All of the document.
-            session.all_text = false;
+            // A press nobody's part took, on the page or the gap between pages, ends Select All of the document. The
+            // middle button only moves the view.
+            if start.button != PointerButton::Middle {
+                session.all_text = false;
+            }
             if start.button == PointerButton::Primary {
                 out.pressed_page = body.pages.iter().find(|p| p.rect.contains(start.origin)).map(|p| p.page);
             }
@@ -2105,7 +2122,14 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let table_preview = crate::field_table_ui::preview(&mut app.dialogs, doc_id);
     // Full screen shows the pages on black, as production does.
     let surround = if app.full_screen_document() { PasteboardColor::Black } else { PasteboardColor::Default };
+    let middle_action = app.middle_button_action;
     let view = &mut app.views[index];
+    let zoom_drag_started = if middle_action == middle_button::MiddleButtonAction::Zoom {
+        view.middle_zoom.handle_input(ui.ctx(), rect, unobstructed, navigation.invert_middle, &mut view.view, &view.session.placed)
+    } else {
+        view.middle_zoom.cancel();
+        false
+    };
     // PLAN: assumed `page_tools::seen_tool(&PageSession, QuickTool) -> QuickTool`, the placing rule `page_tool`
     // applies (copied comments on the pointer make the page see Select), so the parts gate on the same tool.
     let tool = page_tools::seen_tool(&view.session, chosen);
@@ -2341,6 +2365,16 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.viewport = rect;
     view.canvas = body_out.shown;
     view.middle_scrolling = out.canvas.auto_scrolling;
+    let canvas_id = out.canvas.response.id;
+    if zoom_drag_started {
+        // Escape belongs to the drag: the canvas's own captured press would take it first, so that press ends here.
+        craft::ui::primitives::cancel_press_of(ui.ctx(), canvas_id);
+    }
+    // A text field would keep the Escape, so once the drag zooms (a plain click does not) the keyboard leaves a control
+    // outside the page view. An open form field keeps the keyboard, and its Escape.
+    if view.middle_zoom.zooming() && focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.root != canvas_id && rec.stop.arena != Some(canvas_id)) {
+        focus::request(ui.ctx(), FocusTarget::Id(canvas_id));
+    }
     if let Some(outer) = ruler_outer {
         let pointer =
             if unobstructed && ui.rect_contains_pointer(rect) { ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) } else { None };
