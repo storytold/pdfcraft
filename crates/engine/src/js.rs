@@ -310,6 +310,35 @@ fn validate_script_target(target: Option<&str>, identity: Option<u64>, fields: &
     Ok(())
 }
 
+/// Only rich text fields carry a default style span. Resolve indirect
+/// declarations and bound the input before decoding the PDF text string.
+fn field_default_style(doc: &pdfcraft_cos::Document, f: &Field) -> Result<Option<std::sync::Arc<pdfcraft_js::DefaultStyle>>, &'static str> {
+    if f.kind != FieldKind::Text || !f.has(pdfcraft_forms::flags::RICH_TEXT) {
+        return Ok(None);
+    }
+    let obj = doc.get(f.obj);
+    let Some(ds) = obj.as_dict().and_then(|d| d.get(b"DS")) else { return Ok(None) };
+    let ds = doc.resolve(ds);
+    let string = ds.as_string().ok_or("defaultStyle needs a PDF style string")?;
+    use pdfcraft_annot::text_style::{MAX_DS, parse_ds};
+    if string.bytes.len() > MAX_DS {
+        return Err("defaultStyle exceeds the style string limit");
+    }
+    let css = string.to_text();
+    if css.len() > MAX_DS {
+        return Err("defaultStyle exceeds the style string limit");
+    }
+    let style = parse_ds(&css);
+    Ok(Some(std::sync::Arc::new(pdfcraft_js::DefaultStyle {
+        families: style.families,
+        weight: style.weight,
+        italic: style.italic,
+        size: style.size,
+        color: style.color,
+        alignment: style.alignment,
+    })))
+}
+
 /// Snapshot a current form field using page geometry already read once for this runner.
 /// Values/appearances come from `doc` and `f`, never from the cached calculation plan.
 pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> pdfcraft_js::FieldState {
@@ -317,6 +346,7 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     s.object_id = Some(field_object_id(f.obj));
     s.default = f.default.clone();
     s.default_known = pdfcraft_forms::default_value_known(doc, f);
+    s.default_style = field_default_style(doc, f);
     s.readonly = f.read_only();
     s.required = f.has(pdfcraft_forms::flags::REQUIRED);
     s.display = display(doc, f);

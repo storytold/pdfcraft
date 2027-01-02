@@ -7683,6 +7683,29 @@ fn form_javascript_validates_calculates_and_formats() {
 }
 
 #[test]
+fn script_default_style_reads_indirect_rich_text_defaults_without_editing_them() {
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>".into(),
+        "<< /Subtype /Widget /FT /Tx /T (notes) /Ff 33554432 /Rect [20 200 200 240] /P 3 0 R /DS 6 0 R >>".into(),
+        "<< /Subtype /Widget /FT /Tx /T (plain) /Rect [20 100 200 140] /P 3 0 R /DS 6 0 R >>".into(),
+        "(font: italic bold 12pt Courier; font-size: 15pt; color: #00f; text-align: center)".into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("notes.pdf", None, Arc::new(bytes), None).unwrap();
+    let script = "var f=getField('notes'), d=f.defaultStyle;
+        JSON.stringify([d.fontFamily,d.fontWeight,d.fontStyle,d.textSize,d.textColor,d.alignment,
+            'text' in d,typeof getField('plain').defaultStyle])";
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some(r#"[["Courier"],700,"italic",15,["RGB",0,0,1],"center",false,"undefined"]"#));
+    let out = s.run_javascript(id, "getField('notes').defaultStyle={textSize:20}", None).unwrap();
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("defaultStyle")));
+    assert!(!s.get(id).unwrap().dirty);
+}
+
+#[test]
 fn javascript_field_colours_persist_and_undo_without_changing_other_appearance_properties() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();

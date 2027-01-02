@@ -17,6 +17,32 @@ macro_rules! getter {
     }};
 }
 
+/// Each read returns an independent span. A default style never carries text.
+fn style_span(style: &crate::DefaultStyle, c: &mut Context) -> JsValue {
+    let families = JsArray::from_iter(style.families.iter().map(|name| s(name)), c);
+    let color = style.color.map(|rgb| JsArray::from_iter(std::iter::once(s("RGB")).chain(rgb.map(JsValue::from)), c));
+    let mut span = ObjectInitializer::new(c);
+    if !style.families.is_empty() {
+        span.property(js_string!("fontFamily"), families, Attribute::all());
+    }
+    if let Some(weight) = style.weight {
+        span.property(js_string!("fontWeight"), weight, Attribute::all());
+    }
+    if let Some(italic) = style.italic {
+        span.property(js_string!("fontStyle"), s(if italic { "italic" } else { "normal" }), Attribute::all());
+    }
+    if let Some(size) = style.size {
+        span.property(js_string!("textSize"), size, Attribute::all());
+    }
+    if let Some(color) = color {
+        span.property(js_string!("textColor"), color, Attribute::all());
+    }
+    if let Some(align) = style.alignment {
+        span.property(js_string!("alignment"), s(align), Attribute::all());
+    }
+    span.build().into()
+}
+
 /// Resolve public name lookups to their first matching object, preserving ordinary getField behavior.
 pub(crate) fn field_object(ctx: &mut Context, name: &str) -> JsObject {
     let id = host(ctx).ok().and_then(|h| h.borrow().fields.iter().find(|f| f.name == name).and_then(|f| f.object_id));
@@ -58,6 +84,11 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         _ => f.value.join(","),
     }));
     let default = getter!(ctx, n, |f, _c| s(&f.default.first().cloned().unwrap_or_default()));
+    let style = getter!(ctx, n, |f, c| {
+        let style = f.default_style.map_err(error)?;
+        style.map_or_else(JsValue::undefined, |style| style_span(&style, c))
+    });
+    let set_style = function(ctx, NativeFunction::from_fn_ptr(|_, _, _| Err(error("setting defaultStyle is not supported"))));
     let kind = getter!(ctx, n, |f, _c| s(f.kind.name()));
     let fname = getter!(ctx, n, |f, _c| s(&f.name));
     let readonly_get = getter!(ctx, n, |f, _c| JsValue::from(f.readonly));
@@ -378,6 +409,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("value"), Some(value_get), Some(value_set), rw)
         .accessor(js_string!("valueAsString"), Some(as_string), None, rw)
         .accessor(js_string!("defaultValue"), Some(default), None, rw)
+        .accessor(js_string!("defaultStyle"), Some(style), Some(set_style), rw)
         .accessor(js_string!("type"), Some(kind), None, rw)
         .accessor(js_string!("name"), Some(fname), None, rw)
         .accessor(js_string!("readonly"), Some(readonly_get), Some(readonly_set), rw)

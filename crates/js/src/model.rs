@@ -33,6 +33,17 @@ pub const DISPLAY_NO_PRINT: i32 = 2;
 
 pub const DISPLAY_NO_VIEW: i32 = 3;
 
+/// Attributes declared by a rich text field, without a text run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DefaultStyle {
+    pub families: Vec<String>,
+    pub weight: Option<u16>,
+    pub italic: Option<bool>,
+    pub size: Option<f64>,
+    pub color: Option<[f64; 3]>,
+    pub alignment: Option<&'static str>,
+}
+
 /// A field as scripts see it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldState {
@@ -67,6 +78,7 @@ pub struct FieldState {
     pub page_crop: [f64; 4],
     pub stroke_color: Option<std::sync::Arc<[String]>>,
     pub text_size: f64,
+    pub default_style: Result<Option<std::sync::Arc<DefaultStyle>>, &'static str>,
     pub line_width: f64,
     pub border_style: String,
     pub user_name: String,
@@ -106,6 +118,7 @@ impl FieldState {
             page_crop: [0.0; 4],
             stroke_color: None,
             text_size: 0.0,
+            default_style: Ok(None),
             line_width: 1.0,
             border_style: "solid".into(),
             user_name: String::new(),
