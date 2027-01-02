@@ -357,7 +357,7 @@ pub(super) fn auto_check_reserve(f: &Field, placement: Placement, w: f64, h: Opt
 
 /// The widget's own border from the `<ui>` border element. Without one, a check box gets a
 /// solid box, as Designer draws it, and any other field has no box of its own.
-fn widget_border(b: Option<&Border>, check: bool) -> WidgetBorder {
+pub(super) fn widget_border(b: Option<&Border>, check: bool) -> WidgetBorder {
     let Some(b) = b else {
         if !check {
             return WidgetBorder { color: None, fill: None, shape: BorderShape::None, width: 0.0 };
