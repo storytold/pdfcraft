@@ -352,6 +352,9 @@ impl PdfCraftApp {
         if self.combine_showing() && matches!(spec.needs, commands::Needs::Undo | commands::Needs::Redo) {
             return self.combine_can_undo(spec.needs == commands::Needs::Undo);
         }
+        if spec.needs == commands::Needs::Redo && self.page_box_absorbs_redo() {
+            return false;
+        }
         // Undo also takes back typing in a box open on the page, and Redo what Undo took there,
         // with no document step.
         (commands::is_enabled(spec, &self.session, self.active_ids().map(|(_, id)| id))

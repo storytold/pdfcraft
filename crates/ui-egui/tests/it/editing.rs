@@ -12850,3 +12850,58 @@ fn a_modified_click_away_from_a_cropped_picture_applies_its_crop() {
         assert!(keep.iter().zip(visible).all(|(a, b)| (a - b).abs() < 0.5), "{mods:?}: the crop is applied: {visible:?}");
     }
 }
+
+/// A Fill & Sign box left open on a page scrolled out of view, with typing of its own, has no say in Redo while a
+/// paragraph is open: the paragraph's Redo was refused as if the box would take it.
+#[test]
+fn redo_in_a_paragraph_works_with_a_fill_and_sign_box_left_on_another_page() {
+    let mut h = harness(6, |_| {});
+    h.state_mut().views[0].go_to_page(5);
+    h.run_steps(4);
+    assert!(h.execute("sign.fill.text"));
+    h.run_steps(2);
+    let page = h.state().views[0].page_screen_rect(5).expect("on screen");
+    click_at(&mut h, page.center());
+    h.event(egui::Event::Text("Left open".into()));
+    h.run_steps(2);
+    h.state_mut().views[0].go_to_page(0);
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    assert!(h.state().views[0].session.fill_text.as_ref().is_some_and(|t| t.text == "Left open" && !t.focus), "the box is still open");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+    h.event(egui::Event::Text(" more".into()));
+    h.run_steps(2);
+    let typed = h.state().views[0].session.line_editor.as_ref().unwrap().text.clone();
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_ne!(h.state().views[0].session.line_editor.as_ref().unwrap().text, typed);
+    assert!(h.execute("edit.redo"), "Redo is enabled for the paragraph's own step");
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().unwrap().text, typed);
+}
+
+/// Typing undone in a Fill & Sign box left open on another page doesn't enable Redo while a paragraph is open: Redo
+/// never gets to that box, so the menu item had nothing to do.
+#[test]
+fn redo_with_a_paragraph_open_ignores_a_fill_and_sign_box_left_on_another_page() {
+    let mut h = harness(6, |_| {});
+    h.state_mut().views[0].go_to_page(5);
+    h.run_steps(4);
+    assert!(h.execute("sign.fill.text"));
+    h.run_steps(2);
+    let page = h.state().views[0].page_screen_rect(5).expect("on screen");
+    click_at(&mut h, page.center());
+    h.event(egui::Event::Text("Left open".into()));
+    h.run_steps(2);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    h.state_mut().views[0].go_to_page(0);
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    assert!(h.state().views[0].session.fill_text.as_ref().is_some_and(|t| t.text.is_empty() && !t.focus), "the box is still open");
+    assert!(!h.execute("edit.redo"), "neither the paragraph nor the document has a Redo");
+}
