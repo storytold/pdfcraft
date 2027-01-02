@@ -310,11 +310,46 @@ fn validate_script_target(target: Option<&str>, identity: Option<u64>, fields: &
     Ok(())
 }
 
+/// Read only the current field dictionary (ISO 32000-1 Table 233). Signature
+/// validation uses the signed revision and FieldMDP, which are separate from getLock.
+fn signature_lock(doc: &pdfcraft_cos::Document, field: &Field) -> Option<pdfcraft_js::SignatureLock> {
+    use pdfcraft_cos::Object;
+    use pdfcraft_js::SignatureLock::*;
+    let object = doc.get(field.obj);
+    let lock = doc.resolve(object.as_dict()?.get(b"Lock")?);
+    let dict = match &*lock {
+        Object::Null => return None,
+        Object::Dict(d) => d,
+        _ => return Some(Unreadable),
+    };
+    let include = match dict.get(b"Action").map(|a| doc.resolve(a)).as_deref().and_then(Object::as_name) {
+        Some(b"All") => return Some(All),
+        Some(b"Include") => true,
+        Some(b"Exclude") => false,
+        _ => return Some(Unreadable),
+    };
+    // Bound snapshot growth even if many fields reference the same array.
+    let fields = dict.get(b"Fields").map(|a| doc.resolve(a));
+    let Some(list) = fields.as_deref().and_then(Object::as_array).filter(|a| a.len() <= 128) else { return Some(Unreadable) };
+    let mut left = 4096;
+    let mut names = Vec::new();
+    for entry in list {
+        let value = doc.resolve(entry);
+        let Some(name) = value.as_string().filter(|s| s.bytes.len() <= left) else { return Some(Unreadable) };
+        left -= name.bytes.len();
+        names.push(name.to_text());
+    }
+    Some(if include { Include(names.into()) } else { Exclude(names.into()) })
+}
+
 /// Snapshot a current form field using page geometry already read once for this runner.
 /// Values/appearances come from `doc` and `f`, never from the cached calculation plan.
 pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> pdfcraft_js::FieldState {
     let mut s = pdfcraft_js::FieldState::new(f.name.clone(), kind(f.kind), f.value.clone());
     s.object_id = Some(field_object_id(f.obj));
+    if f.kind == FieldKind::Signature {
+        s.signature_lock = signature_lock(doc, f);
+    }
     s.default = f.default.clone();
     s.default_known = pdfcraft_forms::default_value_known(doc, f);
     s.readonly = f.read_only();
