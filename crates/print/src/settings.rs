@@ -126,8 +126,8 @@ impl Layout {
             9 => (3, 3),
             16 => (4, 4),
             n => {
-                let c = (n as f64).sqrt().ceil().max(1.0) as usize;
-                (c, n.div_ceil(c).max(1))
+                let r = (n as f64).sqrt().ceil().max(1.0) as usize;
+                (n.div_ceil(r).max(1), r)
             }
         };
         Layout::Multiple { cols, rows, per_sheet: per_sheet.max(1), order: PageOrder::Horizontal, border: false, auto_rotate: true, custom: false }
