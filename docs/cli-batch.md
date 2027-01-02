@@ -15,6 +15,15 @@ pdfcraft-cli batch inputs --root . --recursive --steps convert,optimize --out-di
 pdfcraft-cli batch scans --root . --recursive --steps ocr,optimize --out-dir searchable
 ```
 
+Use `--name-pattern '{index}-{stem}-review'` (or `name_pattern` in `doc_batch`)
+to turn the first supported input `notes.txt` into `1-notes-review.pdf`. Include
+`{stem}` once for the input name without its last extension. Optional `{index}`
+counts supported inputs in sorted path order from 1, including files that fail.
+The pattern applies to each file, keeps subfolders and adds `.pdf`. It accepts
+up to 128 UTF-8 bytes, with no path separators or other placeholders. The
+expanded name must pass the same checks as Rename. Use `--dry-run` to preview
+names before writing. Without a pattern, names are unchanged apart from the extension.
+
 Multiple input files or folders can be listed before the options. Directories are
 read only one level deep unless `--recursive` is present. Paths within each input
 folder are retained inside the output folder. Files encountered more than once

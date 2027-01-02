@@ -18,6 +18,7 @@ const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--language", takes_value: true },
     OptionSpec { name: "--ocr-all-pages", takes_value: false },
     OptionSpec { name: "--log", takes_value: true },
+    OptionSpec { name: "--name-pattern", takes_value: true },
     OptionSpec { name: "--dry-run", takes_value: false },
 ];
 
@@ -55,6 +56,9 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
     }
     if seen.contains("--ocr-all-pages") {
         params["skip_text_pages"] = json!(false);
+    }
+    if let Some(pattern) = flag(args, "--name-pattern") {
+        params["name_pattern"] = json!(pattern);
     }
     let mut auto = automation(args)?;
     let content = auto.call("doc_batch", &params).map_err(|e| e.to_string())?;

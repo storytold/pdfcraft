@@ -33,6 +33,16 @@ fn reported(output: &Output) -> Value {
 }
 
 #[test]
+fn batch_name_pattern_sets_the_pdf_name() {
+    let dir = workdir("batch-pattern");
+    std::fs::write(dir.join("memo.txt"), "Memo").unwrap();
+    let output = batch(&dir, &["memo.txt", "--steps", "convert", "--out-dir", "out", "--name-pattern", "{index}-{stem}-final"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(dir.join("out/1-memo-final.pdf").is_file());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn batch_exits_0_when_every_file_succeeds() {
     let dir = workdir("batch-ok");
     std::fs::write(dir.join("page.txt"), "Exit code page").unwrap();
