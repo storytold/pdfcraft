@@ -4357,6 +4357,41 @@ fn the_form_packet_restores_a_caption_a_script_changed() {
 }
 
 #[test]
+fn restored_caption_presence_controls_label_and_reserved_space() {
+    let read = |restore: &str, presence: &str| {
+        let xml = one_area_form(
+            &format!(r#"layout="tb" restoreState="{restore}""#),
+            r#"<field name="note" h="20pt" w="2in"><ui><textEdit/></ui>
+              <caption reserve="40pt"><value><text>Label</text></value></caption></field>"#,
+        )
+        .replace(
+            "</xdp:xdp>",
+            &format!(
+                r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+          <field name="note"><caption presence="{presence}"/></field></subform></form></xdp:xdp>"#
+            ),
+        );
+        let (tpl, _) = parse(&xml).unwrap();
+        let tree = form_tree(&tpl, None, &Overrides::default());
+        let note = node_at(&tree.root, "form[0].note[0]").unwrap();
+        let caption = note.props.elements.iter().find(|p| p.tag == "caption").unwrap();
+        let saved = caption.attrs.iter().find(|(k, _)| k == "presence").map(|(_, v)| v.clone());
+        let form = crate::layout::layout(&tpl, None).unwrap();
+        let page = &form.pages[0];
+        (texts(page).join(""), widgets(page)[0].rect.w, saved)
+    };
+    let original = read("manual", "hidden");
+    assert_eq!(original.0, "Label");
+    assert_eq!(read("auto", "unknown"), original);
+    let hidden = read("auto", "hidden");
+    assert!(hidden.0.is_empty() && hidden.1 > original.1);
+    assert_eq!(hidden.2.as_deref(), Some("hidden"));
+    let invisible = read("auto", "invisible");
+    assert!(invisible.0.is_empty() && invisible.1 == original.1);
+    assert_eq!(invisible.2.as_deref(), Some("invisible"));
+}
+
+#[test]
 fn the_form_packet_restores_field_and_group_tooltips_for_widgets_and_scripts() {
     let xml = one_area_form(
         r#"layout="tb" restoreState="auto""#,
