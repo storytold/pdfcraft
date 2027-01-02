@@ -89,6 +89,12 @@ fn bad(m: impl Into<String>) -> ToolError {
     ToolError::InvalidArgs(m.into())
 }
 
+/// `doc_print`'s booklet `binding`: `left` (default) or `right`.
+fn booklet_binding(a: &Args) -> Result<Binding> {
+    let b = a.opt_str("binding")?.unwrap_or("left");
+    print::names::parse_binding(b).ok_or_else(|| bad(format!("unknown binding {b:?} (left or right)")))
+}
+
 /// `doc_print`'s `paper`, by its name or a short form ("Letter", "ARCH D"), as its `PAPERS`
 /// index and size; US Letter when none is given.
 ///
@@ -365,7 +371,7 @@ impl Automation {
                     "back" => BookletSubset::BackOnly,
                     s => return Err(bad(format!("unknown booklet_subset {s:?}"))),
                 },
-                binding: if a.opt_str("binding")? == Some("right") { Binding::Right } else { Binding::Left },
+                binding: booklet_binding(a)?,
                 creep: a.opt_num("creep")?.unwrap_or(0.0),
             },
             "poster" => Layout::Poster {

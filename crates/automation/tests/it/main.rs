@@ -11,6 +11,7 @@ mod batch;
 mod batch_failures;
 mod batch_secrets;
 mod bates_remove;
+mod booklet_binding;
 mod button_caption;
 mod doc_info_boxes;
 mod document_actions;
