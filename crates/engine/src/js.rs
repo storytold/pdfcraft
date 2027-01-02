@@ -555,6 +555,7 @@ impl JsRunner {
         current.doc.zoom = self.doc.zoom;
         current.doc.page = self.doc.page;
         current.doc.layers = std::mem::take(&mut self.doc.layers);
+        current.doc.layer_order = std::mem::take(&mut self.doc.layer_order);
         self.doc = current.doc;
         self.doc_scripts = current.doc_scripts;
         self.calculations = None;
@@ -588,6 +589,7 @@ impl JsRunner {
             icon_epoch: 0,
             icon_versions: Default::default(),
             layers: Vec::new(),
+            layer_order: Default::default(),
         };
         // Once XFA owns the form, the PDF container's scripts belong to its fallback view.
         // Keep them in the file and in Document JavaScripts, but do not initialize an
@@ -1226,7 +1228,7 @@ impl Session {
         let mut runner = JsRunner::new(&cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
-        runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
+        crate::live_scripts::set_js_layers(&mut runner.doc, &doc.info);
         let fields = pdfcraft_forms::fields(&cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, &cos, f, &runner.doc)).collect::<Vec<_>>());
         let event = match target {
@@ -1846,7 +1848,7 @@ impl Session {
         runner.doc.page = page;
         // As a button's script: the document's layers, and the fields as page actions and timers
         // show them (#169).
-        runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
+        crate::live_scripts::set_js_layers(&mut runner.doc, &doc.info);
         let fields = pdfcraft_forms::fields(cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
         let job = pdfcraft_js::session::Job {
@@ -1954,7 +1956,7 @@ impl Session {
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
-        runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
+        crate::live_scripts::set_js_layers(&mut runner.doc, &doc.info);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
         let job = pdfcraft_js::session::Job {
             script: script.into(),

@@ -191,6 +191,8 @@ pub struct DocInfo {
     pub runtime_highlight: bool,
     /// The document's layers (optional content groups), for `getOCGs`, in the viewer's order.
     pub layers: Vec<crate::Layer>,
+    /// Panel rows in display order, each with its nesting depth. Shared across runs.
+    pub layer_order: std::sync::Arc<[(u8, crate::LayerOrderItem)]>,
 }
 
 /// The icon a script's message shows: `app.alert`'s `nIcon` and `xfa.host.messageBox`'s

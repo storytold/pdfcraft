@@ -220,6 +220,32 @@ fn a_timer_giving_a_button_another_icon_draws_that_icon_in_its_place() {
 }
 
 #[test]
+fn get_ocg_order_keeps_folders_and_child_layers_linked_to_the_view() {
+    // The panel omits one layer, reorders the others and lists the child twice.
+    let open = "var order = this.getOCGOrder(); var folder = order[0]; \
+                if (order.length == 2 && folder[0] == 'Plans' && folder[1].name == 'Base') { \
+                    folder[2][0].state = false; \
+                    if (order[1].state) throw Error('different layer'); \
+                }";
+    let out = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R 6 0 R] /D << /Order [[(Plans) 6 0 R [5 0 R]] 5 0 R] >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /AA << /O << /S /JavaScript /JS 7 0 R >> >> >>".into(),
+        "<< /Type /OCG /Name (Details) >>".into(),
+        "<< /Type /OCG /Name (Details) >>".into(),
+        "<< /Type /OCG /Name (Base) >>".into(),
+        format!("<< /Length {} >>\nstream\n{open}\nendstream", open.len()),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(out), None).unwrap();
+    let run = s.show_page(id, 0, 0.0);
+    assert!(run.layers && run.output.errors.is_empty(), "{run:?}");
+    let doc = s.get(id).unwrap();
+    assert!(doc.info.layers.iter().all(|l| l.visible == (l.id.0 != 5)));
+    assert!(!doc.dirty);
+}
+
+#[test]
 fn get_ocgs_turns_a_layer_in_the_view() {
     let open = "this.getOCGs()[0].state = false;";
     let out = pdf(&[

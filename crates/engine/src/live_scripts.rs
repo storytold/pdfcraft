@@ -90,9 +90,22 @@ impl ScriptRun {
     }
 }
 
-/// The document's layers as scripts see them (`getOCGs`), in the viewer's order.
-pub(crate) fn js_layers(info: &pdfcraft_render::DocInfo) -> Vec<pdfcraft_js::Layer> {
-    info.layers.iter().map(|l| pdfcraft_js::Layer { name: l.name.clone(), on: l.visible, initial: l.initial }).collect()
+/// Keep panel indices paired with the same snapshot of the document's layers.
+pub(crate) fn set_js_layers(doc: &mut pdfcraft_js::DocInfo, info: &pdfcraft_render::DocInfo) {
+    use pdfcraft_js::LayerOrderItem;
+    use pdfcraft_render::LayerItem;
+    doc.layers = info.layers.iter().map(|l| pdfcraft_js::Layer { name: l.name.clone(), on: l.visible, initial: l.initial }).collect();
+    doc.layer_order = info
+        .layer_order
+        .iter()
+        .map(|row| {
+            let item = match &row.item {
+                LayerItem::Layer(i) => LayerOrderItem::Layer(*i),
+                LayerItem::Label(name) => LayerOrderItem::Label(name.clone()),
+            };
+            (u8::try_from(row.depth).unwrap_or(u8::MAX), item)
+        })
+        .collect();
 }
 
 /// A field as scripts see it: as the document has it, but shown as page actions and timers
@@ -235,7 +248,7 @@ impl Session {
         let mut runner = crate::js::JsRunner::new(&cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.live.page.unwrap_or(doc.js_page);
-        runner.doc.layers = js_layers(&doc.info);
+        set_js_layers(&mut runner.doc, &doc.info);
         let fields = pdfcraft_forms::fields(&cos);
         let states: Vec<_> = fields.iter().map(|f| live_state(doc, &cos, f, &runner.doc)).collect();
         let states = std::sync::Arc::new(states);
