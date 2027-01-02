@@ -5,8 +5,8 @@ use super::marks::{
     matrix_number, n, picture, read, rgb, shrink_matrix,
 };
 use super::place::{
-    END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, content_list, contents, first_wrapper, free_font_name, insert_at,
-    isolation, page_fonts, page_list, place, place_at, place_inside_wrapper, stream_tag, undrawable, wrapper_role,
+    END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, content_list, contents, first_wrapper, free_font_name,
+    free_opacity_name, insert_at, isolation, page_fonts, page_list, place, place_at, place_inside_wrapper, stream_tag, undrawable, wrapper_role,
 };
 use super::{Document, EditError, ObjRef, Object, added, backdrop, helvetica_width};
 
@@ -439,12 +439,13 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
     for &i in pages {
         let page = page_list(doc)[i].clone();
         let (w, h) = page.display_size(doc);
+        let opacity_name = free_opacity_name(doc, &page, opacity)?;
         if let Some(src) = &wm.source {
             let mut content = begin(MarkKind::Watermark, "Watermark", page.view_matrix(doc));
-            content.push_str(&format!("/PCGS{} gs\n", (opacity * 100.0).round() as i64));
+            content.push_str(&format!("/{opacity_name} gs\n"));
             content.push_str(&picture(src, (w, h), wm.scale, wm.rotation, wm.offset));
             content.push_str(END);
-            add_resources(doc, &page, Some(opacity), None)?;
+            add_resources(doc, &page, Some((opacity, &opacity_name)), None)?;
             add_picture_resource(doc, &page_list(doc)[i].clone(), src)?;
             let page = &page_list(doc)[i];
             place(doc, page, MarkKind::Watermark, content.into_bytes(), wm.behind)?;
@@ -457,8 +458,7 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
         let mut content = begin(MarkKind::Watermark, "Watermark", page.view_matrix(doc)).into_bytes();
         content.extend(
             format!(
-                "/PCGS{} gs\n{} {} {} {} {} {} cm\nBT\n/PCHelv {} Tf\n{}\n",
-                (opacity * 100.0).round() as i64,
+                "/{opacity_name} gs\n{} {} {} {} {} {} cm\nBT\n/PCHelv {} Tf\n{}\n",
                 n(c),
                 n(s),
                 n(-s),
@@ -488,7 +488,7 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
         }
         content.extend_from_slice(b"ET\n");
         content.extend_from_slice(END.as_bytes());
-        add_resources(doc, &page, Some(opacity), None)?;
+        add_resources(doc, &page, Some((opacity, &opacity_name)), None)?;
         thai.add_to(doc, &page_list(doc)[i])?;
         let page = &page_list(doc)[i];
         place(doc, page, MarkKind::Watermark, content, wm.behind)?;
@@ -517,16 +517,17 @@ fn add_background_in_place(doc: &mut Document, pages: &[usize], bg: &Background,
             page = page_list(doc)[i].clone();
         }
         let (w, h) = page.display_size(doc);
+        let opacity_name = free_opacity_name(doc, &page, opacity)?;
         let mut content = begin(MarkKind::Background, "Background", page.view_matrix(doc));
         match &bg.source {
             Some(src) => {
-                content.push_str(&format!("/PCGS{} gs\n", (opacity * 100.0).round() as i64));
+                content.push_str(&format!("/{opacity_name} gs\n"));
                 content.push_str(&picture(src, (w, h), bg.scale, 0.0, [0.0; 2]));
             }
-            None => content.push_str(&format!("/PCGS{} gs\n{}\n0 0 {} {} re f\n", (opacity * 100.0).round() as i64, rgb(bg.color), n(w), n(h))),
+            None => content.push_str(&format!("/{opacity_name} gs\n{}\n0 0 {} {} re f\n", rgb(bg.color), n(w), n(h))),
         }
         content.push_str(END);
-        add_resources(doc, &page, Some(opacity), None)?;
+        add_resources(doc, &page, Some((opacity, &opacity_name)), None)?;
         if let Some(src) = &bg.source {
             add_picture_resource(doc, &page_list(doc)[i].clone(), src)?;
         }

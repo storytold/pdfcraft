@@ -28,7 +28,12 @@ pub(crate) fn contents(doc: &mut Document, page: &pdfcraft_model::Page) -> Resul
 }
 
 /// Add the font (and an opacity state) to the page's own resources.
-pub(crate) fn add_resources(doc: &mut Document, page: &pdfcraft_model::Page, opacity: Option<f64>, content: Option<&[u8]>) -> Result<(), EditError> {
+pub(crate) fn add_resources(
+    doc: &mut Document,
+    page: &pdfcraft_model::Page,
+    opacity: Option<(f64, &str)>,
+    content: Option<&[u8]>,
+) -> Result<(), EditError> {
     let mut faces: Vec<(Vec<u8>, &str)> = Vec::new();
     for (name, base) in [(&b"PCHelv"[..], "Helvetica"), (b"PCTimes", "Times-Roman"), (b"PCCour", "Courier")] {
         // Helvetica always (marks use it); the others only when the content names them.
@@ -81,12 +86,45 @@ pub(crate) fn add_page_fonts(doc: &mut Document, page: &pdfcraft_model::Page, fo
     Ok(())
 }
 
+/// The opacity state a mark installs: matching dictionaries can be reused safely.
+fn mark_opacity(opacity: f64) -> Dict {
+    let mut d = Dict::new();
+    d.set(b"Type".to_vec(), Object::name("ExtGState"));
+    d.set(b"CA".to_vec(), Object::Real(opacity));
+    d.set(b"ca".to_vec(), Object::Real(opacity));
+    d
+}
+
+/// Pick a resource name without changing existing content or marks, which can use the same
+/// preferred name (different opacities can also round to the same percent).
+pub(crate) fn free_opacity_name(doc: &Document, page: &pdfcraft_model::Page, opacity: f64) -> Result<String, EditError> {
+    let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r));
+    let states = resources.as_deref().and_then(Object::as_dict).and_then(|r| r.get(b"ExtGState")).map(|g| doc.resolve(g));
+    let states = states.as_deref().and_then(Object::as_dict);
+    let candidate = mark_opacity(opacity);
+    let preferred = format!("PCGS{}", (opacity * 100.0).round() as i64);
+    let usable = |name: &str| match states.and_then(|s| s.get(name.as_bytes())) {
+        None => true,
+        Some(existing) => {
+            let held = existing.as_ref().map(|_| doc.resolve(existing));
+            held.as_deref().unwrap_or(existing).as_dict() == Some(&candidate)
+        }
+    };
+    if usable(&preferred) {
+        return Ok(preferred);
+    }
+    (1..=states.map_or(0, Dict::len).saturating_add(1))
+        .map(|k| format!("{preferred}_{k}"))
+        .find(|name| usable(name))
+        .ok_or_else(|| EditError::Invalid("no free graphics state resource name".into()))
+}
+
 /// Add the standard `faces` (resource name, base font) and an opacity state to the page's own
 /// resources.
 pub(crate) fn add_page_resources(
     doc: &mut Document,
     page: &pdfcraft_model::Page,
-    opacity: Option<f64>,
+    opacity: Option<(f64, &str)>,
     faces: &[(Vec<u8>, &str)],
 ) -> Result<(), EditError> {
     let mut res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
@@ -100,14 +138,9 @@ pub(crate) fn add_page_resources(
         fonts.set(name.clone(), Object::Dict(font));
     }
     res.set(b"Font".to_vec(), Object::Dict(fonts));
-    if let Some(o) = opacity {
+    if let Some((o, name)) = opacity {
         let mut gs = res.get(b"ExtGState").map(|g| doc.resolve(g)).and_then(|g| g.as_dict().cloned()).unwrap_or_default();
-        let mut s = Dict::new();
-        s.set(b"Type".to_vec(), Object::name("ExtGState"));
-        s.set(b"CA".to_vec(), Object::Real(o));
-        s.set(b"ca".to_vec(), Object::Real(o));
-        let name = format!("PCGS{}", (o * 100.0).round() as i64);
-        gs.set(name.into_bytes(), Object::Dict(s));
+        gs.set(name.as_bytes().to_vec(), Object::Dict(mark_opacity(o)));
         res.set(b"ExtGState".to_vec(), Object::Dict(gs));
     }
     // The page gets its own (possibly copied) resources; shared dictionaries stay untouched.
