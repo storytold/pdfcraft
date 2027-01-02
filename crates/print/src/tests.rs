@@ -181,6 +181,27 @@ fn odd_and_even_count_positions_on_a_labelled_document() {
 }
 
 #[test]
+fn actual_size_places_landscape_a5_on_a4_by_orientation() {
+    let points_per_mm = 72.0 / 25.4;
+    let (page_width, page_height) = (209.9 * points_per_mm, 148.2 * points_per_mm);
+    let paper = (210.0 * points_per_mm, 297.0 * points_per_mm);
+    let settings = Settings { paper, ..settings(vec![0], Layout::Size(SizeMode::Actual)) };
+    for (orientation, expected_paper) in [(Orientation::Portrait, paper), (Orientation::Landscape, (paper.1, paper.0))] {
+        let sheets = layout(&[(page_width, page_height)], &Settings { orientation, ..settings.clone() }).unwrap();
+        let sheet = &sheets[0];
+        assert_eq!(sheet.size, expected_paper);
+        let [a, b, c, d, x, y] = sheet.placed[0].matrix.0;
+        assert_eq!([a, b, c, d], [1.0, 0.0, 0.0, 1.0], "actual size, without rotation");
+        assert!(close(x, 0.0) && close(y + page_height, sheet.size.1), "the top and left edges align");
+    }
+
+    let centered = layout(&[(page_width, page_height)], &settings).unwrap();
+    let sheet = &centered[0];
+    let [_, _, _, _, x, y] = sheet.placed[0].matrix.0;
+    assert!(close(2.0 * x + page_width, sheet.size.0) && close(2.0 * y + page_height, sheet.size.1), "auto orientation centers");
+}
+
+#[test]
 fn size_modes() {
     let sizes = [(200.0, 300.0), (1000.0, 1500.0)];
     let fit = layout(&sizes, &settings(vec![0, 1], Layout::Size(SizeMode::Fit))).unwrap();
@@ -1503,6 +1524,15 @@ fn a_selected_area_prints_alone_fitted_or_at_actual_size() {
     assert!(close(x, (792.0 - 100.0 * s) / 2.0) && close(y, (612.0 - 50.0 * s) / 2.0), "{x} {y}");
     let actual = layout(&[(200.0, 300.0)], &Settings { area: Some(area), ..settings(vec![0], Layout::Size(SizeMode::Actual)) }).unwrap();
     assert_eq!(actual[0].placed[0].matrix.0[0], 1.0, "100%");
+    let top = layout(
+        &[(200.0, 300.0)],
+        &Settings { area: Some(area), orientation: Orientation::Portrait, ..settings(vec![0], Layout::Size(SizeMode::Actual)) },
+    )
+    .unwrap();
+    let placement = top[0].placed[0];
+    assert_eq!(placement.clip, area);
+    assert!(close(placement.matrix.0[3] * area[3] + placement.matrix.0[5], top[0].size.1), "the selected area's top edge aligns");
+    assert!(close(placement.matrix.0[0] * area[0] + placement.matrix.0[4], 0.0), "the selected area's left edge aligns");
     // An area outside the page is cut to it; an empty one, several pages or another layout are refused.
     let cut = layout(&[(200.0, 300.0)], &Settings { area: Some([150.0, 250.0, 400.0, 900.0]), ..settings(vec![0], Layout::Size(SizeMode::Actual)) })
         .unwrap();
