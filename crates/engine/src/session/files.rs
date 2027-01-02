@@ -661,6 +661,13 @@ impl Session {
             return Err(EditError::NotPermitted("splitting the document"));
         }
         let n = pdfcraft_organize::page_count(src)?;
+        // A cut before a page the document does not have would be dropped, and the caller would
+        // get the whole document back as one part, as if it had been split.
+        if let pdfcraft_organize::SplitBy::Before(cuts) = by
+            && let Some(missing) = cuts.iter().find(|cut| **cut >= n)
+        {
+            return Err(pdfcraft_organize::OrganizeError::NoSuchPage(*missing).into());
+        }
         pdfcraft_organize::split_ranges(n, by)
             .into_iter()
             .map(|r| {
