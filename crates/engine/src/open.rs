@@ -413,6 +413,7 @@ impl Session {
             js_output: Default::default(),
             js_runtime: Default::default(),
             js_zoom: 100.0,
+            js_layout: None,
             js_page: 0,
             live: Default::default(),
             xfa,

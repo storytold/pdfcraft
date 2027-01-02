@@ -166,6 +166,30 @@ impl Event {
     }
 }
 
+/// Page arrangements understood by the document's `layout` property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocLayout {
+    SinglePage,
+    OneColumn,
+    TwoColumnLeft,
+    TwoColumnRight,
+    TwoPageLeft,
+    TwoPageRight,
+}
+
+impl DocLayout {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SinglePage => "SinglePage",
+            Self::OneColumn => "OneColumn",
+            Self::TwoColumnLeft => "TwoColumnLeft",
+            Self::TwoColumnRight => "TwoColumnRight",
+            Self::TwoPageLeft => "TwoPageLeft",
+            Self::TwoPageRight => "TwoPageRight",
+        }
+    }
+}
+
 /// About the document, for `this.numPages`, `this.info` and the like.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DocInfo {
@@ -188,6 +212,8 @@ pub struct DocInfo {
     /// The page templates, with whether each is hidden (`this.templates`, #1429).
     pub templates: Vec<(String, bool)>,
     pub zoom: f64,
+    /// Absent when the host has no view or the arrangement has no script equivalent.
+    pub layout: Option<DocLayout>,
     pub runtime_highlight: bool,
     /// The document's layers (optional content groups), for `getOCGs`, in the viewer's order.
     pub layers: Vec<crate::Layer>,
@@ -353,6 +379,7 @@ pub enum Request {
     },
     Beep,
     Zoom(f64),
+    Layout(DocLayout),
     Highlight(bool),
     /// `app.execMenuItem("SaveAs")` (XFA forms' Save buttons).
     SaveAs,

@@ -986,6 +986,9 @@ impl PdfCraftApp {
         // Forms' scripts read Highlight fields as `app.runtimeHighlight`.
         let highlight = self.active.and_then(|i| self.views.get(i)).map_or(self.highlight_fields, |v| v.session.highlight_fields);
         self.session.set_field_highlight(highlight);
+        if let Some(view) = self.active.and_then(|i| self.views.get(i)) {
+            self.sync_script_layout(view.id);
+        }
         panes::frame(self, &ctx);
         self.sync_titles(&ctx);
         // The accessible window takes the same name, so a screen reader (AT-SPI on Linux, UIA on

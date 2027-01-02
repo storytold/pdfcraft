@@ -11554,6 +11554,21 @@ fn ocr_recognize_files_with_distinct_names_runs_as_before() {
 /// Field scripts set through the tools validate, calculate and format, and `js_run` reports console
 /// lines, every message with its details, and requests.
 #[test]
+fn javascript_layout_reports_view_requests_and_rejects_unknown_modes() {
+    let dir = workdir("js-layout");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let run = |a: &mut Automation, script: &str| ok(a, "js_run", json!({"doc":doc,"script":script}));
+    let out = run(&mut a, "this.layout='TwoColumnRight'; this.layout");
+    assert_eq!(out["requests"], json!([{"layout":"TwoColumnRight"}]));
+    assert_eq!(out["result"], "TwoColumnRight");
+    let invalid = run(&mut a, "this.layout='Other'");
+    assert!(invalid["error"].as_str().is_some_and(|s| s.contains("layout")));
+    assert_eq!(invalid["requests"], json!([]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn javascript_through_tools() {
     let dir = workdir("js");
     let mut a = auto(&dir);

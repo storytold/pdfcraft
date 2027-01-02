@@ -347,6 +347,7 @@ impl Session {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
             runner.runtime = doc.js_runtime.clone();
             runner.doc.zoom = doc.js_zoom;
+            runner.doc.layout = doc.js_layout;
             runner.doc.page = doc.js_page;
             runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
             cx.js = Some(runner);

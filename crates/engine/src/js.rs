@@ -7,7 +7,7 @@
 //! off, scripts don't run and AF calls keep working natively.
 
 use pdfcraft_forms::{Field, FieldChange, FieldEvent, FieldKind, FieldProps, ScriptResult, Scripts};
-pub use pdfcraft_js::{Limits, Message, MessageButtons, MessageIcon, Outcome, Panel, Request};
+pub use pdfcraft_js::{DocLayout, Limits, Message, MessageButtons, MessageIcon, Outcome, Panel, Request};
 
 use crate::{DocId, Edit, EditError, Session};
 
@@ -553,6 +553,7 @@ impl JsRunner {
         }
         let mut current = Self::new(cos, &self.doc.file_name, self.doc.runtime_highlight);
         current.doc.zoom = self.doc.zoom;
+        current.doc.layout = self.doc.layout;
         current.doc.page = self.doc.page;
         current.doc.layers = std::mem::take(&mut self.doc.layers);
         self.doc = current.doc;
@@ -584,6 +585,7 @@ impl JsRunner {
             xfa,
             templates,
             zoom: 100.0,
+            layout: None,
             runtime_highlight: highlight,
             icon_epoch: 0,
             icon_versions: Default::default(),
@@ -869,11 +871,15 @@ impl DocumentScriptEvent {
 }
 
 /// Keep only what a script that ran unasked (on opening, before saving or printing) may ask
-/// the viewer for: highlighting, zoom, focus and the page shown. Opening a URL, a file, mail or
+/// the viewer for: highlighting, zoom, layout, focus and the page shown. Opening a URL, a file, mail or
 /// a dialog needs a click.
 fn unasked_requests(requests: &mut Vec<Request>) {
-    requests
-        .retain(|r| matches!(r, Request::Highlight(_) | Request::Zoom(_) | Request::Focus(_) | Request::FocusField { .. } | Request::GoToPage(_)));
+    requests.retain(|r| {
+        matches!(
+            r,
+            Request::Highlight(_) | Request::Zoom(_) | Request::Layout(_) | Request::Focus(_) | Request::FocusField { .. } | Request::GoToPage(_)
+        )
+    });
 }
 
 impl Session {
@@ -1225,6 +1231,7 @@ impl Session {
         }
         let mut runner = JsRunner::new(&cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
+        runner.doc.layout = doc.js_layout;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
         let fields = pdfcraft_forms::fields(&cos);
@@ -1843,6 +1850,7 @@ impl Session {
         let cos = &cos;
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
+        runner.doc.layout = doc.js_layout;
         runner.doc.page = page;
         // As a button's script: the document's layers, and the fields as page actions and timers
         // show them (#169).
@@ -1953,6 +1961,7 @@ impl Session {
         }
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
+        runner.doc.layout = doc.js_layout;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
@@ -2116,6 +2125,13 @@ impl Session {
 }
 pub use pdfcraft_js::interaction::{InteractiveEvent, MenuItem, Prompt};
 impl Session {
+    /// Update the layout seen by scripts without changing the saved initial view.
+    pub fn set_javascript_layout(&mut self, id: DocId, layout: Option<DocLayout>) {
+        if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
+            doc.js_layout = layout;
+        }
+    }
+
     /// Supply current viewer state for script getters, clamping invalid zoom to the supported range.
     pub fn set_javascript_view(&mut self, id: DocId, zoom: f64, highlight: bool, page: usize) {
         self.set_field_highlight(highlight);

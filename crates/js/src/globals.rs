@@ -541,6 +541,26 @@ fn color_object(ctx: &mut Context) -> JsObject {
 /// The XFA version scripts see as `xfa_version`.
 const XFA_VERSION: f64 = 3.5;
 
+fn layout_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(host(ctx)?.borrow().doc.layout.map_or_else(JsValue::undefined, |layout| s(layout.name())))
+}
+
+fn layout_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use crate::DocLayout::*;
+    let invalid = || error("layout must be a supported page layout name");
+    let name = arg(args, 0).as_string().filter(|v| v.len() <= 16).ok_or_else(invalid)?.to_std_string_escaped();
+    let layout = [SinglePage, OneColumn, TwoColumnLeft, TwoColumnRight, TwoPageLeft, TwoPageRight]
+        .into_iter()
+        .find(|l| l.name() == name)
+        .ok_or_else(invalid)?;
+    let mut h = host(ctx)?.borrow_mut();
+    if !h.request(Request::Layout(layout)) {
+        return Err(error("layout exceeds the script request budget"));
+    }
+    h.doc.layout = Some(layout);
+    Ok(JsValue::undefined())
+}
+
 /// Read the current zoom percentage, defaulting unset snapshots to actual size.
 fn zoom_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let z = host(ctx)?.borrow().doc.zoom;
@@ -627,6 +647,9 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     use boa_engine::property::PropertyDescriptor;
     global.define_property_or_throw(js_string!("numFields"), PropertyDescriptor::builder().get(nf).configurable(true), ctx)?;
     global.define_property_or_throw(js_string!("pageNum"), PropertyDescriptor::builder().get(pg).set(ps).configurable(true), ctx)?;
+    let layout = function(ctx, NativeFunction::from_fn_ptr(layout_get));
+    let set_layout = function(ctx, NativeFunction::from_fn_ptr(layout_set));
+    global.define_property_or_throw(js_string!("layout"), PropertyDescriptor::builder().get(layout).set(set_layout).configurable(true), ctx)?;
     for (name, getter) in [
         ("numPages", num_pages_get as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>),
         ("documentFileName", document_file_name_get),
