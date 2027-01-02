@@ -865,8 +865,8 @@ milestone = "M3"
 status = "partial"
 commands = []
 tools = []
-evidence = ["crates/render/src/raster/tests.rs::tiles_match_full_render", "crates/render/src/raster/tests.rs::effective_scale_never_exceeds_the_caps"]
-notes = "capped at 8192 px per side (M3.3); tiles of a zoom already rendered stay cached while their page is on screen, so zooming away and back shows the area sharp instead of re-rendering it tile by tile (#2196). UI tests lost in the craft framework port (#8160), still to replace: `returning_to_a_visited_zoom_reuses_its_cached_tiles`, `zooming_a_tiled_page_shows_its_earlier_tiles_until_new_ones_arrive`."
+evidence = ["crates/render/src/raster/tests.rs::tiles_match_full_render", "crates/render/src/raster/tests.rs::effective_scale_never_exceeds_the_caps", "crates/render/src/raster/tests/deep_zoom.rs::a_tile_at_64000_percent_shows_the_page_there", "crates/render/src/raster/tests/deep_zoom.rs::a_tile_at_6400_percent_and_below_is_unchanged"]
+notes = "capped at 8192 px per side (M3.3); a tile is drawn at a scale of up to 4000 device pixels per point, so 64000 % is sharp up to an interface scale of 4.6; tiles of a zoom already rendered stay cached while their page is on screen, so zooming away and back shows the area sharp instead of re-rendering it tile by tile (#2196). UI tests lost in the craft framework port (#8160), still to replace: `returning_to_a_visited_zoom_reuses_its_cached_tiles`, `zooming_a_tiled_page_shows_its_earlier_tiles_until_new_ones_arrive`."
 
 [[feature]]
 id = "view.layout-continuous"
@@ -973,8 +973,8 @@ milestone = "M3"
 status = "shipped"
 commands = []
 tools = []
-evidence = ["crates/ui-egui/tests/it/ui.rs::selection_works_in_every_view_rotation", "crates/ui-egui/tests/it/view.rs::the_rail_zoom_field_sets_a_typed_zoom"]
-notes = "Typed into the right rail's zoom field (150, 150% or 62.5 %, Enter applies, Escape discards, clamped to 8–6400%) or set through the control channel's zoom option; no preset dropdown in the field yet. PdfCraft draws a percentage on its fixed 96-dpi basis: 96/72 logical pixels per PDF point at 100%. Acrobat draws it at its Page Display resolution, with logical pixels per PDF point = ppi / 72 × zoom (checked black-box with Custom resolutions of 96, 110 and 120 ppi on one display), so the same percentage can differ in size. Acrobat's Use System Setting resolution is not reproduced. Tracked with misc.prefs-page-display"
+evidence = ["crates/ui-egui/tests/it/ui.rs::selection_works_in_every_view_rotation", "crates/ui-egui/tests/it/view.rs::the_rail_zoom_field_sets_a_typed_zoom", "crates/ui-egui/tests/it/open_action.rs::a_zoom_a_file_asks_for_stays_within_6400_percent", "crates/ui-egui/tests/it/open_action.rs::a_rectangle_a_file_asks_for_is_shown_at_no_more_than_6400_percent", "crates/ui-egui/tests/it/open_action.rs::a_fit_of_a_page_three_points_wide_is_shown_at_no_more_than_6400_percent", "crates/ui-egui/tests/it/deep_zoom.rs::an_eased_wheel_notch_from_6000_percent_ends_on_6400_percent_and_the_next_goes_past_it", "crates/ui-egui/tests/it/deep_zoom.rs::the_rail_zoom_field_takes_64000_percent_and_no_more_at_every_interface_scale", "crates/engine/tests/it/view_zoom.rs::a_script_reads_back_the_views_zoom_up_to_64000_percent", "crates/ui-egui/tests/it/viewer.rs::a_snapshot_at_64000_percent_has_the_detail_in_it"]
+notes = "Typed into the right rail's zoom field (150, 150% or 62.5 %, Enter applies, Escape discards, clamped to 8–64000%; the wheel, the keys and the zoom commands reach 64000%, the wheel's notch across 6400% ending on it first and a fit, a Go To rectangle or a zoom a file stores stays within 6400%, the most Acrobat reads) or set through the control channel's zoom option; no preset dropdown in the field yet. PdfCraft draws a percentage on its fixed 96-dpi basis: 96/72 logical pixels per PDF point at 100%. Acrobat draws it at its Page Display resolution, with logical pixels per PDF point = ppi / 72 × zoom (checked black-box with Custom resolutions of 96, 110 and 120 ppi on one display), so the same percentage can differ in size. Acrobat's Use System Setting resolution is not reproduced. Tracked with misc.prefs-page-display"
 
 [[feature]]
 id = "view.zoom-actual-size"

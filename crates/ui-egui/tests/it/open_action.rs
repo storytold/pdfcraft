@@ -12,11 +12,16 @@ use pdfcraft_ui_egui::{OpenOutcome, PdfCraftApp, RightPanel};
 /// Six Letter (612×792) pages, objects 3 to 8; `catalog` is added to the catalog dictionary.
 /// Object 9 is an outline (one bookmark, object 10) that `/Outlines 9 0 R` can use.
 fn fixture(catalog: &str) -> Vec<u8> {
+    fixture_sized(catalog, "0 0 612 792")
+}
+
+/// [`fixture`] with every page's `/MediaBox` `media`.
+fn fixture_sized(catalog: &str, media: &str) -> Vec<u8> {
     let n = 6;
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 3 + i)).collect();
     let mut objs = vec![format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"), format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" "))];
     for _ in 0..n {
-        objs.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_string());
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [{media}] >>"));
     }
     objs.push("<< /Type /Outlines /First 10 0 R /Last 10 0 R /Count 1 >>".to_string());
     objs.push("<< /Title (Chapter) /Parent 9 0 R /Dest [6 0 R /Fit] >>".to_string());
@@ -36,7 +41,10 @@ fn fixture(catalog: &str) -> Vec<u8> {
 }
 
 fn harness(catalog: &str) -> Harness<'static, PdfCraftApp> {
-    let bytes = fixture(catalog);
+    harness_with(fixture(catalog))
+}
+
+fn harness_with(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -343,4 +351,35 @@ fn open_parameters_wait_with_their_file_behind_a_password_prompt_and_a_full_queu
     assert_eq!(page_of(&manual), Some(4), "the file past the queue's bound, at the last page asked for");
     assert_eq!(page_of(&locked), Some(3), "the protected file, at the page asked for during its prompt");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The zoom a document opens at when its open action asks for `catalog`'s destination over pages of `media`.
+fn opened_zoom(catalog: &str, media: &str) -> (Fit, f64) {
+    let h = harness_with(fixture_sized(catalog, media));
+    (h.state().views[0].fit(), (h.state().views[0].zoom() * 1e6).round() / 1e6)
+}
+
+#[test]
+fn a_zoom_a_file_asks_for_stays_within_6400_percent() {
+    // An /XYZ zoom of 100 (10000 %) opens at 6400 %, and one of 50 at 5000 %.
+    assert_eq!(opened_zoom("/OpenAction [5 0 R /XYZ 100 500 100]", "0 0 612 792"), (Fit::None, 64.0));
+    assert_eq!(opened_zoom("/OpenAction [5 0 R /XYZ 100 500 64]", "0 0 612 792"), (Fit::None, 64.0));
+    assert_eq!(opened_zoom("/OpenAction [5 0 R /XYZ 100 500 50]", "0 0 612 792"), (Fit::None, 50.0));
+}
+
+#[test]
+fn a_rectangle_a_file_asks_for_is_shown_at_no_more_than_6400_percent() {
+    // A 2 pt square would need 20000 % to fill a 900 pt window.
+    let (_, zoom) = opened_zoom("/OpenAction [5 0 R /FitR 100 100 102 102]", "0 0 612 792");
+    assert!(zoom <= 64.0 && zoom > 1.0, "{zoom}");
+    // A 40 pt square is not limited, and 40 pt fills far less than the window at 6400 %.
+    let (_, zoom) = opened_zoom("/OpenAction [5 0 R /FitR 100 100 140 140]", "0 0 612 792");
+    assert!(zoom < 64.0 && zoom > 1.0, "{zoom}");
+}
+
+#[test]
+fn a_fit_of_a_page_three_points_wide_is_shown_at_no_more_than_6400_percent() {
+    let (fit, zoom) = opened_zoom("/OpenAction [5 0 R /Fit]", "0 0 3 3");
+    assert_eq!(fit, Fit::Page);
+    assert!(zoom <= 64.0 && zoom > 1.0, "{zoom}");
 }

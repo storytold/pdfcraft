@@ -1461,6 +1461,48 @@ trailer << /Root 1 0 R >>
     assert!(at(w / 2, hgt / 2) > 200, "and the page around it is white");
 }
 
+/// A snapshot of a page zoomed to 64 000 % holds the page's detail at that size: a 1 pt black square on a
+/// 200 × 300 pt page fills a ninth of a 3 pt snapshot, at the zoom's own scale. The snapshot is rendered apart from the
+/// screen's tiles; the tile scale itself is pinned in the render crate's `deep_zoom` tests.
+#[test]
+fn a_snapshot_at_64000_percent_has_the_detail_in_it() {
+    let stream = "0 g 100 150 1 1 re f";
+    let pdf = format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R >> endobj
+4 0 obj << /Length {} >> stream
+{stream}
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+        stream.len()
+    );
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = app_on(Arc::new(ScriptedFiles::new()), &Written::default());
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "deep.pdf", None, pdf.into_bytes()).unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    let i = h.state().active.unwrap();
+    let ctx_h = h.ctx.clone();
+    h.set_option("zoom", "64000").unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().views[i].zoom(), 640.0);
+    let (w, hgt) = h.state_mut().snapshot(&ctx_h, i, 0, [99.0, 148.0, 102.0, 151.0]).expect("a snapshot");
+    let per_point = 640.0 * 96.0 / 72.0 * h.ctx.pixels_per_point();
+    assert!((w as f32 - 3.0 * per_point).abs() <= 1.0, "{w} pixels for 3 pt at {per_point} a point");
+    let (_, _, px) = h.state().last_snapshot.clone().expect("a snapshot");
+    let dark = px.as_chunks::<4>().0.iter().filter(|p| p[0] < 100).count() as f32;
+    let share = dark / (w as f32 * hgt as f32);
+    assert!((share - 1.0 / 9.0).abs() < 0.01, "a ninth of the window is the square, got {share}");
+}
+
 #[test]
 fn fit_visible_zooms_to_the_content_width() {
     let mut h = harness();

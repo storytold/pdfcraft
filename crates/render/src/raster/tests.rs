@@ -9947,6 +9947,9 @@ fn an_averaged_down_soft_mask_follows_its_samples_and_its_drawn_size() {
 // ICC profiles whose stream dictionaries are the same (vendored hayro-interpret patch 48).
 mod icc_profile_cache;
 
+// Tiles at the greatest viewer zoom.
+mod deep_zoom;
+
 // An Indexed resource named by many inline images reads its lookup once (vendored
 // hayro-interpret patch 80).
 mod indexed_lookup_cache;

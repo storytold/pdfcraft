@@ -24,6 +24,7 @@ craft-i18n = { workspace = true }
 craft-quit = { workspace = true, features = ["ui"] }
 pdfcraft-fonts = { workspace = true }
 pdfcraft-engine = { workspace = true }
+pdfcraft-geom = { workspace = true }
 pdfcraft-cos = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-ocr = { workspace = true }

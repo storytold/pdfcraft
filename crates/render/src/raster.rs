@@ -199,6 +199,10 @@ fn japanese_face(name: &str, serif: bool, bold: bool) -> JapaneseFace {
 pub const MAX_SIDE: f32 = 8192.0;
 /// Hard cap on rendered pixels per page (~64 MP ≈ 256 MB RGBA).
 pub const MAX_PIXELS: f32 = 64.0e6;
+/// The greatest scale a tile is drawn at, in device pixels per point. The viewer's 64000 % is 640 × 96/72 ≈ 853 at an
+/// interface scale of 1, so 4000 reaches it up to an interface scale of 4.6. A tile's offset is exact in `f32` while it
+/// is under 2^24 pixels, which a 612 pt page is at 64000 % (522,240 pixels wide).
+pub const MAX_TILE_SCALE: f32 = 4000.0;
 
 /// What a request asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -451,7 +455,7 @@ fn render_page<'a>(
         let options = match req.tile {
             // Tiles are bounded by construction, so the page itself may be arbitrarily large.
             Some(t) => {
-                let scale = req.scale.clamp(0.01, 400.0);
+                let scale = req.scale.clamp(0.01, MAX_TILE_SCALE);
                 let (tw, th) = (t.w.clamp(1, 4096), t.h.clamp(1, 4096));
                 RasterOptions {
                     scale: [scale, scale],

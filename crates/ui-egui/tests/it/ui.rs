@@ -3322,6 +3322,56 @@ fn a_fractional_zoom_is_remembered_exactly() {
     assert_eq!((v.fit(), v.zoom()), (Fit::None, 0.625));
 }
 
+/// A file closed above 6400 % comes back with its page, layout and zoom, also from a saved settings file; an entry saved
+/// by a version that stopped at 6400 % still restores.
+#[test]
+fn a_zoom_above_6400_percent_is_remembered_with_the_page_and_the_layout() {
+    use craft::pages::PageDisplay;
+    use pdfcraft_ui_egui::canvas::Fit;
+    let path = std::env::temp_dir().join(format!("pdfcraft-last-view-deep-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let p = path.clone();
+    let mut h = harness(move |app| app.open_bytes(&egui::Context::default(), "doc.pdf", Some(p), pages_fixture(3)).expect("opens"));
+    {
+        let view = &mut h.state_mut().views[0];
+        view.view.fit = Fit::None;
+        view.view.zoom = 200.0;
+        view.view.display = PageDisplay::TwoUp;
+        view.view.continuous = false;
+        view.go_to_page(2);
+    }
+    h.run_steps(3);
+    let saved_open = h.state().settings_snapshot();
+    h.state_mut().close_tab(0);
+    assert_eq!(h.state().last_views[0].zoom, "20000%");
+    let saved_closed = h.state().settings_snapshot();
+    for (label, saved) in [("open", saved_open), ("closed", saved_closed)] {
+        let p = path.clone();
+        let h = harness(move |app| {
+            app.apply_settings(&saved);
+            app.open_bytes(&egui::Context::default(), "doc.pdf", Some(p), pages_fixture(3)).expect("opens");
+        });
+        let v = &h.state().views[0];
+        assert_eq!((v.current(), v.fit(), v.view.display, v.view.continuous), (2, Fit::None, PageDisplay::TwoUp, false), "{label}");
+        assert!((v.zoom() - 200.0).abs() < 1e-6, "{label}: {}", v.zoom());
+    }
+    // A settings file from a version that stopped at 6400 %, and one that names more than the viewer shows.
+    for (zoom, restored) in [("6400%", Some(64.0)), ("64000%", Some(640.0)), ("64001%", None)] {
+        let json = path.replace('\\', "\\\\");
+        let text =
+            format!(r#"{{"restore_last_view": true, "last_views": [{{"path": "{json}", "page": 1, "zoom": "{zoom}", "display": "single"}}]}}"#);
+        let p = path.clone();
+        let h = harness(move |app| {
+            app.apply_settings(&pdfcraft_ui_egui::settings::import_json(&text).0);
+            app.open_bytes(&egui::Context::default(), "doc.pdf", Some(p), pages_fixture(3)).expect("opens");
+        });
+        let v = &h.state().views[0];
+        match restored {
+            Some(zoom) => assert_eq!((v.current(), v.fit(), v.zoom()), (1, Fit::None, zoom), "{zoom}"),
+            None => assert_eq!(v.current(), 0, "an entry above the greatest zoom is dropped"),
+        }
+    }
+}
+
 /// #1767 with full screen: the view remembered while presenting is the one full screen will go
 /// back to, and a file reopened in full screen presents one fitted page, then leaves full
 /// screen for the remembered view.

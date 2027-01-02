@@ -1,6 +1,7 @@
 //! The view rail: the end slot's column of view controls (dock side, page display, rotation, fit, zoom, page
 //! stepping, history and the page box) for the active document.
 
+use craft::behavior::canvas::ZoomScheme;
 use craft::behavior::kurbo::Size;
 use craft::behavior::{DockSide, IconId};
 use craft::pages::PageDisplay;
@@ -10,6 +11,7 @@ use craft::ui::contract::{Bind, Gap, PopupKind, Props as _, Scroll, Show as _, S
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::runtime::env::with_values;
 use craft::ui::runtime::{env::Env, focus};
 use craft::ui::text::{TextField, ZoomField, ZoomScale};
 use egui::Ui;
@@ -110,7 +112,15 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     let zoom_width = if top { field_size.x * 1.75 } else { ui.available_width() };
     let zoom_size = egui::vec2(zoom_width, field_size.y);
     let (zoom_rect, _) = ui.allocate_exact_size(zoom_size, egui::Sense::hover());
-    let field = ZoomField::new("Zoom", view.canvas_view(), page_size).scale(ZoomScale::Points).show_at(ui, zoom_rect);
+    let scheme = zoom_scheme(ui);
+    let canvas_view = view.canvas_view();
+    let field = with_values(
+        ui,
+        |values| {
+            values.set(scheme);
+        },
+        |ui| ZoomField::new("Zoom", canvas_view, page_size).scale(ZoomScale::Points).show_at(ui, zoom_rect),
+    );
     if let Some(edited) = field.view.committed() {
         view.apply_canvas_view(edited);
     }
@@ -154,3 +164,13 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
         IconButton::command(IconId::new("rows-3"), "view.rail.top").show_at(ui, right);
     }
 }
+
+/// The app's zoom scheme as the field reads it: every step up to 6400 % as it is, and the field taking the zooms above.
+/// The field counts points (`ZoomScale::Points`, one pixel per unit at every interface scale), so the limits are not
+/// scaled.
+fn zoom_scheme(ui: &Ui) -> ZoomScheme {
+    Env::of(ui).view().get::<ZoomScheme>().widened(FULL_ZOOM, pdfcraft_geom::zoom::MAX_ZOOM)
+}
+
+/// The greatest zoom of a view that does not zoom deeply, as a factor: 6400 %.
+const FULL_ZOOM: f64 = 64.0;

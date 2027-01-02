@@ -634,7 +634,9 @@ fn the_rail_zoom_field_sets_a_typed_zoom() {
         assert_eq!(h.state().views[0].zoom(), 0.625, "{typed}");
     }
     type_zoom(&mut h, "9000", Key::Enter);
-    assert_eq!(h.state().views[0].zoom(), 64.0);
+    assert_eq!(h.state().views[0].zoom(), 90.0);
+    type_zoom(&mut h, "70000", Key::Enter);
+    assert_eq!(h.state().views[0].zoom(), 640.0);
     h.state_mut().views[0].view.zoom = 2.0;
     h.run_steps(2);
     // The number field's accessible value reads the percent unit it paints after the number.

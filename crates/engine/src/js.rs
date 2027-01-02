@@ -2120,7 +2120,7 @@ impl Session {
     pub fn set_javascript_view(&mut self, id: DocId, zoom: f64, highlight: bool, page: usize) {
         self.set_field_highlight(highlight);
         if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
-            doc.js_zoom = if zoom.is_finite() { zoom.clamp(1.0, 6400.0) } else { 100.0 };
+            doc.js_zoom = if zoom.is_finite() { zoom.clamp(1.0, pdfcraft_geom::zoom::MAX_ZOOM_PERCENT.into()) } else { 100.0 };
 
             doc.js_page = page;
         }
