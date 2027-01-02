@@ -92,7 +92,7 @@ impl ScriptRun {
 
 /// The document's layers as scripts see them (`getOCGs`), in the viewer's order.
 pub(crate) fn js_layers(info: &pdfcraft_render::DocInfo) -> Vec<pdfcraft_js::Layer> {
-    info.layers.iter().map(|l| pdfcraft_js::Layer { name: l.name.clone(), on: l.visible, initial: l.initial }).collect()
+    info.layers.iter().map(|l| pdfcraft_js::Layer { name: l.name.clone(), on: l.visible, initial: l.initial, locked: l.locked }).collect()
 }
 
 /// A field as scripts see it: as the document has it, but shown as page actions and timers

@@ -689,7 +689,7 @@ mod tests {
     /// A layer the document scripts turn as the realm starts is reported, and the job's own
     /// script sees it as they left it (#8277).
     fn layers_the_document_scripts_turn_are_reported() {
-        let layer = |name: &str| crate::Layer { name: name.into(), on: true, initial: true };
+        let layer = |name: &str| crate::Layer { name: name.into(), on: true, initial: true, locked: false };
         let doc = DocInfo { layers: vec![layer("intro"), layer("warning")], ..DocInfo::default() };
         let mut s = ScriptSession::default();
         let o = s.run(
@@ -709,7 +709,7 @@ mod tests {
     /// The run that starts a realm reports the ignored `getOCGs` page filter once, though the
     /// document scripts and the job's own script both pass a page; the next run reports it anew.
     fn ignored_page_filter_is_reported_once_as_the_realm_starts() {
-        let doc = DocInfo { layers: vec![crate::Layer { name: "intro".into(), on: true, initial: true }], ..DocInfo::default() };
+        let doc = DocInfo { layers: vec![crate::Layer { name: "intro".into(), on: true, initial: true, locked: false }], ..DocInfo::default() };
         let j = Job { doc, doc_scripts: vec!["this.getOCGs(0);".into()], ..job("this.getOCGs(1); 1") };
         let mut s = ScriptSession::default();
         for _ in 0..2 {
