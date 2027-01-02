@@ -150,6 +150,14 @@ fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
     o.map(|o| doc.resolve(o)).and_then(|a| a.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect())).unwrap_or_default()
 }
 
+fn resolved_name(doc: &Document, d: &Dict, key: &[u8]) -> Option<Vec<u8>> {
+    d.get(key).and_then(|v| doc.resolve(v).as_name().map(<[u8]>::to_vec))
+}
+
+fn is_link(doc: &Document, d: &Dict) -> bool {
+    resolved_name(doc, d, b"Subtype").as_deref() == Some(b"Link")
+}
+
 fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize) -> LinkAction {
     let page_view = |dest: &Object| -> Option<LinkAction> {
         let a = doc.resolve(dest);
@@ -165,7 +173,7 @@ fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize)
         return page_view(dest).unwrap_or_else(|| LinkAction::Other("named destination".into()));
     }
     let Some(a) = d.get(b"A").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()) else { return LinkAction::Other("no action".into()) };
-    match a.name(b"S") {
+    match resolved_name(doc, &a, b"S").as_deref() {
         Some(b"URI") => {
             let uri = a.get(b"URI").map(|u| doc.resolve(u));
             let bytes = uri.as_ref().and_then(|u| u.as_string()).map_or(&[][..], |s| &s.bytes[..]);
@@ -189,10 +197,10 @@ fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize)
 fn style_of(doc: &Document, d: &Dict) -> LinkStyle {
     let bs = d.get(b"BS").and_then(|b| doc.resolve(b).as_dict().cloned());
     let width = match &bs {
-        Some(b) => b.get(b"W").and_then(Object::as_f64).unwrap_or(1.0),
+        Some(b) => b.get(b"W").and_then(|w| doc.resolve(w).as_f64()).unwrap_or(1.0),
         None => nums(doc, d.get(b"Border")).get(2).copied().unwrap_or(1.0),
     };
-    let s = bs.as_ref().and_then(|b| b.name(b"S").map(<[u8]>::to_vec)).unwrap_or_default();
+    let s = bs.as_ref().and_then(|b| resolved_name(doc, b, b"S")).unwrap_or_default();
     let c = nums(doc, d.get(b"C"));
     LinkStyle {
         visible: width > 0.0,
@@ -200,7 +208,7 @@ fn style_of(doc: &Document, d: &Dict) -> LinkStyle {
         width: if width > 0.0 { width } else { 1.0 },
         dashed: s == b"D",
         underline: s == b"U",
-        highlight: match d.name(b"H") {
+        highlight: match resolved_name(doc, d, b"H").as_deref() {
             Some(b"N") => Highlight::None,
             Some(b"O") => Highlight::Outline,
             Some(b"P") => Highlight::Inset,
@@ -224,7 +232,7 @@ pub fn list(doc: &Document) -> Vec<LinkItem> {
                 continue;
             }
             let Some(d) = doc.resolve(a).as_dict().cloned() else { continue };
-            if d.name(b"Subtype") != Some(b"Link") {
+            if !is_link(doc, &d) {
                 continue;
             }
             let r = nums(doc, d.get(b"Rect"));
@@ -285,7 +293,7 @@ fn current_dest(doc: &Document, d: &Dict) -> Option<Vec<Object>> {
         Some(dest) => doc.resolve(dest),
         None => {
             let action = doc.resolve(d.get(b"A")?);
-            let go_to = action.as_dict().filter(|a| a.name(b"S") == Some(b"GoTo"))?;
+            let go_to = action.as_dict().filter(|a| resolved_name(doc, a, b"S").as_deref() == Some(b"GoTo"))?;
             doc.resolve(go_to.get(b"D")?)
         }
     };
@@ -389,7 +397,7 @@ fn link_at(doc: &Document, page: usize, index: usize) -> Result<(ObjRef, ObjRef)
     let p = page_ref(doc, page)?;
     let a = annots(doc, p).get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
     let r = a.as_ref().ok_or_else(|| AnnotError::Invalid("an inline link can't be edited".into()))?;
-    if doc.get(r).as_dict().and_then(|d| d.name(b"Subtype").map(<[u8]>::to_vec)).as_deref() != Some(b"Link") {
+    if doc.get(r).as_dict().is_none_or(|d| !is_link(doc, d)) {
         return Err(AnnotError::Invalid("that annotation isn't a link".into()));
     }
     Ok((p, r))
@@ -437,11 +445,7 @@ pub fn remove_all(doc: &mut Document, pages: Option<&[usize]>) -> Result<usize, 
             continue;
         }
         let list = annots(doc, *p);
-        let kept: Vec<Object> = list
-            .iter()
-            .filter(|a| doc.resolve(a).as_dict().and_then(|d| d.name(b"Subtype").map(<[u8]>::to_vec)).as_deref() != Some(b"Link"))
-            .cloned()
-            .collect();
+        let kept: Vec<Object> = list.iter().filter(|a| doc.resolve(a).as_dict().is_none_or(|d| !is_link(doc, d))).cloned().collect();
         if kept.len() != list.len() {
             n += list.len() - kept.len();
             set_annots(doc, *p, kept)?;
@@ -634,4 +638,123 @@ pub fn add_many(doc: &mut Document, links: &[(usize, Vec<[f64; 4]>, String)], st
         set_annots(doc, p, list)?;
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn two_page_doc() -> Document {
+        let objs = [
+            &b"<< /Type /Catalog /Pages 2 0 R >>"[..],
+            &b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>"[..],
+            &b"<< /Type /Page /Parent 2 0 R >>"[..],
+            &b"<< /Type /Page /Parent 2 0 R >>"[..],
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        Document::open(Arc::new(out)).expect("fixture")
+    }
+
+    #[test]
+    fn indirect_link_entries_are_listed_edited_and_removed() {
+        let mut doc = two_page_doc();
+        let pages = page_refs(&doc).unwrap();
+        let (page0, page1) = (pages[0], pages[1]);
+
+        let subtype_link = doc.add(Object::name("Link"));
+        let subtype_text = doc.add(Object::name("Text"));
+        let action_uri = doc.add(Object::name("URI"));
+        let action_goto = doc.add(Object::name("GoTo"));
+        let border_width = doc.add(Object::Real(2.5));
+        let border_zero = doc.add(Object::Int(0));
+        let border_dashed = doc.add(Object::name("D"));
+        let border_underline = doc.add(Object::name("U"));
+        let highlight_outline = doc.add(Object::name("O"));
+        let highlight_inset = doc.add(Object::name("P"));
+
+        let mut uri_act = Dict::new();
+        uri_act.set(b"S".to_vec(), Object::Ref(action_uri));
+        uri_act.set(b"URI".to_vec(), PdfString::literal(b"https://example.org/indirect".to_vec()));
+        let mut uri_bs = Dict::new();
+        uri_bs.set(b"W".to_vec(), Object::Ref(border_width));
+        uri_bs.set(b"S".to_vec(), Object::Ref(border_dashed));
+        let mut uri_link = Dict::new();
+        uri_link.set(b"Type".to_vec(), Object::name("Annot"));
+        uri_link.set(b"Subtype".to_vec(), Object::Ref(subtype_link));
+        uri_link.set(b"Rect".to_vec(), Object::Array(vec![Object::Real(10.0), Object::Real(10.0), Object::Real(110.0), Object::Real(30.0)]));
+        uri_link.set(b"A".to_vec(), Object::Dict(uri_act));
+        uri_link.set(b"BS".to_vec(), Object::Dict(uri_bs));
+        uri_link.set(b"H".to_vec(), Object::Ref(highlight_outline));
+        let uri_link_ref = doc.add(Object::Dict(uri_link));
+
+        let mut goto_act = Dict::new();
+        goto_act.set(b"S".to_vec(), Object::Ref(action_goto));
+        goto_act
+            .set(b"D".to_vec(), Object::Array(vec![Object::Ref(page1), Object::name("XYZ"), Object::Int(12), Object::Int(34), Object::Real(1.5)]));
+        let mut goto_bs = Dict::new();
+        goto_bs.set(b"W".to_vec(), Object::Ref(border_zero));
+        goto_bs.set(b"S".to_vec(), Object::Ref(border_underline));
+        let mut goto_link = Dict::new();
+        goto_link.set(b"Type".to_vec(), Object::name("Annot"));
+        goto_link.set(b"Subtype".to_vec(), Object::Ref(subtype_link));
+        goto_link.set(b"Rect".to_vec(), Object::Array(vec![Object::Real(10.0), Object::Real(40.0), Object::Real(110.0), Object::Real(60.0)]));
+        goto_link.set(b"A".to_vec(), Object::Dict(goto_act));
+        goto_link.set(b"BS".to_vec(), Object::Dict(goto_bs));
+        goto_link.set(b"H".to_vec(), Object::Ref(highlight_inset));
+        let goto_link_ref = doc.add(Object::Dict(goto_link));
+
+        let mut note = Dict::new();
+        note.set(b"Type".to_vec(), Object::name("Annot"));
+        note.set(b"Subtype".to_vec(), Object::Ref(subtype_text));
+        note.set(b"Rect".to_vec(), Object::Array(vec![Object::Real(10.0), Object::Real(70.0), Object::Real(30.0), Object::Real(90.0)]));
+        let note_ref = doc.add(Object::Dict(note));
+
+        set_annots(&mut doc, page0, vec![Object::Ref(uri_link_ref), Object::Ref(goto_link_ref), Object::Ref(note_ref)]).unwrap();
+
+        let listed = list(&doc);
+        assert_eq!(listed.len(), 2, "indirect Link annotations must be listed");
+        assert_eq!(listed[0].action, LinkAction::Uri("https://example.org/indirect".into()));
+        assert!(listed[0].style.visible);
+        assert_eq!(listed[0].style.width, 2.5);
+        assert!(listed[0].style.dashed);
+        assert_eq!(listed[0].style.highlight, Highlight::Outline);
+
+        assert_eq!(listed[1].action, LinkAction::Page { page: 1, zoom: LinkZoom::Percent(150.0) });
+        assert!(!listed[1].style.visible);
+        assert!(listed[1].style.underline);
+        assert_eq!(listed[1].style.highlight, Highlight::Inset);
+
+        // Editing the GoTo link with its existing page and zoom must keep its /A destination intact.
+        set(&mut doc, 0, listed[1].index, None, Some(&LinkAction::Page { page: 1, zoom: LinkZoom::Percent(150.0) }), None).unwrap();
+        let goto_dict = doc.get(goto_link_ref).as_dict().cloned().unwrap();
+        assert!(goto_dict.get(b"A").is_some(), "unchanged indirect GoTo action should be kept");
+        assert!(goto_dict.get(b"Dest").is_none(), "unchanged indirect GoTo action should not be rewritten to /Dest");
+
+        // Editing and deleting an indirect-subtype link must work.
+        set(&mut doc, 0, listed[0].index, Some([20.0, 20.0, 120.0, 40.0]), None, None).unwrap();
+        assert_eq!(list(&doc)[0].rect, [20.0, 20.0, 120.0, 40.0]);
+        delete(&mut doc, 0, listed[0].index).unwrap();
+        assert_eq!(list(&doc).len(), 1);
+
+        // Removing all links must remove the remaining indirect-subtype link and keep the Text note.
+        let removed = remove_all(&mut doc, Some(&[0])).unwrap();
+        assert_eq!(removed, 1);
+        assert!(list(&doc).is_empty());
+        assert_eq!(annots(&doc, page0), vec![Object::Ref(note_ref)]);
+    }
 }
