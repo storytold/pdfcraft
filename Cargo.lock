@@ -7016,6 +7016,7 @@ version = "0.24.0"
 name = "pdfcraft-organize"
 version = "0.24.0"
 dependencies = [
+ "craft-xml",
  "hayro-syntax",
  "pdfcraft-content",
  "pdfcraft-cos",
