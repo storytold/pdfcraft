@@ -9088,3 +9088,28 @@ fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
     }
     assert_eq!(cache.hits(), 1, "the second round came from the cache");
 }
+
+#[test]
+fn sorting_choice_items_keeps_indirect_selected_index() {
+    for indirect in [false, true] {
+        let mut d = one_page();
+        let list = add_field(&mut d, 0, [50.0, 600.0, 250.0, 680.0], &NewField::List { options: vec!["a".into()], multi: false }, None).unwrap();
+        let f = field(&fields(&d), &list).clone();
+        let item = |e: &str, shown: &str| Object::Array(vec![Object::String(PdfString::text(e)), Object::String(PdfString::text(shown))]);
+        let index = if indirect { Object::Ref(d.add(Object::Int(0))) } else { Object::Int(0) };
+        d.update_dict(f.obj, |d| {
+            d.set(b"Opt".to_vec(), Object::Array(vec![item("x", "Zeta"), item("x", "Alpha"), item("y", "Mid")]));
+            d.set(b"V".to_vec(), PdfString::text("x"));
+            d.set(b"I".to_vec(), Object::Array(vec![index]));
+        })
+        .unwrap();
+        let d = &mut reopen(&d);
+        assert_eq!(field(&fields(d), &list).selected, [0]);
+        set_props(d, &list, &FieldProps { flags: vec![(flags::SORT, true)], ..FieldProps::default() }).unwrap();
+        let back = reopen(d);
+        let all = fields(&back);
+        let f = field(&all, &list);
+        assert_eq!(f.selected, [2]);
+        assert_eq!(f.options[f.selected[0]].1, "Zeta");
+    }
+}

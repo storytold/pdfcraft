@@ -27,21 +27,12 @@ fn repoint_selection(d: &mut Dict, values: &[String], exports: &[String], kept: 
     indices
 }
 
-/// The positions in `/Opt` that a choice field's `/I` holds, those below `count`.
-fn selected_indices(doc: &Document, field: ObjRef, count: usize) -> Vec<usize> {
-    let Some(i) = doc.get(field).as_dict().and_then(|d| d.get(b"I").cloned()) else {
-        return Vec::new();
-    };
-    let positions = doc.resolve(&i);
-    positions.as_array().map(|a| a.iter().filter_map(|o| usize::try_from(o.as_int()?).ok()).filter(|&n| n < count).collect()).unwrap_or_default()
-}
-
 /// The items (export value, display text) "Sort items" orders: the new `props.options`, or else
 /// the field's own, whose selection, `/I` included, moves with them.
-fn items_to_sort(doc: &Document, f: &Field, props: &FieldProps) -> (Vec<(String, String)>, Vec<usize>) {
+fn items_to_sort(f: &Field, props: &FieldProps) -> (Vec<(String, String)>, Vec<usize>) {
     match &props.options {
         Some(o) => (o.iter().map(|x| (x.clone(), x.clone())).collect(), Vec::new()),
-        None => (f.options.clone(), selected_indices(doc, f.obj, f.options.len())),
+        None => (f.options.clone(), f.selected.clone()),
     }
 }
 
@@ -254,7 +245,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
         return invalid("only check boxes and radio buttons have a check style");
     }
     let mut list_picked = None;
-    let (sort_items, old_selection) = items_to_sort(doc, &f, props);
+    let (sort_items, old_selection) = items_to_sort(&f, props);
     let parent_default = ancestor_sets(doc, f.obj, b"DV");
     let parent_limit = ancestor_sets(doc, f.obj, b"MaxLen");
     doc.update_dict(f.obj, |d| {
