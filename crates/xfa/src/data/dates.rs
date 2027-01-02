@@ -23,10 +23,15 @@ pub(crate) fn date_letters(picture: &str) -> Option<String> {
 /// year, a month or a day can't hold the date the field shows, so such a field's data keeps
 /// ISO dates.
 pub(crate) fn data_date_letters(f: &Field) -> Option<String> {
-    let letters = f.data_picture.as_deref().and_then(date_letters)?;
+    let picture = f.data_picture.as_deref()?.trim();
+    let letters = date_letters(picture)?;
     let tokens = date_tokens(&letters);
     let has = |any: &[&str]| tokens.iter().any(|t| any.contains(&t.as_str()));
-    (has(&["yyyy", "yy"]) && has(&["mm", "m"]) && has(&["dd", "d"])).then_some(letters)
+    // The month names in both directions are English. Only use them when the single
+    // bind clause explicitly requests that locale, never for a form's unknown default.
+    let named_month =
+        has(&["mmm", "mmmm"]) && picture.strip_prefix("date(en_US){").and_then(|p| p.strip_suffix('}')).is_some_and(|p| !p.contains(['{', '}', '|']));
+    (has(&["yyyy", "yy"]) && (has(&["mm", "m"]) || named_month) && has(&["dd", "d"])).then_some(letters)
 }
 
 /// A date as the data holds it, written in `data_pattern` (the field's data picture), read as
