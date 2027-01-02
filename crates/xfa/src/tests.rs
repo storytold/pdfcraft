@@ -2815,6 +2815,22 @@ fn formcalc_button_idioms_keep_their_native_actions() {
     assert!(matches!(by("addRow").action, Some(Action::Script(_))));
 }
 
+#[test]
+fn a_button_click_script_naming_itself_keeps_its_native_action() {
+    let xml = |reference: &str| {
+        format!(
+            r#"<?xml version="1.0"?><xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="p"><contentArea x="0" y="0" w="8in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="go" w="1in" h="0.3in"><ui><button/></ui><event activity="click"{reference}><script contentType="application/x-javascript">xfa.host.print(false, 0, 0, false, false, false, false, false);</script></event></field>
+</subform></template></xdp:xdp>"#
+        )
+    };
+    for reference in ["", r#" ref="go""#, r#" ref="go[0]""#] {
+        let form = layout_xml(&xml(reference)).unwrap();
+        let go = form.pages.iter().flat_map(widgets).find(|w| w.name == "go").expect("go");
+        assert_eq!(go.action, Some(Action::Print), "ref{reference}");
+    }
+}
+
 /// Five levels of subforms that each repeat 50 times, with a scripted field at the bottom:
 /// 50⁵ instances if nothing stopped the walk.
 fn nested_repeats_template() -> String {

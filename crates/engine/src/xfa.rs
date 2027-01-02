@@ -604,6 +604,9 @@ struct Runner<'a, 'b> {
     ov_dirty: bool,
     pending: Vec<pdfcraft_xfa::DataOp>,
     pending_removals: Vec<(pdfcraft_xfa::DataPath, String)>,
+    /// The SOM path of every instance a script removed, in order: queued events collected before
+    /// a removal follow their instance through it ([`Runner::run_queued`]).
+    removed_soms: Vec<String>,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
     by_som: Option<HashMap<String, String>>,
@@ -657,6 +660,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             ov_dirty: false,
             pending: Vec::new(),
             pending_removals: Vec::new(),
+            removed_soms: Vec::new(),
             field_changes: Default::default(),
             by_som: None,
             objects_by_som: HashMap::new(),
@@ -1095,6 +1099,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                         let mut path = parent;
                         path.push((name, index));
                         self.pending_removals.push((path.clone(), som.clone()));
+                        self.removed_soms.push(som.clone());
                         self.data_op(pdfcraft_xfa::DataOp::Remove(path));
                     }
                     self.changes.rows += 1;
@@ -1146,6 +1151,31 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
         }
         Ok(relayout)
+    }
+
+    /// Run an event collected before the instances in `self.removed_soms[since..]` were removed.
+    /// It follows its owner and its source through the removals (the instances after a removed
+    /// one move down an index); when either was itself removed, it is skipped, so a path
+    /// another instance now holds is never run for it.
+    fn run_queued(&mut self, ev: &ScriptEvent, since: usize, new_text: &str) -> Result<Option<pdfcraft_js::xfa::XfaOutcome>, String> {
+        let removed = self.removed_soms.get(since..).unwrap_or_default();
+        let follow = |som: &str| {
+            let mut target = Some(som.to_owned());
+            for gone in removed {
+                if let Some((prefix, index)) = indexed_som_tail(gone) {
+                    shift_som_after_removal(&mut target, prefix, index);
+                }
+            }
+            target
+        };
+        let Some(som) = follow(&ev.som) else { return Ok(None) };
+        let source = match ev.source.as_deref().map(follow) {
+            Some(None) => return Ok(None),
+            Some(some) => some,
+            None => None,
+        };
+        let moved = ScriptEvent { som, source, ..ev.clone() };
+        self.run(&moved, new_text)
     }
 
     /// Run one event script against the form as it is now. `None`: it was skipped because
@@ -1692,8 +1722,9 @@ pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     if events.is_empty() {
         return Err(format!("{som} has no {activity} script"));
     }
+    let since = r.removed_soms.len();
     for ev in events {
-        r.run(&ev, "")?;
+        r.run_queued(&ev, since, "")?;
     }
     // The calculations that follow get a budget of their own.
     r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
@@ -1712,8 +1743,9 @@ pub(crate) fn on_focus(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     }
     // The field's value, as the script's event sees it (`xfa.event.prevText`, `newText`).
     let value = r.by_som().get(som).cloned().and_then(|name| r.fields().get(&name).map(|f| f.value.join("\n"))).unwrap_or_default();
+    let since = r.removed_soms.len();
     for ev in events {
-        r.run(&ev, &value)?;
+        r.run_queued(&ev, since, &value)?;
     }
     if !r.changes.is_empty() {
         // The calculations that follow get a budget of their own.

@@ -1111,6 +1111,21 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
             }
         }
     }
+    // A click script that names its own field and index is a local click, not a sibling's
+    // listener: it keeps the native action (print, reset, ...) of a local script.
+    let indices = crate::model::SomIndices::of(&children_out);
+    for (i, node) in children_out.iter_mut().enumerate() {
+        if let Node::Field(f) = node
+            && let Some(name) = &f.common.name
+        {
+            let own = indices.at(i);
+            for s in &mut f.scripts {
+                if s.click_source.as_ref().is_some_and(|(n, idx)| n == name && *idx == own) {
+                    s.click_source = None;
+                }
+            }
+        }
+    }
     // A button with no local script still needs a click action for its listeners
     // (XFA 3.3, example 11.5). Match siblings with the same indices as the live form.
     let sources: std::collections::HashSet<_> = children_out
@@ -1124,7 +1139,6 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         .filter_map(|s| s.click_source.clone())
         .collect();
     if !sources.is_empty() {
-        let indices = crate::model::SomIndices::of(&children_out);
         for (i, node) in children_out.iter_mut().enumerate() {
             if let Node::Field(f) = node
                 && f.ui == Ui::Button
