@@ -458,11 +458,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // spacing is half the size, so a marked region's floor is lower. The step is the
                 // drawn one: a file's `Ts` must not stand in for it.
                 && gap > first.size.min(prev.size) * if rewritten_region { 0.4 } else { 0.8 }
-                // A typed break's row keeps its source step through a width change, while the
-                // rows above that made the step ordinary can join into one. Inside a marked
-                // region such a row may sit up to three sizes down; the bound stays finite
-                // because any file can carry the markers.
-                && gap < if rewritten_region && first.hard_break { max_gap.max(tol * 3.0) } else { max_gap }
+                && gap < max_gap
         });
         if !joins {
             blocks.push(TextBlock {

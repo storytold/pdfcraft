@@ -254,29 +254,21 @@ fn rows_rewritten_at_the_tightest_line_spacing_regroup() {
 }
 
 /// Widening can join the rows whose step made a later typed break's wider step ordinary. The
-/// break keeps its source step, so a marked region must still read back as one paragraph;
-/// without the markers, or far past any plausible step, the rows stay apart.
+/// grouping bound stays strict, so the paragraph reads back as two blocks, split at that break,
+/// with no text lost. A second wide step further down (30) splits there too, giving three.
+/// Keeping it whole is a writer-side matter, tracked in #11384.
 #[test]
-fn a_typed_break_stays_in_its_paragraph_after_the_rows_above_join() {
-    let page = |soft: &str, hard: &str, last: i32| {
-        format!(
-            "/P BMC BT /F1 12 Tf 18 TL 0 g 72 700 Td (aa aa) Tj {soft} 1 0 0 rg 0 -24 Td (bb bb) Tj \
-             {hard} 0 g 0 -30 Td (cc cc) Tj {hard} 1 0 0 rg 0 -{last} Td (dd dd) Tj ET EMC"
-        )
-    };
-    for last in [18, 30] {
-        let mut doc = text_page(&page("/PCSoft << /N 1 >> BDC EMC", "/PCHard BMC EMC", last));
+fn a_typed_break_past_the_grouping_bound_after_a_width_change_splits_without_loss() {
+    let cases: [(i32, &[&str]); 2] = [(18, &["aa aa bb bb", "cc cc\ndd dd"]), (30, &["aa aa bb bb", "cc cc", "dd dd"])];
+    for (last, expected) in cases {
+        let mut doc = text_page(&format!(
+            "/P BMC BT /F1 12 Tf 18 TL 0 g 72 700 Td (aa aa) Tj /PCSoft << /N 1 >> BDC EMC 1 0 0 rg 0 -24 Td (bb bb) Tj \
+             /PCHard BMC EMC 0 g 0 -30 Td (cc cc) Tj /PCHard BMC EMC 1 0 0 rg 0 -{last} Td (dd dd) Tj ET EMC"
+        ));
         assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 1, "source, last step {last}");
         text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { width: Some(300.0), ..Default::default() }).unwrap();
         let blocks = text::text_blocks(&reopen(&doc), 0).unwrap();
-        assert_eq!(blocks.len(), 1, "last step {last}: {blocks:?}");
-        assert_eq!(blocks[0].editor_text, "aa aa bb bb\ncc cc\ndd dd", "last step {last}");
+        let texts: Vec<&str> = blocks.iter().map(|b| b.editor_text.as_str()).collect();
+        assert_eq!(texts, expected, "last step {last}");
     }
-    let joined = |marker: &str, step: i32| {
-        let content = format!("/P BMC BT /F1 12 Tf 18 TL 72 700 Td (aa aa bb bb) Tj {marker} 0 -{step} Td (cc cc) Tj ET EMC");
-        text::text_blocks(&text_page(&content), 0).unwrap().len()
-    };
-    assert_eq!(joined("", 30), 2, "unmarked rows keep the ordinary bound");
-    assert_eq!(joined("/PCSoft << /N 1 >> BDC EMC", 30), 2, "only a typed break is given more room");
-    assert_eq!(joined("/PCHard BMC EMC", 40), 2, "the bound stays finite");
 }
