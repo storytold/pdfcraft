@@ -1084,7 +1084,11 @@ fn show_panel(app: &mut PdfCraftApp, panel: PanelId, visible: bool) -> Result<()
 /// A side panel in a column collapses to an icon. A panel docked at the document's edge
 /// sits in the split tree instead and closes back to its recorded place (#11133).
 fn set_shown(workspace: &mut Workspace<PanelId>, panel: PanelId, visible: bool) -> Result<(), DockError> {
-    let fallback = (panel != PanelId::Toolbar && workspace.layout().contains(&PanelId::Toolbar)).then_some(PanelId::Toolbar);
+    // Where a panel opens when its recorded place is gone: a side panel joins the others in their column. The
+    // toolbar shares its column with no panel, so it is never that place (#11520).
+    let fallback = panel
+        .side()
+        .and_then(|_| SIDE.into_iter().find(|other| *other != panel && matches!(workspace.layout().place(other), Some(PanelPlace::Dock { .. }))));
     if panel.side().is_none() {
         return workspace.set_visible(panel, visible, fallback, false, permissions);
     }
@@ -1094,6 +1098,9 @@ fn set_shown(workspace: &mut Workspace<PanelId>, panel: PanelId, visible: bool) 
         workspace.set_visible(panel, true, fallback, false, |id| {
             if *id == PanelId::Document { permissions(id).accepts_splits(true) } else { permissions(id) }
         })?;
+        if let Some(anchor) = fallback {
+            keep_rail_order(workspace, panel, anchor);
+        }
     } else if workspace.layout().panel_state(&panel) != PanelState::Front {
         return Ok(());
     }
@@ -1102,6 +1109,22 @@ fn set_shown(workspace: &mut Workspace<PanelId>, panel: PanelId, visible: bool) 
         return if visible { Ok(()) } else { workspace.set_visible(panel, false, fallback, false, permissions) };
     }
     workspace.apply(Action::set_iconic(panel, !visible), false, permissions).map(drop)
+}
+
+/// A side panel opened as a tab beside `anchor` comes last in the group. When the group holds a side panel that the
+/// rail lists after it, it moves before that panel, as `return_to_rail` does, so the group keeps the rail's order. A
+/// panel that is not in the anchor's group, or already in order, stays; a move the dock refuses leaves it where it is.
+fn keep_rail_order(workspace: &mut Workspace<PanelId>, panel: PanelId, anchor: PanelId) {
+    let Some(edge) = edge_of(workspace, panel) else { return };
+    let group = dock_columns(workspace, edge).iter().flat_map(|column| &column.groups).find(|group| group.panels.contains(&panel));
+    let Some(group) = group.filter(|group| group.panels.contains(&anchor)) else { return };
+    let Some(before) = SIDE.iter().skip_while(|p| **p != panel).skip(1).find(|p| group.panels.contains(p)).copied() else { return };
+    let (Some(at), Some(next)) = (group.panels.iter().position(|p| *p == panel), group.panels.iter().position(|p| *p == before)) else { return };
+    if at < next {
+        return;
+    }
+    let target = Target::at(before, DockPlacement::tab(Some(before)));
+    drop(workspace.apply_all([Action::move_panel(panel, target), Action::activate(panel)], false, permissions));
 }
 
 /// The side panel `workspace` has open, `None` when every side panel is closed.
@@ -1865,6 +1888,47 @@ mod tests {
         return_to_rail(&mut dock, PanelId::Bookmarks, DockSide::End).unwrap();
         let order: Vec<_> = dock_columns(&dock, DockEdge::End).iter().flat_map(|column| column.panels().copied()).collect();
         assert_eq!(order, [PanelId::Bookmarks, PanelId::Toolbar]);
+    }
+
+    /// A panel closed in a split comes back even when the panel its place was recorded against has since
+    /// returned to the rail (#11520).
+    #[test]
+    fn a_side_panel_reopens_after_its_split_neighbour_returned_to_the_rail() {
+        let mut dock = default_workspace(DockSide::Start);
+        // Pages above the document, then Bookmarks above both: Bookmarks' recorded anchor is Pages.
+        for panel in [PanelId::Pages, PanelId::Bookmarks] {
+            let above = Target::at(PanelId::Document, DockPlacement::Edge(DockSide::Top));
+            dock.apply(Action::move_panel(panel, above), false, permissions).unwrap();
+        }
+        set_shown(&mut dock, PanelId::Bookmarks, false).unwrap();
+        assert!(!dock.layout().contains(&PanelId::Bookmarks));
+        let recorded = dock.hidden().iter().find(|(panel, _)| *panel == PanelId::Bookmarks).and_then(|(_, place)| place.anchor);
+        assert_eq!(recorded, Some(PanelId::Pages));
+        return_to_rail(&mut dock, PanelId::Pages, DockSide::Start).unwrap();
+
+        set_shown(&mut dock, PanelId::Bookmarks, true).unwrap();
+        assert_eq!(dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+        assert_eq!(edge_of(&dock, PanelId::Bookmarks), Some(DockEdge::Start));
+        // It joins the rail group where the rail lists it, not at the end of the group.
+        let group = dock_columns(&dock, DockEdge::Start)
+            .iter()
+            .flat_map(|column| &column.groups)
+            .find(|group| group.panels.contains(&PanelId::Bookmarks))
+            .unwrap();
+        let order: Vec<PanelId> = group.panels.iter().copied().filter(|p| SIDE.contains(p)).collect();
+        let listed: Vec<PanelId> = SIDE.iter().copied().filter(|p| order.contains(p)).collect();
+        assert_eq!(order, listed);
+    }
+
+    /// Tools shares no column, so the toolbar cannot take it as a tab when its recorded place is refused (#11520).
+    #[test]
+    fn tools_closed_above_the_document_reopen() {
+        let mut dock = default_workspace(DockSide::End);
+        let above = Target::at(PanelId::Document, DockPlacement::Edge(DockSide::Top));
+        dock.apply(Action::move_panel(PanelId::Tools, above), false, permissions).unwrap();
+        set_shown(&mut dock, PanelId::Tools, false).unwrap();
+        set_shown(&mut dock, PanelId::Tools, true).unwrap();
+        assert_eq!(dock.layout().panel_state(&PanelId::Tools), PanelState::Front);
     }
 
     #[test]
