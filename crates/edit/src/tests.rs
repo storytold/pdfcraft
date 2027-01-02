@@ -19016,6 +19016,122 @@ fn existing_thai_subset_uses_shaped_matching_face_without_embedding_variable_fon
     assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, next);
 }
 
+/// Chinese and Japanese wrap between characters, with no space: a wrapped paragraph is read, listed
+/// and reflowed without one. A wrap next to a Latin word keeps its space, and so do short lines
+/// under each other, which didn't wrap.
+#[test]
+fn a_wrapped_japanese_paragraph_has_no_spaces_at_its_wraps() {
+    let page = |first: &str, second: &str| {
+        let mut doc = text_page(&format!("BT /F1 12 Tf 50 700 Td ({first}) Tj 0 -14 Td ({second}) Tj ET"));
+        let cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfrange <41> <5A> <3042> <61> <7A> <0061> endbfrange";
+        let cmap = doc.add(Object::Stream(Stream::flate(Dict::new(), cmap)));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |f| f.set(b"ToUnicode".to_vec(), Object::Ref(cmap))).unwrap();
+        doc
+    };
+    let kana = "\u{3042}".repeat(20);
+    let latin = "a".repeat(24);
+    for (second, joined) in [("A".repeat(20), format!("{kana}{kana}")), (latin.clone(), format!("{kana} {latin}"))] {
+        let doc = page(&"A".repeat(20), &second);
+        let read: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+        assert_eq!(read, [joined.as_str()], "exports");
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text, joined, "the paragraph's text");
+        assert_eq!(blocks[0].reflow_text, joined, "a width change");
+    }
+    let read: Vec<String> = text::reading_blocks(&page("AAA", "AAA"), 0).unwrap().into_iter().map(|b| b.text).collect();
+    assert_eq!(read, ["\u{3042}\u{3042}\u{3042} \u{3042}\u{3042}\u{3042}"], "two entries");
+}
+
+/// A wrap this app wrote says whether it took a space, and the paragraph's text follows it: a space
+/// typed between two Japanese characters stays.
+#[test]
+fn a_recorded_wrap_decides_whether_the_joined_text_has_a_space() {
+    for (gap, joint) in [(0, ""), (1, " ")] {
+        let mut doc = text_page(&format!("BT /F1 12 Tf 50 700 Td ({0}) Tj /PCSoft << /N {gap} >> BDC EMC 0 -14 Td ({0}) Tj ET", "A".repeat(20)));
+        let cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <41> <5A> <3042> endbfrange";
+        let cmap = doc.add(Object::Stream(Stream::flate(Dict::new(), cmap)));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |f| f.set(b"ToUnicode".to_vec(), Object::Ref(cmap))).unwrap();
+        let kana = "\u{3042}".repeat(20);
+        assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].text, format!("{kana}{joint}{kana}"), "{gap}");
+    }
+}
+
+/// Widening a paragraph of several styles rejoins its wraps, also when the reflowed text is the
+/// paragraph's own text.
+#[test]
+fn widening_a_paragraph_of_two_styles_rejoins_its_wraps() {
+    let mut doc = text_page(
+        "BT /F1 12 Tf 72 700 Td (This sentence is long ) Tj 1 0 0 rg (enough to fill a measure.) Tj \
+         0 g /PCSoft << /N 1 >> BDC EMC 0 -14 Td (Tail) Tj ET",
+    );
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!((block.rows.len(), block.reflow_text.as_str()), (2, block.text.as_str()));
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &text::BlockStyle { width: Some(450.0), ..Default::default() }).unwrap();
+    assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, block.reflow_text);
+}
+
+/// Rejoined rows of Japanese are one word without spaces; each row keeps its own colour.
+#[test]
+fn widening_japanese_rows_of_different_colours_keeps_the_colours() {
+    let mut doc =
+        text_page("BT /F1 12 Tf 50 700 Td (AAAAAAAAAAAAAAA) Tj 1 0 0 rg 0 -14 Td (BBBBBBBBBBBBBBB) Tj 0 g 0 -14 Td (AAAAAAAAAAAAAAA) Tj ET");
+    let cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <41> <5A> <3042> endbfrange";
+    let cmap = doc.add(Object::Stream(Stream::flate(Dict::new(), cmap)));
+    doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |f| f.set(b"ToUnicode".to_vec(), Object::Ref(cmap))).unwrap();
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let middle = "\u{3043}".repeat(15);
+    assert_eq!((block.rows.len(), block.reflow_text.contains(char::is_whitespace)), (3, false), "{}", block.reflow_text);
+    let spans = block.edited_spans(&block.reflow_text);
+    let coloured: Vec<&str> = spans.iter().map(|(range, _)| &block.reflow_text[range.clone()]).collect();
+    assert_eq!(coloured.get(1), Some(&middle.as_str()), "{coloured:?}");
+
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &text::BlockStyle { width: Some(500.0), ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].editor_text, block.reflow_text, "one row");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let red: String = lines.iter().filter(|line| line.color == [1.0, 0.0, 0.0]).map(|line| line.text.as_str()).collect();
+    assert_eq!(red, middle);
+}
+
+/// A hyphen that ends a row goes with its line break, and one that begins the next row stays: each
+/// character keeps the run of the row it came from.
+#[test]
+fn a_hyphen_on_both_sides_of_a_wrap_is_told_apart_when_rows_rejoin() {
+    let block = |editor_text: &str, spans: Vec<(std::ops::Range<usize>, usize)>| text::TextBlock {
+        text: String::new(),
+        rect: [0.0; 4],
+        base_font: String::new(),
+        size: 12.0,
+        bold: false,
+        italic: false,
+        color: [0.0; 3],
+        rotation: 0.0,
+        lines: vec![0, 1],
+        rows: vec![vec![0], vec![1]],
+        editor_text: editor_text.into(),
+        reflow_text: String::new(),
+        spans,
+        invisible: false,
+        clips: false,
+    };
+    let joined = block("ab-\n-cd", vec![(0..4, 0), (4..8, 1)]);
+    assert_eq!(joined.edited_spans("ab-cd"), vec![(0..2, 0), (2..5, 1)]);
+    // A hyphen the draft keeps at the wrap still matches first.
+    let kept = block("well-\nknown", vec![(0..6, 0), (6..11, 1)]);
+    assert_eq!(kept.edited_spans("well-known"), vec![(0..5, 0), (5..10, 1)]);
+    assert_eq!(kept.edited_spans("wellknown"), vec![(0..4, 0), (4..9, 1)]);
+}
+
+/// Punctuation that Chinese shares with Latin text wraps without a space beside Chinese only, and
+/// halfwidth Hangul is Korean, whose words have spaces.
+#[test]
+fn wraps_without_space_only_in_chinese_and_japanese() {
+    use crate::wraps_without_space as solid;
+    assert!(solid('説', '“') && solid('”', '他') && solid('…', '他') && solid('ｱ', 'ｲ'));
+    assert!(!solid('”', 'a') && !solid('…', '“') && !solid('他', 'a') && !solid('\u{ffa1}', '\u{ffa2}') && !solid('한', '글'));
+}
+
 /// The bundled Thai face is Regular: a subset of the same family that its descriptor marks bold
 /// (a variable-font instance keeps the family name) is not completed with it silently. The
 /// edit is refused, unchanged, until a replacement is chosen explicitly.

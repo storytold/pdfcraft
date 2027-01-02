@@ -485,14 +485,19 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             block.lines.push(index);
             prev_in_row = Some(line);
         }
+        let row_text = row_text.trim_matches(paragraph_separator);
         if !block.text.is_empty() {
             if block.text.ends_with('-') {
                 block.text.pop();
             } else {
-                block.text.push(' ');
+                // A wrap this app wrote records whether it took a space.
+                let recorded = row.first().and_then(|i| lines.get(*i)).filter(|line| line.soft_break).map(|line| line.soft_gap == 0);
+                if !recorded.unwrap_or_else(|| fills_measure(block.rows.last(), row, lines) && wraps_solid(&block.text, row_text)) {
+                    block.text.push(' ');
+                }
             }
         }
-        block.text.push_str(row_text.trim_matches(paragraph_separator));
+        block.text.push_str(row_text);
         block.rect = union(block.rect, rect);
         block.rows.push(row.clone());
     }
@@ -545,8 +550,9 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
 
 /// `None`: a hard break, kept as a newline. `Some(gap)`: a soft wrap, rejoined with exactly `gap`
 /// spaces — the count a `/PCSoft` marker recorded ([`TextLine::soft_gap`]), or, for a line this
-/// app did not mark (a file written elsewhere, or an older save), a single space when the
-/// geometry looks like an ordinary wrapped body line (`#2529`).
+/// app did not mark (a file written elsewhere, or an older save), a single space (none between
+/// Chinese or Japanese characters) when the geometry looks like an ordinary wrapped body line
+/// (`#2529`).
 fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<usize> {
     let line = block.rows.get(row_index).and_then(|row| row.first()).and_then(|i| lines.get(*i))?;
     if line.hard_break {
@@ -555,14 +561,32 @@ fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<
     if line.soft_break {
         return Some(line.soft_gap);
     }
-    let prev = block.rows.get(row_index.wrapping_sub(1)).and_then(|row| row_rect(row, lines))?;
+    let prev_row = block.rows.get(row_index.wrapping_sub(1))?;
+    let prev = row_rect(prev_row, lines)?;
     let next = block.rows.get(row_index).and_then(|row| row_rect(row, lines))?;
     let size = line.size.max(1.0);
     let slack = block.rect[2] - prev[2];
     let width = prev[2] - prev[0];
     // Short rows define the right edge by their own letters. A body line that fills the
     // measure leaves almost no room for the next word.
-    (slack <= size * 0.75 && width >= size * 8.0 && (next[2] - next[0]) + size * 0.25 > slack).then_some(1)
+    (slack <= size * 0.75 && width >= size * 8.0 && (next[2] - next[0]) + size * 0.25 > slack).then(|| {
+        let before = prev_row.last().and_then(|i| lines.get(*i)).map_or("", |line| line.text.as_str());
+        usize::from(!wraps_solid(before, &line.text))
+    })
+}
+
+/// Whether the row `prev` is a full line above `next`, so the text wrapped there. Short rows under
+/// each other (a list of names) are entries of their own.
+fn fills_measure(prev: Option<&Vec<usize>>, next: &[usize], lines: &[TextLine]) -> bool {
+    let Some((above, below)) = prev.and_then(|row| frame_row_rect(row, lines)).zip(frame_row_rect(next, lines)) else { return false };
+    let size = next.first().and_then(|i| lines.get(*i)).map_or(1.0, |line| line.size.max(1.0));
+    // A row may end some characters early: a closing mark can't begin the next one.
+    above[2] - above[0] >= size * 8.0 && above[2] >= below[2] - size * 3.0
+}
+
+/// Whether the row `before` wraps to the row `after` with no space between them.
+fn wraps_solid(before: &str, after: &str) -> bool {
+    before.chars().next_back().zip(after.chars().next()).is_some_and(|(b, a)| crate::wraps_without_space(b, a))
 }
 
 /// The size an OCR phrase is set in. Recognize text sizes each word from its own box and a guess

@@ -30,9 +30,33 @@ pub struct RichCopy {
     pub truncated: bool,
 }
 
+/// The glyph copied before the current one.
+struct PrevGlyph {
+    index: usize,
+    line: u32,
+    block: Option<usize>,
+    rect: [f32; 4],
+    /// Its last character.
+    last: Option<char>,
+}
+
 struct StyledBlock {
     rect: [f32; 4],
     style: ClipStyle,
+}
+
+/// A recorded soft wrap (`/PCSoft`) mapped to view space, with how many spaces it consumed.
+struct ViewSoftWrap {
+    rect: [f32; 4],
+    gap: usize,
+}
+
+/// The page's reading blocks and recorded soft wraps in view space, and whether reading stopped
+/// at its limits.
+struct PageReading {
+    blocks: Vec<StyledBlock>,
+    soft_wraps: Vec<ViewSoftWrap>,
+    incomplete: bool,
 }
 
 impl crate::Document {
@@ -45,27 +69,25 @@ impl crate::Document {
     /// [`Self::rich_copy`] with `steps` block tests to match glyphs to blocks.
     fn rich_copy_within(&self, page: usize, text: &PageText, glyphs: &[usize], mut steps: usize) -> Result<RichCopy, EditError> {
         self.check_copying()?;
-        let (blocks, mut incomplete) = self.styled_blocks(page);
-        let mut nested = vec![None; blocks.len()];
+        let reading = self.styled_blocks(page);
+        let mut incomplete = reading.incomplete;
+        let mut nested = vec![None; reading.blocks.len()];
         let mut b = ClipBuilder::new();
-        // The previous glyph's line, block and box, and whether it was a hyphen.
-        let mut prev: Option<(usize, Option<usize>, [f32; 4], bool)> = None;
+        let mut prev: Option<PrevGlyph> = None;
         for &i in glyphs {
             let (Some(g), Some(&line)) = (text.glyphs.get(i), text.line_of.get(i)) else { continue };
-            let hint = prev.and_then(|(_, b, _, _)| b).filter(|&k| !holds_smaller(&blocks, &mut nested, k, &mut steps));
-            let found = block_at(&blocks, g.rect, hint, &mut steps).unwrap_or_else(|| {
+            let hint = prev.as_ref().and_then(|p| p.block).filter(|&k| !holds_smaller(&reading.blocks, &mut nested, k, &mut steps));
+            let found = block_at(&reading.blocks, g.rect, hint, &mut steps).unwrap_or_else(|| {
                 incomplete = true;
                 None
             });
-            let line = usize::try_from(line).unwrap_or(usize::MAX);
-            if let Some((prev_line, prev_block, prev_rect, hyphen)) = prev {
-                if line != prev_line {
-                    let style = |k: Option<usize>| k.and_then(|k| blocks.get(k)).map(|s| &s.style);
-                    if found.is_none() && prev_block.is_none() {
+            if let Some(prev_glyph) = &prev {
+                if line != prev_glyph.line {
+                    let style = |k: Option<usize>| k.and_then(|k| reading.blocks.get(k)).map(|s| &s.style);
+                    if found.is_none() && prev_glyph.block.is_none() {
                         b.line_break();
-                    } else if found == prev_block || wraps(style(prev_block), style(found), prev_rect, g.rect) {
-                        // A paragraph wrapping: one space, none after a hyphen.
-                        if !hyphen {
+                    } else if found == prev_glyph.block || wraps(style(prev_glyph.block), style(found), prev_glyph.rect, g.rect) {
+                        if wrap_needs_space(text, &reading, prev_glyph, i, &mut steps) {
                             b.space();
                         }
                     } else {
@@ -75,21 +97,27 @@ impl crate::Document {
                     b.space();
                 }
             }
-            let style = found.and_then(|k| blocks.get(k)).map(|s| &s.style);
+            let style = found.and_then(|k| reading.blocks.get(k)).map(|s| &s.style);
             if !b.push(&g.text, style.unwrap_or(&ClipStyle::default())) {
                 break;
             }
-            prev = Some((line, found, g.rect, g.text.ends_with('-')));
+            prev = Some(PrevGlyph { index: i, line, block: found, rect: g.rect, last: g.text.chars().next_back() });
         }
         Ok(finish(b, incomplete))
     }
 
-    /// `page`'s reading blocks in view space with their style, and whether reading stopped at
-    /// its limits.
-    fn styled_blocks(&self, page: usize) -> (Vec<StyledBlock>, bool) {
-        let Some(info) = self.info.pages.get(page) else { return (Vec::new(), false) };
-        let Some(editor) = self.editor.as_ref() else { return (Vec::new(), true) };
-        let Ok(reading) = pdfcraft_edit::reading_blocks_checked(&editor.cos, page) else { return (Vec::new(), true) };
+    /// `page`'s reading blocks and recorded soft wraps in view space with their style, and whether
+    /// reading stopped at its limits.
+    fn styled_blocks(&self, page: usize) -> PageReading {
+        let Some(info) = self.info.pages.get(page) else {
+            return PageReading { blocks: Vec::new(), soft_wraps: Vec::new(), incomplete: false };
+        };
+        let Some(editor) = self.editor.as_ref() else {
+            return PageReading { blocks: Vec::new(), soft_wraps: Vec::new(), incomplete: true };
+        };
+        let Ok(reading) = pdfcraft_edit::reading_blocks_checked(&editor.cos, page) else {
+            return PageReading { blocks: Vec::new(), soft_wraps: Vec::new(), incomplete: true };
+        };
         let unit = display_unit(info);
         let blocks = reading
             .blocks
@@ -107,7 +135,8 @@ impl crate::Document {
                 StyledBlock { rect: view_rect(info, b.rect), style }
             })
             .collect();
-        (blocks, reading.truncated)
+        let soft_wraps = reading.soft_wraps.into_iter().map(|w| ViewSoftWrap { rect: view_rect(info, w.rect), gap: w.gap }).collect();
+        PageReading { blocks, soft_wraps, incomplete: reading.truncated }
     }
 }
 
@@ -139,6 +168,59 @@ fn wraps(prev: Option<&ClipStyle>, next: Option<&ClipStyle>, prev_rect: [f32; 4]
     // The next line starts just below the last one; a line far above it is another column.
     let gap = rect[1] - prev_rect[3];
     height > 0.0 && gap.is_finite() && gap >= -height / 2.0 && gap <= height / 2.0
+}
+
+/// Whether the wrap from `prev` to glyph `index` in the same paragraph needs a word space.
+///
+/// An existing hyphen or whitespace at the joint needs none. Otherwise a wrap this app recorded
+/// (`/PCSoft`) decides (`/N 0` joined without a space, `/N >= 1` consumed one or more typed
+/// spaces), and an unrecorded wrap omits the space only at the end of a full Chinese or Japanese
+/// line.
+fn wrap_needs_space(text: &PageText, reading: &PageReading, prev: &PrevGlyph, index: usize, steps: &mut usize) -> bool {
+    let (Some(g), Some(&line)) = (text.glyphs.get(index), text.line_of.get(index)) else {
+        return false;
+    };
+    if prev.last == Some('-') || prev.last.is_some_and(char::is_whitespace) || g.text.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let at_wrap_boundary =
+        text.line_of.get(prev.index.saturating_add(1)) != Some(&prev.line) && index.checked_sub(1).and_then(|k| text.line_of.get(k)) != Some(&line);
+    if at_wrap_boundary && let Some(gap) = soft_wrap_at(&reading.soft_wraps, g.rect, steps) {
+        return gap > 0;
+    }
+    let full = prev.block.and_then(|k| reading.blocks.get(k)).is_some_and(|b| ends_full_line(b.rect, prev.rect));
+    let solid = full && prev.last.zip(g.text.chars().next()).is_some_and(|(b, a)| pdfcraft_edit::wraps_without_space(b, a));
+    !solid
+}
+
+/// The recorded wrap gap (`/PCSoft`'s `/N`) for the line whose box holds the centre of `glyph`
+/// (view space), smallest box first on overlap. Each wrap tested costs a step; `None` when none
+/// holds it or the steps ran out.
+fn soft_wrap_at(wraps: &[ViewSoftWrap], glyph: [f32; 4], steps: &mut usize) -> Option<usize> {
+    if wraps.is_empty() {
+        return None;
+    }
+    let (x, y) = ((glyph[0] + glyph[2]) / 2.0, (glyph[1] + glyph[3]) / 2.0);
+    let holds = |r: &[f32; 4]| x >= r[0] - SLACK && x <= r[2] + SLACK && y >= r[1] - SLACK && y <= r[3] + SLACK;
+    let area = |r: &[f32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+    let mut best: Option<(usize, f32)> = None;
+    for w in wraps {
+        if *steps == 0 {
+            return None;
+        }
+        *steps -= 1;
+        if holds(&w.rect) && best.is_none_or(|(_, a)| area(&w.rect) < a) {
+            best = Some((w.gap, area(&w.rect)));
+        }
+    }
+    best.map(|(gap, _)| gap)
+}
+
+/// Whether the glyph at `rect` ends a full line of its `block`. Short lines under each other (a
+/// list of names) didn't wrap.
+fn ends_full_line(block: [f32; 4], rect: [f32; 4]) -> bool {
+    let height = rect[3] - rect[1];
+    height > 0.0 && block[2] - block[0] >= height * 8.0 && rect[2] >= block[2] - height * 3.0
 }
 
 /// Whether a block smaller than block `k` overlaps it, so a glyph inside `k` may belong to that
@@ -265,6 +347,79 @@ mod tests {
         assert!(none.html.is_empty() && none.text.paragraphs.is_empty());
         let past = s.get(id).unwrap().rich_copy(7, &text, &[usize::MAX, text.glyphs.len()]).unwrap();
         assert!(past.html.is_empty());
+    }
+
+    /// A one-page PDF drawing `content` with `/F1` Helvetica and `/F2` Helvetica-Bold whose
+    /// `ToUnicode` maps `A..Z` to Japanese hiragana (`あ`..`ぞ`) and ASCII space to space.
+    fn japanese_page(content: &[u8]) -> Vec<u8> {
+        let cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfrange <20> <20> <0020> <41> <5A> <3042> endbfrange";
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>")
+            .stream("", content)
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 7 0 R >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /ToUnicode 7 0 R >>")
+            .stream("", cmap)
+            .build()
+    }
+
+    /// Chinese and Japanese wrap between characters: the copied paragraph has no space there.
+    #[test]
+    fn a_wrapped_japanese_paragraph_is_copied_without_spaces_at_the_wraps() {
+        let content = b"BT /F1 12 Tf 20 200 Td (ABCDEFGHIJKLMNOPQRST) Tj 0 -14 Td (ABCDEFGHIJKLMNOPQRST) Tj ET";
+        let mut s = Session::new();
+        let id = s.open("wrapped.pdf", None, Arc::new(japanese_page(content)), None).unwrap();
+        let copy = copy_all(&s, id);
+        let paragraphs: Vec<String> = copy.text.paragraphs.iter().map(|p| p.iter().map(|s| s.text.as_str()).collect()).collect();
+        let line: String = ('\u{3042}'..='\u{3055}').collect();
+        assert_eq!(paragraphs, [line.repeat(2)]);
+    }
+
+    /// A wrap PdfCraft recorded says whether a space was typed there: formatted copy keeps an
+    /// intentionally typed space at the end of a full Japanese line (`/PCSoft << /N 1 >>`), even
+    /// across a style change, and still omits spaces at mid-word wraps (`/PCSoft << /N 0 >>`).
+    #[test]
+    fn recorded_wraps_preserve_typed_japanese_end_of_line_spaces_in_formatted_copy() {
+        let content = b"BT /F1 12 Tf 20 200 Td (ABCDEFGHIJKLMNOPQRST) Tj \
+            /PCSoft << /N 1 >> BDC EMC 0 -14 Td (ABCDEFGHIJKLMNOPQRST) Tj \
+            /PCSoft << /N 0 >> BDC EMC 0 -14 Td (ABCDEFGHIJKLMNOPQRST) Tj \
+            /PCSoft << /N 1 >> BDC EMC /F2 12 Tf 0 -14 Td (ABCDEFGHIJKLMNOPQRST) Tj ET";
+        let mut s = Session::new();
+        let id = s.open("recorded.pdf", None, Arc::new(japanese_page(content)), None).unwrap();
+        let text = page_text(&s, id);
+        let all: Vec<usize> = (0..text.glyphs.len()).collect();
+        let doc = s.get(id).unwrap();
+        let copy = doc.rich_copy(0, &text, &all).unwrap();
+        let join = |c: &super::RichCopy| -> Vec<String> { c.text.paragraphs.iter().map(|p| p.iter().map(|s| s.text.as_str()).collect()).collect() };
+        let line: String = ('\u{3042}'..='\u{3055}').collect();
+        assert_eq!(join(&copy), [format!("{line} {line}{line} {line}")]);
+        assert!(!copy.styles_incomplete);
+        assert!(copy.html.contains(&format!("<strong>{line}</strong>")), "{}", copy.html);
+
+        // Partial selections crossing each recorded wrap follow its record too.
+        let (head, tail): (String, String) = (('\u{3042}'..='\u{304b}').collect(), ('\u{304c}'..='\u{3055}').collect());
+        let spaced = doc.rich_copy(0, &text, &all[10..30]).unwrap();
+        assert_eq!(join(&spaced), [format!("{tail} {head}")]);
+        let solid = doc.rich_copy(0, &text, &all[30..50]).unwrap();
+        assert_eq!(join(&solid), [format!("{tail}{head}")]);
+    }
+
+    /// An explicit space glyph at the end of a full Japanese line (or at the start of the next)
+    /// stays one space in formatted copy — neither dropped nor doubled.
+    #[test]
+    fn an_explicit_space_glyph_at_a_japanese_line_end_stays_one_space() {
+        let line: String = ('\u{3042}'..='\u{3055}').collect();
+        for content in [
+            b"BT /F1 12 Tf 20 200 Td (ABCDEFGHIJKLMNOPQRST ) Tj 0 -14 Td (ABCDEFGHIJKLMNOPQRST) Tj ET".as_slice(),
+            b"BT /F1 12 Tf 20 200 Td (ABCDEFGHIJKLMNOPQRST) Tj 0 -14 Td ( ABCDEFGHIJKLMNOPQRST) Tj ET".as_slice(),
+        ] {
+            let mut s = Session::new();
+            let id = s.open("explicit-space.pdf", None, Arc::new(japanese_page(content)), None).unwrap();
+            let copy = copy_all(&s, id);
+            let paragraphs: Vec<String> = copy.text.paragraphs.iter().map(|p| p.iter().map(|s| s.text.as_str()).collect()).collect();
+            assert_eq!(paragraphs, [format!("{line} {line}")]);
+        }
     }
 
     #[test]

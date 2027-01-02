@@ -758,9 +758,11 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
     Ok(ranges)
 }
 
-fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>) -> Result<&'a str, EditError> {
+/// The text to write. The paragraph's own text keeps its rows, except in a width change, which wraps
+/// it anew.
+fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, width_changes: bool) -> Result<&'a str, EditError> {
     let draft = match text {
-        Some(text) if text != block.text => text,
+        Some(text) if width_changes || text != block.text => text,
         _ => &block.editor_text,
     };
     if draft.len() > 4_000_000 {
@@ -2290,7 +2292,7 @@ pub(crate) fn rewrite_styled_block(
 ) -> Result<LineEdit, EditError> {
     let first_index = block.lines.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     let source_first = lines.get(first_index).ok_or_else(|| EditError::Invalid("the paragraph's source run is missing".into()))?;
-    let draft = replacement_text(block, text)?;
+    let draft = replacement_text(block, text, style.width.is_some())?;
     if has_no_effective_style_change(block, draft, style) {
         return Ok(LineEdit { substituted: None });
     }

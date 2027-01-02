@@ -7,7 +7,8 @@ use super::{Document, EditError, HashMap, Object, Op, TextLine, group_blocks, re
 /// A region may contain several source fonts, sizes, colours and weights.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBlock {
-    /// The lines' text joined with spaces (lines that ended in a hyphen are joined directly).
+    /// The lines' text joined with spaces (lines that ended in a hyphen, and full lines
+    /// of Chinese or Japanese, are joined directly).
     pub text: String,
     pub rect: [f64; 4],
     pub base_font: String,
@@ -25,8 +26,9 @@ pub struct TextBlock {
     pub rows: Vec<Vec<usize>>,
     /// Text for the inline editor, with a newline only between visual rows.
     pub editor_text: String,
-    /// What a width change reflows. A wrap rejoins with a space; a break that was typed, or a
-    /// short line that still had room for the next word, stays a newline.
+    /// What a width change reflows. A wrap rejoins with a space, or with none between Chinese or
+    /// Japanese characters; a break that was typed, or a short line that still had room for the
+    /// next word, stays a newline.
     pub reflow_text: String,
     /// Byte ranges in `editor_text` and their source line indexes.
     pub spans: Vec<(std::ops::Range<usize>, usize)>,
@@ -66,6 +68,9 @@ impl TextBlock {
         let new: Vec<_> = draft.char_indices().collect();
         let chars: Vec<_> = new.iter().map(|(_, c)| *c).collect();
         let original = self.char_sources();
+        if let Some(sources) = rejoined(&original, &old, &chars) {
+            return source_spans(&new, &sources, &original);
+        }
         let mut sources = Vec::with_capacity(new.len());
         let slices = |text: &[char]| words(text).into_iter().map(|w| text.get(w).unwrap_or_default().to_vec()).collect::<Vec<_>>();
         let (old_words, new_words) = (slices(&old), slices(&chars));
@@ -92,18 +97,101 @@ impl TextBlock {
             }
             None => replaced(&original, 0, &old, &chars, &mut sources),
         }
-        let fallback = original.first().copied().unwrap_or(0);
-        let mut result: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
-        for (i, (byte, ch)) in new.iter().enumerate() {
-            let source = sources.get(i).copied().unwrap_or(fallback);
-            let end = byte.saturating_add(ch.len_utf8());
-            if let Some((range, _)) = result.last_mut().filter(|(_, prev)| *prev == source) {
-                range.end = end;
-            } else {
-                result.push((*byte..end, source));
+        source_spans(&new, &sources, &original)
+    }
+}
+
+/// The characters `new` of a draft as byte ranges with one source run each.
+fn source_spans(new: &[(usize, char)], sources: &[usize], original: &[usize]) -> Vec<(std::ops::Range<usize>, usize)> {
+    let fallback = original.first().copied().unwrap_or(0);
+    let mut result: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    for (i, (byte, ch)) in new.iter().enumerate() {
+        let source = sources.get(i).copied().unwrap_or(fallback);
+        let end = byte.saturating_add(ch.len_utf8());
+        if let Some((range, _)) = result.last_mut().filter(|(_, prev)| *prev == source) {
+            range.end = end;
+        } else {
+            result.push((*byte..end, source));
+        }
+    }
+    result
+}
+
+/// The source run of each character of `new` when it is `old` with rows rejoined and nothing else
+/// changed ([`TextBlock::reflow_text`]): a line break became spaces or went, with the hyphen before
+/// it. Chinese and Japanese rows join into one word, which the alignment by words can't take apart.
+/// A hyphen before a line break may be the one that went or one the draft keeps (the next row may
+/// begin with a hyphen of its own): the match tries keeping it first, then dropping it, within
+/// [`MAX_CHANGED_WORDS`] retries.
+fn rejoined(original: &[usize], old: &[char], new: &[char]) -> Option<Vec<usize>> {
+    let mut sources = Vec::with_capacity(new.len());
+    let (mut i, mut at) = (0usize, 0usize);
+    // Right after a line break that went: spaces may stand for it.
+    let mut joint = false;
+    // Where a hyphen was kept that could have gone instead: the char of `new`, the position in
+    // `old`, whether a break had just gone and how many sources were set by then.
+    let mut retries: Vec<(usize, usize, bool, usize)> = Vec::new();
+    let mut spent = 0usize;
+    // The hyphen at `at` goes, with the line break after it, whatever the char is.
+    let mut dropping = false;
+    loop {
+        let step = match new.get(i) {
+            Some(c) => {
+                if !dropping && *c == '-' && old.get(at) == Some(&'-') && old.get(at.saturating_add(1)) == Some(&'\n') {
+                    retries.push((i, at, joint, sources.len()));
+                }
+                rejoined_char(original, old, *c, at, joint, dropping, &mut sources)
+            }
+            None => (at == old.len()).then_some((at, joint)),
+        };
+        match step {
+            Some((next, after)) if i < new.len() => {
+                (at, joint, dropping, i) = (next, after, false, i.saturating_add(1));
+            }
+            Some(_) => return Some(sources),
+            None => {
+                spent = spent.saturating_add(1);
+                let (again, position, was_joint, kept) = retries.pop().filter(|_| spent <= MAX_CHANGED_WORDS)?;
+                sources.truncate(kept);
+                (i, at, joint, dropping) = (again, position, was_joint, true);
             }
         }
-        result
+    }
+}
+
+/// One step of [`rejoined`]: `c`, the next char of the draft, matched in `old` from `at` after the
+/// line breaks (and hyphens before them) it may have replaced. Gives the position after it and
+/// whether a break had just gone, or `None` when it matches nothing.
+fn rejoined_char(
+    original: &[usize],
+    old: &[char],
+    c: char,
+    at: usize,
+    joint: bool,
+    dropping: bool,
+    sources: &mut Vec<usize>,
+) -> Option<(usize, bool)> {
+    let (mut at, mut joint) = (at, joint);
+    if dropping {
+        at = at.saturating_add(2);
+        joint = true;
+    }
+    while old.get(at) != Some(&c) {
+        let hyphen = usize::from(old.get(at) == Some(&'-'));
+        if old.get(at.saturating_add(hyphen)) != Some(&'\n') {
+            break;
+        }
+        at = at.saturating_add(hyphen).saturating_add(1);
+        joint = true;
+    }
+    if old.get(at) == Some(&c) {
+        sources.push(original.get(at).copied()?);
+        Some((at.saturating_add(1), false))
+    } else if joint && c == ' ' {
+        sources.push(sources.last().copied().or_else(|| original.get(at).copied())?);
+        Some((at, joint))
+    } else {
+        None
     }
 }
 
@@ -404,11 +492,22 @@ pub fn reading_blocks(doc: &Document, page: usize) -> Result<Vec<TextBlock>, Edi
     reading_blocks_checked(doc, page).map(|r| r.blocks)
 }
 
+/// A line that continues the row above it through a recorded wrap (`/PCSoft`), with its box in
+/// user space and how many separator characters the wrap consumed (`0` when Chinese or Japanese
+/// wrapped between characters without a space).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoftWrap {
+    pub rect: [f64; 4],
+    pub gap: usize,
+}
+
 /// A page's paragraphs as a reader sees them ([`reading_blocks_checked`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReadingBlocks {
     /// The paragraphs, as [`reading_blocks`] returns them.
     pub blocks: Vec<TextBlock>,
+    /// Lines that continue the row above through a recorded wrap (`/PCSoft`), in user space.
+    pub soft_wraps: Vec<SoftWrap>,
     /// The page draws forms nested deeper than [`MAX_FORM_DEPTH`], more of them than
     /// [`MAX_FORM_VISITS`], or forms that run past what the page's content left of its decode
     /// budget. Reading leaves those forms out to stay bounded on hostile files, so their text
@@ -429,7 +528,8 @@ pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBloc
     for line in &mut lines {
         line.italic = line.slanted || leans_right(line.origin.tm, line.origin.ctm);
     }
-    Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), truncated })
+    let soft_wraps = lines.iter().filter(|line| line.soft_break).map(|line| SoftWrap { rect: line.rect, gap: line.soft_gap }).collect();
+    Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), soft_wraps, truncated })
 }
 
 /// How far (degrees) text whose letters lean right through its matrix is from upright, at least
