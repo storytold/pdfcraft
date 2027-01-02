@@ -8336,6 +8336,11 @@ fn dark_cal_rgb() -> Object {
 /// on a page whose `/ColorSpace` resources are `page` (none when `None`). `build` may add objects
 /// first. Returns the result and the document.
 fn ungroup_with_spaces(build: impl FnOnce(&mut Document) -> (Dict, Option<Dict>)) -> (Result<(), EditError>, Document) {
+    ungroup_painting("1 0 0 rg 0 0 10 10 re f", build)
+}
+
+/// [`ungroup_with_spaces`] for a form whose content is `content`.
+fn ungroup_painting(content: &str, build: impl FnOnce(&mut Document) -> (Dict, Option<Dict>)) -> (Result<(), EditError>, Document) {
     let mut doc = fixture();
     let (form, page) = build(&mut doc);
     let mut res = Dict::new();
@@ -8344,7 +8349,7 @@ fn ungroup_with_spaces(build: impl FnOnce(&mut Document) -> (Dict, Option<Dict>)
     dict.set(b"Subtype".to_vec(), Object::name("Form"));
     dict.set(b"BBox".to_vec(), Object::Array([0, 0, 100, 50].map(Object::Int).to_vec()));
     dict.set(b"Resources".to_vec(), Object::Dict(res));
-    let artwork = doc.add(Object::Stream(Stream::flate(dict, b"1 0 0 rg 0 0 10 10 re f")));
+    let artwork = doc.add(Object::Stream(Stream::flate(dict, content.as_bytes())));
     doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
         let mut xo = Dict::new();
         xo.set(b"Art".to_vec(), Object::Ref(artwork));
@@ -8384,13 +8389,47 @@ fn ungroup_refuses_a_form_with_its_own_default_colour_space() {
     // The page has one too, but another.
     let r = ungroup_with_spaces(|_| (spaces(&[("DefaultRGB", dark_cal_rgb())]), Some(spaces(&[("DefaultRGB", Object::name("DeviceRGB"))])))).0;
     refused(r, "/DefaultRGB");
-    refused(ungroup_with_spaces(|_| (spaces(&[("DefaultGray", Object::name("CalGray"))]), None)).0, "/DefaultGray");
+    refused(ungroup_painting("0.5 g 0 0 10 10 re f", |_| (spaces(&[("DefaultGray", Object::name("CalGray"))]), None)).0, "/DefaultGray");
     // Only an entry of the same name counts: the page's DefaultRGB doesn't stand for a DefaultCMYK.
-    let r = ungroup_with_spaces(|_| (spaces(&[("DefaultCMYK", dark_cal_rgb())]), Some(spaces(&[("DefaultRGB", dark_cal_rgb())])))).0;
+    let r = ungroup_painting("0 1 1 0 k 0 0 10 10 re f", |_| {
+        (spaces(&[("DefaultCMYK", dark_cal_rgb())]), Some(spaces(&[("DefaultRGB", dark_cal_rgb())])))
+    })
+    .0;
     refused(r, "/DefaultCMYK");
     // The other way round: the page's DefaultRGB would remap the red of a form whose own
     // resources have none, which draws it as DeviceRGB red.
     refused(ungroup_with_spaces(|_| (spaces(&[]), Some(spaces(&[("DefaultRGB", dark_cal_rgb())])))).0, "/DefaultRGB");
+}
+
+/// A default colour space for a device space the form never paints in remaps nothing, on either
+/// side, so it doesn't keep the form grouped, as with a `/DefaultRGB` over text painted in gray.
+/// Every way of reaching the space still counts, and so does content that isn't read.
+#[test]
+fn ungroup_ignores_a_default_colour_space_the_form_cannot_paint_in() {
+    let rgb = || spaces(&[("DefaultRGB", dark_cal_rgb())]);
+    let black = "0 g 0 G 0 0 0 1 k 0 0 10 10 re f";
+    for (form, page) in [(rgb(), None), (spaces(&[]), Some(rgb()))] {
+        let (r, doc) = ungroup_painting(black, |_| (form, page));
+        r.unwrap();
+        assert!(images::page_images(&doc, 0).unwrap().is_empty(), "ungrouped");
+    }
+    let indexed = Object::Array(vec![
+        Object::name("Indexed"),
+        Object::name("DeviceRGB"),
+        Object::Int(0),
+        Object::String(pdfcraft_cos::PdfString::literal(vec![255, 0, 0])),
+    ]);
+    for content in [
+        "/DeviceRGB cs 1 0 0 sc 0 0 10 10 re f",
+        "/Palette cs 0 sc 0 0 10 10 re f",
+        "/DefaultRGB cs 1 0 0 sc 0 0 10 10 re f",
+        "0 g q 9 0 0 9 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /DefaultRGB ID abc EI Q",
+        "0 g q 9 0 0 9 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /RGB ID abc EI Q",
+        "0 g /Missing Do",
+    ] {
+        let r = ungroup_painting(content, |_| (spaces(&[("DefaultRGB", dark_cal_rgb()), ("Palette", indexed.clone())]), None)).0;
+        assert!(matches!(&r, Err(EditError::Invalid(m)) if m.contains("/DefaultRGB")), "{content}: {r:?}");
+    }
 }
 
 /// When the page's resources have the same default colour space (the same object, or an equal

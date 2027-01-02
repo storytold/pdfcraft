@@ -15,8 +15,9 @@
 //! composite in that space and are then converted (ISO 32000-2 §11.6.6), inline they would
 //! composite in the page's. Those are refused rather than changed, as is a form with resources
 //! of its own whose `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` differs from the page's, one
-//! having it and the other not included (it remaps the device colours painted with it,
-//! §8.6.5.6, and inline the page's resources apply), tagged form content (its structure link
+//! having it and the other not included, unless nothing the form draws could use that device space
+//! (it remaps the device colours painted with it, §8.6.5.6, and inline the page's resources
+//! apply), tagged form content (its structure link
 //! would be lost) and content whose marked content or text objects don't balance (inlined, they
 //! would change the scope of the page's own). A form in a layer (`/OC`) keeps its membership as `/OC … BDC … EMC`.
 //!
@@ -196,7 +197,7 @@ pub(crate) fn ungroup_ops(
     // A form's default colour space remaps its device colours (ISO 32000-2 §8.6.5.6); inline,
     // the page's resources are the current ones (§7.8.3).
     if own.is_some()
-        && let Some((key, form_has)) = unshared_default_space(doc, &form_res, resources)
+        && let Some((key, form_has)) = unshared_default_space(doc, &form_res, resources, &ops)
     {
         let key = String::from_utf8_lossy(key);
         return Err(refuse(&if form_has {
@@ -429,18 +430,110 @@ pub(crate) fn merges_without_renaming(doc: &Document, resources: &Dict, name: &[
 /// resolved), and whether the form has it (else only the page does). A default colour space
 /// remaps the device colours painted with the resource dictionary it is in (ISO 32000-2
 /// §8.6.5.6, §7.8.3), so inline only the page's would apply: the form's would no longer remap
-/// its colours, and the page's would start to.
-fn unshared_default_space(doc: &Document, form: &Dict, page: &Dict) -> Option<(&'static [u8], bool)> {
+/// its colours, and the page's would start to. An entry for a device space the form's content
+/// `ops` can't paint in ([`may_paint_in`]) remaps nothing either way, and is passed over.
+fn unshared_default_space(doc: &Document, form: &Dict, page: &Dict, ops: &[Op]) -> Option<(&'static [u8], bool)> {
     let spaces = |res: &Dict| res.get(b"ColorSpace").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
     let (theirs, mine) = (spaces(form), spaces(page));
-    let differs = |key: &[u8]| match (theirs.get(key), mine.get(key)) {
-        (None, None) => false,
-        (Some(v), Some(p)) => *doc.resolve(p) != *doc.resolve(v),
-        _ => true,
+    let differs = |key: &[u8]| {
+        let unequal = match (theirs.get(key), mine.get(key)) {
+            (None, None) => false,
+            (Some(v), Some(p)) => *doc.resolve(p) != *doc.resolve(v),
+            _ => true,
+        };
+        unequal && ops.iter().any(|op| may_paint_in(doc, form, op, key))
     };
     // The form's own entries are named first.
     let form_has = DEFAULT_SPACES.into_iter().find(|key| theirs.get(key).is_some() && differs(key)).map(|key| (key, true));
     form_has.or_else(|| DEFAULT_SPACES.into_iter().find(|key| differs(key)).map(|key| (key, false)))
+}
+
+/// Whether `op`, drawn with `resources`, could paint in the device colour space that default
+/// colour space `key` remaps. Only what is read here to its end is ruled out: a nested form, a
+/// pattern, a shading, a Type 3 font, a soft mask and anything unreadable count as painting in it.
+fn may_paint_in(doc: &Document, resources: &Dict, op: &Op, key: &[u8]) -> bool {
+    match op.op.as_slice() {
+        b"g" | b"G" => return key == b"DefaultGray",
+        b"rg" | b"RG" => return key == b"DefaultRGB",
+        b"k" | b"K" => return key == b"DefaultCMYK",
+        _ => {}
+    }
+    if let Some((dict, _)) = &op.inline {
+        return image_uses(doc, resources, dict, key);
+    }
+    let (cat, name) = match resource_operand(op) {
+        Ok(None) => return false,
+        Ok(Some((cat, i))) => match op.name(i) {
+            Some(name) => (cat, name),
+            None => return true,
+        },
+        Err(Unreadable) => return true,
+    };
+    if cat == b"Properties" {
+        return false;
+    }
+    if cat == b"ColorSpace" {
+        return space_uses(doc, resources, &Object::Name(name.to_vec()), key, 0);
+    }
+    let Some(entry) = resources.get(cat).map(|d| doc.resolve(d)).and_then(|d| d.as_dict().and_then(|d| d.get(name).cloned())) else {
+        return true;
+    };
+    match (cat, &*doc.resolve(&entry)) {
+        (b"XObject", Object::Stream(s)) => !is_name(doc, &s.dict, b"Subtype", b"Image") || image_uses(doc, resources, &s.dict, key),
+        (b"Font", Object::Dict(font)) => is_name(doc, font, b"Subtype", b"Type3") || font.get(b"Subtype").is_none(),
+        (b"ExtGState", Object::Dict(gs)) => gs.get(b"Font").is_some() || (gs.get(b"SMask").is_some() && !is_name(doc, gs, b"SMask", b"None")),
+        _ => true,
+    }
+}
+
+/// Whether the image with dictionary `image` (an XObject's, or an inline image's with its short
+/// keys) has samples in the device space `key` remaps. One that names no colour space may. A
+/// stencil mask has none: it paints in the current colour, which the form either selects with an
+/// operator [`may_paint_in`] reads or inherits from the page, already mapped by the page.
+fn image_uses(doc: &Document, resources: &Dict, image: &Dict, key: &[u8]) -> bool {
+    let entry = |long: &[u8], short: &[u8]| image.get(long).or_else(|| image.get(short));
+    if entry(b"ImageMask", b"IM").is_some_and(|m| matches!(*doc.resolve(m), Object::Bool(true))) {
+        return false;
+    }
+    entry(b"ColorSpace", b"CS").is_none_or(|cs| space_uses(doc, resources, cs, key, 0))
+}
+
+/// How deep [`space_uses`] follows a colour space's base or alternate; deeper ones count as used.
+const MAX_SPACE_NESTING: usize = 4;
+
+/// Whether colour space `cs`, or the one it is based on, is the device space `key` remaps or the
+/// entry `key` itself.
+fn space_uses(doc: &Document, resources: &Dict, cs: &Object, key: &[u8], depth: usize) -> bool {
+    if depth > MAX_SPACE_NESTING {
+        return true;
+    }
+    let base = |cs: Option<&Object>| cs.is_none_or(|cs| space_uses(doc, resources, cs, key, depth + 1));
+    match &*doc.resolve(cs) {
+        Object::Name(n) => match n.as_slice() {
+            b"DeviceGray" | b"G" => key == b"DefaultGray",
+            b"DeviceRGB" | b"RGB" => key == b"DefaultRGB",
+            b"DeviceCMYK" | b"CMYK" => key == b"DefaultCMYK",
+            // Its patterns are read where they are selected.
+            b"Pattern" => false,
+            // Selected by its own name, the entry has to stay reachable, and the merge leaves the
+            // form's default spaces out.
+            name if name == key => true,
+            name => {
+                let spaces = resources.get(b"ColorSpace").map(|x| doc.resolve(x));
+                base(spaces.as_ref().and_then(|x| x.as_dict()).and_then(|d| d.get(name)))
+            }
+        },
+        Object::Array(a) => match a.first().map(|f| doc.resolve(f)).as_ref().and_then(|f| f.as_name()) {
+            Some(b"ICCBased" | b"CalGray" | b"CalRGB" | b"Lab") => false,
+            Some(b"Indexed" | b"I") => base(a.get(1)),
+            Some(b"Separation" | b"DeviceN") => base(a.get(2)),
+            Some(b"Pattern") => a.len() > 1 && base(a.get(1)),
+            // A device space may be written as an array of its name.
+            Some(_) if a.len() == 1 => base(a.first()),
+            _ => true,
+        },
+        _ => true,
+    }
 }
 
 /// A copy of pattern `entry` whose `/Matrix` maps its space to the page's default space instead
