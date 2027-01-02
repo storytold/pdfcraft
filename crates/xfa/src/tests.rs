@@ -1968,22 +1968,110 @@ fn demo_field(name: &str, text: &str) -> Vec<FieldDatum> {
 }
 
 /// #5442: `$.A.B` in a subform without data of its own is read and written where the data has it,
-/// also after another field gave that subform a data node.
+/// also after another field gave that subform a data node, during the same binding context.
 #[test]
 fn an_explicit_data_reference_binds_above_a_subform_without_data() {
     let template = r#"<field name="Line"><ui><textEdit/></ui><bind match="dataRef" ref="$.GV_LINE1"/></field><field name="Request"><ui><textEdit/></ui><bind match="dataRef" ref="$.IS_CREATE_VENDOR.REQUEST_ID"/></field><field name="Other"><ui><textEdit/></ui></field>"#;
     let mut doc = data_ref_form(template, "<GV_LINE1>abc</GV_LINE1><IS_CREATE_VENDOR><REQUEST_ID>9000000123</REQUEST_ID></IS_CREATE_VENDOR>");
-    let read = |doc: &Document, name: &str| read_values(doc, &demo_field(name, "")).into_iter().map(|(_, value)| value).next();
+    let tpl = crate::template_of(&doc).unwrap();
+    let read =
+        |doc: &Document, name: &str| crate::read_values_with(doc, Some(&tpl), &demo_field(name, "")).into_iter().map(|(_, value)| value).next();
     assert_eq!(read(&doc, "Line"), Some(FieldData::Text("abc".into())));
     assert_eq!(read(&doc, "Request"), Some(FieldData::Text("9000000123".into())));
     for (name, text) in [("Line", "xyz"), ("Other", "new")] {
-        assert!(write_datasets(&mut doc, &demo_field(name, text)).unwrap().written);
+        assert!(crate::write_datasets_with(&mut doc, Some(&tpl), &demo_field(name, text), None).unwrap().written);
     }
     assert_eq!(read(&doc, "Line"), Some(FieldData::Text("xyz".into())));
     let data = crate::data_of(&doc).unwrap();
     assert_eq!(data.text_at(&som_to_path("data.GV_LINE1")), Some("xyz"));
     assert_eq!(data.text_at(&som_to_path("data.DemoPage.Other")), Some("new"));
     assert!(data.get(&som_to_path("data.DemoPage.Line")).is_none());
+}
+
+/// A reference must stop at an existing scope even when only an ancestor has the target.
+#[test]
+fn explicit_reference_stops_at_the_nearest_existing_data_scope() {
+    let template = r#"<subform name="Inner"><field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field></subform>"#;
+    let field = |text: &str| {
+        vec![FieldDatum {
+            obj: pdfcraft_cos::ObjRef::new(9000, 0),
+            name: "data[0].DemoPage[0].Inner[0].Alias[0]".into(),
+            data: FieldData::Text(text.into()),
+        }]
+    };
+    let mut doc = data_ref_form(template, "<Target>outer</Target><DemoPage><Target>middle</Target><Inner><Other>keep</Other></Inner></DemoPage>");
+    assert!(read_values(&doc, &field("")).is_empty());
+    assert!(write_datasets(&mut doc, &field("new")).unwrap().written);
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("data.Target")), Some("outer"));
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Target")), Some("middle"));
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Inner.Alias")), Some("new"));
+    let mut doc = data_ref_form(template, "<Target>outer</Target><DemoPage><Inner><Target>inner</Target></Inner></DemoPage>");
+    assert_eq!(read_values(&doc, &field(""))[0].1, FieldData::Text("inner".into()));
+    assert!(write_datasets(&mut doc, &field("updated")).unwrap().written);
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Inner.Target")), Some("updated"));
+    assert_eq!(data.text_at(&som_to_path("data.Target")), Some("outer"));
+}
+
+/// Each repeated scope must be resolved independently, not using the first row's association.
+#[test]
+fn explicit_reference_is_specific_to_each_existing_repeated_scope() {
+    let template = r#"<subform name="Row"><occur min="1" max="-1"/><field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field></subform>"#;
+    let field = |i: usize, text: &str| {
+        vec![FieldDatum {
+            obj: pdfcraft_cos::ObjRef::new(9000, 0),
+            name: format!("data[0].DemoPage[0].Row[{i}].Alias[0]"),
+            data: FieldData::Text(text.into()),
+        }]
+    };
+    let mut doc = data_ref_form(
+        template,
+        "<Target>outer</Target><DemoPage><Row><Target>first</Target></Row><Row><Other>second</Other></Row><Row><Target>third</Target></Row></DemoPage>",
+    );
+    let tpl = crate::template_of(&doc).unwrap();
+    let read = |doc: &Document, i| crate::read_values_with(doc, Some(&tpl), &field(i, "")).into_iter().map(|(_, v)| v).next();
+    assert_eq!(read(&doc, 0), Some(FieldData::Text("first".into())));
+    assert_eq!(read(&doc, 1), None);
+    assert_eq!(read(&doc, 2), Some(FieldData::Text("third".into())));
+    for (i, text) in [(0, "updated-first"), (1, "updated-second"), (2, "updated-third")] {
+        assert!(crate::write_datasets_with(&mut doc, Some(&tpl), &field(i, text), None).unwrap().written);
+    }
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Row[0].Target")), Some("updated-first"));
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Row[1].Alias")), Some("updated-second"));
+    assert!(data.get(&som_to_path("data.DemoPage.Row[1].Target")).is_none());
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Row[2].Target")), Some("updated-third"));
+    assert_eq!(data.text_at(&som_to_path("data.Target")), Some("outer"));
+    let doc = data_ref_form(template, "<DemoPage><Row><Other>first</Other></Row><Row><Target>second</Target></Row></DemoPage>");
+    assert!(read_values(&doc, &field(0, "")).is_empty());
+    assert_eq!(read_values(&doc, &field(1, ""))[0].1, FieldData::Text("second".into()));
+}
+
+#[test]
+fn explicit_reference_can_bind_in_an_unnamed_root() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform><field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><Target>old</Target></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    let field = |v: &str| vec![FieldDatum { obj: pdfcraft_cos::ObjRef::new(9000, 0), name: "Alias[0]".into(), data: FieldData::Text(v.into()) }];
+    assert_eq!(read_values(&doc, &field(""))[0].1, FieldData::Text("old".into()));
+    assert!(write_datasets(&mut doc, &field("new")).unwrap().written);
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("Target")), Some("new"));
+    assert!(data.get(&som_to_path("Alias")).is_none());
+}
+
+#[test]
+fn password_typed_in_an_unbound_subform_is_cleared_without_touching_unrelated_data() {
+    let template = r#"<field name="Secret"><ui><passwordEdit/></ui></field>"#;
+    let mut doc = data_ref_form(template, "<Secret>unrelated</Secret>");
+    assert!(!crate::has_password_values(&doc));
+    assert!(write_datasets(&mut doc, &demo_field("Secret", "typed-test-value")).unwrap().written);
+    assert!(crate::has_password_values(&doc));
+    assert_eq!(crate::clear_password_values(&mut doc).unwrap(), 1);
+    assert!(!crate::has_password_values(&doc));
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("data.Secret")), Some("unrelated"));
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Secret")), Some(""));
 }
 
 /// A field without a reference keeps its own scope, and a node several fields name is left alone.
@@ -2008,6 +2096,12 @@ fn a_password_bound_by_reference_is_cleared() {
     assert!(crate::has_password_values(&doc));
     crate::clear_password_values(&mut doc).unwrap();
     assert!(!String::from_utf8(xfa_bytes(&doc)).unwrap().contains("hunter2"));
+    assert!(write_datasets(&mut doc, &demo_field("Secret", "typed-test-value")).unwrap().written);
+    assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("data.PW")), Some("typed-test-value"));
+    assert!(crate::has_password_values(&doc));
+    assert_eq!(crate::clear_password_values(&mut doc).unwrap(), 1);
+    assert!(!crate::has_password_values(&doc));
+    assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("data.PW")), Some(""));
 }
 
 #[test]

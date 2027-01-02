@@ -75,12 +75,17 @@ pub fn som_to_path(som: &str) -> DataPath {
 /// area's parent, as Adobe's viewers write it. The template tells which segments are areas;
 /// segments it doesn't have (page-set objects, or a SOM from another template) are kept.
 pub fn data_path(tpl: &Template, som: &str) -> DataPath {
+    let path = default_data_path(tpl, som);
+    tpl.data_refs.get(&path).cloned().unwrap_or(path)
+}
+
+fn default_data_path(tpl: &Template, som: &str) -> DataPath {
     let mut out = DataPath::new();
-    // The template children the next segment is looked up in; `None` until the root matched,
-    // and again once a segment is not a container the template has.
-    let mut level: Option<&[Node]> = None;
+    // The children the next segment is looked up in; a named root must match first,
+    // whereas an unnamed root has no segment. None once a segment cannot be matched.
     let segments = som_to_path(som);
     let page_area_index = page_area_index(tpl, &segments);
+    let mut level: Option<&[Node]> = (tpl.root.common.name.is_none() && page_area_index.is_none()).then_some(tpl.root.children.as_slice());
     for (i, (name, index)) in segments.into_iter().enumerate() {
         // A page area's SOM index is the page made from it; see [`page_area_index`].
         let index = if i == 0 { page_area_index.unwrap_or(index) } else { index };
@@ -105,16 +110,6 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
             }
         }
     }
-    if !tpl.data_refs.is_empty() {
-        let names: Vec<String> = out.iter().map(|(name, _)| name.clone()).collect();
-        // Only the first instance of a repeating subform binds above it: the others would share its node.
-        if let Some((keep, rest)) = tpl.data_refs.get(&names)
-            && out.iter().skip(*keep).all(|(_, index)| *index == 0)
-        {
-            out.truncate(*keep);
-            out.extend(rest.iter().map(|name| (name.clone(), 0)));
-        }
-    }
     out
 }
 
@@ -122,38 +117,77 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
 /// ([`Template::data_refs`]). `$` is the data node of the nearest subform that has one, so a
 /// subform without data of its own is passed over (#5442). A reference to a node the data doesn't
 /// have, or that another field binds to, is left out: the field keeps its default path.
-pub(crate) fn resolve_data_refs(tpl: &Template, xdp: &str) -> std::collections::BTreeMap<Vec<String>, (usize, Vec<String>)> {
+pub(crate) fn resolve_data_refs(tpl: &Template, xdp: &str) -> std::collections::BTreeMap<DataPath, DataPath> {
     let objects = data_objects(tpl);
     let has_ref = |node: &Node| matches!(node, Node::Field(f) if !f.data_ref.is_empty());
     if !objects.iter().any(|(_, node)| has_ref(node)) {
         return Default::default();
     }
     let Some(data) = parse_datasets(xdp) else { return Default::default() };
-    let exists = |names: &[String]| !data.paths_named(names, 1).is_empty();
-    // How many objects bind to each path, by default or by reference.
+    // A reference may name many repeated data scopes. Bound both the number and the
+    // retained bytes of their indexed paths, including temporary target matches. A partial
+    // map could miss a collision, so fall back to default paths if the budget is exceeded.
+    const MAX_BINDING_BYTES: usize = 64 << 20;
+    let mut bytes = 0usize;
+    let names = |path: &DataPath| path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    // Preserve the conservative collision check by names across template objects. Each
+    // object contributes once for a target name path, even if it has several instances.
     let mut bound = std::collections::HashMap::<Vec<String>, usize>::new();
     let mut found = Vec::new();
     for (som, node) in &objects {
-        let names: Vec<String> = data_path(tpl, som).into_iter().map(|(name, _)| name).collect();
-        *bound.entry(names.clone()).or_default() += 1;
+        let path = default_data_path(tpl, som);
+        let path_names = names(&path);
+        *bound.entry(path_names.clone()).or_default() += 1;
         let Node::Field(f) = node else { continue };
-        if f.data_ref.is_empty() || exists(&names) {
+        if f.data_ref.is_empty() {
             continue;
         }
-        let target = (1..names.len()).rev().find_map(|keep| {
-            let target: Vec<String> = names.iter().take(keep).chain(&f.data_ref).cloned().collect();
-            exists(&target).then_some((keep, target))
-        });
-        if let Some((keep, target)) = target {
-            *bound.entry(target.clone()).or_default() += 1;
-            found.push((names, keep, target, f.data_ref.clone()));
+        let min = usize::from(tpl.root.common.name.is_some());
+        for keep in (min..path.len()).rev() {
+            // Later instances below the retained scope must not share the first instance's node.
+            if path[keep..].iter().any(|(_, i)| *i != 0) {
+                continue;
+            }
+            let target_names: Vec<String> = path_names.iter().take(keep).chain(&f.data_ref).cloned().collect();
+            let width = path_names.iter().chain(&target_names).fold(std::mem::size_of::<(DataPath, DataPath)>(), |n, name| {
+                n.saturating_add(name.len()).saturating_add(std::mem::size_of::<(String, usize)>())
+            });
+            let cap =
+                ((MAX_BINDING_BYTES.saturating_sub(bytes)) / width).min(crate::script::MAX_FORM_NODES.saturating_sub(found.len())).saturating_add(1);
+            let targets = data.paths_named(&target_names, cap);
+            if targets.len() == cap {
+                return Default::default();
+            }
+            let mut mapped = false;
+            for target in targets {
+                // Ref segments name the first instance, but retained subform segments can
+                // have their own distinct instance numbers.
+                if target[keep..].iter().any(|(_, i)| *i != 0) {
+                    continue;
+                }
+                let mut from = target[..keep].to_vec();
+                from.extend_from_slice(&path[keep..]);
+                // Resolve $ against the closest existing data scope, not the closest scope
+                // that happens to contain the target. An unnamed root has the data root as
+                // its scope; never climb past a named root.
+                let nearest = (min..from.len()).rev().find(|&n| data.get(&from[..n]).is_some());
+                if nearest != Some(keep) || data.get(&from).is_some() {
+                    continue;
+                }
+                bytes += width;
+                found.push((from, target));
+                mapped = true;
+            }
+            if mapped {
+                *bound.entry(target_names).or_default() += 1;
+            }
         }
     }
-    let alone = |names: &Vec<String>| bound.get(names) == Some(&1);
-    found.into_iter().filter(|(names, _, target, _)| alone(names) && alone(target)).map(|(names, keep, _, rest)| (names, (keep, rest))).collect()
+    let alone = |path: &DataPath| bound.get(&names(path)) == Some(&1);
+    found.into_iter().filter(|(path, target)| alone(path) && alone(target)).collect()
 }
 
-/// For a SOM path that starts at a page area (`Area[n].…`), the index its first segment takes in
+/// For a SOM path that starts at a page area (`Area[n].â€¦`), the index its first segment takes in
 /// the data path, `None` for any other path. Each page made from a page area has its own SOM
 /// index, so the master content repeated on each page (a page number, an office-use box) binds
 /// apart on every page. A field whose bind shares one data node (`match="global"`, or an

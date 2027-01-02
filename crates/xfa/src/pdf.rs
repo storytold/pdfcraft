@@ -23,7 +23,7 @@ use common::{
 pub(crate) use strip::USAGE_RIGHTS_REMOVED;
 use strip::drop_usage_rights;
 use strip::earlier_groups;
-pub use strip::{Stripped, XfaShape, existing_layout, strip, xfa_shape};
+pub use strip::{Stripped, XfaShape, existing_layout, strip, strip_with, xfa_shape};
 
 /// Private key on generated fields: the template's SOM path, so data can be put back.
 pub const SOM_KEY: &[u8] = b"PCSom";

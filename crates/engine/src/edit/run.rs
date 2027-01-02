@@ -252,6 +252,7 @@ pub(crate) struct EditCtx {
     /// A laid-out XFA form's template (`None`: not an XFA form, or JavaScript is off) and what
     /// its scripts produced.
     pub(crate) xfa: Option<Arc<pdfcraft_xfa::model::Template>>,
+    pub(crate) xfa_bindings: Option<Arc<pdfcraft_xfa::model::Template>>,
     pub(crate) xfa_out: js::JsOutput,
     /// The datasets stream this edit wrote (later writes in the edit replace it in place).
     pub(crate) xfa_datasets: Option<pdfcraft_cos::ObjRef>,
@@ -300,6 +301,20 @@ pub(crate) struct EditCtx {
 }
 
 impl EditCtx {
+    /// Import starts a new binding context. Do not retain paths into the old data,
+    /// or reactivate scripts that were disabled for this document.
+    fn rebind_xfa(&mut self, doc: &pdfcraft_cos::Document) -> Result<(), EditError> {
+        self.xfa_bindings = match pdfcraft_xfa::template_of(doc) {
+            Ok(tpl) => Some(Arc::new(tpl)),
+            Err(e) if self.xfa_bindings.is_some() => return Err(EditError::Write(e.to_string())),
+            Err(_) => None,
+        };
+        if self.xfa.is_some() {
+            self.xfa = self.xfa_bindings.clone();
+        }
+        Ok(())
+    }
+
     /// The field highlight (`app.runtimeHighlight`) the edit's next script reads: the field
     /// scripts' runner holds it while there is one (its scripts change it there), else the edit.
     pub(crate) fn highlight(&self) -> bool {
@@ -331,6 +346,7 @@ impl EditCtx {
             js: None,
             defer_reset_callbacks: false,
             xfa: None,
+            xfa_bindings: None,
             xfa_out: Default::default(),
             xfa_datasets: None,
             xfa_ran_away: false,
@@ -778,7 +794,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             // the field's format reads it more loosely (`18OCT16` in a `YYYYMMDD|DDMMMYY` field is
             // the 18th of October 2016, not a day of 2018).
             let laid_out = pdfcraft_xfa::xfa_shape(doc).is_some_and(|s| s.laid_out);
-            let typed = if laid_out { xfa::typed_date(doc, cx.xfa.as_deref(), name, value) } else { None };
+            let typed = if laid_out { xfa::typed_date(doc, cx.xfa_bindings.as_deref(), name, value) } else { None };
             set(doc, typed.as_ref().unwrap_or(value))?;
         }
         Edit::ApplyScriptChanges { changes } => match cx.js.as_mut() {
@@ -843,7 +859,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 };
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
                 let som = pdfcraft_xfa::fields_by_som(doc).into_iter().find(|(_, n)| n == name).map(|(s, _)| s).unwrap_or_else(|| name.clone());
-                let path = match cx.xfa.as_deref() {
+                let path = match cx.xfa_bindings.as_deref() {
                     Some(tpl) => pdfcraft_xfa::data_path(tpl, &som),
                     None => pdfcraft_xfa::som_to_path(&som),
                 };
@@ -1094,6 +1110,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                     let r = pdfcraft_xfa::import_data(doc, &text, expect_root.as_deref(), cx.xfa_datasets)
                         .map_err(|e| EditError::Write(e.to_string()))?;
                     cx.xfa_datasets = r.stream.or(cx.xfa_datasets);
+                    cx.rebind_xfa(doc)?;
                     cx.xfa_out.errors.extend(r.warnings);
                     cx.xfa_out.console.push(format!("Imported XFA data: {} node(s)", r.nodes));
                     xfa_after_data_change(doc, cx, true)?;

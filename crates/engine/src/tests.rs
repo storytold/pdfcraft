@@ -9244,6 +9244,85 @@ fn xfa_data_exports_imports_and_pictures_round_trip_through_the_session() {
     assert_eq!(d2.page_images(0).len(), 2);
 }
 
+/// Import replaces the context of explicit data references; a normal write keeps the context.
+#[test]
+fn xfa_explicit_data_reference_rebinds_after_import_and_history() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="Page" layout="tb">
+  <field name="Alias" w="3in" h="0.3in"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>
+  <field name="Other" w="3in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="Pin" w="3in" h="0.3in"><ui><passwordEdit/></ui><bind match="dataRef" ref="$.Secret"/></field>
+  <field name="Calculated" w="3in" h="0.3in"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">Alias.rawValue</script></calculate></field>
+ </subform>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Target>old</Target><Secret/></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let path = pdfcraft_xfa::som_to_path;
+    for (has_scripts, scripts_enabled) in [(true, true), (true, false), (false, true)] {
+        let config = if has_scripts {
+            xdp.to_string()
+        } else {
+            xdp.replace(r#"<calculate><script contentType="application/x-javascript">Alias.rawValue</script></calculate>"#, "")
+        };
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        s.set_javascript(scripts_enabled);
+        let id = s.open("binding.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&config)), None).unwrap();
+        let name = |s: &Session, n: &str| {
+            s.get(id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).unwrap().name.clone()
+        };
+        let value = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name(s, n)).unwrap().value.join("\n");
+        let set = |s: &mut Session, n: &str, v: &str| {
+            let field = name(s, n);
+            s.apply(id, Edit::SetFieldValue { name: field, value: FieldValue::Text(v.into()) }).unwrap();
+        };
+        let data = |s: &Session| pdfcraft_xfa::data_of(&s.get(id).unwrap().editor.as_ref().unwrap().cos).unwrap();
+        assert_eq!(value(&s, "Alias"), "old");
+        set(&mut s, "Other", "another");
+        set(&mut s, "Alias", "before");
+        set(&mut s, "Pin", "synthetic-password");
+        assert_eq!(data(&s).text_at(&path("form.Target")), Some("before"));
+        assert_eq!(data(&s).text_at(&path("form.Secret")), Some("synthetic-password"));
+        for bytes in [
+            s.save_bytes(id).unwrap(),
+            s.save_full_bytes(id).unwrap(),
+            s.recovery_snapshot(id).unwrap().bytes,
+            s.optimized_bytes(id, &optimize::Settings::default(), &[]).unwrap().0,
+        ] {
+            let saved = pdfcraft_cos::Document::open(bytes).unwrap();
+            assert_eq!(pdfcraft_xfa::data_of(&saved).unwrap().text_at(&path("form.Secret")), Some(""));
+        }
+        assert_eq!(data(&s).text_at(&path("form.Secret")), Some("synthetic-password"));
+        let imported = "<form><Page><Target>imported</Target><Secret/></Page></form>";
+        s.apply(id, Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(imported.as_bytes().to_vec()) }).unwrap();
+        assert_eq!(value(&s, "Alias"), "imported");
+        if has_scripts && scripts_enabled {
+            assert_eq!(value(&s, "Calculated"), "imported");
+        } else {
+            assert!(value(&s, "Calculated").is_empty());
+        }
+        assert!(s.apply(id, Edit::ImportData { name: "bad.xml".into(), bytes: Arc::new(b"<form><Page></form>".to_vec()) }).is_err());
+        assert_eq!(value(&s, "Alias"), "imported");
+        s.undo(id).unwrap();
+        assert_eq!(value(&s, "Alias"), "before");
+        s.redo(id).unwrap();
+        assert_eq!(value(&s, "Alias"), "imported");
+        set(&mut s, "Alias", "after");
+        assert_eq!(data(&s).text_at(&path("form.Page.Target")), Some("after"));
+        assert!(data(&s).get(&path("form.Target")).is_none());
+        let persisted = s.save_bytes(id).unwrap();
+        let other_id = s.open("imported.pdf", None, persisted, None).unwrap();
+        let reopened = s.get(other_id).unwrap().form.iter().find(|f| f.name == "Alias" || f.name.ends_with(".Alias[0]")).unwrap();
+        assert_eq!(reopened.value, vec!["after".to_string()]);
+        s.undo(id).unwrap();
+        s.undo(id).unwrap();
+        set(&mut s, "Alias", "restored");
+        assert_eq!(data(&s).text_at(&path("form.Target")), Some("restored"));
+        assert!(data(&s).get(&path("form.Page.Target")).is_none());
+    }
+}
+
 /// Importing data into a static form replaces every value, emptying the fields the file
 /// doesn't name, and pictures chosen for it reach its data.
 #[test]

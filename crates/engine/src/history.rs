@@ -123,7 +123,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
 }
 
 /// One undo/redo step: its label, the document state, its passwords, and what it changed.
-pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope);
+pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope, Option<std::sync::Arc<pdfcraft_xfa::model::Template>>);
 
 /// Editing state of a document (absent when the document cannot be edited yet, e.g. encrypted).
 #[derive(Clone)]

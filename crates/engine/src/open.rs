@@ -215,10 +215,11 @@ impl Session {
         // Acrobat; what they change is one more revision, still nothing to save.
         let mut script_output = js::JsOutput::default();
         let mut ran_away = false;
-        let xfa_template = match (&xfa, &cos) {
-            (Some(_), Ok(Ok(c))) => xfa::template(c),
+        let xfa_bindings = match &cos {
+            Ok(Ok(c)) if xfa.is_some() || info.xfa.is_some() => pdfcraft_xfa::template_of(c).ok().map(Arc::new),
             _ => None,
         };
+        let xfa_template = xfa_bindings.clone().filter(|t| xfa.is_some() && pdfcraft_xfa::has_scripts(t));
         let (bytes, info, cos) = match (&xfa, cos) {
             (Some(_), Ok(Ok(cos))) if !context.js_off => match xfa_template.clone() {
                 Some(tpl) => {
@@ -299,6 +300,7 @@ impl Session {
             Self::build_document(context, DocumentOpenData { name, path, bytes, info, structure: cos, render_password, password, xfa, as_opened });
         // A script that ran away on open turns the form's scripts off for this document.
         document.xfa_template = if ran_away { None } else { xfa_template };
+        document.xfa_bindings = xfa_bindings;
         document.js_output.append(script_output);
         if ran_away {
             document.xfa_scripts_off = true;
@@ -404,6 +406,7 @@ impl Session {
             live: Default::default(),
             xfa,
             xfa_template: None,
+            xfa_bindings: None,
             xfa_scripts_off: false,
             xfa_exited: Default::default(),
             xfa_ran_away: Default::default(),

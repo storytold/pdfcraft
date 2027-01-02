@@ -883,9 +883,9 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
-    /// Where fields with an explicit data reference bind, by the names of the data path they would
-    /// have without it: how many of its segments are kept, and the names that follow them.
-    pub data_refs: std::collections::BTreeMap<Vec<String>, (usize, Vec<String>)>,
+    /// Where fields with an explicit data reference bind, by their default indexed data path.
+    /// An instance binds only to a target resolved in that instance's data scope.
+    pub data_refs: std::collections::BTreeMap<crate::data::DataPath, crate::data::DataPath>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }

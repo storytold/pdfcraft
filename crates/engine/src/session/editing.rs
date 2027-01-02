@@ -184,6 +184,7 @@ impl Session {
         let is_xfa = doc.info.xfa.is_some();
         let scope = scope_of(&edit);
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
+        cx.xfa_bindings = doc.xfa_bindings.clone();
         if !js_off {
             cx.xfa = doc.xfa_template.clone();
         }
@@ -359,7 +360,7 @@ impl Session {
         // XFA forms keep their values in the datasets packet too, for Adobe's viewers.
         let mut xfa_notes = Vec::new();
         if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
-            let (tpl, datasets) = (cx.xfa.as_deref(), &mut cx.xfa_datasets);
+            let (tpl, datasets) = (cx.xfa_bindings.as_deref(), &mut cx.xfa_datasets);
             xfa_notes = guard(|| xfa_sync_datasets(&mut next, tpl, datasets))
                 .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                 .map_err(EditError::Write)
@@ -402,7 +403,11 @@ impl Session {
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.undo.push((label, previous, previous_keys, scope));
+        let previous_bindings = std::mem::replace(&mut doc.xfa_bindings, cx.xfa_bindings.clone());
+        if doc.xfa_template.is_some() {
+            doc.xfa_template = doc.xfa_bindings.clone();
+        }
+        editor.undo.push((label, previous, previous_keys, scope, previous_bindings));
         if editor.undo.len() > MAX_UNDO {
             editor.undo.remove(0);
         }
@@ -414,10 +419,14 @@ impl Session {
             discard_edit_callbacks(&cx);
             // Roll back: the edit produced something we cannot display.
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _)) = ed.undo.pop()
+                && let Some((_, prev, keys, _, bindings)) = ed.undo.pop()
             {
                 ed.cos = prev;
                 ed.keys = keys;
+                doc.xfa_bindings = bindings;
+                if doc.xfa_template.is_some() {
+                    doc.xfa_template = doc.xfa_bindings.clone();
+                }
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -455,19 +464,27 @@ impl Session {
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
-        let (label, prev, keys, scope) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        let (label, prev, keys, scope, bindings) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
         let current = std::mem::replace(&mut editor.cos, prev);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.redo.push((label.clone(), current, current_keys, scope));
+        let current_bindings = std::mem::replace(&mut doc.xfa_bindings, bindings);
+        if doc.xfa_template.is_some() {
+            doc.xfa_template = doc.xfa_bindings.clone();
+        }
+        editor.redo.push((label.clone(), current, current_keys, scope, current_bindings));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope)) = ed.redo.pop()
+                && let Some((label, current, current_keys, scope, bindings)) = ed.redo.pop()
             {
                 let prev = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
-                ed.undo.push((label, prev, keys, scope));
+                let current_bindings = std::mem::replace(&mut doc.xfa_bindings, bindings);
+                if doc.xfa_template.is_some() {
+                    doc.xfa_template = doc.xfa_bindings.clone();
+                }
+                ed.undo.push((label, prev, keys, scope, current_bindings));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -478,7 +495,7 @@ impl Session {
         doc.edit_notices.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
-            && let Some((_, previous, _, _)) = editor.redo.last()
+            && let Some((_, previous, _, _, _)) = editor.redo.last()
         {
             sync_script_history(doc, previous, &editor.cos);
         }
@@ -492,19 +509,27 @@ impl Session {
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
-        let (label, next, keys, scope) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        let (label, next, keys, scope, bindings) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
         let current = std::mem::replace(&mut editor.cos, next);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.undo.push((label.clone(), current, current_keys, scope));
+        let current_bindings = std::mem::replace(&mut doc.xfa_bindings, bindings);
+        if doc.xfa_template.is_some() {
+            doc.xfa_template = doc.xfa_bindings.clone();
+        }
+        editor.undo.push((label.clone(), current, current_keys, scope, current_bindings));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope)) = ed.undo.pop()
+                && let Some((label, current, current_keys, scope, bindings)) = ed.undo.pop()
             {
                 let next = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
-                ed.redo.push((label, next, keys, scope));
+                let current_bindings = std::mem::replace(&mut doc.xfa_bindings, bindings);
+                if doc.xfa_template.is_some() {
+                    doc.xfa_template = doc.xfa_bindings.clone();
+                }
+                ed.redo.push((label, next, keys, scope, current_bindings));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -515,7 +540,7 @@ impl Session {
         doc.edit_notices.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
-            && let Some((_, previous, _, _)) = editor.undo.last()
+            && let Some((_, previous, _, _, _)) = editor.undo.last()
         {
             sync_script_history(doc, previous, &editor.cos);
         }

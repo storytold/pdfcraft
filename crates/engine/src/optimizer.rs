@@ -58,6 +58,7 @@ pub type Optimized = (Arc<Vec<u8>>, OptimizeReport);
 /// What an optimization needs, independent of the session.
 pub struct OptimizeJob {
     cos: pdfcraft_cos::Document,
+    xfa_bindings: Option<Arc<pdfcraft_xfa::model::Template>>,
     settings: optimize::Settings,
     discard: Vec<Hidden>,
     opts: SaveOptions,
@@ -74,6 +75,7 @@ impl Session {
         let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         Ok(OptimizeJob {
             cos: editor.cos.clone(),
+            xfa_bindings: doc.xfa_bindings.clone(),
             settings: settings.clone(),
             discard: discard.to_vec(),
             opts: SaveOptions {
@@ -94,10 +96,10 @@ impl OptimizeJob {
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, settings, discard, opts } = self;
+        let OptimizeJob { mut cos, xfa_bindings, settings, discard, opts } = self;
         // Like every file written, without the values of Password-flag fields (#3926, #3944).
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
-        pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
+        pdfcraft_xfa::clear_password_values_with(&mut cos, xfa_bindings.as_deref()).map_err(|e| EditError::Write(e.to_string()))?;
         let mut step = |stage| if progress(stage) { Ok(()) } else { Err(EditError::Cancelled) };
         let discarded = if discard.is_empty() {
             Vec::new()
