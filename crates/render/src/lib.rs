@@ -23,7 +23,8 @@ pub use inspect::{
     Annot3d, Annotation, Attachment, AttachmentSource, DestView, Dimension3d, DocInfo, Field, FieldKind, FontInfo, Format3d, Layer, LayerItem,
     LayerOp, LayerRow, Link, LinkTarget, MAX_GROUP_DEPTH, OutlineItem, PageInfo, PageTransition, Popup, Portfolio, PortfolioView, Projection3d,
     RemoteDestination, ReviewStates, TransitionStyle, View3d, Xfa, annot_3d, attachment_data, check_pages, fill_group_text, group_primaries, inspect,
-    inspect_fonts, link_replies, looks_like_pdf, named_destination, page_count, pretty_date, thread_tops, upright_rect,
+    inspect_fonts, link_replies, looks_like_pdf, named_destination, page_count, page_objects, page_tree_node_attributes, pretty_date, thread_tops,
+    upright_rect,
 };
 pub use link_area::{MAX_LINK_QUADS, MAX_URI_BASE_BYTES, link_quads, quad_contains, resolve_uri};
 pub use pixels::Pixels;
