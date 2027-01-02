@@ -283,12 +283,15 @@ impl PdfCraftApp {
     }
 
     /// Remove tab `index` but not its document, which another tab still shows. When it was the
-    /// active tab, that other tab of the document becomes active.
+    /// active tab, that other tab of the document becomes active. A group it leaves empty goes too.
     fn drop_view(&mut self, index: usize) {
-        let Some((key, id)) = self.views.get(index).map(|v| (v.pane.key, v.id)) else { return };
+        let Some((key, id, group)) = self.views.get(index).map(|v| (v.pane.key, v.id, v.group)) else { return };
         let active = self.active_key();
         self.views.remove(index);
         self.active = if active == Some(key) { self.views.iter().position(|v| v.id == id) } else { active.and_then(|k| self.tab_with_key(k)) };
+        if let Some(g) = group {
+            self.cleanup_empty_group(g);
+        }
     }
 
     /// Tab `index`'s right-click Split right (or Split down). The tab the main pane shows gets a
@@ -348,24 +351,74 @@ impl PdfCraftApp {
     }
 
     /// End split view: the second pane's tabs join the main strip, except second views of
-    /// documents the main pane has open already, which close.
+    /// documents the main pane has open already, which close ([`Self::close_one_view`]).
     pub fn unsplit(&mut self) {
         self.panes.split = None;
+        let mut both_left = Vec::new();
         for i in (0..self.views.len()).rev() {
-            let Some((id, place)) = self.views.get(i).map(|v| (v.id, v.pane.place)) else { continue };
+            let Some((id, key, place)) = self.views.get(i).map(|v| (v.id, v.pane.key, v.pane.place)) else { continue };
             if place != Place::Second {
                 continue;
             }
-            if self.views.iter().any(|v| v.id == id && v.pane.place == Place::Main) {
-                self.drop_view(i);
-            } else if let Some(v) = self.views.get_mut(i) {
+            if let Some(main) = self.views.iter().position(|v| v.id == id && v.pane.place == Place::Main)
+                && self.close_one_view(i, main)
+            {
+                both_left.push(key);
+            }
+            if let Some(v) = self.tab_with_key(key).and_then(|i| self.views.get_mut(i)) {
                 v.pane.place = Place::Main;
             }
         }
+        for key in both_left {
+            self.settle_in_strip(key);
+        }
+    }
+
+    /// Tab `key` joined a strip that shows its document already, with the same pin and group: it goes
+    /// among the strip's pinned tabs, or next to its group.
+    fn settle_in_strip(&mut self, key: u64) {
+        let Some(index) = self.tab_with_key(key) else { return };
+        if self.views[index].pinned {
+            self.set_tab_pinned(index, true);
+        } else if let Some(group) = self.views[index].group {
+            self.add_tab_to_group(index, group);
+        }
+    }
+
+    /// Tabs `closing` and `other` show the same document and one of them is enough: `closing`
+    /// closes, or `other` when only `closing` holds typing that isn't in the document yet, which
+    /// would go with it. The tab that is left then takes the closed one's place in the strip, with its
+    /// pin and group, and stays the active tab when it was. When both hold some, both stay, and this
+    /// returns true.
+    fn close_one_view(&mut self, closing: usize, other: usize) -> bool {
+        if !self.has_unsaved_typing(closing) {
+            self.drop_view(closing);
+        } else if !self.has_unsaved_typing(other) {
+            let active = self.active_key();
+            let Some(kept) = self.views.get(closing).map(|v| v.pane.key) else { return false };
+            let Some(dropped) = self.views.get(other).map(|v| v.pane.key) else { return false };
+            self.views.swap(closing, other);
+            // The kept view (now at `other`) takes the closed one's place in the strip, with its pin and group.
+            let (pinned, group) = (self.views[closing].pinned, self.views[closing].group);
+            let old_group = self.views[other].group;
+            self.views[other].pinned = pinned;
+            self.views[other].group = group;
+            self.drop_view(closing);
+            // The active tab stays the same view; when the closed one was active, the kept one is.
+            let active = if active == Some(dropped) { Some(kept) } else { active };
+            self.active = active.and_then(|k| self.tab_with_key(k));
+            if let Some(g) = old_group {
+                self.cleanup_empty_group(g);
+            }
+        } else {
+            return true;
+        }
+        false
     }
 
     /// Move tab `index` to `place` and make it active. A pane that shows its document already
-    /// keeps the view it has, and the moving one closes. Returns the tab's index afterwards.
+    /// keeps the view it has, and the moving one closes, unless it holds typing
+    /// ([`Self::close_one_view`]). Returns the tab's index afterwards.
     pub fn move_tab_to(&mut self, index: usize, place: Place) -> Option<usize> {
         let (id, key, from) = self.views.get(index).map(|v| (v.id, v.pane.key, v.pane.place))?;
         if from == place {
@@ -375,19 +428,26 @@ impl PdfCraftApp {
         if place == Place::Second && self.panes.split.is_none() {
             self.panes.split = Some(Split::new(false));
         }
+        let mut both_left = false;
         if let Some(there) = self.views.iter().position(|v| v.id == id && v.pane.place == place && v.pane.key != key) {
             let keep = self.views.get(there).map(|v| v.pane.key);
-            self.drop_view(index);
-            self.active = keep.and_then(|k| self.tab_with_key(k));
-            return self.active;
+            both_left = self.close_one_view(index, there);
+            if self.tab_with_key(key).is_none() {
+                self.active = keep.and_then(|k| self.tab_with_key(k));
+                return self.active;
+            }
         }
+        let index = self.tab_with_key(key)?;
         if let Some(v) = self.views.get_mut(index) {
             v.pane.place = place;
             v.pane.placed = true;
         }
         self.active = Some(index);
         self.combine_tab.focused = false;
-        Some(index)
+        if both_left {
+            self.settle_in_strip(key);
+        }
+        self.tab_with_key(key)
     }
 
     /// Quitting with unsaved documents: one tab per document first, so each document is asked

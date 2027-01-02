@@ -9,6 +9,8 @@ use egui_kittest::Harness;
 use pdfcraft_ui_egui::PdfCraftApp;
 use pdfcraft_ui_egui::panes::Place;
 
+use crate::support::AppHarness as _;
+
 fn harness() -> Harness<'static, PdfCraftApp> {
     harness_over(crate::support::host_with(Arc::new(InlineJobs), Arc::new(ScriptedFiles::new())))
 }
@@ -124,4 +126,71 @@ fn save_in_the_second_pane_keeps_its_typing() {
     let s = h.state();
     assert!(!s.session.get(s.views[second].id).unwrap().dirty, "and wrote it");
     assert!(files.file(&out).is_some_and(|bytes| !bytes.is_empty()));
+}
+
+/// Text typed in a new text box in the second pane, with the same document in both, is still there
+/// when the panes become one: ending split view, or moving the tab to the first pane, closes the
+/// other view instead. It used to close the view that held the text, without a word.
+#[test]
+fn ending_split_view_keeps_the_text_typed_in_the_second_pane() {
+    for end_split in [true, false] {
+        let mut h = harness();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+        h.run_steps(4);
+        let second = 1;
+        assert_eq!(h.state().active, Some(second));
+        assert!(h.execute("edit.text"));
+        h.run_steps(4);
+        let page = h.state().views[second].page_screen_rect(0).expect("the second pane shows the page");
+        click(&mut h, page.lerp_inside(egui::vec2(0.13, 0.75)));
+        h.event(egui::Event::Text("Typed in the second pane".into()));
+        h.run_steps(2);
+        let typed = |h: &Harness<'static, PdfCraftApp>, view: usize| h.state().views[view].session.content.draft.as_ref().map(|d| d.text.clone());
+        assert_eq!(typed(&h, second).as_deref(), Some("Typed in the second pane"));
+
+        if end_split {
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+        } else {
+            h.state_mut().move_tab_to(second, Place::Main);
+        }
+        h.run_steps(4);
+        assert_eq!(h.state().views.iter().map(|v| v.place()).collect::<Vec<_>>(), [Place::Main], "one tab is left");
+
+        // Save puts what is being typed into the document before it asks where to write.
+        h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        h.run_steps(4);
+        let s = h.state();
+        let added = s.session.get(s.views[0].id).unwrap().added();
+        let kept = added.iter().any(|a| matches!(&a.content, pdfcraft_engine::AddedContent::Text(t) if t.text == "Typed in the second pane"));
+        assert!(kept, "ending split view: {end_split}");
+    }
+}
+
+/// The tab that is left takes the place of the one that closes: a document doesn't move to the end
+/// of the strip because its second view is the one kept.
+#[test]
+fn the_view_kept_after_split_view_keeps_the_documents_place_in_the_strip() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "after.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+    h.state_mut().active = Some(0);
+    h.run_steps(4);
+    let ids: Vec<_> = h.state().views.iter().map(|v| v.id).collect();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    let second = 2;
+    assert_eq!((h.state().active, h.state().views[second].id), (Some(second), ids[0]));
+    assert!(h.execute("edit.text"));
+    h.run_steps(4);
+    let page = h.state().views[second].page_screen_rect(0).expect("the second pane shows the page");
+    click(&mut h, page.lerp_inside(egui::vec2(0.13, 0.75)));
+    h.event(egui::Event::Text("Typed in the second pane".into()));
+    h.run_steps(2);
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    let s = h.state();
+    assert_eq!(s.views.iter().map(|v| v.id).collect::<Vec<_>>(), ids, "the strip keeps its order");
+    assert_eq!(s.active, Some(0), "the tab in use stays in use");
+    assert_eq!(s.views[0].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("Typed in the second pane"));
 }
