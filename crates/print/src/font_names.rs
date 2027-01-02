@@ -235,14 +235,13 @@ fn rewrite_program(doc: &mut Document, program: ObjRef, about: &Program, budget:
     let Object::Stream(stream) = object.as_ref() else { return Rewritten::No };
     let Ok(bytes) = budget.decode_within(stream, MAX_PROGRAM) else { return Rewritten::No };
     let completed = completed_sfnt(&bytes);
-    let mut renamed = renamed_sfnt(&bytes, &about.name);
     // Only a `name` table that is all there is renamed: completing one that is cut makes up its
     // records, and the PDF would say a name the program doesn't have.
-    if renamed.is_some()
-        && let Some(whole) = &completed
-    {
-        renamed = renamed_sfnt(whole, &about.name);
-    }
+    let renamed = match &completed {
+        Some(whole) if has_whole_name_table(&bytes) => renamed_sfnt(whole, &about.name),
+        Some(_) => None,
+        None => renamed_sfnt(&bytes, &about.name),
+    };
     let rewritten = if renamed.is_some() { Rewritten::Renamed } else { Rewritten::Completed };
     let Some(program_data) = renamed.or(completed) else { return Rewritten::No };
     let mut dict = stream.dict.clone();
@@ -303,6 +302,15 @@ pub(crate) fn completed_sfnt(program: &[u8]) -> Option<Vec<u8>> {
     whole.extend_from_slice(program);
     whole.resize(end, 0);
     Some(whole)
+}
+
+/// Whether `program` holds its `name` table to the last byte.
+fn has_whole_name_table(program: &[u8]) -> bool {
+    let end = || {
+        let entry = (0..table_count(program)?).map(|i| 12 + i * 16).rfind(|at| program.get(*at..*at + 4) == Some(b"name"))?;
+        u32_at(program, entry + 8)?.checked_add(u32_at(program, entry + 12)?)
+    };
+    end().and_then(|end| usize::try_from(end).ok()).is_some_and(|end| end <= program.len())
 }
 
 /// `program` with the identity records of its `name` table saying `name`. The new table goes

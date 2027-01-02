@@ -253,6 +253,23 @@ fn a_program_cut_short_goes_to_windows_with_every_table_inside_it() {
     }
 }
 
+/// A table stored far past the cut does not keep a font with a whole `name` table from its new name.
+#[test]
+fn a_program_cut_before_its_head_table_is_renamed() {
+    const GAP: usize = 200_000;
+    let at = entry_of(INTER, b"head");
+    let mut program = INTER.to_vec();
+    program[at + 8..at + 12].copy_from_slice(&((INTER.len() + GAP) as u32).to_be_bytes());
+    let fonts = true_type_fonts(&spooled_pdf(&print_ready_with(&program, INTER), true));
+    for (name, _, program, length1) in &fonts {
+        assert!(name.starts_with("AAAAAA+PdfCraftPrint"), "{name}");
+        assert_eq!(*length1, program.len() as i64, "{name}");
+        assert!(program.len() >= table_end(program, b"head"), "{name} is completed");
+        assert!(name_of(program, StringId::FAMILY_NAME).unwrap().starts_with("PdfCraftPrint"), "{name}");
+    }
+    assert_eq!(fonts.len(), 2);
+}
+
 #[test]
 fn a_program_whose_name_table_is_cut_is_completed_under_its_old_name() {
     let end = table_end(INTER, b"name");
