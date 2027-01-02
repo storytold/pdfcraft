@@ -7048,6 +7048,7 @@ dependencies = [
 name = "pdfcraft-preflight"
 version = "0.24.0"
 dependencies = [
+ "chrono",
  "craft-cms",
  "craft-xml",
  "flate2",

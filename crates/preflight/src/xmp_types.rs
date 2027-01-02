@@ -923,20 +923,24 @@ fn real(v: &str) -> bool {
     }
 }
 
+fn parse_digits(s: &str, len: usize) -> Option<u32> {
+    if s.len() == len && digits(s) { s.parse().ok() } else { None }
+}
+
 /// ISO 16684-1 8.2.1.2: YYYY, YYYY-MM, YYYY-MM-DD, or a date with hh:mm, hh:mm:ss or hh:mm:ss.s
 /// and an optional time zone (Z, +hh:mm, -hh:mm).
 fn date(v: &str) -> bool {
-    let num = |s: &str, len: usize, max: u32| s.len() == len && digits(s) && s.parse::<u32>().is_ok_and(|n| n <= max);
-    let in_range = |s: &str, min: u32, max: u32| num(s, 2, max) && s.parse::<u32>().is_ok_and(|n| n >= min);
     let (day, time) = match v.split_once('T') {
         Some((d, t)) => (d, Some(t)),
         None => (v, None),
     };
     let parts: Vec<&str> = day.split('-').collect();
     let day_ok = match parts.as_slice() {
-        [y] => num(y, 4, 9999),
-        [y, m] => num(y, 4, 9999) && in_range(m, 1, 12),
-        [y, m, d] => num(y, 4, 9999) && in_range(m, 1, 12) && in_range(d, 1, 31),
+        [y] => parse_digits(y, 4).is_some(),
+        [y, m] => parse_digits(y, 4).and_then(|y| chrono::NaiveDate::from_ymd_opt(i32::try_from(y).ok()?, parse_digits(m, 2)?, 1)).is_some(),
+        [y, m, d] => parse_digits(y, 4)
+            .and_then(|y| chrono::NaiveDate::from_ymd_opt(i32::try_from(y).ok()?, parse_digits(m, 2)?, parse_digits(d, 2)?))
+            .is_some(),
         _ => false,
     };
     let Some(time) = time else { return day_ok };
@@ -949,13 +953,17 @@ fn date(v: &str) -> bool {
     };
     let zone_ok = match zone {
         "" | "Z" => true,
-        z => z.strip_prefix(['+', '-']).and_then(|z| z.split_once(':')).is_some_and(|(h, m)| num(h, 2, 23) && num(m, 2, 59)),
+        z => z
+            .strip_prefix(['+', '-'])
+            .and_then(|z| z.split_once(':'))
+            .is_some_and(|(h, m)| parse_digits(h, 2).is_some_and(|h| h <= 23) && parse_digits(m, 2).is_some_and(|m| m <= 59)),
     };
     let clock_ok = match clock.split(':').collect::<Vec<_>>().as_slice() {
-        [h, m] => num(h, 2, 23) && num(m, 2, 59),
+        [h, m] => parse_digits(h, 2).and_then(|h| chrono::NaiveTime::from_hms_opt(h, parse_digits(m, 2)?, 0)).is_some(),
         [h, m, s] => {
             let (whole, fraction) = s.split_once('.').map_or((*s, None), |(w, f)| (w, Some(f)));
-            num(h, 2, 23) && num(m, 2, 59) && num(whole, 2, 59) && fraction.is_none_or(digits)
+            fraction.is_none_or(digits)
+                && parse_digits(h, 2).and_then(|h| chrono::NaiveTime::from_hms_opt(h, parse_digits(m, 2)?, parse_digits(whole, 2)?)).is_some()
         }
         _ => false,
     };

@@ -222,25 +222,61 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn parse_two_digits(s: &str) -> Option<u32> {
+    if s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
+}
+
+fn parse_tz_offset(rest: &str) -> Option<(u32, u32)> {
+    if let Some((h, m)) = rest.split_once('\'') {
+        if m.is_empty() {
+            return Some((parse_two_digits(h)?, 0));
+        }
+        let m = m.strip_suffix('\'').unwrap_or(m);
+        return Some((parse_two_digits(h)?, parse_two_digits(m)?));
+    }
+    if let Some((h, m)) = rest.split_once(':') {
+        return Some((parse_two_digits(h)?, parse_two_digits(m)?));
+    }
+    match rest.len() {
+        2 => Some((parse_two_digits(rest)?, 0)),
+        4 => Some((parse_two_digits(rest.get(..2)?)?, parse_two_digits(rest.get(2..)?)?)),
+        _ => None,
+    }
+}
+
+fn pdf_tz(rest: &str) -> Option<String> {
+    match rest {
+        "" | "Z" | "Z00'00'" | "Z00'00" => Some("Z".to_string()),
+        _ => {
+            let (sign, rest) = match rest.strip_prefix('+') {
+                Some(r) => ('+', r),
+                None => ('-', rest.strip_prefix('-')?),
+            };
+            let (hh, mm) = parse_tz_offset(rest)?;
+            if hh > 23 || mm > 59 {
+                return None;
+            }
+            Some(format!("{sign}{hh:02}:{mm:02}"))
+        }
+    }
+}
+
 /// A PDF date (`D:YYYYMMDDHHmmSSOHH'mm'`) as an XMP (ISO 8601) date.
 pub fn iso_date(pdf: &str) -> Option<String> {
-    let d = pdf.trim().trim_start_matches("D:");
-    let digits: String = d.chars().take_while(char::is_ascii_digit).collect();
-    if digits.len() < 4 {
+    let d = pdf.trim();
+    let d = d.strip_prefix("D:").unwrap_or(d);
+    let digit_end = d.bytes().take_while(u8::is_ascii_digit).count();
+    let (digits, rest) = d.split_at_checked(digit_end)?;
+    if !matches!(digits.len(), 4 | 6 | 8 | 10 | 12 | 14) {
         return None;
     }
-    let part = |a: usize, b: usize, def: &str| digits.get(a..b).unwrap_or(def).to_string();
-    let (y, mo, da, h, mi, s) = (part(0, 4, "0000"), part(4, 6, "01"), part(6, 8, "01"), part(8, 10, "00"), part(10, 12, "00"), part(12, 14, "00"));
-    let rest = &d[digits.len()..];
-    let tz = match rest.chars().next() {
-        Some('Z') | None => "Z".to_string(),
-        Some(sign @ ('+' | '-')) => {
-            let t: String = rest[1..].chars().filter(char::is_ascii_digit).collect();
-            format!("{sign}{}:{}", t.get(0..2).unwrap_or("00"), t.get(2..4).unwrap_or("00"))
-        }
-        _ => "Z".to_string(),
-    };
-    Some(format!("{y}-{mo}-{da}T{h}:{mi}:{s}{tz}"))
+    let part = |range: std::ops::Range<usize>, default: u32| -> Option<u32> { digits.get(range).map_or(Some(default), |s| s.parse().ok()) };
+    let (y, mo, da) = (part(0..4, 0)?, part(4..6, 1)?, part(6..8, 1)?);
+    let (h, mi, s) = (part(8..10, 0)?, part(10..12, 0)?, part(12..14, 0)?);
+    chrono::NaiveDate::from_ymd_opt(i32::try_from(y).ok()?, mo, da)?;
+    chrono::NaiveTime::from_hms_opt(h, mi, s)?;
+    let tz = pdf_tz(rest)?;
+    Some(format!("{y:04}-{mo:02}-{da:02}T{h:02}:{mi:02}:{s:02}{tz}"))
 }
 
 fn info(doc: &Document, key: &str) -> Option<String> {
@@ -315,6 +351,37 @@ mod tests {
         assert_eq!(iso_date("D:20240105").as_deref(), Some("2024-01-05T00:00:00Z"));
         assert_eq!(iso_date("D:20240105120000Z").as_deref(), Some("2024-01-05T12:00:00Z"));
         assert_eq!(iso_date("junk"), None);
+    }
+
+    #[test]
+    fn pdf_dates_reject_impossible_calendar_dates_and_times() {
+        assert_eq!(iso_date("D:20240229120000Z").as_deref(), Some("2024-02-29T12:00:00Z"));
+        assert_eq!(iso_date("D:20000229").as_deref(), Some("2000-02-29T00:00:00Z"));
+        assert_eq!(iso_date("D:2024").as_deref(), Some("2024-01-01T00:00:00Z"));
+        assert_eq!(iso_date("D:202402").as_deref(), Some("2024-02-01T00:00:00Z"));
+        assert_eq!(iso_date("D:20240105093000-05'30").as_deref(), Some("2024-01-05T09:30:00-05:30"));
+        assert_eq!(iso_date("D:20240105120000Z00'00'").as_deref(), Some("2024-01-05T12:00:00Z"));
+        for bad in [
+            "D:20230229",
+            "D:20240230",
+            "D:20240431",
+            "D:19000229",
+            "D:20241301",
+            "D:20240001",
+            "D:20240100",
+            "D:2024023",
+            "D:20240101250000Z",
+            "D:20240101126000Z",
+            "D:20240101120060Z",
+            "D:20240101120000+25'00'",
+            "D:20240101120000+01'60'",
+            "D:20240101120000+1'00'",
+            "D:20240101120000+",
+            "D:20240101120000Zbad",
+            "D:20240101garbage",
+        ] {
+            assert_eq!(iso_date(bad), None, "{bad}");
+        }
     }
 }
 
