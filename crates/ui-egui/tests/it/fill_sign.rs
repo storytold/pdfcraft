@@ -1002,7 +1002,7 @@ fn signing_draws_a_signature_once_and_places_it() {
     h.run_steps(2);
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    assert!(h.state().signature.is_some());
+    assert!(h.state().signatures.active().is_some());
     assert!(!pad_open(&h));
     click(&mut h, 60.0, 100.0);
     assert!(items(&h).iter().any(|(t, _)| t == "Ink"));
@@ -1012,7 +1012,7 @@ fn signing_draws_a_signature_once_and_places_it() {
     let mut again = crate::control::new_app();
     again.set_option(&egui::Context::default(), "language", "en").unwrap();
     restore_from(&mut again, h.state());
-    assert!(again.signature.is_some());
+    assert!(again.signatures.active().is_some());
 }
 
 #[test]
@@ -1026,7 +1026,7 @@ fn typed_signatures_and_initials() {
     assert!(shows(&h, "Grace Hopper"), "the pad shows the author's name");
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    assert_eq!(h.state().signature, Some(SavedSig::Typed("Grace Hopper".into())));
+    assert_eq!(h.state().signatures.active().cloned(), Some(SavedSig::Typed("Grace Hopper".into())));
     click(&mut h, 60.0, 100.0);
     assert!(items(&h).iter().any(|(t, _)| t == "Stamp"), "typed signatures are filled outlines");
     assert_eq!(h.state().quick_tool, QuickTool::Select);
@@ -1043,15 +1043,15 @@ fn typed_signatures_and_initials() {
     let mut again = crate::control::new_app();
     again.set_option(&egui::Context::default(), "language", "en").unwrap();
     restore_from(&mut again, h.state());
-    assert_eq!(again.signature, h.state().signature);
-    assert_eq!(again.initials, Some(SavedSig::Typed("GH".into())));
+    assert_eq!(again.signatures.active().cloned(), h.state().signatures.active().cloned());
+    assert_eq!(again.initials.active().cloned(), Some(SavedSig::Typed("GH".into())));
 }
 
 #[test]
 fn changing_saved_signatures_and_initials_preserves_placed_marks() {
     let mut h = harness();
-    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
-    h.state_mut().initials = Some(SavedSig::Typed("AL".into()));
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
+    h.state_mut().initials.set_active(Some(SavedSig::Typed("AL".into())));
     h.execute("sign.fill.signature");
     h.run_steps(2);
     assert!(!pad_open(&h), "Sign still reuses the saved signature");
@@ -1071,8 +1071,8 @@ fn changing_saved_signatures_and_initials_preserves_placed_marks() {
     h.run_steps(2);
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    assert_eq!(h.state().signature, Some(SavedSig::Typed("Grace Hopper".into())));
-    assert_eq!(h.state().initials, Some(SavedSig::Typed("AL".into())));
+    assert_eq!(h.state().signatures.active().cloned(), Some(SavedSig::Typed("Grace Hopper".into())));
+    assert_eq!(h.state().initials.active().cloned(), Some(SavedSig::Typed("AL".into())));
     assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Signature));
     assert_eq!(format!("{:?}", h.state().session.get(h.state().views[0].id).unwrap().info.annotations), original);
     click(&mut h, 40.0, 200.0);
@@ -1095,8 +1095,8 @@ fn changing_saved_signatures_and_initials_preserves_placed_marks() {
     let mut again = crate::control::new_app();
     again.set_option(&egui::Context::default(), "language", "en").unwrap();
     restore_from(&mut again, h.state());
-    assert_eq!(again.signature, Some(SavedSig::Typed("Grace Hopper".into())));
-    assert_eq!(again.initials, Some(SavedSig::Typed("GH".into())));
+    assert_eq!(again.signatures.active().cloned(), Some(SavedSig::Typed("Grace Hopper".into())));
+    assert_eq!(again.initials.active().cloned(), Some(SavedSig::Typed("GH".into())));
 }
 
 /// Only the primary button draws in the pad: a right-button drag, which is also what a pen's
@@ -1150,7 +1150,7 @@ fn only_the_primary_button_draws_in_the_signature_pad() {
     h.run_steps(1);
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    let strokes = match &h.state().signature {
+    let strokes = match h.state().signatures.active() {
         Some(SavedSig::Drawn(strokes)) => strokes.clone(),
         other => panic!("the Draw tab saves strokes, not {other:?}"),
     };
@@ -1189,28 +1189,27 @@ fn the_add_signature_label_gets_its_own_line_in_a_narrow_panel() {
 #[test]
 fn saved_signature_cards_remove_and_add_without_changing_the_document() {
     let mut h = harness();
-    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
-    h.state_mut().initials = Some(SavedSig::Typed("AL".into()));
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
+    h.state_mut().initials.set_active(Some(SavedSig::Typed("AL".into())));
     h.execute("sign.fill.signature");
     click(&mut h, 40.0, 300.0);
     let original = format!("{:?}", h.state().session.get(h.state().views[0].id).unwrap().info.annotations);
     h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
     h.state_mut().set_left_open(true);
     h.run_steps(3);
-    h.get_by_label("Use signature").click();
+    press(&mut h, "Use signature");
     h.run_steps(2);
     assert!(!pad_open(&h), "the preview reuses the saved value");
-    h.hover_at(h.get_by_label("Use signature").rect().center());
-    h.run_steps(2);
+    hover_card(&mut h, "Use signature");
     h.get_by_label("Remove saved signature").click();
     h.run_steps(3);
-    assert_eq!(h.state().signature, None);
-    assert_eq!(h.state().initials, Some(SavedSig::Typed("AL".into())));
+    assert_eq!(h.state().signatures.active().cloned(), None);
+    assert_eq!(h.state().initials.active().cloned(), Some(SavedSig::Typed("AL".into())));
     let mut again = crate::control::new_app();
     again.set_option(&egui::Context::default(), "language", "en").unwrap();
     restore_from(&mut again, h.state());
-    assert_eq!(again.signature, None, "removal survives restart");
-    h.get_by_label("Add signature").click();
+    assert_eq!(again.signatures.active().cloned(), None, "removal survives restart");
+    press(&mut h, "Add signature");
     h.run_steps(3);
     h.get_by_label("Type text").click();
     h.run_steps(1);
@@ -1219,20 +1218,524 @@ fn saved_signature_cards_remove_and_add_without_changing_the_document() {
     h.run_steps(2);
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    assert_eq!(h.state().signature, Some(SavedSig::Typed("Grace Hopper".into())));
-    h.hover_at(h.get_by_label("Use initials").rect().center());
-    h.run_steps(2);
-    // The initials card runs past the panel's fold, and a part cut off there reports no bounds to
-    // click, so the button is pressed the way assistive tech does
-    h.get_by_label("Remove saved initials").click_accesskit();
+    assert_eq!(h.state().signatures.active().cloned(), Some(SavedSig::Typed("Grace Hopper".into())));
+    hover_card(&mut h, "Use initials");
+    h.get_by_label("Remove saved initials").click();
     h.run_steps(3);
-    assert_eq!(h.state().initials, None);
-    h.get_by_label("Add initials").click();
+    assert_eq!(h.state().initials.active().cloned(), None);
+    press(&mut h, "Add initials");
     h.run_steps(3);
     h.get_by_label("Cancel").click();
     h.run_steps(3);
-    assert_eq!(h.state().initials, None);
+    assert_eq!(h.state().initials.active().cloned(), None);
     assert_eq!(format!("{:?}", h.state().session.get(h.state().views[0].id).unwrap().info.annotations), original);
+}
+
+/// The labels of the saved signatures (`initials`), in order.
+fn labels(h: &Harness<'static, PdfCraftApp>, initials: bool) -> Vec<String> {
+    let library = if initials { &h.state().initials } else { &h.state().signatures };
+    library.entries().iter().map(|e| e.label.clone()).collect()
+}
+
+/// The text of every notice card the main window shows, oldest first.
+fn notices(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+    use craft::ui::runtime::{env::WindowKey, toast};
+    toast::cards(&h.ctx, &WindowKey::main())
+        .into_iter()
+        .map(|card| card.toast.title.as_ref().map_or_else(|| card.toast.message.as_str(), |t| t.as_str()).to_owned())
+        .collect()
+}
+
+/// Types `text` into the open pad's Type tab, replacing what it holds, and applies it.
+fn type_and_apply(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+    h.get_by_label("Type text").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+}
+
+/// Scrolls the Tools panel with the mouse wheel until the widget named `label` is inside the window, or the panel
+/// scrolls no further, as a user does before using a card or button further down a long list: the pointer reaches
+/// only what is on screen.
+fn reveal(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+    let window = h.ctx.content_rect().shrink(40.0);
+    for _ in 0..60 {
+        let rect = h.get_by_label(label).rect();
+        let at = rect.center();
+        if window.contains(at) {
+            return;
+        }
+        h.event(egui::Event::PointerMoved(pos2(at.x, window.center().y)));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, if at.y > window.center().y { -120.0 } else { 120.0 }),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+        // Past the fold a widget keeps a flat rect on the panel's edge while the panel scrolls, so only one
+        // that shows tells that the scrolling has ended.
+        if rect.height() > 0.0 && h.get_by_label(label).rect() == rect {
+            return;
+        }
+    }
+}
+
+/// [`reveal`]s the widget named `label` and clicks it.
+fn press(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+    reveal(h, label);
+    h.get_by_label(label).click();
+}
+
+/// [`reveal`]s the card named `label` and rests the pointer on it, which shows its actions.
+fn hover_card(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+    reveal(h, label);
+    h.hover_at(h.get_by_label(label).rect().center());
+    h.run_steps(2);
+}
+
+#[test]
+fn saved_signatures_are_listed_chosen_placed_changed_and_remembered() {
+    let mut h = harness();
+    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+    h.state_mut().set_left_open(true);
+    h.run_steps(3);
+    // One signature reads as the single one did before the lists: its card is "Use signature", and Add offers
+    // another.
+    press(&mut h, "Add signature");
+    h.run_steps(2);
+    assert!(pad_open(&h));
+    assert!(shows(&h, "Create signature"));
+    type_and_apply(&mut h, "Ada Lovelace");
+    assert_eq!(labels(&h, false), ["Signature 1"]);
+    h.get_by_label("Use signature");
+    assert!(h.query_by_label("Signature 1").is_none(), "one signature shows no label");
+    assert!(h.query_by_label("Add signature").is_none());
+    // A second through Add another signature; from two on, each card shows its label, the next free number.
+    press(&mut h, "Add another signature");
+    h.run_steps(2);
+    assert!(shows(&h, "Create signature"), "Add makes a new signature, it does not change one");
+    type_and_apply(&mut h, "Grace Hopper");
+    assert_eq!(labels(&h, false), ["Signature 1", "Signature 2"]);
+    assert!(h.query_by_label("Use signature").is_none());
+    assert_eq!(h.state().signatures.entries()[0].signature, SavedSig::Typed("Ada Lovelace".into()));
+    assert_eq!(h.state().signatures.active().cloned(), Some(SavedSig::Typed("Grace Hopper".into())), "the newest is active");
+    assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Signature));
+    let drawn = SavedSig::Drawn(vec![vec![[0.1, 0.1], [0.5, 0.2], [0.9, 0.1]]]);
+    assert!(h.state_mut().signatures.add("", drawn.clone()));
+    h.run_steps(2);
+
+    // Each card places its own signature, and the active one's card is marked while Sign is picked.
+    press(&mut h, "Signature 3");
+    h.run_steps(2);
+    assert_eq!(h.state().signatures.active_index(), Some(2));
+    assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Signature));
+    assert_eq!(h.get_by_label("Signature 3").accesskit_node().is_selected(), Some(true));
+    assert_ne!(h.get_by_label("Signature 1").accesskit_node().is_selected(), Some(true));
+    click(&mut h, 60.0, 100.0);
+    assert_eq!(items(&h).iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["Ink"], "Signature 3 is the drawn one");
+    press(&mut h, "Signature 1");
+    h.run_steps(2);
+    assert_eq!(h.state().signatures.active_index(), Some(0));
+    click(&mut h, 60.0, 250.0);
+    assert_eq!(items(&h).iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["Ink", "Stamp"], "Signature 1 is typed");
+    let placed = format!("{:?}", h.state().session.get(h.state().views[0].id).unwrap().info.annotations);
+
+    // Change on a card changes just that signature, keeping its label and the placed ones.
+    hover_card(&mut h, "Signature 2");
+    h.get_by_label("Change Signature 2").click();
+    h.run_steps(2);
+    assert!(shows(&h, "Change signature"));
+    assert!(shows(&h, "Grace Hopper"), "the pad starts from that signature");
+    type_and_apply(&mut h, "Grace B. Hopper");
+    assert_eq!(labels(&h, false), ["Signature 1", "Signature 2", "Signature 3"]);
+    assert_eq!(h.state().signatures.active_index(), Some(1));
+    assert_eq!(h.state().signatures.entries()[1].signature, SavedSig::Typed("Grace B. Hopper".into()));
+    assert_eq!(h.state().signatures.entries()[2].signature, drawn);
+    assert_eq!(format!("{:?}", h.state().session.get(h.state().views[0].id).unwrap().info.annotations), placed);
+
+    // The list, its labels and the active one survive a restart, and the active signature is
+    // still written where versions without the list read it.
+    let mut again = crate::control::new_app();
+    again.set_option(&egui::Context::default(), "language", "en").unwrap();
+    restore_from(&mut again, h.state());
+    assert_eq!(again.signatures, h.state().signatures);
+    let slots = h.state().settings_snapshot().signature.signatures.unwrap_or_default();
+    assert_eq!(slots.signature, Some(SavedSig::Typed("Grace B. Hopper".into())));
+}
+
+#[test]
+fn a_full_signature_list_shows_why_there_is_no_add_until_one_is_removed() {
+    let mut h = harness();
+    h.state_mut().comment_prefs.author = "Ada Lovelace".into();
+    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+    h.state_mut().set_left_open(true);
+    for n in 1..=20 {
+        assert!(h.state_mut().signatures.add("", SavedSig::Typed(format!("Signer {n}"))));
+    }
+    assert!(!h.state_mut().signatures.add("", SavedSig::Typed("One too many".into())));
+    h.run_steps(3);
+    assert!(h.query_by_label("Add another signature").is_none());
+    let full = "You can keep up to 20 signatures. Remove one to add another.";
+    assert!(shows(&h, full));
+    assert!(h.execute("sign.fill.signature.add"));
+    h.run_steps(2);
+    assert!(!pad_open(&h));
+    assert!(notices(&h).iter().any(|n| n == full), "{:?}", notices(&h));
+    assert_eq!(h.state().signatures.len(), 20);
+    hover_card(&mut h, "Signature 1");
+    h.get_by_label("Remove Signature 1").click();
+    h.run_steps(3);
+    assert_eq!(h.state().signatures.len(), 19);
+    assert!(!labels(&h, false).contains(&"Signature 1".to_string()));
+    // Add is back, and the freed number is offered again.
+    press(&mut h, "Add another signature");
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(h.state().signatures.active_entry().map(|e| e.label.as_str()), Some("Signature 1"));
+    assert_eq!(h.state().signatures.len(), 20);
+}
+
+#[test]
+fn initials_are_a_list_of_their_own() {
+    let mut h = harness();
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
+    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+    h.state_mut().set_left_open(true);
+    h.run_steps(3);
+    for (add, text) in [("Add initials", "AL"), ("Add other initials", "AdL")] {
+        press(&mut h, add);
+        h.run_steps(2);
+        assert!(shows(&h, "Create initials"));
+        type_and_apply(&mut h, text);
+    }
+    assert_eq!(labels(&h, true), ["Initials 1", "Initials 2"]);
+    assert_eq!(h.state().initials.active().cloned(), Some(SavedSig::Typed("AdL".into())), "the newest is active");
+    assert_eq!(labels(&h, false), ["Signature 1"], "initials are not added to the signatures");
+    assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Initials));
+
+    press(&mut h, "Initials 1");
+    h.run_steps(2);
+    assert_eq!(h.state().initials.active_index(), Some(0));
+    assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Initials));
+    assert_eq!(h.get_by_label("Initials 1").accesskit_node().is_selected(), Some(true));
+    assert_ne!(h.get_by_label("Use signature").accesskit_node().is_selected(), Some(true), "only the picked tool's card is marked");
+    click(&mut h, 60.0, 100.0);
+    assert_eq!(items(&h).len(), 1);
+
+    // Removing the active initials makes the one before it active.
+    press(&mut h, "Initials 2");
+    h.run_steps(2);
+    assert!(h.execute("sign.fill.initials.remove"));
+    h.run_steps(2);
+    assert_eq!(labels(&h, true), ["Initials 1"]);
+    assert_eq!(h.state().initials.active().cloned(), Some(SavedSig::Typed("AL".into())));
+    h.get_by_label("Use initials");
+
+    for n in 2..=20 {
+        assert!(h.state_mut().initials.add("", SavedSig::Typed(format!("I{n}"))));
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label("Add other initials").is_none());
+    assert!(shows(&h, "You can keep up to 20 sets of initials. Remove one to add another."));
+    h.get_by_label("Add another signature");
+}
+
+#[test]
+fn a_signature_applied_after_its_list_filled_up_is_not_kept() {
+    let mut h = harness();
+    assert!(h.execute("sign.fill.signature.add"));
+    h.run_steps(2);
+    assert!(pad_open(&h));
+    // The list fills while the pad is open (through automation, say).
+    for n in 1..=20 {
+        assert!(h.state_mut().signatures.add("", SavedSig::Typed(format!("Signer {n}"))));
+    }
+    type_and_apply(&mut h, "One too many");
+    assert!(!pad_open(&h));
+    assert_eq!(h.state().signatures.len(), 20);
+    assert!(!h.state().signatures.entries().iter().any(|e| e.signature == SavedSig::Typed("One too many".into())));
+    assert!(notices(&h).iter().any(|n| n == "You can keep up to 20 signatures. Remove one to add another."), "{:?}", notices(&h));
+}
+
+#[test]
+fn cancelling_a_change_keeps_the_signature_that_was_ready_to_place() {
+    let mut h = harness();
+    for name in ["Ada", "Bea"] {
+        assert!(h.state_mut().signatures.add("", SavedSig::Typed(name.into())));
+        assert!(h.state_mut().initials.add("", SavedSig::Typed(name[..1].into())));
+    }
+    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+    h.state_mut().set_left_open(true);
+    h.run_steps(3);
+    for (first, second, initials) in [("Signature 1", "Signature 2", false), ("Initials 1", "Initials 2", true)] {
+        let active =
+            |h: &Harness<'static, PdfCraftApp>| if initials { h.state().initials.active_index() } else { h.state().signatures.active_index() };
+        press(&mut h, first);
+        h.run_steps(2);
+        assert_eq!(active(&h), Some(0));
+        let change = format!("Change {second}");
+        hover_card(&mut h, second);
+        h.get_by_label(&change).click();
+        h.run_steps(2);
+        assert!(pad_open(&h));
+        assert_eq!(active(&h), Some(0), "the pad's entry is not the one to place until Apply");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert!(!pad_open(&h));
+        assert_eq!(active(&h), Some(0), "{first} is still the one to place");
+        assert_eq!(h.get_by_label(first).accesskit_node().is_selected(), Some(true));
+
+        // Apply changes the second and makes it the one to place.
+        hover_card(&mut h, second);
+        h.get_by_label(&change).click();
+        h.run_steps(2);
+        type_and_apply(&mut h, "Cy");
+        assert_eq!(active(&h), Some(1));
+        let library = if initials { &h.state().initials } else { &h.state().signatures };
+        assert_eq!(library.active().cloned(), Some(SavedSig::Typed("Cy".into())));
+        assert_eq!(library.entries()[0].signature, SavedSig::Typed(if initials { "A" } else { "Ada" }.into()));
+    }
+}
+
+#[test]
+fn removing_another_card_keeps_the_signature_that_was_ready_to_place() {
+    // The card in use, the card removed, and the one in use afterwards.
+    for (ready, gone, after) in [(1, 3, "Ada"), (1, 2, "Ada"), (3, 1, "Cy"), (2, 2, "Ada"), (1, 1, "Bea"), (3, 3, "Bea")] {
+        for initials in [false, true] {
+            let mut h = harness();
+            for name in ["Ada", "Bea", "Cy"] {
+                let library = if initials { &mut h.state_mut().initials } else { &mut h.state_mut().signatures };
+                assert!(library.add("", SavedSig::Typed(name.into())));
+            }
+            h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+            h.state_mut().set_left_open(true);
+            h.run_steps(3);
+            let what = if initials { "Initials" } else { "Signature" };
+            press(&mut h, &format!("{what} {ready}"));
+            h.run_steps(2);
+            hover_card(&mut h, &format!("{what} {gone}"));
+            // A card's actions sit on its lower edge: scroll to the button under the list, so none is past the fold.
+            reveal(&mut h, if initials { "Add other initials" } else { "Add another signature" });
+            hover_card(&mut h, &format!("{what} {gone}"));
+            h.get_by_label(&format!("Remove {what} {gone}")).click();
+            h.run_steps(3);
+            let library = if initials { &h.state().initials } else { &h.state().signatures };
+            assert_eq!(library.len(), 2, "{what} {ready} in use, {gone} removed");
+            assert_eq!(library.active().cloned(), Some(SavedSig::Typed(after.into())), "{what} {ready} in use, {gone} removed");
+        }
+    }
+}
+
+#[test]
+fn a_changed_signature_replaces_only_the_entry_its_pad_opened_on() {
+    let typed = |text: &str| SavedSig::Typed(text.into());
+    let saved = |h: &Harness<'static, PdfCraftApp>| h.state().signatures.entries().iter().map(|e| e.signature.clone()).collect::<Vec<_>>();
+    // Opens the pad on "Bea", the second of three signatures.
+    let change_bea = || {
+        let mut h = harness();
+        for name in ["Ada", "Bea", "Cy"] {
+            assert!(h.state_mut().signatures.add("", typed(name)));
+        }
+        assert!(h.state_mut().signatures.select(1));
+        assert!(h.execute("sign.fill.signature.change"));
+        h.run_steps(2);
+        assert!(pad_open(&h));
+        h
+    };
+
+    // An earlier entry is removed while the pad is open (through automation, say): "Bea" moves up, and is still the
+    // one changed.
+    let mut h = change_bea();
+    assert!(h.state_mut().signatures.select(0));
+    h.state_mut().signatures.remove_active();
+    type_and_apply(&mut h, "Beatrice");
+    assert_eq!(saved(&h), [typed("Beatrice"), typed("Cy")]);
+    assert_eq!(h.state().signatures.active_entry().map(|e| e.label.as_str()), Some("Signature 2"));
+
+    // "Bea" itself is removed: the new signature is added, and "Cy", now in its place, is left alone.
+    let mut h = change_bea();
+    h.state_mut().signatures.remove_active();
+    type_and_apply(&mut h, "Beatrice");
+    assert_eq!(saved(&h), [typed("Ada"), typed("Cy"), typed("Beatrice")]);
+    assert_eq!(h.state().signatures.active().cloned(), Some(typed("Beatrice")));
+}
+
+#[test]
+fn a_pad_opened_over_another_changes_its_own_entry() {
+    let mut h = harness();
+    for name in ["Ada", "Bea"] {
+        assert!(h.state_mut().signatures.add("", SavedSig::Typed(name.into())));
+    }
+    // The first pad's Cancel arrives while the second one is open.
+    for _ in 0..2 {
+        assert!(h.execute("sign.fill.signature.change"));
+        h.run_steps(2);
+        assert!(pad_open(&h));
+    }
+    type_and_apply(&mut h, "Beatrice");
+    let saved: Vec<_> = h.state().signatures.entries().iter().map(|e| e.signature.clone()).collect();
+    assert_eq!(saved, [SavedSig::Typed("Ada".into()), SavedSig::Typed("Beatrice".into())]);
+}
+
+/// An image that PNG cannot make smaller: 4 MB of noise, over 5 MB in the settings.
+fn noise_image(seed: u64) -> SavedSig {
+    let mut x = seed;
+    let rgba = (0..500_000)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()
+        })
+        .collect();
+    SavedSig::Image(craft::review::SignatureImage::new(1000, 1000, rgba))
+}
+
+#[test]
+fn a_signature_the_settings_have_no_room_for_is_refused() {
+    use craft::settings::SettingsStore;
+    let full = "There isn't enough room to save this. Use a smaller image, or remove a saved signature or initials.";
+    let add = |h: &mut Harness<'static, PdfCraftApp>, command: &str, text: &str| {
+        assert!(h.execute(command));
+        h.run_steps(2);
+        // A pad on an image opens on its Image tab.
+        h.get_by_label("Type").click();
+        h.run_steps(2);
+        type_and_apply(h, text);
+    };
+    let mut h = harness();
+    for seed in 1..=3 {
+        assert!(h.state_mut().signatures.add("", noise_image(seed)));
+    }
+    add(&mut h, "sign.fill.signature.add", "Ada");
+    assert_eq!(h.state().signatures.len(), 3);
+    assert!(notices(&h).iter().any(|n| n == full), "{:?}", notices(&h));
+    // The only initials always fit, as they did with one slot, and a smaller signature may replace a larger one.
+    add(&mut h, "sign.fill.initials.add", "AL");
+    assert_eq!(h.state().initials.len(), 1);
+    add(&mut h, "sign.fill.signature.change", "Ada");
+    assert_eq!(h.state().signatures.active().cloned(), Some(SavedSig::Typed("Ada".into())));
+    assert_eq!(h.state().signatures.len(), 3);
+    // Now there is room, and the settings can be written.
+    add(&mut h, "sign.fill.signature.add", "Bea");
+    assert_eq!(h.state().signatures.len(), 4);
+    let root = std::env::temp_dir().join(format!("pdfcraft-signature-room-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut store = SettingsStore::<pdfcraft_ui_egui::settings::PdfCraftSettings>::open_at(&root).0;
+    store.set(h.state().settings_snapshot());
+    store.flush().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_signature_changed_in_a_version_without_the_lists_is_taken_over() {
+    let typed = |text: &str| SavedSig::Typed(text.into());
+    let mut app = crate::control::new_app();
+    for name in ["Ada", "Bea", "Cy"] {
+        assert!(app.signatures.add("", typed(name)));
+    }
+    assert!(app.signatures.select(1));
+    let saved = app.settings_snapshot();
+    // The active signature is stored once, in the slot those versions read and write.
+    let list = saved.signature.signature_list.clone().unwrap();
+    assert_eq!(list.iter().flatten().map(|e| e.signature.clone()).collect::<Vec<_>>(), [Some(typed("Ada")), None, Some(typed("Cy"))]);
+    let reopened = |slot: Option<SavedSig>, keep_list: bool| {
+        let mut saved = saved.clone();
+        saved.signature.signatures.as_mut().unwrap().signature = slot;
+        if !keep_list {
+            saved.signature.signature_list = Some(Vec::new());
+            saved.signature.active_signature = None;
+        }
+        let mut again = crate::control::new_app();
+        again.apply_settings(&saved);
+        again.signatures
+    };
+    let entries = |library: &pdfcraft_ui_egui::fill_sign::SignatureLibrary| {
+        library.entries().iter().map(|e| (e.label.clone(), e.signature.clone())).collect::<Vec<_>>()
+    };
+    let entry = |label: &str, text: &str| (label.to_owned(), typed(text));
+
+    assert_eq!(reopened(Some(typed("Bea")), true), app.signatures, "unchanged, it all reads back");
+    let changed = reopened(Some(typed("Beatrice")), true);
+    assert_eq!(entries(&changed), [entry("Signature 1", "Ada"), entry("Signature 2", "Beatrice"), entry("Signature 3", "Cy")]);
+    assert_eq!(changed.active_index(), Some(1));
+    // Removed there, it is gone here, and the others are kept.
+    let removed = reopened(None, true);
+    assert_eq!(entries(&removed), [entry("Signature 1", "Ada"), entry("Signature 3", "Cy")]);
+    assert_eq!(removed.active_index(), Some(0));
+    // Added there while the list was empty, it is the first entry.
+    assert_eq!(entries(&reopened(Some(typed("Dee")), false)), [entry("Signature 1", "Dee")]);
+}
+
+#[test]
+fn settings_from_before_the_lists_and_damaged_entries_still_load() {
+    use craft::settings::SettingsStore;
+    let root = std::env::temp_dir().join(format!("pdfcraft-signature-lists-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let load = |toml: &str| {
+        std::fs::write(root.join("config.toml"), toml).unwrap();
+        let (store, _report) = SettingsStore::<pdfcraft_ui_egui::settings::PdfCraftSettings>::open_at(&root);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.apply_settings(store.get());
+        (app, store.get().signature.javascript)
+    };
+    let list_labels = |library: &pdfcraft_ui_egui::fill_sign::SignatureLibrary| library.entries().iter().map(|e| e.label.clone()).collect::<Vec<_>>();
+
+    // A signature and initials saved by a version without the lists become their first entries.
+    let (app, _) = load("[signature.signatures]\nsignature = { Typed = \"Ada Lovelace\" }\ninitials = { Typed = \"AL\" }\n");
+    assert_eq!(list_labels(&app.signatures), ["Signature 1"]);
+    assert_eq!(app.signatures.active().cloned(), Some(SavedSig::Typed("Ada Lovelace".into())));
+    assert_eq!(list_labels(&app.initials), ["Initials 1"]);
+
+    // Damaged entries are left out, the rest kept, and the active one stays active; the list wins
+    // over the single slot, and the section's other values are kept.
+    let (app, javascript) = load(concat!(
+        "[signature]\n",
+        "javascript = false\n",
+        "active_signature = 4\n",
+        "signature_list = [\n",
+        "  { label = \"Work\", signature = { Typed = \"Ada\" } },\n",
+        "  { label = \"Broken image\", signature = { Image = \"not an image\" } },\n",
+        "  { label = \"Endless stroke\", signature = { Drawn = [[[0.1, 0.1], [inf, 0.2]]] } },\n",
+        "  { label = \"Blank\", signature = { Typed = \"  \" } },\n",
+        "  { label = \"Home\", signature = { Drawn = [[[0.1, 0.1], [0.5, 0.2]]] } },\n",
+        "  { label = \"Only dots\", signature = { Drawn = [[[0.1, 0.1]], []] } },\n",
+        "  { label = \"No signature\" },\n",
+        "]\n",
+        "active_initials = 1\n",
+        "initials_list = [{ label = \"Mine\", signature = { Typed = \"AL\" } }, { label = \"Bad\", signature = { Image = \"x\" } }]\n",
+        "[signature.signatures]\n",
+        "signature = { Typed = \"Not used: the list wins\" }\n",
+    ));
+    assert_eq!(javascript, Some(false));
+    assert_eq!(list_labels(&app.signatures), ["Work", "Home"]);
+    assert_eq!(app.signatures.active_entry().map(|e| e.label.as_str()), Some("Home"));
+    // An active entry that was left out hands over to the nearest kept one before it.
+    assert_eq!(list_labels(&app.initials), ["Mine"]);
+    assert_eq!(app.initials.active_index(), Some(0));
+
+    // More than twenty are cut to twenty.
+    let many: String = (0..40).map(|i| format!("  {{ label = \"S{i}\", signature = {{ Typed = \"Ada\" }} }},\n")).collect();
+    let (app, _) = load(&format!("[signature]\nactive_signature = 99\nsignature_list = [\n{many}]\n"));
+    assert_eq!(app.signatures.len(), 20);
+    assert_eq!(app.signatures.active_index(), Some(19));
+
+    // What a restart writes reads back the same.
+    let mut store = SettingsStore::<pdfcraft_ui_egui::settings::PdfCraftSettings>::open_at(&root).0;
+    store.set(app.settings_snapshot());
+    store.flush().unwrap();
+    let (again, _) = load(&std::fs::read_to_string(root.join("config.toml")).unwrap());
+    assert_eq!(again.signatures, app.signatures);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1248,13 +1751,13 @@ fn long_typed_names_fit_the_placed_signature_and_keep_every_outline() {
     assert_eq!(contours.len(), pdfcraft_engine::script_outline(text).contours.len());
     assert!(contours.iter().flatten().all(|p| p.iter().all(|v| (0.0..=1.0).contains(v))), "all ink stays inside the appearance bounds");
     let mut h = harness();
-    h.state_mut().signature = Some(sig.clone());
+    h.state_mut().signatures.set_active(Some(sig.clone()));
     h.execute("sign.fill.signature.change");
     h.run_steps(3);
     assert!(shows(&h, text), "the pad shows the whole name");
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    assert_eq!(h.state().signature, Some(sig));
+    assert_eq!(h.state().signatures.active().cloned(), Some(sig));
     click(&mut h, 40.0, 200.0);
     let s = h.state();
     let a = &s.session.get(s.views[0].id).unwrap().info.annotations[0];
@@ -1340,9 +1843,9 @@ fn image_signatures_and_initials_can_be_imported_placed_and_remembered() {
     let mut again = crate::control::new_app();
     again.set_option(&egui::Context::default(), "language", "en").unwrap();
     restore_from(&mut again, state);
-    assert_eq!(again.signature, state.signature);
-    assert_eq!(again.initials, state.initials);
-    let saved_image = state.signature.clone();
+    assert_eq!(again.signatures.active().cloned(), state.signatures.active().cloned());
+    assert_eq!(again.initials.active().cloned(), state.initials.active().cloned());
+    let saved_image = state.signatures.active().cloned();
     h.execute("sign.fill.signature.change");
     h.run_steps(2);
     assert!(shows(&h, "Browse…"), "a saved image opens on the Image tab");
@@ -1351,7 +1854,7 @@ fn image_signatures_and_initials_can_be_imported_placed_and_remembered() {
     h.run_steps(2);
     h.get_by_label("Cancel").click();
     h.run_steps(3);
-    assert_eq!(h.state().signature, saved_image);
+    assert_eq!(h.state().signatures.active().cloned(), saved_image);
     h.execute("edit.undo");
     h.run_steps(3);
     assert_eq!(items(&h).len(), 1);
@@ -1387,7 +1890,7 @@ fn image_signature_preview_follows_pointer_at_page_size_with_zoom_and_rotation()
             style: pdfcraft_engine::LinkStyle::default(),
         },
     );
-    h.state_mut().signature = Some(SavedSig::Image(image));
+    h.state_mut().signatures.set_active(Some(SavedSig::Image(image)));
     h.execute("sign.fill.signature");
     // Exercise document rotation and view rotation separately and together. The image is upright
     // as displayed, whatever the page's /Rotate; the view rotation turns the whole screen.
@@ -1450,8 +1953,8 @@ fn image_signature_placement_selects_resize_handles_and_requires_reselecting_to_
     let path = signature_file("resize");
     let image = saved_image(&path);
     let mut h = harness();
-    h.state_mut().signature = Some(SavedSig::Image(image.clone()));
-    h.state_mut().initials = Some(SavedSig::Image(image));
+    h.state_mut().signatures.set_active(Some(SavedSig::Image(image.clone())));
+    h.state_mut().initials.set_active(Some(SavedSig::Image(image)));
     h.state_mut().comment_prefs.pinned = true;
     h.execute("sign.fill.signature");
     click(&mut h, 40.0, 250.0);
@@ -1526,7 +2029,7 @@ fn image_signature_live_resize_and_move_preserve_background_and_hide_moving_hand
     let mut h = harness_bytes(GREEN_PAGE);
     let path = signature_file("live");
     let image = saved_image(&path);
-    h.state_mut().signature = Some(SavedSig::Image(image));
+    h.state_mut().signatures.set_active(Some(SavedSig::Image(image)));
     h.execute("sign.fill.signature");
     click(&mut h, 40.0, 250.0);
     rendered_ink(&mut h, 90.0, 250.0);
@@ -1645,7 +2148,7 @@ fn embedded_image_signature_live_gestures_follow_document_and_view_rotation() {
             turn_view(&mut h);
         }
         h.set_option("zoom", "100").unwrap();
-        h.state_mut().signature = Some(SavedSig::Image(image.clone()));
+        h.state_mut().signatures.set_active(Some(SavedSig::Image(image.clone())));
         h.execute("sign.fill.signature");
         h.run_steps(3);
         // Points as displayed (from the shown page's bottom-left, y up). The signature is upright
@@ -1657,7 +2160,7 @@ fn embedded_image_signature_live_gestures_follow_document_and_view_rotation() {
         let [x, y] = u(90.0, 250.0);
         rendered_ink(&mut h, x, y);
         // Future placements may use a different signature: drag the PDF's embedded image.
-        h.state_mut().signature = None;
+        h.state_mut().signatures.set_active(None);
         let [x, y] = u(136.0, 234.0);
         h.drag_at(at(&h, x, y));
         h.run_steps(1);
@@ -1706,7 +2209,7 @@ fn image_signature_corners_restore_original_aspect_after_edge_resize_and_reopen(
     let path = signature_file("aspect");
     let image = saved_image(&path);
     let mut h = harness();
-    h.state_mut().signature = Some(SavedSig::Image(image));
+    h.state_mut().signatures.set_active(Some(SavedSig::Image(image)));
     h.execute("sign.fill.signature");
     click(&mut h, 70.0, 210.0);
     // Side handles stretch just their own axis; pointer movement along the other axis is ignored.
@@ -1727,7 +2230,7 @@ fn image_signature_corners_restore_original_aspect_after_edge_resize_and_reopen(
     // rather than the stretched 144:56 annotation rectangle.
     for (hx, hy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let mut h = harness_bytes(&bytes);
-        assert!(h.state().signature.is_none());
+        assert!(h.state().signatures.active().is_none());
         h.state_mut().views[0].session.comments.select_only((0, 0));
         h.run_steps(3);
         rendered_ink(&mut h, 142.0, 198.0);
@@ -1779,7 +2282,7 @@ fn image_import_cancel_clear_and_errors_preserve_saved_signatures() {
     let files = Arc::new(ScriptedFiles::held());
     let mut h = harness_with_files(&files);
     let original = SavedSig::Typed("Ada Lovelace".into());
-    h.state_mut().signature = Some(original.clone());
+    h.state_mut().signatures.set_active(Some(original.clone()));
     h.execute("sign.fill.signature.change");
     h.run_steps(2);
     h.get_by_label("Image").click();
@@ -1800,7 +2303,7 @@ fn image_import_cancel_clear_and_errors_preserve_saved_signatures() {
     assert!(!can_apply(&h));
     h.get_by_label("Cancel").click();
     h.run_steps(3);
-    assert_eq!(h.state().signature, Some(original));
+    assert_eq!(h.state().signatures.active().cloned(), Some(original));
     assert!(items(&h).is_empty());
     // A picker answer from a closed dialog cannot populate a later draft.
     h.execute("sign.fill.signature.change");
@@ -1824,8 +2327,8 @@ fn image_import_cancel_clear_and_errors_preserve_saved_signatures() {
     let mut again = crate::control::new_app();
     again.set_option(&egui::Context::default(), "language", "en").unwrap();
     restore_json(&mut again, r#"{"signature_text":"Ada","signature_image":{"Image":"bm90IGFuIGltYWdl"},"initials":{"Image":"%%%"}}"#);
-    assert_eq!(again.signature, Some(SavedSig::Typed("Ada".into())));
-    assert!(again.initials.is_none());
+    assert_eq!(again.signatures.active().cloned(), Some(SavedSig::Typed("Ada".into())));
+    assert!(again.initials.active().is_none());
     std::fs::remove_file(path).unwrap();
 }
 
@@ -2022,8 +2525,8 @@ fn rects(h: &Harness<'static, PdfCraftApp>) -> Vec<[f32; 4]> {
 fn fill_and_sign_tools_pick_up_placed_marks_to_move_and_resize_them() {
     for tool in ["sign.fill.signature", "sign.fill.initials", "sign.fill.text", "sign.fill.check", "sign.fill.date"] {
         let mut h = harness();
-        h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
-        h.state_mut().initials = Some(SavedSig::Typed("AL".into()));
+        h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
+        h.state_mut().initials.set_active(Some(SavedSig::Typed("AL".into())));
         h.execute("sign.fill.signature");
         click(&mut h, 40.0, 250.0);
         let [placed] = rects(&h)[..] else { panic!("one signature: {:?}", rects(&h)) };
@@ -2066,7 +2569,7 @@ fn fill_and_sign_tools_pick_up_placed_marks_to_move_and_resize_them() {
     }
     // A drawn signature in a saved and reopened file (read by the viewer, not the editor).
     let mut h = harness();
-    h.state_mut().signature = Some(SavedSig::Drawn(vec![vec![[0.05, 0.1], [0.3, 0.2], [0.55, 0.05], [0.95, 0.15]]]));
+    h.state_mut().signatures.set_active(Some(SavedSig::Drawn(vec![vec![[0.05, 0.1], [0.3, 0.2], [0.55, 0.05], [0.95, 0.15]]])));
     h.execute("sign.fill.signature");
     click(&mut h, 40.0, 250.0);
     let saved = h.state().session.save_bytes(h.state().views[0].id).unwrap();
@@ -2080,7 +2583,7 @@ fn fill_and_sign_tools_pick_up_placed_marks_to_move_and_resize_them() {
     // Away from Fill & Sign marks, the tool still places (checks stay repeatable), also on other
     // comments.
     let mut h = harness();
-    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
     h.execute("sign.fill.signature");
     click(&mut h, 40.0, 250.0);
     let id = h.state().views[0].id;
@@ -2101,7 +2604,7 @@ fn fill_and_sign_tools_pick_up_placed_marks_to_move_and_resize_them() {
 #[test]
 fn drawn_signatures_resize_from_their_corners() {
     let mut h = harness();
-    h.state_mut().signature = Some(SavedSig::Drawn(vec![vec![[0.05, 0.1], [0.3, 0.2], [0.55, 0.05], [0.95, 0.15]]]));
+    h.state_mut().signatures.set_active(Some(SavedSig::Drawn(vec![vec![[0.05, 0.1], [0.3, 0.2], [0.55, 0.05], [0.95, 0.15]]])));
     h.execute("sign.fill.signature");
     click(&mut h, 40.0, 250.0);
     let [placed] = rects(&h)[..] else { panic!("one signature: {:?}", rects(&h)) };
@@ -2221,7 +2724,7 @@ fn lines_grow_and_shrink_with_their_handles_before_release() {
 #[test]
 fn select_tool_picks_up_a_signature_over_a_form_field() {
     let mut h = harness_bytes(include_bytes!("../data/form.pdf"));
-    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
     h.execute("sign.fill.signature");
     click(&mut h, 150.0, 270.0);
     let [placed] = rects(&h)[..] else { panic!("one signature: {:?}", rects(&h)) };
@@ -2358,7 +2861,7 @@ fn scanned_signatures_are_framed_cleaned_adjusted_placed_and_remembered() {
     assert!(drag_frame(&mut h, (110.0, 190.0), (400.0, 370.0)), "the result is ready after the drag");
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    let Some(SavedSig::Image(one_word)) = h.state().signature.clone() else { panic!("the scan is saved as an image signature") };
+    let Some(SavedSig::Image(one_word)) = h.state().signatures.active().cloned() else { panic!("the scan is saved as an image signature") };
     assert!(one_word.width() < 300, "only the first word is left: {}", one_word.width());
 
     // Change it: the photo again, turned and turned back, then a frame with nothing in it.
@@ -2379,7 +2882,7 @@ fn scanned_signatures_are_framed_cleaned_adjusted_placed_and_remembered() {
 
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    let Some(SavedSig::Image(saved)) = h.state().signature.clone() else { panic!("the scan is saved as an image signature") };
+    let Some(SavedSig::Image(saved)) = h.state().signatures.active().cloned() else { panic!("the scan is saved as an image signature") };
     assert_clean_signature(&saved);
     click(&mut h, 40.0, 250.0);
     assert_eq!(items(&h).len(), 1);
@@ -2392,7 +2895,7 @@ fn scanned_signatures_are_framed_cleaned_adjusted_placed_and_remembered() {
     let mut again = crate::control::new_app();
     again.set_option(&egui::Context::default(), "language", "en").unwrap();
     restore_from(&mut again, h.state());
-    assert_eq!(again.signature, h.state().signature);
+    assert_eq!(again.signatures.active().cloned(), h.state().signatures.active().cloned());
     std::fs::remove_file(path).unwrap();
 }
 
@@ -2402,7 +2905,7 @@ fn scan_cancel_errors_and_stale_answers_preserve_saved_signatures() {
     let files = Arc::new(ScriptedFiles::held());
     let mut h = harness_with_files(&files);
     let original = SavedSig::Typed("Ada Lovelace".into());
-    h.state_mut().signature = Some(original.clone());
+    h.state_mut().signatures.set_active(Some(original.clone()));
     h.execute("sign.fill.signature.change");
     h.run_steps(2);
     h.get_by_label("Scan").click();
@@ -2432,7 +2935,7 @@ fn scan_cancel_errors_and_stale_answers_preserve_saved_signatures() {
     assert!(!can_apply(&h), "the photo did not become the Image tab's picture");
     h.get_by_label("Cancel").click();
     h.run_steps(3);
-    assert_eq!(h.state().signature, Some(original));
+    assert_eq!(h.state().signatures.active().cloned(), Some(original));
     assert!(items(&h).is_empty());
     std::fs::remove_file(path).unwrap();
 }
@@ -2495,7 +2998,7 @@ fn the_first_save_after_placing_a_signature_asks_to_lock_it() {
     let out = std::env::temp_dir().join(format!("pdfcraft-lock-signature-{}.pdf", std::process::id()));
     let files = Arc::new(ScriptedFiles::new());
     let mut h = harness_saving(&files, &out);
-    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
     h.execute("sign.fill.signature");
     h.run_steps(2);
     click(&mut h, 40.0, 300.0);
@@ -2551,7 +3054,7 @@ fn a_save_that_fails_after_the_lock_question_asks_again() {
     let good = std::path::PathBuf::from("/pdfcraft-lock-retry.pdf");
     let files = Arc::new(ScriptedFiles::new().failing_writes(&bad));
     let mut h = harness_saving(&files, &bad);
-    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
     h.execute("sign.fill.signature");
     h.run_steps(2);
     click(&mut h, 40.0, 300.0);
@@ -2583,7 +3086,7 @@ fn reverting_forgets_a_signature_just_placed() {
     let out = std::env::temp_dir().join(format!("pdfcraft-lock-revert-{}.pdf", std::process::id()));
     let files = Arc::new(ScriptedFiles::new());
     let mut h = harness_saving(&files, &out);
-    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
     // An earlier signature, saved as a comment: the file keeps a Fill & Sign mark.
     h.execute("sign.fill.signature");
     h.run_steps(2);
@@ -2617,7 +3120,7 @@ fn placing_a_signature_offers_to_lock_it_now() {
     const NOTICE: &str = "Signature added. Others can move it until it's locked.";
     let out = std::env::temp_dir().join(format!("pdfcraft-lock-now-{}.pdf", std::process::id()));
     let place = |h: &mut Harness<'static, PdfCraftApp>, y: f32| {
-        h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+        h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
         h.execute("sign.fill.signature");
         h.run_steps(2);
         click(h, 40.0, y);
@@ -2695,7 +3198,7 @@ fn placing_a_signature_offers_to_lock_it_now() {
 #[test]
 fn locking_a_signature_clears_the_comment_selection() {
     let mut h = harness();
-    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
     h.execute("sign.fill.signature");
     h.run_steps(2);
     click(&mut h, 40.0, 300.0);
@@ -2726,7 +3229,7 @@ fn a_lock_that_fails_keeps_the_question() {
     let files = Arc::new(ScriptedFiles::new());
     let mut h =
         harness_on(&pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), Some(files.clone()), Some(out.to_string_lossy().into_owned()));
-    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
     h.execute("sign.fill.signature");
     h.run_steps(2);
     click(&mut h, 40.0, 300.0);
@@ -2758,7 +3261,7 @@ fn a_lock_that_fails_keeps_the_question() {
 #[test]
 fn the_lock_question_is_skipped_or_kept_where_it_must_be() {
     let place = |h: &mut Harness<'static, PdfCraftApp>| {
-        h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+        h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
         h.execute("sign.fill.signature");
         h.run_steps(2);
         click(h, 40.0, 300.0);
@@ -2824,7 +3327,7 @@ fn the_signature_prompt_suggests_save_as_to_keep_the_original() {
     let copy = std::env::temp_dir().join("pdfcraft-signed-copy.pdf");
     let files = Arc::new(ScriptedFiles::new());
     let mut h = harness_saving(&files, &source);
-    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
     assert!(h.execute("sign.fill.signature"));
     h.run_steps(2);
     click(&mut h, 40.0, 300.0);
@@ -2854,7 +3357,7 @@ fn cancelling_the_lock_question_saves_nothing() {
     let _ = std::fs::remove_file(&out);
     let files = Arc::new(ScriptedFiles::new());
     let mut h = harness_saving(&files, &out);
-    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+    h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
     h.execute("sign.fill.signature");
     h.run_steps(2);
     click(&mut h, 40.0, 300.0);
@@ -3007,7 +3510,7 @@ fn fill_and_sign_bar_controls_pick_tools_and_restyle_the_selection() {
         h.get_by_label("Cancel").click();
         h.run_steps(3);
         assert!(!pad_open(h), "Cancel closes the pad");
-        h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+        h.state_mut().signatures.set_active(Some(SavedSig::Typed("Ada Lovelace".into())));
         h.state_mut().quick_tool = QuickTool::Select;
         h.run_steps(2);
         fill_slot(h, "Fill & Sign: sign").click();
@@ -3149,7 +3652,7 @@ fn a_fill_tool_selected_while_the_quick_bar_is_hidden_is_remembered() {
     h.run_steps(2);
     fill_slot(&h, "Fill & Sign: date");
 
-    h.state_mut().initials = Some(SavedSig::Typed("AL".into()));
+    h.state_mut().initials.set_active(Some(SavedSig::Typed("AL".into())));
     h.set_option("mode", "read").unwrap();
     h.run_steps(2);
     h.execute("sign.fill.initials.change");

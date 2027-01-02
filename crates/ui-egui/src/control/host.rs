@@ -137,6 +137,11 @@ impl crate::PdfCraftApp {
                 crate::QuickTool::Field(f) => format!("field-{}", f.command().trim_start_matches("form.add.")),
                 crate::QuickTool::Comment(t) => t.command().trim_start_matches("comment.").to_string(),
             },
+            // The saved Fill & Sign signatures and initials by label, and the active one's number (from 1).
+            "signatures": self.signatures.entries().iter().map(|e| e.label.as_str()).collect::<Vec<_>>(),
+            "active_signature": self.signatures.active_index().map(|i| i + 1),
+            "initials": self.initials.entries().iter().map(|e| e.label.as_str()).collect::<Vec<_>>(),
+            "active_initials": self.initials.active_index().map(|i| i + 1),
             "home": self.active.is_none(),
             "mode": format!("{:?}", self.mode),
             "default_mode": self.default_mode,

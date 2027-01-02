@@ -764,6 +764,9 @@ fn signature_actions_are_in_translation_scan() {
     for key in ["signature", "initials", "Add {what}", "Use {what}", "Change {what}", "Remove saved {what}"] {
         assert!(literals.contains(key), "{key}");
     }
+    for key in ["Add another signature", "Add other initials", "Change {label}", "Remove {label}"] {
+        assert!(literals.contains(key), "{key}");
+    }
 }
 
 /// The stale-draft notice remains discoverable after the UI modules are reorganized.

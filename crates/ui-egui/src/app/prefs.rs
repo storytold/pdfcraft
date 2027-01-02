@@ -245,12 +245,17 @@ impl PdfCraftApp {
         let comment = settings::Comment { comment_styles: json_text(&styles), comment_font_sizes: json_text(&font_sizes) };
         let signature = settings::Signature {
             pad_coordinates: Some(true),
+            // The active entries go where versions without the lists read them, and only there; the lists hold the others.
             signatures: Some({
                 let mut slots = craft::review::ui::signature::SignatureSettings::default();
-                slots.signature = self.signature.clone();
-                slots.initials = self.initials.clone();
+                slots.signature = self.signatures.active().cloned();
+                slots.initials = self.initials.active().cloned();
                 slots
             }),
+            signature_list: Some(self.signatures.stored()),
+            active_signature: self.signatures.active_index(),
+            initials_list: Some(self.initials.stored()),
+            active_initials: self.initials.active_index(),
             sign_graphic: Some(self.sign_graphic.clone()),
             // macOS Keychain and Windows store identities are read from their OS key stores each time.
             digital_ids: Some(
@@ -669,9 +674,21 @@ impl PdfCraftApp {
 
     /// Saved signatures, stamps, actions and trusted certificates.
     fn apply_signature(&mut self, s: &settings::Signature) {
-        if let Some(slots) = s.restored_slots() {
-            self.signature = slots.signature;
-            self.initials = slots.initials;
+        if s.signatures.is_some() || s.signature_list.is_some() || s.initials_list.is_some() {
+            // Repaired as 0.23.0's slots need, before a slot becomes the active entry of its list.
+            let slots = s.restored_slots().unwrap_or_default();
+            self.signatures = fill_sign::SignatureLibrary::restored(
+                false,
+                s.signature_list.clone().unwrap_or_default(),
+                s.active_signature.unwrap_or(0),
+                slots.signature,
+            );
+            self.initials = fill_sign::SignatureLibrary::restored(
+                true,
+                s.initials_list.clone().unwrap_or_default(),
+                s.active_initials.unwrap_or(0),
+                slots.initials,
+            );
         }
         // An unreadable choice (a damaged image) falls back to the name.
         self.sign_graphic = s.sign_graphic.clone().unwrap_or_default();
