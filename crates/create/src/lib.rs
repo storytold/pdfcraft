@@ -523,6 +523,21 @@ fn tiff_page_is_bilevel(bytes: &[u8], ifd_offset: u64) -> bool {
     bits.len() == 1 && bits[0] == 1
 }
 
+/// Whether a TIFF's list of pages stops at one that can't be read, as in a file cut short: the last
+/// page `info` lists names a next one, and it isn't in the list. (`info.complete` alone is not enough:
+/// it is also false for a damaged list of thumbnails, or a last page that points back to an earlier
+/// one, and neither loses a page.)
+fn tiff_pages_cut_short(bytes: &[u8], info: &craft_image_codecs::TiffInfo) -> bool {
+    if info.complete {
+        return false;
+    }
+    let Some(last) = info.pages.iter().rfind(|p| p.parent.is_none()) else { return false };
+    let order = if info.little_endian { craft_tiff::ByteOrder::Little } else { craft_tiff::ByteOrder::Big };
+    let opts = craft_tiff::ParseOptions { follow_children: false, ..Default::default() };
+    craft_tiff::parse_ifd_at(bytes, last.ifd_offset, order, 0, info.big_tiff, &opts)
+        .is_ok_and(|(_, next)| next != 0 && info.pages.iter().all(|p| p.ifd_offset != next))
+}
+
 /// The first `wanted` pages of a TIFF (multi-page scans become multi-page PDFs).
 fn tiff_pages(name: &str, bytes: &[u8], wanted: usize) -> Result<Vec<Embedded>, CreateError> {
     tiff_pages_within(name, bytes, wanted, MAX_DECODED_TOTAL)
@@ -533,6 +548,12 @@ fn tiff_pages_within(name: &str, bytes: &[u8], wanted: usize, budget: usize) -> 
     use craft_image_codecs::ChannelLayout as L;
     let bad = |m: String| CreateError::Image(name.into(), m);
     let info = craft_image_codecs::tiff_info(bytes).map_err(|e| bad(e.to_string()))?;
+    // The pages after the cut can't even be counted: refused, not made into a PDF without them.
+    // `found` counts what the loop below makes a page of (`info.page_count()` leaves out sub-directories).
+    let found = info.pages.iter().filter(|p| p.kind != craft_image_codecs::TiffPageKind::ReducedResolution).count();
+    if wanted > found && tiff_pages_cut_short(bytes, &info) {
+        return Err(bad(format!("the TIFF is damaged or cut short: the pages after page {found} can't be read")));
+    }
     let opts = craft_image_codecs::DecodeOptions {
         keep_orientation: true,
         limits: craft_image_codecs::Limits { max_alloc: MAX_DECODED_BYTES as u64, ..Default::default() },
