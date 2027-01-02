@@ -258,6 +258,53 @@ fn custom_pages_per_sheet_never_overfill_the_grid() {
 }
 
 #[test]
+fn multiple_always_builds_a_portrait_grid() {
+    let dims = |n: usize| match Layout::multiple(n) {
+        Layout::Multiple { cols, rows, per_sheet, custom: false, .. } => (cols, rows, per_sheet),
+        other => panic!("expected Layout::Multiple for {n}, got {other:?}"),
+    };
+    assert_eq!(dims(0), (1, 1, 1));
+    for n in 1..=36 {
+        let (cols, rows, per_sheet) = dims(n);
+        assert!((1..=rows).contains(&cols), "n={n}: expected portrait grid cols <= rows, got {cols}×{rows}");
+        assert!(cols * rows >= n, "n={n}: grid {cols}×{rows} cannot hold {n} pages");
+        assert_eq!(per_sheet, n);
+    }
+    for (n, expected) in [(5, (2, 3)), (10, (3, 4)), (11, (3, 4)), (12, (3, 4)), (17, (4, 5)), (18, (4, 5)), (19, (4, 5)), (20, (4, 5))] {
+        let (cols, rows, _) = dims(n);
+        assert_eq!((cols, rows), expected, "n={n}");
+    }
+}
+
+#[test]
+fn non_preset_multiple_orients_and_lays_out_like_presets() {
+    let grid_counts = |sheet: &Sheet| -> (usize, usize) {
+        let xs: std::collections::BTreeSet<i64> = sheet.placed.iter().map(|pl| (pl.matrix.0[4] * 100.0).round() as i64).collect();
+        let ys: std::collections::BTreeSet<i64> = sheet.placed.iter().map(|pl| (pl.matrix.0[5] * 100.0).round() as i64).collect();
+        (xs.len(), ys.len())
+    };
+    for (per_sheet, portrait_grid, landscape_grid) in [(5, (2, 3), (3, 2)), (12, (3, 4), (4, 3))] {
+        let sizes = vec![(200.0, 300.0); per_sheet];
+        let pages: Vec<usize> = (0..per_sheet).collect();
+
+        let auto = layout(&sizes, &Settings { orientation: Orientation::Auto, ..settings(pages.clone(), Layout::multiple(per_sheet)) }).unwrap();
+        assert_eq!(auto.len(), 1);
+        assert!(auto[0].size.0 > auto[0].size.1, "per_sheet={per_sheet}: Auto should pick landscape");
+        assert_eq!(grid_counts(&auto[0]), landscape_grid, "per_sheet={per_sheet}: Auto grid");
+
+        let land = layout(&sizes, &Settings { orientation: Orientation::Landscape, ..settings(pages.clone(), Layout::multiple(per_sheet)) }).unwrap();
+        assert_eq!(land.len(), 1);
+        assert!(land[0].size.0 > land[0].size.1, "per_sheet={per_sheet}: Landscape sheet");
+        assert_eq!(grid_counts(&land[0]), landscape_grid, "per_sheet={per_sheet}: Landscape grid");
+
+        let port = layout(&sizes, &Settings { orientation: Orientation::Portrait, ..settings(pages, Layout::multiple(per_sheet)) }).unwrap();
+        assert_eq!(port.len(), 1);
+        assert!(port[0].size.1 > port[0].size.0, "per_sheet={per_sheet}: Portrait sheet");
+        assert_eq!(grid_counts(&port[0]), portrait_grid, "per_sheet={per_sheet}: Portrait grid");
+    }
+}
+
+#[test]
 fn a_custom_grid_is_laid_out_as_given_on_the_chosen_sheet() {
     // Columns across and rows down whatever the sheet, which isn't turned for the grid (#6551).
     let sizes = vec![(200.0, 300.0); 4];
