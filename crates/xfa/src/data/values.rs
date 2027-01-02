@@ -203,7 +203,7 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // The datasets as they are, read once for time or whitespace handling.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
@@ -233,6 +233,19 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             }
             FieldData::Radio(sel) => radio_dataset_value(doc, f, sel),
             FieldData::None => continue,
+        };
+        // A group of list picks is carried here as newline-separated text.
+        // Never collapse those separators into a single scalar value.
+        let text = if matches!(f.data, FieldData::Text(_))
+            && let Some(tpl) = tpl
+            && let Some((name, _)) = path.last()
+            && let Some(rule) = tpl.whitespace.get(name).or_else(|| tpl.whitespace.get(""))
+            && !super::template_field(tpl, &som).is_some_and(|field| field.choice.multi)
+            && !data().as_ref().and_then(|d| d.get(&path)).is_some_and(|n| n.group || !n.children.is_empty())
+        {
+            rule.apply(text)
+        } else {
+            text
         };
         out.push(Want { som, path, text, ensure: false });
     }

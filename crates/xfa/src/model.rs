@@ -923,9 +923,52 @@ pub struct PageArea {
     pub occur_min: usize,
 }
 
+/// One whitespace transform on scalar data, from the XDP configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whitespace {
+    Preserve,
+    Left,
+    Right,
+    Trim,
+    Normalize,
+}
+
+impl Whitespace {
+    pub(crate) fn priority(self) -> u8 {
+        match self {
+            Self::Preserve => 0,
+            Self::Left | Self::Right => 1,
+            Self::Trim => 2,
+            Self::Normalize => 3,
+        }
+    }
+
+    pub(crate) fn apply(self, text: String) -> String {
+        let space = [' ', '\t', '\r', '\n'];
+        match self {
+            Self::Preserve => text,
+            Self::Left => text.trim_start_matches(space).to_owned(),
+            Self::Right => text.trim_end_matches(space).to_owned(),
+            Self::Trim => text.trim_matches(space).to_owned(),
+            Self::Normalize => {
+                let mut out = String::new();
+                for part in text.split(space).filter(|s| !s.is_empty()) {
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(part);
+                }
+                out
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
     pub root: Subform,
+    /// By XML local name. The empty key is the default for unmatched names.
+    pub whitespace: std::collections::BTreeMap<String, Whitespace>,
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
     pub page_roles: Vec<(String, PageRole)>,
