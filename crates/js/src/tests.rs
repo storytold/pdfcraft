@@ -471,6 +471,26 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn add_annot_anchors_a_note_and_refuses_unsupported_edits() {
+    let console = Event::doc("Console");
+    let out = go("this.addAnnot({type:'Text',page:1,rect:[36,740,56,760],contents:'Checked'})", &console);
+    assert_eq!(out.error, None);
+    assert_eq!(out.requests, [Request::AddNote { page: 1, at: [36.0, 760.0], contents: "Checked".into(), author: String::new() }]);
+    for options in [
+        "type:'Square',page:0,point:[1,2]",
+        "type:'Text',page:0,point:[NaN,2]",
+        "type:'Text',page:3,point:[1,2]",
+        "type:'Text',page:0,rect:[0,0,0,2]",
+        "type:'Text',page:1,point:[1,2],hidden:true",
+    ] {
+        let out = go(&format!("addAnnot({{{options}}})"), &console);
+        assert!(out.error.is_some() && out.requests.is_empty(), "{options}");
+    }
+    let automatic = go("addAnnot({type:'Text',page:0,point:[1,2]})", &Event::doc("Open"));
+    assert!(automatic.error.is_some() && automatic.requests.is_empty());
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \

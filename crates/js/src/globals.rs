@@ -221,6 +221,83 @@ pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(Stri
     Ok((name, launch == 1.0 || launch == 2.0, ignored))
 }
 
+/// A Text annotation has a fixed-size icon. Like the comment tool, take
+/// its top left corner, in default (not rotated) user space.
+fn note_anchor(o: &JsObject, ctx: &mut Context) -> JsResult<[f64; 2]> {
+    let point = o.get(js_string!("point"), ctx)?;
+    let rect = o.get(js_string!("rect"), ctx)?;
+    let invalid = || error("addAnnot needs either a point or a rectangle with finite coordinates");
+    let (value, n) = match (point.is_undefined(), rect.is_undefined()) {
+        (false, true) => (point, 2),
+        (true, false) => (rect, 4),
+        _ => return Err(invalid()),
+    };
+    let a = JsArray::from_object(value.as_object().filter(|o| o.is_array()).ok_or_else(invalid)?.clone())?;
+    if a.length(ctx)? != n {
+        return Err(invalid());
+    }
+    let mut read = |i: u32| a.get(i, ctx)?.as_number().filter(|v| v.is_finite() && v.abs() <= f64::from(f32::MAX)).ok_or_else(invalid);
+    let (x, y) = (read(0)?, read(1)?);
+    if n == 2 {
+        return Ok([x, y]);
+    }
+    let (x2, y2) = (read(2)?, read(3)?);
+    if x == x2 || y == y2 {
+        return Err(invalid());
+    }
+    host(ctx)?.borrow_mut().print("addAnnot uses the rectangle's top left corner and the standard note size".into());
+    Ok([x.min(x2), y.max(y2)])
+}
+
+/// Queue the edit after all getters have run, without borrowing the host
+/// across a call into user code. The returned object is a creation snapshot.
+fn add_annot(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use boa_engine::property::PropertyKey;
+    let o = named_params(&arg(args, 0), "type", ctx)?.ok_or_else(|| error("addAnnot needs an annotation description"))?;
+    if text(&o.get(js_string!("type"), ctx)?, ctx)? != "Text" {
+        return Err(error("addAnnot supports only Text notes"));
+    }
+    for key in o.own_property_keys(ctx)? {
+        if !matches!(key, PropertyKey::String(k) if matches!(k.to_std_string_escaped().as_str(),"type"|"page"|"point"|"rect"|"author"|"contents")) {
+            return Err(error("addAnnot supports only type, page, point or rect, author and contents"));
+        }
+    }
+    let page = o
+        .get(js_string!("page"), ctx)?
+        .as_number()
+        .filter(|v| *v >= 0.0 && v.fract() == 0.0 && *v < usize::MAX as f64)
+        .ok_or_else(|| error("addAnnot needs a zero-based integer page"))? as usize;
+    let at = note_anchor(&o, ctx)?;
+    let author = text(&o.get(js_string!("author"), ctx)?, ctx)?;
+    let contents = text(&o.get(js_string!("contents"), ctx)?, ctx)?;
+    {
+        let mut h = host(ctx)?.borrow_mut();
+        if h.calculate_depth != 0 || !matches!(h.event_name.as_str(), "Console" | "Mouse Up") {
+            return Err(error("addAnnot requires a click or the console"));
+        }
+        if page >= h.doc.num_pages {
+            return Err(error("addAnnot page is outside the document"));
+        }
+        if h.requests.iter().any(|r| matches!(r, Request::AddNote { .. })) {
+            return Err(error("addAnnot supports one note per run"));
+        }
+        if !h.request(Request::AddNote { page, at, author: author.clone(), contents: contents.clone() }) {
+            return Err(error("addAnnot exceeds the script request limit"));
+        }
+        h.print("addAnnot returns a snapshot. Later changes to it do not edit the note.".into());
+    }
+    let point = JsArray::from_iter(at.into_iter().map(JsValue::from), ctx);
+    let attr = Attribute::READONLY | Attribute::ENUMERABLE;
+    Ok(ObjectInitializer::new(ctx)
+        .property(js_string!("type"), s("Text"), attr)
+        .property(js_string!("page"), page, attr)
+        .property(js_string!("point"), point, attr)
+        .property(js_string!("contents"), s(&contents), attr)
+        .property(js_string!("author"), s(&author), attr)
+        .build()
+        .into())
+}
+
 /// `this.exportDataObject(…)`: asks the viewer to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (name, open, ignored) = data_object(args, ctx)?;
@@ -581,10 +658,11 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
+        ("addAnnot", 1, NativeFunction::from_fn_ptr(add_annot)),
         ("print", 1, NativeFunction::from_fn_ptr(print)),
         ("submitForm", 1, NativeFunction::from_fn_ptr(submit_form)),
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),

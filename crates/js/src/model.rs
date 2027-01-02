@@ -338,6 +338,13 @@ impl Message {
 pub enum Request {
     /// `this.resetForm([names])` (empty: every field).
     Reset(Vec<String>),
+    /// Create a sticky note at its upper-left corner in default PDF user space.
+    AddNote {
+        page: usize,
+        at: [f64; 2],
+        author: String,
+        contents: String,
+    },
     Print,
     /// `this.pageNum = n` (0-based).
     GoToPage(usize),
