@@ -143,8 +143,15 @@ impl PdfCraftApp {
             return None;
         }
         let is_image = matches!(kind, Some(SourceKind::Image));
-        let created = self.session.convert_to_pdf(name, &Arc::new(bytes.to_vec())).map(|(_, pdf)| pdf);
-        Some(self.open_converted_pdf(name, created.map_err(|e| e.to_string()), is_image))
+        let (created, report) = match self.session.convert_to_pdf_reported(name, &Arc::new(bytes.to_vec())) {
+            Ok((_, pdf, report)) => (Ok(pdf), report),
+            Err(e) => (Err(e.to_string()), None),
+        };
+        let opened = self.open_converted_pdf(name, created, is_image);
+        if let Some(note) = report.filter(|_| opened.is_ok()).and_then(|report| crate::office_note(name, &report)) {
+            self.notify(note);
+        }
+        Some(opened)
     }
 
     /// Open `created`, the PDF converted from the file `name`, as a new, unsaved tab named after
