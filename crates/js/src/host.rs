@@ -108,6 +108,7 @@ impl Host {
             Request::LaunchUrl(u) | Request::Submit(u) | Request::Focus(u) | Request::OpenDoc(u) => u.len(),
             Request::SpawnTemplate { name, .. } | Request::SetTemplateHidden { name, .. } | Request::OpenAttachment { name, .. } => name.len(),
             Request::FocusField { name, .. } => name.len(),
+            Request::CreateDataObject { name, value, mime } => name.len().saturating_add(value.len()).saturating_add(mime.len()),
             _ => 0,
         };
         let kept = self.room(bytes);

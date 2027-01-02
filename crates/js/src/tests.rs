@@ -3047,6 +3047,21 @@ mod data_objects {
     use crate::xfa::{XfaDoc, XfaEffect, XfaEvent, run_xfa};
 
     #[test]
+    fn embedded_text_is_not_clipped_and_an_unknown_filter_never_falls_back_to_plaintext() {
+        let o = go("createDataObject('data.txt', 'é'.repeat(5000))", &Event::doc("Console"));
+        let [Request::CreateDataObject { value, mime, .. }] = o.requests.as_slice() else { panic!("{:?}", o.error) };
+        assert_eq!((value, mime.as_str()), (&"é".repeat(5000), "text/plain"));
+        for script in [
+            "this.createDataObject({cName:'d', cValue:'x', cCryptFilter:'unknown'})",
+            "createDataObject('../test.txt', 'x')",
+            "createDataObject('missing.txt')",
+        ] {
+            let o = go(script, &Event::doc("Console"));
+            assert!(o.error.is_some() && o.requests.is_empty());
+        }
+    }
+
+    #[test]
     fn export_data_object_reports_ignored_options() {
         let script = "event.target.exportDataObject({cName:'a', get cDIPath(){throw 1}, nLaunch:2}); event.target.exportDataObject('b', null, false); event.target.exportDataObject('c')";
         let o = go(&script.replace("event.target", "this"), &Event::doc("Open"));

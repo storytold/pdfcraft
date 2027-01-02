@@ -180,6 +180,7 @@ impl JsOutput {
                     .push("Print requested by an automatic field script was ignored; use a button or the JavaScript console to print".to_string()),
                 Request::ShowPanel(_) => notes.push("A field script asked to show a side panel; only a button may show a side panel".to_string()),
                 Request::SaveAs => notes.push("A field script asked to save the document as a new file; only a button may open Save As".to_string()),
+                Request::CreateDataObject { .. } => notes.push("An automatic field script cannot use createDataObject".into()),
                 Request::OpenAttachment { name, .. } => {
                     notes.push(format!("A field script asked to open the attached file {name}; only a button may open an attached file"))
                 }
@@ -1355,10 +1356,27 @@ impl Session {
         // push button may change the pages, as for field scripts (`JsOutput`); a target that
         // names another field is refused that (CodeRabbit on #5332, [`may_change_pages`]).
         let button = may_change_pages;
+        let mut attachment = None;
         let mut pages = Vec::new();
         let (mut over, mut overlaid, mut not_button) = (false, None, false);
         for r in std::mem::take(&mut o.requests) {
             match r {
+                Request::CreateDataObject { .. } if opening || !button => {
+                    o.console.push("An automatic script or a non-button field cannot use createDataObject".into());
+                }
+                Request::CreateDataObject { name, value, mime } => {
+                    // Rebuilding a name tree for every call can amplify a short loop. Refuse the batch
+                    // before applying edits, including when a key would be silently renamed on insertion.
+                    if attachment.is_some() {
+                        return Err(EditError::Invalid("createDataObject supports one attachment per script run".into()));
+                    }
+                    let doc = self.get(id).ok_or(EditError::NoDocument)?;
+                    let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
+                    if pdfcraft_organize::attachment_keys(&editor.cos).contains(&name) {
+                        return Err(EditError::Invalid("createDataObject needs an unused attachment name".into()));
+                    }
+                    attachment = Some(Edit::AddAttachment { name, bytes: value.into_bytes(), description: None, mime: Some(mime) });
+                }
                 Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } if !button => not_button = true,
                 Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } if pages.len() >= MAX_TEMPLATE_PAGES => over = true,
                 Request::SpawnTemplate { overlay: true, name, .. } => overlaid = overlaid.or(Some(name)),
@@ -1410,6 +1428,7 @@ impl Session {
             edits.push(Edit::ApplyScriptChanges { changes });
         }
         edits.extend(pages);
+        edits.extend(attachment);
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Run JavaScript".into(), edits })?;
         }
