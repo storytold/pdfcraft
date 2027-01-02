@@ -91,6 +91,8 @@ const TITLES: &[&str] = &[
     "Display theme",
     "Tools",
     "Fill & Sign",
+    "Tool colours",
+    "Save current colour",
 ];
 
 /// Separator.
@@ -127,6 +129,8 @@ const CREATE: &[&str] =
 /// document's images.
 const EXPORT: &[&str] = &["export.docx", "export.pptx", "export.image", "export.html", SEP, "export.rtf", "export.text", SEP, "export.all_images"];
 const PROTECT: &[&str] = &["protect.password", "protect.remove", "protect.unlock", SEP, "protect.properties"];
+pub(crate) const COLOURS: &[&str] = &["colour.use.1", "colour.use.2", "colour.use.3", "colour.use.4", "colour.use.5"];
+pub(crate) const SAVE_COLOURS: &[&str] = &["colour.save.1", "colour.save.2", "colour.save.3", "colour.save.4", "colour.save.5"];
 /// The Edit menu in Acrobat's sections: undo; Cut, Copy, Paste, Delete and Select all (then
 /// Pages); column select and snapshot, where Acrobat has Take a Snapshot; changing content; search;
 /// preferences.
@@ -240,6 +244,8 @@ pub(crate) fn menu_path(id: &str) -> Option<&'static [&'static str]> {
         (EXPORT, &["File", "Export"]),
         (PROTECT, &["File", "Protect"]),
         (EDIT, &["Edit"]),
+        (COLOURS, &["Edit", "Tool colours"]),
+        (SAVE_COLOURS, &["Edit", "Tool colours", "Save current colour"]),
         (PAGES, &["Edit", "Pages"]),
         (SIGN, &["Sign"]),
         (WINDOW, &["Window"]),
@@ -383,9 +389,16 @@ impl PdfCraftApp {
         let mut edit = Vec::new();
         for node in list(EDIT, &mut used) {
             let select_all = matches!(&node, Node::Item(it) if it.command.id == SELECT_ALL);
+            let paste_comment = matches!(&node, Node::Item(it) if it.command.id == "comment.paste");
             edit.push(node);
             if select_all {
                 edit.push(Node::submenu(tl!("Pages"), list(PAGES, &mut used)));
+            }
+            if paste_comment {
+                let mut colours = list(COLOURS, &mut used);
+                colours.push(Node::Separator);
+                colours.push(Node::submenu(tl!("Save current colour"), list(SAVE_COLOURS, &mut used)));
+                edit.push(Node::submenu(tl!("Tool colours"), colours));
             }
         }
         let mut sign = vec![Node::submenu(
@@ -732,7 +745,7 @@ mod tests {
             [
                 vec!["edit.undo", "edit.redo"],
                 vec![CUT, "edit.copy", PASTE, DELETE, SELECT_ALL, ">Pages"],
-                vec!["comment.copy", "comment.paste"],
+                vec!["comment.copy", "comment.paste", ">Tool colours"],
                 vec!["edit.column_select", "edit.snapshot"],
                 vec!["edit.attach", "form.clear"],
                 vec!["edit.find", "edit.replace", "edit.advanced_search"],

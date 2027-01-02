@@ -145,6 +145,8 @@ impl View {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Comment {
+    /// JSON text: the five numbered tool colours.
+    pub colour_slots: Option<String>,
     /// JSON text: one entry per tool.
     pub comment_styles: Option<String>,
     /// JSON text: one entry per tool.
@@ -730,7 +732,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
 
     let comment = {
         let r = Reader::new(&root, Comment::KEY, &mut errors);
-        Comment { comment_styles: r.text("comment_styles"), comment_font_sizes: r.text("comment_font_sizes") }
+        Comment { colour_slots: r.text("colour_slots"), comment_styles: r.text("comment_styles"), comment_font_sizes: r.text("comment_font_sizes") }
     };
 
     let signature = {

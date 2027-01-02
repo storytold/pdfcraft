@@ -366,6 +366,8 @@ pub fn color32(c: Rgb) -> Color32 {
 /// Commenting preferences shared by every document (author, per-tool styles, pin).
 #[derive(Clone, Debug)]
 pub struct CommentPrefs {
+    /// The five numbered menu colours, shared by comment tools and Fill & Sign text.
+    pub(crate) colour_slots: [Rgb; 5],
     /// `/T` of new comments (Acrobat: Preferences ▸ Identity, default the login name).
     pub author: String,
     styles: Vec<(CommentTool, Style)>,
@@ -382,6 +384,7 @@ pub struct CommentPrefs {
 impl Default for CommentPrefs {
     fn default() -> Self {
         Self {
+            colour_slots: [SWATCHES[0].1, SWATCHES[2].1, SWATCHES[5].1, SWATCHES[7].1, SWATCHES[9].1],
             author: login_name(),
             styles: ALL.iter().map(|t| (*t, Style::default_for(&t.sample()))).collect(),
             font_sizes: ALL.iter().filter_map(|t| t.default_font_size().map(|s| (*t, s))).collect(),
