@@ -152,6 +152,19 @@ fn click_mode_tab(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
 /// #8526: after the × closes Edit a PDF, clicking the Edit tab, already the workspace, opens the panel again
 /// rather than leaving no way back but Shift+F4. With the panel open, the click leaves it open.
 #[test]
+fn the_edit_menu_and_editing_workspace_have_distinct_names() {
+    let mut h = harness(|_| {});
+    h.get_by_role_and_label(Role::MenuItem, "Edit");
+    click_mode_tab(&mut h, "Edit a PDF");
+    h.get_by_role_and_label(Role::Button, "Close Edit a PDF");
+    h.set_size(egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE));
+    h.run_steps(4);
+    let tab = h.get_all_by_role_and_label(Role::Tab, "Edit a PDF").find(|n| n.rect().bottom() < 120.0).expect("the active workspace");
+    assert!(tab.rect().right() <= h.get_by_label("Find tools and commands").rect().left());
+    assert_eq!(tab.accesskit_node().is_selected(), Some(true));
+}
+
+#[test]
 fn the_current_mode_tab_reopens_its_closed_tool_panel() {
     let mut h = harness(|_| {});
     h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F4);
@@ -159,26 +172,26 @@ fn the_current_mode_tab_reopens_its_closed_tool_panel() {
     assert!(!h.state().left_open());
     click_mode_tab(&mut h, "All tools");
     h.get_by_label("Expand all tools");
-    click_mode_tab(&mut h, "Edit");
+    click_mode_tab(&mut h, "Edit a PDF");
     h.get_by_role_and_label(Role::Button, "Close Edit a PDF").click();
     h.run_steps(4);
     assert!(!h.state().left_open(), "the × closes the Edit a PDF panel");
-    click_mode_tab(&mut h, "Edit");
+    click_mode_tab(&mut h, "Edit a PDF");
     assert!(h.state().left_open(), "the Edit tab opens the closed panel again");
     h.get_by_role_and_label(Role::Button, "Close Edit a PDF");
-    click_mode_tab(&mut h, "Edit");
+    click_mode_tab(&mut h, "Edit a PDF");
     h.get_by_role_and_label(Role::Button, "Close Edit a PDF");
 }
 
 #[test]
 fn keyboard_and_accessibility_reopen_the_current_tool_panel() {
     let mut h = harness(|_| {});
-    click_mode_tab(&mut h, "Edit");
+    click_mode_tab(&mut h, "Edit a PDF");
     for key in [Some(egui::Key::Enter), Some(egui::Key::Space), None] {
         h.get_by_role_and_label(Role::Button, "Close Edit a PDF").click();
         h.run_steps(4);
         assert!(!h.state().left_open());
-        let tab = h.get_all_by_role_and_label(Role::Tab, "Edit").find(|n| n.rect().bottom() < 120.0).expect("Edit mode tab");
+        let tab = h.get_all_by_role_and_label(Role::Tab, "Edit a PDF").find(|n| n.rect().bottom() < 120.0).expect("Edit mode tab");
         assert_ne!(tab.accesskit_node().is_selected(), Some(true));
         if let Some(key) = key {
             tab.focus();
@@ -190,7 +203,7 @@ fn keyboard_and_accessibility_reopen_the_current_tool_panel() {
         h.run_steps(4);
         h.get_by_role_and_label(Role::Button, "Close Edit a PDF");
         assert!(h.state().left_open());
-        let tab = h.get_all_by_role_and_label(Role::Tab, "Edit").find(|n| n.rect().bottom() < 120.0).expect("Edit mode tab");
+        let tab = h.get_all_by_role_and_label(Role::Tab, "Edit a PDF").find(|n| n.rect().bottom() < 120.0).expect("Edit mode tab");
         assert_eq!(tab.accesskit_node().is_selected(), Some(true));
     }
 }
