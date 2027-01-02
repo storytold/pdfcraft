@@ -1,3 +1,5 @@
+use pdfcraft_geom::{PageFrame, Rotation};
+
 use super::{HashMap, HashSet};
 
 /// What kind of XFA form a document has (`/AcroForm /XFA`).
@@ -118,15 +120,7 @@ impl PageInfo {
     /// [`Self::view_to_user`] in f64, for maps whose points must come back where they were (a moved comment's
     /// offset): the f32 page geometry is widened, never rounded again on the way.
     pub fn view_to_user_f64(&self, x: f64, y: f64) -> [f64; 2] {
-        let [cx0, cy0, cx1, cy1] = self.crop.map(f64::from);
-        let (a, b) = (x / f64::from(self.width).max(1e-3), y / f64::from(self.height).max(1e-3));
-        let (u, v) = match self.rotation {
-            90 => (b, 1.0 - a),
-            180 => (1.0 - a, 1.0 - b),
-            270 => (1.0 - b, a),
-            _ => (a, b),
-        };
-        [cx0 + u * (cx1 - cx0), cy1 - v * (cy1 - cy0)]
+        self.frame().to_user([x, y])
     }
 
     /// PDF user space → view space (the inverse of [`Self::view_to_user`]).
@@ -137,15 +131,19 @@ impl PageInfo {
 
     /// [`Self::user_to_view`] in f64 (the inverse of [`Self::view_to_user_f64`]).
     pub fn user_to_view_f64(&self, x: f64, y: f64) -> [f64; 2] {
-        let [cx0, cy0, cx1, cy1] = self.crop.map(f64::from);
-        let (u, v) = ((x - cx0) / (cx1 - cx0).max(1e-3), (cy1 - y) / (cy1 - cy0).max(1e-3));
-        let (a, b) = match self.rotation {
-            90 => (1.0 - v, u),
-            180 => (1.0 - u, 1.0 - v),
-            270 => (v, 1.0 - u),
-            _ => (u, v),
+        self.frame().to_view([x, y])
+    }
+
+    /// How the page is shown, in f64: its crop box, rotation and shown size. A rotation other
+    /// than 90, 180 or 270 shows the page upright.
+    pub fn frame(&self) -> PageFrame {
+        let rotation = match self.rotation {
+            90 => Rotation::R90,
+            180 => Rotation::R180,
+            270 => Rotation::R270,
+            _ => Rotation::R0,
         };
-        [a * f64::from(self.width), b * f64::from(self.height)]
+        PageFrame { crop: self.crop.map(f64::from), rotation, size: [f64::from(self.width), f64::from(self.height)] }
     }
 
     /// A point as displayed (points from the page's top-left, y down, before any view rotation)
