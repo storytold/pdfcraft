@@ -503,7 +503,7 @@ impl PrintDraft {
         // By name, so a custom paper is found again however the list changes.
         let setup = PrinterSetup {
             paper: self.paper_name_at(self.paper_without_label()).to_string(),
-            label: self.picked_label(),
+            label: self.picked_label() || (self.on_label_stock() && self.remembered_label()),
             size: self.size,
             custom_scale: self.custom_scale,
             duplex: self.duplex,
@@ -529,7 +529,7 @@ impl PrintDraft {
         self.size = setup.size;
         self.custom_scale = setup.custom_scale;
         self.duplex = setup.duplex;
-        if setup.label && self.takes_printers_label() {
+        if setup.label && !self.on_label_stock() && self.takes_printers_label() {
             self.load_label_stock(LabelStockFrom::Setup);
         }
         if let Some(paper) = self.paper_index(&setup.paper) {
@@ -544,7 +544,7 @@ impl PrintDraft {
     fn takes_printers_label(&self) -> bool {
         let layout_is_free = match self.handling {
             Handling::Size => true,
-            Handling::Label => self.on_label_stock() || !self.paper_picked,
+            Handling::Label => !self.paper_picked,
             _ => false,
         };
         layout_is_free && self.which != Which::Area
@@ -568,10 +568,14 @@ impl PrintDraft {
     /// since is the session's, and stays, unless the dialog closed on the label (`closed_on_label`).
     pub fn apply_setup_after_reopening(&mut self, closed_on_label: bool) {
         self.reverse = self.remembered_reverse();
-        let label = self.setups.iter().any(|(name, setup)| Some(name) == self.printer.as_ref() && setup.label);
-        if label && (closed_on_label || !self.paper_picked) {
+        if self.remembered_label() && (closed_on_label || !self.paper_picked) {
             self.load_label_stock(LabelStockFrom::Setup);
         }
+    }
+
+    /// Whether the chosen printer was last printed on label stock from the Paper list.
+    fn remembered_label(&self) -> bool {
+        self.setups.iter().any(|(name, setup)| Some(name) == self.printer.as_ref() && setup.label)
     }
 
     /// Whether the chosen printer was last printed with its pages reversed. A printer never

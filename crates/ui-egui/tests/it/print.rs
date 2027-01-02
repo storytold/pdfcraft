@@ -2390,6 +2390,25 @@ fn a_printers_paper_stays_with_that_printer() {
                 (RestartOnSlips, "Slip"),
             ],
             &[(Pick("A3"), "A3"), (Print, "A3"), (Layout("label"), on_label), (labels, on_label), (Layout("size"), own)],
+            // This job's label stays through a printer last printed on a label, which keeps its own.
+            &[
+                (labels, own),
+                (Pick(stock), on_label),
+                (Print, on_label),
+                (office, "A4"),
+                (Pick(stock), on_label),
+                (labels, on_label),
+                (office, on_label),
+                (slips, on_label),
+                (Cancel, "Slip"),
+                (Layout("label"), on_label),
+                (labels, on_label),
+                (slips, on_label),
+                (labels, on_label),
+                (Print, on_label),
+                (office, "A4"),
+                (labels, on_label),
+            ],
         ];
         // A standard default differs from the driver's form only in how it is found.
         let journeys = if own == stock { &table[..1] } else { table };
