@@ -28,7 +28,10 @@ spool::submit(&pdf, &spool::Job { printer: None, copies: 2, ..Default::default()
 - **Booklet**: saddle-stitch imposition padded to a multiple of 4; both sides, front or back
   only; left or right binding; creep compensation, which moves each sheet's pages toward the
   fold by its place from the outside times the creep (points per sheet, up to `MAX_CREEP`),
-  clipped at the fold. Headless: `doc_print` with `layout: "booklet"` and `creep`.
+  clipped at the fold. Set page gutter controls the total gap between facing page edges before
+  creep, in points. At zero the pages meet at the fold, including narrow pages. With the
+  control off each page is centred in its half. In `doc_print`, use `layout: "booklet"` with
+  optional numeric `gutter` and `creep` arguments.
 - **Poster**: tile scale, overlap shared by neighbouring tiles, cut marks.
 - **Comments & forms**: document, + markups, + stamps, or form fields only; annotations print
   only with their Print flag, drawn from their appearance streams (Algorithm 8.1).

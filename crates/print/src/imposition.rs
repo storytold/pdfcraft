@@ -1,5 +1,5 @@
 use super::error::PrintError;
-use super::settings::{Content, Settings};
+use super::settings::{Content, Layout, Settings};
 use super::sheets::{Sheet, layout};
 use super::{DecodeBudget, Dict, Document, Matrix, ObjRef, Object, SaveOptions, Stream, write_full};
 
@@ -403,6 +403,11 @@ pub fn impose(src: &Document, settings: &Settings) -> Result<Vec<u8>, PrintError
     let pages = source_pages(src);
     let sizes: Vec<(f64, f64)> = pages.iter().map(|p| p.display_size(src)).collect();
     let sheets = layout(&sizes, settings)?;
+    // The fold clip can be empty even when the shift fits the sheet. Refuse
+    // the whole job before creating any output if a source page would vanish.
+    if matches!(settings.layout, Layout::Booklet { .. }) && sheets.iter().flat_map(|sheet| &sheet.placed).any(|p| p.clip[0] >= p.clip[2]) {
+        return Err(PrintError::Invalid("Booklet creep would hide a page. Reduce the creep or increase the gutter.".into()));
+    }
     let mut doc = src.clone();
     // One form per source page used (a page may appear on several sheets: posters).
     let mut forms: std::collections::HashMap<usize, ObjRef> = std::collections::HashMap::new();

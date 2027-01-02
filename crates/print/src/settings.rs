@@ -96,6 +96,8 @@ pub enum Layout {
         subset: BookletSubset,
         binding: Binding,
         creep: f64,
+        /// Total gap in points between facing page edges before creep. None centres each page in its half.
+        gutter: Option<f64>,
     },
     /// Tile scale (percent), overlap (points), cut marks.
     Poster {
