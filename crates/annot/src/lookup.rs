@@ -22,12 +22,16 @@ pub(crate) struct PageWalk<'a> {
     pub(crate) pending: Vec<(std::sync::Arc<Object>, usize)>,
     /// `/Kids` entries read so far.
     pub(crate) examined: usize,
+    /// Most `/Kids` entries read before the walk stops early.
+    pub(crate) max_examined: usize,
+    /// Whether the walk stopped at its node or entry limit, so some pages were never listed.
+    pub(crate) truncated: bool,
 }
 
 impl<'a> PageWalk<'a> {
     pub(crate) fn new(doc: &'a Document, top: ObjRef) -> Self {
         let top = std::sync::Arc::new(Object::Array(vec![Object::Ref(top)]));
-        Self { doc, seen: Default::default(), pending: vec![(top, 0)], examined: 0 }
+        Self { doc, seen: Default::default(), pending: vec![(top, 0)], examined: 0, max_examined: 4_000_000, truncated: false }
     }
 }
 
@@ -44,8 +48,9 @@ impl Iterator for PageWalk<'_> {
             *next += 1;
             self.examined += 1;
             let Some(node) = node else { continue };
-            if self.seen.len() >= 1_000_000 || self.examined > 4_000_000 {
+            if self.seen.len() >= 1_000_000 || self.examined > self.max_examined {
                 self.pending.clear();
+                self.truncated = true;
                 return None;
             }
             if !self.seen.insert(node) {
