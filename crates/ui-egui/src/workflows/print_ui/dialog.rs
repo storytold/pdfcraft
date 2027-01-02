@@ -412,7 +412,9 @@ impl PdfCraftApp {
         let Some(p) = d.printer.clone() else { return };
         d.driver_error = None;
         match spool::show_printer_properties(&p, parent) {
-            Ok(Some((name, size))) => d.apply_driver_paper(name, size),
+            Ok(Some((name, size))) => {
+                d.apply_driver_paper(name, size);
+            }
             Ok(None) => {}
             Err(e) => d.driver_error = Some(e.to_string()),
         }
@@ -422,6 +424,14 @@ impl PdfCraftApp {
     /// GUI thread (#1818).
     fn toggle_driver_options(&mut self) {
         let dialog = self.driver_dialog.clone();
+        let paper_source = self.driver_paper_source.clone();
+        // The paper Properties opens on is the default the papers task already read for this printer;
+        // it is not read again here.
+        #[cfg(not(target_arch = "wasm32"))]
+        let cached = self.print_draft.printer.as_ref().and_then(|p| self.print_tasks.papers_cache.get(p)).cloned();
+        #[cfg(target_arch = "wasm32")]
+        let cached: Option<(Vec<spool::Paper>, Option<spool::Paper>)> = None;
+        let (catalogue, opened) = cached.unwrap_or((Vec::new(), None));
         let d = &mut self.print_draft;
         let Some(p) = d.printer.clone() else { return };
         if spool::HAS_DRIVER_SETTINGS_DIALOG || dialog.is_some() {
@@ -440,10 +450,18 @@ impl PdfCraftApp {
             let parent = winsafe::HWND::GetActiveWindow().map(|h| h.ptr() as isize);
             #[cfg(not(windows))]
             let parent = None;
-            match d.driver_dialog_with(|job| match dialog {
-                Some(dialog) => dialog(job, parent),
-                None => spool::driver_settings_dialog(job, parent).map_err(|e| e.to_string()),
-            }) {
+            let read_paper = |settings: &spool::DriverSettings| match &paper_source {
+                Some(source) => source(settings),
+                None => pdfcraft_engine::guard(|| spool::driver_settings_paper(settings, &catalogue)).ok().flatten(),
+            };
+            match d.driver_dialog_with(
+                |job| match dialog {
+                    Some(dialog) => dialog(job, parent),
+                    None => spool::driver_settings_dialog(job, parent).map_err(|e| e.to_string()),
+                },
+                opened,
+                read_paper,
+            ) {
                 Ok(true) => d.driver_settings_error = None,
                 Ok(false) => {}
                 Err(e) => d.driver_settings_error = Some(e),

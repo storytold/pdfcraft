@@ -376,6 +376,7 @@ impl PdfCraftApp {
             printer_papers_source: None,
             spooler: None,
             driver_dialog: None,
+            driver_paper_source: None,
             two_sided_source: None,
             palette_open: false,
             all_tools_expanded: false,
