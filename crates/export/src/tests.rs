@@ -1927,3 +1927,22 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
     assert!(output.contains("Surviving last-page text"));
     assert_eq!(output, crate::rtf_with_title(&pages, "Partial"));
 }
+
+/// Private-use-only tags and grandfathered tags are language tags (RFC 5646 §2.1).
+#[test]
+fn exports_keep_private_use_and_grandfathered_language_tags() {
+    let pages = [page()];
+    let languages = |lang| {
+        let c = craft_docx::read(&docx_with_language(&pages, "Report", lang)).unwrap().styles.default_chr.clone();
+        (c.lang, c.lang_ea, c.lang_bidi)
+    };
+    for tag in ["x-example", "X-a-b", "x-arab", "i-lux", "I-KLINGON", "i-default"] {
+        assert!(html_with_language(&pages, "Report", Some(tag)).contains(&format!("<html lang=\"{tag}\">")), "{tag}");
+        assert!(html_simple_with_language(&pages, "Report", Some(tag)).contains(&format!("<html lang=\"{tag}\">")), "{tag}");
+        assert_eq!(languages(Some(tag)), (Some(tag.into()), None, None), "{tag}");
+    }
+    for tag in ["x", "x-", "x--a", "x-abcdefghi", "x-a_", "i", "i-fake", "i-default-a"] {
+        assert_eq!(html_with_language(&pages, "Report", Some(tag)), html(&pages, "Report"), "{tag}");
+        assert_eq!(languages(Some(tag)), (None, None, None), "{tag}");
+    }
+}

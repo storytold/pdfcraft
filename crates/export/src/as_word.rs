@@ -122,7 +122,7 @@ fn language(tag: &str) -> CharProps {
     // singleton before it starts an extension or private use, which names no script.
     let script = subtags
         .find(|s| s.len() != 3 || !s.bytes().all(|b| b.is_ascii_alphabetic()))
-        .filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+        .filter(|s| primary != "x" && s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()))
         .map(str::to_ascii_lowercase);
     let tag = Some(tag.to_string());
     match (script.as_deref(), primary.as_str()) {
