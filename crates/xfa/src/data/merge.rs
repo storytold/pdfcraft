@@ -182,6 +182,11 @@ fn merge(text: &str, within: Within, packet_root: Option<&str>, op: Op, warnings
                     Within::Xdp => template_name(parsed.root_element()),
                     Within::Packet => packet_root,
                 };
+                let described = datasets
+                    .is_some_and(|ds| ds.children().any(|n| n.tag_name().namespace() == Some(DD) && n.tag_name().name() == "dataDescription"));
+                if within == Within::Xdp && name.is_none() && described && !warnings.iter().any(|w| w == NO_TEMPLATE_ROOT) {
+                    warnings.push(NO_TEMPLATE_ROOT.into());
+                }
                 merge_values(src, data, datasets, name, w, &mut edits, warnings);
             }
             Op::ReplaceData(nodes) => {
@@ -317,6 +322,10 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
 
 const DD: &str = "http://ns.adobe.com/data-description/";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+
+/// Reported when a data description exists but the root subform that selects its default
+/// record cannot be named.
+pub(super) const NO_TEMPLATE_ROOT: &str = "The XFA template root could not be identified. Schema null rules were not applied.";
 
 /// Refilling a null leaf never needs the schema that originally marked it.
 fn refill_edit(src: &str, node: crate::xml::Node, escaped: &str) -> Option<Edit> {

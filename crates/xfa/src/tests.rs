@@ -2585,6 +2585,26 @@ fn check_null_packet(preamble: &str, template: &str) {
 }
 
 #[test]
+fn single_stream_reports_null_rules_skipped_without_a_root_name() {
+    let path = som_to_path("form[0].page1[0].country[0]");
+    let data = "<form><page1><country>CA</country></page1></form>";
+    let xdp = fields_template(data).replace(
+        "<xfa:data>",
+        r#"<d:dataDescription xmlns:d="http://ns.adobe.com/data-description/" name="form">
+          <form><page1 d:nullType="xsi"><country/></page1></form></d:dataDescription><xfa:data>"#,
+    );
+    let mut named = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let report = write_data_value(&mut named, &path, "").unwrap();
+    assert!(report.written && report.warnings.is_empty(), "{:?}", report.warnings);
+    let unnamed = xdp.replace(r#"<subform name="form" layout="tb">"#, r#"<subform layout="tb">"#);
+    assert_ne!(unnamed, xdp);
+    let mut doc = Document::open(Arc::new(shell(&unnamed))).unwrap();
+    let report = write_data_value(&mut doc, &path, "").unwrap();
+    assert!(report.written);
+    assert_eq!(report.warnings.iter().filter(|w| w.contains("template root could not be identified")).count(), 1, "{:?}", report.warnings);
+}
+
+#[test]
 fn cleared_data_uses_the_matching_descriptions_null_mode() {
     let path = som_to_path("form[0].page1[0].country[0]");
     let data = "<form><page1><country>CA</country><code>123</code></page1></form>";

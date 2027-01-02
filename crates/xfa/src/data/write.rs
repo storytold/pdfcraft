@@ -246,7 +246,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                     let root_name = if text.contains("dataDescription") && ops.iter().any(|op| matches!(op, Op::Values(_))) {
                         let name = array_template_name(doc, &items);
                         if name.is_none() {
-                            warnings.push("The XFA template root could not be identified. Schema null rules were not applied.".into());
+                            warnings.push(super::merge::NO_TEMPLATE_ROOT.into());
                         }
                         name
                     } else {
