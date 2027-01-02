@@ -447,6 +447,16 @@ pub(crate) fn list_entries(h: &XHost, node: usize, list: usize) -> Vec<(String, 
         .unwrap_or_default()
 }
 
+/// A check or radio button's on value, else empty: the first entry of the list it shows, the
+/// first `<items>` that is not the saved values (as the form model reads it), with what the
+/// script wrote to the list and the entry.
+pub(crate) fn on_value(h: &XHost, node: usize) -> String {
+    let saved = |list: &str| attr(h, node, list, "save").as_deref() == Some("1") || attr(h, node, list, "presence").as_deref() == Some("hidden");
+    let shown = (0..list_count(h, node)).find(|&i| !saved(&join("", "items", i))).unwrap_or(0);
+    let tag = list_entries(h, node, shown).into_iter().next().map_or_else(|| "text".to_string(), |(tag, _)| tag);
+    content(h, node, &join(&join("", "items", shown), &tag, 0))
+}
+
 /// How many `<items>` lists the field has: the list state's, else the template's.
 fn list_count(h: &XHost, node: usize) -> usize {
     match h.nodes.get(node).and_then(|n| n.items.as_ref()) {
@@ -830,6 +840,47 @@ pub(crate) fn node_message(h: &XHost, node: usize, test: &str) -> String {
 /// gives none.
 pub(crate) fn node_mandatory(h: &XHost, node: usize) -> String {
     attr(h, node, "validate#0", "nullTest").unwrap_or_default()
+}
+
+/// An explicit required-value check (XFA 3.3 pp. 396, 881). Blank text is null,
+/// as the form reads data. A null error stops validation. Never report success for a
+/// test we did not perform.
+pub(crate) fn exec_validate(_: &JsValue, _: &[JsValue], r: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+    use crate::{Message, MessageIcon};
+    let (node, _) = prop_ref(r, ctx)?;
+    let mut h = host(ctx)?.borrow_mut();
+    let Some(field) = h.nodes.get(node) else { return Ok(JsValue::undefined()) };
+    if !matches!(field.kind, XfaKind::Field | XfaKind::ExclGroup) {
+        h.notice("execValidate: container validation is not supported");
+        return Ok(JsValue::undefined());
+    }
+    let mut at = Some(field);
+    while let Some(n) = at {
+        if n.gone || n.presence.as_ref() == "inactive" {
+            return Ok(JsValue::undefined());
+        }
+        at = n.parent.and_then(|p| h.nodes.get(p));
+    }
+    let level = node_mandatory(&h, node);
+    if field.value.trim().is_empty() && matches!(level.as_str(), "error" | "warning") {
+        let mut text = node_message(&h, node, "nullTest");
+        if text.trim().is_empty() {
+            text = format!("{}: a value is required", field.name);
+        }
+        let warning = level == "warning";
+        let icon = if warning { MessageIcon::Warning } else { MessageIcon::Error };
+        h.message_box(Message { icon, ..Message::plain(text) }).map_err(error)?;
+        if !warning {
+            return Ok(false.into());
+        }
+    }
+    for (element, test) in [("script", "scriptTest"), ("picture", "formatTest")] {
+        if specified(&h, node, "validate#0", element) && attr(&h, node, "validate#0", test).as_deref() != Some("disabled") {
+            h.notice("execValidate: script and picture tests are not supported in this call");
+            return Ok(JsValue::undefined());
+        }
+    }
+    Ok(true.into())
 }
 
 /// The colour property behind a node's `fillColor`, `fontColor` or `borderColor` shorthand:
