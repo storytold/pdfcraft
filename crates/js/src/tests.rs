@@ -471,6 +471,22 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn unavailable_page_operations_identify_the_method_and_allow_fallback() {
+    for name in ["newPage", "insertPages", "deletePages", "extractPages", "movePage", "replacePages"] {
+        let o = go(
+            &format!("try {{ this.{name}(); }} catch (e) {{ [e instanceof Error, e.name, e.message, numPages].join('|'); }}"),
+            &Event::doc("Console"),
+        );
+        assert_eq!(o.error, None);
+        assert_eq!(o.result, Some(format!("true|NotSupportedError|Doc.{name} is not supported in PdfCraft yet|3")));
+        assert!(o.requests.is_empty() && o.changed.is_empty());
+    }
+    let o = go("deletePages(0, 1)", &Event::field("Mouse Up", "agree", ""));
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("Doc.deletePages")), "{:?}", o.error);
+    assert!(o.requests.is_empty() && o.changed.is_empty());
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \
