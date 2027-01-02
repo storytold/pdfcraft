@@ -159,6 +159,31 @@ fn get_page_box_returns_supported_boxes_in_rotated_user_space() {
 }
 
 #[test]
+fn page_box_named_parameters_select_the_same_rotated_page_as_positional_arguments() {
+    let mut document = doc();
+    document.page_boxes = vec![[[0.0, 0.0, 60.0, 90.0]; 5]; 2];
+    document.page_boxes[0][0] = [0.0, 0.0, 100.0, 120.0];
+    document.page_boxes[1][3] = [4.0, 5.0, 50.0, 80.0];
+    document.page_rotations = vec![0, 90];
+    let read = |script| run(script, &Event::doc("Console"), &document, &[], &[], Limits::default());
+    let result = |script| {
+        let out = read(script);
+        assert_eq!(out.error, None, "{script}");
+        out.result.expect("a page box")
+    };
+    assert_eq!(result("getPageBox({})"), result("getPageBox()"));
+    let media = result("getPageBox('Media')");
+    assert_eq!(result("getPageBox(new String('Media'))"), media);
+    assert_eq!(result("var box = new String('Media'); box.nPage = 1; getPageBox(box)"), media);
+    assert_eq!(result("getPageBox({ nPage: 1, cBox: 'Trim' })"), result("getPageBox('Trim', 1)"));
+    assert_eq!(result("getPageBox({nPage: 1})"), result("getPageBox('Crop', 1)"));
+    assert_eq!(result("getPageBox({cBox: 'Media'})"), result("getPageBox('Media', 0)"));
+    for script in ["getPageBox({nPage: 2})", "getPageBox({nPage: 0.5})", "getPageBox({cBox: 'unknown'})"] {
+        assert!(read(script).error.is_some(), "{script}");
+    }
+}
+
+#[test]
 /// Unknown box names, malformed page indices and pages outside the snapshot produce script errors.
 fn get_page_box_rejects_unknown_boxes_and_invalid_pages() {
     for script in
