@@ -98,6 +98,10 @@ pub enum Edit {
         at: usize,
         /// How a form field whose name the document already uses is kept separate.
         field_conflicts: pdfcraft_organize::FieldConflicts,
+        /// Whether document-level attachments come along when every page of the source is inserted.
+        /// True for Insert Pages from File; false for Organize ▸ Paste (which copies pages, not
+        /// the whole file).
+        carry_attachments: bool,
     },
     /// Add a bookmark to `page` as child `index` of the bookmark at `parent` (`[]` = top level).
     /// It goes to the user-space point (`left`, `top`) of the page at the reader's zoom, and

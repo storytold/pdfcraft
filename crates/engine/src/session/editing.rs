@@ -352,6 +352,7 @@ impl Session {
             cx.js = Some(runner);
         }
         cx.renamed_fields.clear();
+        cx.imported_attachments.clear();
         cx.redaction_overlays.clear();
         cx.redaction_marks.clear();
         Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation, comments_before }))
@@ -598,6 +599,8 @@ impl Session {
         if cx.redaction_identification != pdfcraft_redact::Identification::default() {
             notices.push(EditNotice::RedactionIdentification(cx.redaction_identification));
         }
+        let attachments = std::mem::take(&mut cx.imported_attachments);
+        notices.extend((!attachments.is_empty()).then_some(EditNotice::ImportedAttachments(attachments)));
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);

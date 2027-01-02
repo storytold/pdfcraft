@@ -1565,6 +1565,95 @@ fn pasting_pages_into_their_own_document_keeps_field_names() {
     assert!(doc.form.iter().all(|f| f.name == "Text1"), "{:?}", doc.form.iter().map(|f| &f.name).collect::<Vec<_>>());
 }
 
+/// Copying and pasting pages back into the same document — even every page of a 1-page PDF —
+/// never duplicates the document's attachments.
+#[test]
+fn pasting_pages_within_a_document_never_duplicates_attachments() {
+    let mut app = crate::control::new_app();
+    app.set_option(&egui::Context::default(), "language", "en").unwrap();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "single.pdf", None, form_pdf("Text1")).unwrap();
+    let id = app.views[0].id;
+    assert!(app.apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddAttachment {
+            name: "notes.txt".into(),
+            bytes: b"hello".to_vec(),
+            description: None,
+            mime: Some("text/plain".into()),
+        }
+    ));
+    // Copy the only page of a 1-page PDF and paste back into the same document.
+    app.views[0].select_pages(&[0]);
+    assert!(app.execute(&ctx, "page.copy"));
+    assert!(app.execute(&ctx, "page.paste"));
+    let doc = app.session.get(id).unwrap();
+    assert_eq!(doc.info.pages.len(), 2);
+    assert_eq!(doc.info.attachments.len(), 1, "pasting 1 of 1 page must not duplicate attachments");
+    assert!(doc.edit_notices.is_empty(), "{:?}", doc.edit_notices);
+
+    // Copy both pages (all pages of a multi-page PDF) and paste back into the same document.
+    app.views[0].select_pages(&[0, 1]);
+    assert!(app.execute(&ctx, "page.copy"));
+    assert!(app.execute(&ctx, "page.paste"));
+    let doc = app.session.get(id).unwrap();
+    assert_eq!(doc.info.pages.len(), 4);
+    assert_eq!(doc.info.attachments.len(), 1, "pasting all pages must not duplicate attachments");
+    assert!(doc.edit_notices.is_empty(), "{:?}", doc.edit_notices);
+}
+
+/// Inserting a file whose text box PdfCraft drew with `?` and that carries an attachment says
+/// both: the `?` warning, and the attachment it brought, which comes after the warning.
+#[test]
+fn inserting_a_file_reports_its_attachment_after_an_undrawn_warning() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(notes.txt) 7 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots [4 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /FreeText /Rect [10 10 150 40] /DA (0 g /Helv 12 Tf) /Contents <FEFF03A9> /F 4 /AP << /N 5 0 R >> /PCUndrawn <FEFF03A9> >>".to_vec(),
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 140 30] /Length 0 >>\nstream\n\nendstream".to_vec(),
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nhello\nendstream".to_vec(),
+        b"<< /Type /Filespec /F (notes.txt) /UF (notes.txt) /EF << /F 6 0 R >> >>".to_vec(),
+    ];
+    let mut source = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(source.len());
+        source.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        source.extend_from_slice(o);
+        source.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = source.len();
+    source.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        source.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    source.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+
+    let mut h = harness(1, |_| {});
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::InsertPagesFrom {
+            name: "source.pdf".into(),
+            bytes: std::sync::Arc::new(source),
+            pages: None,
+            at: 1,
+            field_conflicts: pdfcraft_engine::FieldConflicts::Rename,
+            carry_attachments: true,
+        }
+    ));
+    let notices = &h.state().session.get(h.state().views[0].id).unwrap().edit_notices;
+    assert!(matches!(notices.first(), Some(pdfcraft_engine::EditNotice::Undrawn(_))), "{notices:?}");
+    h.run_steps(2);
+    let shown: Vec<String> = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main())
+        .into_iter()
+        .map(|card| card.toast.title.iter().chain(std::iter::once(&card.toast.message)).map(|part| part.as_str()).collect::<Vec<_>>().join("\n"))
+        .collect();
+    assert!(shown.iter().any(|s| s.contains("can't draw")), "the ? warning is kept: {shown:?}");
+    assert!(shown.iter().any(|s| s.contains("Inserted file brought 1 attachment: notes.txt")), "{shown:?}");
+}
+
 fn texts_of(app: &PdfCraftApp, tab: usize) -> Vec<String> {
     let doc = app.session.get(app.views[tab].id).unwrap();
     let mut r = PageRenderer::new(doc.bytes.clone(), Default::default());
