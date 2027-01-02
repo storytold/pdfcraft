@@ -58,3 +58,30 @@ JBIG2, CCITT) keep their whole box.
 the full placement rectangle used by `image_edit` and adds `visible_rect` for selection (null
 when fully clipped). `object_list` reports visible artwork bounds while keeping the original
 source indexes. A selection frame does not create, remove or enlarge the PDF's clipping path.
+
+## Crop and move images through automation
+
+Use a fresh `page_images` result to find the image number: the list includes both
+raster images and Form artwork in drawing order, so the number can change after edits.
+For cropping, select a raster entry with `kind: "image"`; grouped Form artwork
+(`kind: "form"`) cannot be cropped with `image_edit`. Even a raster entry can
+be rejected, for example if the image is drawn inside a PDF text object.
+Use a finite, non-empty box that intersects the image placement, and handle
+any error returned by the tool.
+For example, if document 1, page 1, raster image 1 has a full placement `rect` of
+`[5, 5, 25, 35]`, the following are arguments for `image_edit`:
+
+```json
+{"doc": 1, "page": 1, "image": 1, "action": "crop", "rect": [10, 10, 25, 30]}
+```
+
+The placement `rect` stays `[5, 5, 25, 35]`; `visible_rect` reports the clipped
+area (`[10, 10, 25, 30]` if there is no other clipping). To move or resize the
+image afterward, base the new placement on the full `rect`, not `visible_rect`.
+The crop moves and scales with it. Use the `remove_crop` action to remove a crop
+created by PdfCraft; it preserves clipping already present in the PDF.
+
+Cropping only changes what the page displays, not the underlying image pixels.
+**Save Image As** (`image_save`) exports the image resource, including pixels
+outside the visible crop. Do not use cropping to redact sensitive information;
+use the document's redaction tools instead and verify the resulting file.
