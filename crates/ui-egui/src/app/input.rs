@@ -67,7 +67,10 @@ impl PdfCraftApp {
                     self.bring_to_front(ctx);
                 }
                 Intake::Quit => {
-                    self.request_quit(ctx);
+                    // A quit that has to wait for an answer shows its question, even in a minimized window.
+                    if !self.request_quit(ctx) {
+                        self.bring_to_front(ctx);
+                    }
                 }
                 Intake::Bytes { name, bytes } => {
                     let name = if name.is_empty() { DROPPED_NAME.to_string() } else { name };

@@ -779,6 +779,160 @@ fn quitting_with_unsaved_changes_asks_for_each_document() {
     assert!(h.query_by_label(dont_save()).is_none(), "nothing more is asked");
 }
 
+type App = Harness<'static, PdfCraftApp>;
+
+/// The app with `count` clean PDFs open and Preferences ▸ Ask before closing several set to `ask`.
+fn several_open(count: usize, ask: bool) -> App {
+    harness(1, move |app| {
+        app.ask_before_closing_several = ask;
+        for n in 1..count {
+            app.open_bytes(&egui::Context::default(), &format!("{n}.pdf"), None, fixture(1)).unwrap();
+        }
+    })
+}
+
+/// The window's own close button. Whether the app lets the window close.
+fn close_window(h: &mut App) -> bool {
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.step();
+    let held = viewport_commands(h).contains(&egui::ViewportCommand::CancelClose);
+    h.run_steps(3);
+    !held
+}
+
+/// Whether the app asks for its window to close within a few frames.
+fn asks_to_close(h: &mut App) -> bool {
+    (0..4).any(|_| {
+        h.step();
+        viewport_commands(h).contains(&egui::ViewportCommand::Close)
+    })
+}
+
+fn viewport_commands(h: &App) -> Vec<egui::ViewportCommand> {
+    h.output().viewport_output.values().flat_map(|v| v.commands.clone()).collect()
+}
+
+fn asks_about_several(h: &App) -> bool {
+    h.query_all_by_label_contains("PDFs are open").next().is_some()
+}
+
+/// The Quit command by its shortcut, which Windows does not bind. One event, so that no frame's output is skipped.
+fn press_quit(h: &mut App) -> bool {
+    h.ctx.set_os(egui::os::OperatingSystem::Nix);
+    let modifiers = Modifiers { ctrl: true, command: true, ..Default::default() };
+    let key = |pressed| egui::Event::Key { key: Key::Q, physical_key: None, pressed, repeat: false, modifiers };
+    h.event(key(true));
+    let closes = asks_to_close(h);
+    h.event(key(false));
+    h.step();
+    closes
+}
+
+#[test]
+fn closing_several_pdfs_asks_only_when_the_preference_is_on() {
+    for (count, ask) in [(1, true), (3, false)] {
+        assert!(close_window(&mut several_open(count, ask)), "{count} open, preference {ask}: the window closes");
+        assert!(press_quit(&mut several_open(count, ask)), "{count} open, preference {ask}: Quit closes");
+    }
+    // The same PDF in two tabs is one PDF.
+    let mut h = several_open(1, true);
+    h.state_mut().duplicate_tab(0);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 2);
+    assert!(close_window(&mut h));
+
+    for close in [close_window, press_quit] {
+        let mut h = several_open(3, true);
+        assert!(!close(&mut h) && !close(&mut h), "the question holds the close, asked twice too");
+        assert_eq!(h.query_all_by_label_contains("3 PDFs are open").count(), 1);
+        h.key_press(Key::Escape);
+        assert!(!asks_to_close(&mut h) && !asks_about_several(&h), "Escape cancels");
+        assert!(!close(&mut h) && asks_about_several(&h), "the next close asks again");
+        h.get_by_label("Cancel").click();
+        assert!(!asks_to_close(&mut h) && !asks_about_several(&h));
+        assert_eq!(h.state().views.len(), 3);
+        close(&mut h);
+        h.get_by_label("Close all").click();
+        assert!(asks_to_close(&mut h), "Close all closes the window");
+        assert!(close_window(&mut h) && !asks_about_several(&h), "without a second question");
+    }
+}
+
+/// An answer counts for the close it was given for: when that one never reaches the app, a later close asks again.
+#[test]
+fn a_close_that_never_came_does_not_answer_for_a_later_one() {
+    let mut h = several_open(3, true);
+    assert!(!close_window(&mut h));
+    h.get_by_label("Close all").click();
+    assert!(asks_to_close(&mut h));
+    h.run_steps(4);
+    assert!(!close_window(&mut h) && asks_about_several(&h));
+}
+
+/// Cmd+W on Home closes the window on macOS, with the PDFs still open in their tabs.
+#[test]
+fn closing_the_window_from_home_on_macos_asks_about_several_pdfs() {
+    for (count, asks) in [(1, false), (3, true)] {
+        let mut h = several_open(count, true);
+        h.ctx.set_os(egui::os::OperatingSystem::Mac);
+        h.state_mut().active = None;
+        h.run_steps(2);
+        let modifiers = Modifiers { mac_cmd: true, command: true, ..Default::default() };
+        h.event(egui::Event::Key { key: Key::W, physical_key: None, pressed: true, repeat: false, modifiers });
+        assert_eq!(asks_to_close(&mut h), !asks, "{count} open");
+        assert_eq!(asks_about_several(&h), asks, "{count} open");
+    }
+}
+
+#[test]
+fn dont_show_again_turns_the_question_about_several_pdfs_off() {
+    for (answer, still_asks) in [("Cancel", true), ("Close all", false)] {
+        let mut h = several_open(2, true);
+        close_window(&mut h);
+        h.get_by_role(Role::CheckBox).click();
+        h.run_steps(2);
+        h.get_by_label(answer).click();
+        h.run_steps(3);
+        assert_eq!(h.state().ask_before_closing_several, still_asks, "{answer}");
+        assert_eq!(h.state().settings_snapshot().layout.ask_before_closing_several, Some(still_asks), "{answer} is saved");
+    }
+}
+
+/// Preferences covers the question while it is open; its answer holds once Preferences is closed.
+#[test]
+fn dont_show_again_holds_after_preferences_covered_the_question() {
+    let mut h = several_open(2, true);
+    h.state_mut().open_preferences();
+    h.run_steps(2);
+    close_window(&mut h);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Dialog, "Preferences").is_none() && asks_about_several(&h));
+    h.get_by_role_and_label(Role::CheckBox, "Don't show again").click();
+    h.run_steps(2);
+    h.get_by_label("Close all").click();
+    h.run_steps(5);
+    assert!(!h.state().ask_before_closing_several);
+}
+
+/// Unsaved changes ask on their own: the question about several PDFs neither precedes nor follows them.
+#[test]
+fn unsaved_changes_are_the_only_question_when_closing_several_pdfs() {
+    for close in [close_window, press_quit] {
+        let mut h = several_open(3, true);
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        assert!(!close(&mut h) && !asks_about_several(&h));
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert_eq!(h.state().views.len(), 3);
+        close(&mut h);
+        h.get_by_label(dont_save()).click();
+        assert!(asks_to_close(&mut h));
+        assert!(close_window(&mut h) && !asks_about_several(&h));
+    }
+}
+
 /// PDFs written to a fresh temp folder, removed when the test ends.
 struct TempPdfs(std::path::PathBuf);
 

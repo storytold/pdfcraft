@@ -208,9 +208,7 @@ impl PdfCraftApp {
         let id = fired.command.id.as_str();
         let active = self.active;
         match id {
-            crate::menus::QUIT => {
-                self.request_quit(ctx);
-            }
+            crate::menus::QUIT => self.user_quit(ctx),
             // The Combine list takes Select all and Delete while it shows, whatever has the focus
             // there (a text field keeps them).
             "edit.select_all" if self.combine_showing() => {
@@ -535,7 +533,7 @@ impl PdfCraftApp {
                 Some(i) => self.request_close_tab(ctx, i),
                 // macOS ⌘W closes the window when no document is open (#869), through the quit guard.
                 None if crate::commands::mac_shortcuts(ctx) && !cfg!(target_arch = "wasm32") => {
-                    self.request_quit(ctx);
+                    self.user_quit(ctx);
                 }
                 None => {}
             },
