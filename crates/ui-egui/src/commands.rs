@@ -399,6 +399,17 @@ impl PdfCraftApp {
         done
     }
 
+    /// Why the active document can't be rewritten whole: signed, or open read-only.
+    fn rewritable_reason(&self) -> String {
+        match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
+            Some(d) if d.is_signed() => {
+                tl!("This document is digitally signed, and rewriting it for web viewing would break the signature").to_string()
+            }
+            Some(d) => crate::i18n::fmt(tl!("{name} is open read-only and can't be rewritten"), &[("name", &d.name)]),
+            None => tl!("Open a document first").to_string(),
+        }
+    }
+
     /// Why the command can't run right now, for the user.
     pub(crate) fn disabled_reason(&self, spec: &CommandSpec) -> String {
         match spec.needs {
@@ -439,6 +450,7 @@ impl PdfCraftApp {
                     _ => tl!("This document isn't password-protected").to_string(),
                 }
             }
+            commands::Needs::Rewritable if self.active.is_some() => self.rewritable_reason(),
             commands::Needs::Unlock if self.active.is_some() => tl!("This document has no restrictions to lift").to_string(),
             commands::Needs::Assembly
             | commands::Needs::PageExtraction
@@ -531,6 +543,7 @@ impl PdfCraftApp {
             "file.save_as" => {
                 self.save_active(ctx, SaveTarget::As);
             }
+            "file.save_linearized" => self.save_linearized_copy(),
             "file.close" => match active {
                 Some(i) => self.request_close_tab(ctx, i),
                 // macOS ⌘W closes the window when no document is open (#869), through the quit guard.

@@ -483,6 +483,33 @@ fn a_failed_save_sync_keeps_the_document_dirty_and_can_be_retried() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A linearized save that fails to write leaves the file as it was, the document dirty and not
+/// marked as saved, and can be retried.
+#[test]
+fn a_failed_linearized_save_leaves_the_file_and_the_unsaved_edit() {
+    let dir = staging_dir("linearized-failure");
+    let target = dir.join("out.pdf");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 3);
+    json(&mut a, "doc_save", json!({"doc": id.0, "path": "out.pdf"}));
+    let old = std::fs::read(&target).unwrap();
+    json(&mut a, "page_rotate", json!({"doc": id.0, "pages": [1], "degrees": 90}));
+    let args = json!({"doc": id.0, "linearize": true});
+    let before = summary(a.doc(&Args(&args)).unwrap());
+    let result = a.doc_save_with(&Args(&args), |_, _| Err(failed("injected storage failure".to_string())));
+    assert!(result.unwrap_err().to_string().contains("injected storage failure"));
+    let doc = a.doc(&Args(&args)).unwrap();
+    assert!(doc.dirty);
+    assert_eq!(summary(doc), before, "a failed save must not reset history or saved state");
+    assert_eq!(std::fs::read(&target).unwrap(), old);
+    assert_eq!(listing(&dir), ["out.pdf"]);
+    let out = json(&mut a, "doc_save", args.clone());
+    assert_eq!(out["linearized"], json!(true));
+    assert!(!a.doc(&Args(&args)).unwrap().dirty);
+    assert!(std::fs::read(&target).unwrap().windows(11).take(1024).any(|w| w == b"/Linearized"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The names in a folder: what a test can see was left behind.
 fn listing(dir: &Path) -> Vec<String> {
     let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();

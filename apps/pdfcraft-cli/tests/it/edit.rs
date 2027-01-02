@@ -92,6 +92,31 @@ fn the_documented_options_still_edit_and_save() {
     }
 }
 
+/// `--linearize` writes a linearized file: the first object declares the file's length, and
+/// the file reopens with its page. Without it the output is not linearized.
+#[test]
+fn linearize_writes_a_fast_web_view_file_that_reopens() {
+    let input = tmp("linearize", "in.pdf");
+    std::fs::write(&input, fixture()).unwrap();
+    let declares_its_length = |bytes: &[u8]| {
+        let head = &bytes[..bytes.len().min(1024)];
+        let Some(at) = head.windows(11).position(|w| w == b"/Linearized") else { return false };
+        let rest = &head[at..];
+        let Some(l) = rest.windows(3).position(|w| w == b"/L ") else { return false };
+        let digits: String = rest[l + 3..].iter().skip_while(|b| **b == b' ').take_while(|b| b.is_ascii_digit()).map(|b| char::from(*b)).collect();
+        digits.parse::<usize>().ok() == Some(bytes.len())
+    };
+    for (name, extra, expected) in [("fast.pdf", vec!["--linearize"], true), ("plain.pdf", vec!["--full"], false)] {
+        let output = tmp("linearize", name);
+        let mut args = vec!["edit", input.to_str().unwrap(), "--out", output.to_str().unwrap(), "--rotate", "1:90"];
+        args.extend(extra);
+        let out = Command::new(BIN).args(&args).output().unwrap();
+        assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(declares_its_length(&std::fs::read(&output).unwrap()), expected, "{name}");
+        assert_eq!(first_page_rotation(&output), 90, "{name}");
+    }
+}
+
 /// `--out` naming the input replaces it through a staging file (#2166): the result is the
 /// edited, reopenable file, and nothing is left beside it.
 #[test]

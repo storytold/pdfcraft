@@ -622,9 +622,27 @@ impl PdfCraftApp {
     /// when something failed) when nothing should be written. Commits what is typed and runs the
     /// document's Will Save actions first. `dest` is the file being written, when known.
     fn document_bytes(&mut self, ctx: &egui::Context, id: DocId, target: SaveTarget, dest: Option<&str>) -> Option<(String, Arc<Vec<u8>>)> {
+        self.bytes_to_write(ctx, id, target, dest, false)
+    }
+
+    /// [`Self::document_bytes`] for a copy laid out for web viewing (a linearized full rewrite).
+    pub(super) fn linearized_bytes(&mut self, ctx: &egui::Context, id: DocId) -> Option<(String, Arc<Vec<u8>>)> {
+        self.bytes_to_write(ctx, id, SaveTarget::Copy, None, true)
+    }
+
+    fn bytes_to_write(
+        &mut self,
+        ctx: &egui::Context,
+        id: DocId,
+        target: SaveTarget,
+        dest: Option<&str>,
+        linearize: bool,
+    ) -> Option<(String, Arc<Vec<u8>>)> {
         // Save As answers on a later pass: commit what was typed meanwhile, too (#166), even if
         // another tab is active by then.
-        if !self.commit_typing_in(ctx, id) || !self.flatten_fill_sign_for_save(ctx, id) {
+        // A copy leaves the open document as it is: no Fill & Sign flattening and no Will Save
+        // scripts, which change the document and would leave it dirty with an extra undo step.
+        if !self.commit_typing_in(ctx, id) || (!linearize && !self.flatten_fill_sign_for_save(ctx, id)) {
             return None;
         }
         let recovered = self.recovered_paths.contains(&id);
@@ -641,8 +659,16 @@ impl PdfCraftApp {
             self.notify_tr("The document was closed before it could be saved.");
             return None;
         };
-        self.run_document_actions(ctx, id, pdfcraft_engine::js::DocumentScriptEvent::WillSave);
-        let bytes = if full { self.session.save_full_bytes(id) } else { self.session.save_bytes(id) };
+        if !linearize {
+            self.run_document_actions(ctx, id, pdfcraft_engine::js::DocumentScriptEvent::WillSave);
+        }
+        let bytes = if linearize {
+            self.session.save_linearized_bytes(id)
+        } else if full {
+            self.session.save_full_bytes(id)
+        } else {
+            self.session.save_bytes(id)
+        };
         match bytes.and_then(|b| self.session.check_save(id, &b).map(|()| b)) {
             Ok(b) => Some((name, b)),
             Err(e) => {

@@ -106,6 +106,7 @@ const FILE: &[&str] = &[
     SEP,
     "file.save",
     "file.save_as",
+    "file.save_linearized",
     SEP,
     "optimize.reduce",
     "optimize.advanced",
@@ -707,7 +708,7 @@ mod tests {
             sections(file),
             [
                 vec!["file.open", recent.as_str(), "file.pin_folder", ">Create"],
-                vec!["file.save", "file.save_as"],
+                vec!["file.save", "file.save_as", "file.save_linearized"],
                 vec!["optimize.reduce", "optimize.advanced", ">Export"],
                 vec![">Protect"],
                 vec!["file.revert", "file.close", "file.close_all"],
