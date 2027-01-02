@@ -853,6 +853,7 @@ fn turkish_code_page(bytes: &[u8]) -> bool {
 /// [`CreateError::Invalid`] naming the line and the first character neither face draws. Text
 /// PdfCraft generates goes through [`from_text_escaped`] instead.
 pub fn from_text(title: &str, text: &str, page: (f64, f64), font_size: f64) -> Result<Document, CreateError> {
+    let text = &*pdfcraft_fonts::composed(text);
     // Helvetica in WinAnsiEncoding draws it: set as it always was.
     if first_undrawable_line(text).is_none() {
         return set_text(title, text, page, font_size, false);
@@ -881,6 +882,7 @@ pub const ESCAPED_NOTE: &str = "Characters Helvetica can't draw are written as [
 /// line says so ([`ESCAPED_NOTE`]). Returns the document and how many characters were written
 /// that way.
 pub fn from_text_escaped(title: &str, text: &str, page: (f64, f64), font_size: f64) -> Result<(Document, usize), CreateError> {
+    let text = &*pdfcraft_fonts::composed(text);
     if first_undrawable_line(text).is_some() && text_font::first_missing(text).is_none() {
         return Ok((set_text(title, &text.chars().map(text_font::drawn_as).collect::<String>(), page, font_size, true)?, 0));
     }

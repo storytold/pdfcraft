@@ -211,7 +211,7 @@ pub fn script_missing(text: &str) -> Option<char> {
     let charmap = font.charmap();
     let fallback = FontRef::new(INTER_REGULAR).ok();
     let fallback_map = fallback.as_ref().map(|f| f.charmap());
-    text.chars().find(|c| !c.is_whitespace() && charmap.map(*c).is_none() && fallback_map.as_ref().and_then(|m| m.map(*c)).is_none())
+    crate::composed(text).chars().find(|c| !c.is_whitespace() && charmap.map(*c).is_none() && fallback_map.as_ref().and_then(|m| m.map(*c)).is_none())
 }
 
 /// The outlines of `text` in the script font. Characters it lacks (Cyrillic, Greek, …) are drawn
@@ -219,6 +219,7 @@ pub fn script_missing(text: &str) -> Option<char> {
 /// skipped (check [`script_missing`] first where nobody sees a preview). Over-limit input returns
 /// an empty outline instead of a silently truncated signature.
 pub fn script_outline(text: &str) -> ScriptOutline {
+    let text = crate::composed(text);
     if text.chars().take(MAX_SIGNATURE_CHARS + 1).count() > MAX_SIGNATURE_CHARS {
         return ScriptOutline::default();
     }

@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
 
-use crate::{GlyphError, GlyphOutline, ShapedCluster, ShapedScript, latin_has, literal, shape_latin, shape_thai, shaped_glyph};
+use crate::composed::is_accent;
+use crate::{GlyphError, GlyphOutline, ShapedCluster, ShapedScript, composed, latin_has, literal, shape_latin, shape_thai, shaped_glyph};
 
 /// Most glyphs in one Type 3 font: its codes are single bytes, 1–240. Text gets one such font per
 /// 240 distinct clusters it needs.
@@ -73,12 +74,12 @@ pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>
         }
     };
     let mut runs: Vec<(Run, String)> = Vec::new();
-    for c in line.chars() {
+    for c in composed(line).chars() {
         let k = kind(c);
         // A combining mark the standard font lacks is drawn on its letter by the bundled face:
         // the letter moves from the standard font's run into a run of the face's.
         if k == Run::Latin
-            && is_mark(c)
+            && is_accent(c)
             && let Some((Run::Standard, s)) = runs.last_mut()
             && let Some(base) = s.chars().last().filter(|b| latin_has(*b) && !matches!(b, '\n' | '\r'))
         {
@@ -106,15 +107,11 @@ pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>
         .collect()
 }
 
-/// A combining diacritical mark (U+0300–U+036F), drawn on the letter before it.
-fn is_mark(c: char) -> bool {
-    matches!(u32::from(c), 0x0300..=0x036F)
-}
-
 /// The width of `text` at `size` as [`fallback_pieces`] splits it, the standard font's pieces
 /// measured by `standard`. Text with nothing for the fallback faces, or that they can't shape, is
 /// measured by `standard` as a whole (drawing then reports why).
 pub fn fallback_width(text: &str, size: f64, thai: bool, latin: bool, standard: impl Fn(&str, f64) -> f64) -> f64 {
+    let text = &*composed(text);
     if !text.chars().any(|c| (thai && is_thai(c)) || (latin && latin_fallback(c))) {
         return standard(text, size);
     }
@@ -137,7 +134,7 @@ pub enum Piece {
 /// [`GlyphError::NoFont`] when there's Thai and this build has no Thai face.
 pub fn thai_pieces(line: &str) -> Result<Vec<Piece>, GlyphError> {
     let mut runs: Vec<(bool, String)> = Vec::new();
-    for c in line.chars() {
+    for c in composed(line).chars() {
         match runs.last_mut() {
             Some((thai, s)) if *thai == is_thai(c) => s.push(c),
             _ => runs.push((is_thai(c), c.to_string())),
@@ -149,6 +146,7 @@ pub fn thai_pieces(line: &str) -> Result<Vec<Piece>, GlyphError> {
 /// The width of `text` at `size`: its Thai shaped, the rest measured by `latin`. Text the Thai
 /// face can't shape is measured by `latin` as a whole (drawing then reports why).
 pub fn thai_width(text: &str, size: f64, latin: impl Fn(&str, f64) -> f64) -> f64 {
+    let text = &*composed(text);
     if !text.chars().any(is_thai) {
         return latin(text, size);
     }
@@ -403,6 +401,7 @@ pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>,
 /// `PCLa…`. A line whose runs can't be shaped, and every line when a glyph can't be read, is left
 /// to the standard font, which writes `?` for what it lacks; the caller reports that.
 pub fn fallback_appearance_lines(lines: &[String], thai: bool, latin: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
+    let lines: Vec<String> = lines.iter().map(|l| composed(l).into_owned()).collect();
     let plain = |l: &String| vec![Piece::Latin(l.clone())];
     let needs = |c: char| (thai && is_thai(c)) || (latin && latin_fallback(c));
     let pieces: Vec<Vec<Piece>> =
@@ -443,7 +442,8 @@ pub fn first_undrawable(s: &str) -> Option<char> {
 
 /// [`first_undrawable`] for one line drawn as it is: a line break in it counts.
 pub fn first_undrawable_in_line(line: &str) -> Option<char> {
-    let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
+    let line = composed(line);
+    let thai_fails = line.chars().any(is_thai) && thai_pieces(&line).is_err();
     line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) })
 }
 
@@ -705,10 +705,12 @@ mod tests {
         // Mixed: the Latin stays the standard font's.
         let mixed = fallback_pieces("Name: Γειά ok", false, true).unwrap();
         assert!(matches!(&mixed[..], [Piece::Latin(a), Piece::Shaped(_), Piece::Latin(b)] if a == "Name: " && b == " ok"), "{mixed:?}");
-        // A combining accent the standard font lacks takes its letter with it.
-        let accent = fallback_pieces("Cafe\u{301}!", false, true).unwrap();
+        // A combining accent the standard font lacks takes its letter with it, unless the two are
+        // one character.
+        assert_eq!(fallback_pieces("Cafe\u{301}!", false, true).unwrap(), [Piece::Latin("Café!".into())]);
+        let accent = fallback_pieces("Cafq\u{301}!", false, true).unwrap();
         assert!(
-            matches!(&accent[..], [Piece::Latin(a), Piece::Shaped(c), Piece::Latin(b)] if a == "Caf" && b == "!" && c.iter().map(|c| c.text.as_str()).collect::<String>() == "e\u{301}"),
+            matches!(&accent[..], [Piece::Latin(a), Piece::Shaped(c), Piece::Latin(b)] if a == "Caf" && b == "!" && c.iter().map(|c| c.text.as_str()).collect::<String>() == "q\u{301}"),
             "{accent:?}"
         );
         // Without `latin`, nothing changes.

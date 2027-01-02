@@ -11427,13 +11427,20 @@ fn undo_with_the_paragraph_open_undoes_the_formatting() {
 /// first Undo took both.
 #[test]
 fn formatting_after_typing_undoes_on_its_own() {
+    // The accent as macOS types it in a file name: the page gets it as one character.
+    for typed in [" more", " cafe\u{301} more"] {
+        format_after_typing_then_undo_twice(typed);
+    }
+}
+
+fn format_after_typing_then_undo_twice(typed: &str) {
     let mut h = harness(1, |_| {});
     assert!(h.execute("edit.edit_text"));
     h.run_steps(2);
     open_paragraph(&mut h);
     let original = h.state().views[0].session.line_editor.as_ref().unwrap().text.clone();
     h.key_press_modifiers(Modifiers::COMMAND, Key::End);
-    h.event(egui::Event::Text(" more".into()));
+    h.event(egui::Event::Text(typed.into()));
     h.run_steps(2);
     h.get_by_label("Bold").click();
     h.run_steps(4);

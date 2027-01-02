@@ -13446,6 +13446,54 @@ fn selected_program_shapes_a_combining_mark_outside_the_pdf_encoding() {
     assert_eq!(page_content_bytes(&doc, 0), before);
 }
 
+/// #6839: a font that has the accent apart would draw it beside its letter.
+#[test]
+fn a_new_letter_with_a_separate_accent_is_written_as_one_character_and_the_pages_own_is_kept() {
+    for (page, draft, written) in [
+        ("Cafe", "Cafe\u{301} Mu\u{308}ller", "Café Müller"),
+        // The page spells é apart; only the new ü is one character.
+        ("Cafe\u{301}", "Cafe\u{301} Mu\u{308}ller", "Cafe\u{301} Müller"),
+    ] {
+        let mut doc = text_page("");
+        let resource = text::register_text_font(&mut doc, 0, include_bytes!("../../../assets/fonts/Inter-Regular.ttf")).unwrap();
+        let resources = pdfcraft_model::pages(&doc).remove(0).dict.get(b"Resources").and_then(|r| doc.dict(r)).unwrap();
+        let font = resources.get(b"Font").and_then(|f| doc.dict(f)).and_then(|f| f.get(resource.as_bytes()).and_then(|f| doc.dict(f))).unwrap();
+        let shown: String = pdfcraft_fonts::pdf::Metrics::from_dict(&doc, &font).encode(page).unwrap().iter().map(|b| format!("{b:02x}")).collect();
+        let content = format!("BT /{resource} 12 Tf 72 700 Td <{shown}> Tj ET");
+        doc.set(pdfcraft_cos::ObjRef::new(4, 0), Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+        assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].editor_text, page);
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &BlockStyle::default()).unwrap();
+        assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, written);
+    }
+}
+
+/// A formatted range that starts or ends inside a character is refused, also when that character is an accent
+/// typed apart, which the page doesn't get; one of only the accent has nothing to format.
+#[test]
+fn a_range_that_splits_a_separate_accent_is_refused() {
+    for (range, written) in [(3..6, true), (4..6, true), (5..6, false), (4..5, false), (3..5, false), (6..9, false)] {
+        let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Coffee) Tj ET");
+        let before = page_content_bytes(&doc, 0);
+        let bold = text::RangeStyle {
+            range: range.clone(),
+            bold: Some(true),
+            family: None,
+            italic: None,
+            resource: None,
+            size: None,
+            color: None,
+            underline: None,
+            char_spacing: None,
+            scale: None,
+            rise: None,
+        };
+        let style = BlockStyle { ranges: vec![bold], ..Default::default() };
+        let edit = text::rewrite_block(&mut doc, 0, 0, Some("Cafe\u{301}"), &style);
+        assert_eq!(edit.is_ok(), written, "{range:?}: {edit:?}");
+        assert_eq!(page_content_bytes(&doc, 0) == before, !written, "{range:?}");
+    }
+}
+
 #[test]
 fn a_new_character_comes_from_the_source_fonts_own_embedded_program() {
     let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
@@ -19897,6 +19945,107 @@ fn editing_legacy_thai_skips_a_subset_whose_glyph_is_empty() {
     let shown = shown_codes(&doc);
     assert!(shown.contains(&("F2".into(), vec![0x00, 0x24])), "A from the subset that has its outline: {shown:?}");
     assert!(!shown.contains(&("F1".into(), vec![0x00, 0x24])), "not from the one that emptied it: {shown:?}");
+}
+
+/// A subset may have the accent apart and only an empty glyph for the letter with it: the accent is then
+/// written as typed, on a line and in a paragraph, as nothing would show otherwise.
+#[test]
+fn a_separate_accent_stays_so_where_the_font_has_an_empty_glyph_for_the_letter() {
+    // Glyphs 36 to 41 of Inter, read as C, a, f, e, U+0301 and é.
+    let unicode = b"6 beginbfchar <0024> <0043> <0025> <0061> <0026> <0066> <0027> <0065> <0028> <0301> <0029> <00e9> endbfchar";
+    let mut empty = legacy_thai_program();
+    drop_sfnt_glyph(&mut empty, 41);
+    let written = |program: &[u8], paragraph: bool| {
+        let mut doc = text_page("BT /F1 16 Tf 50 650 Td <0024002500260027> Tj ET");
+        let font = legacy_thai_font(&mut doc, "ABCDEF+Sans", program, unicode);
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+        let edit = if paragraph {
+            text::rewrite_block(&mut doc, 0, 0, Some("Cafe\u{301}"), &BlockStyle::default())
+        } else {
+            text::replace_line(&mut doc, 0, 0, "Cafe\u{301}")
+        };
+        assert_eq!(edit.unwrap().substituted, None, "paragraph: {paragraph}");
+        shown_codes(&reopen(&doc)).into_iter().map(|(font, code)| (font, code[1])).collect::<Vec<_>>()
+    };
+    let own = |codes: std::ops::RangeInclusive<u8>| codes.map(|code| ("F1".to_string(), code)).collect::<Vec<_>>();
+    let composed = [own(0x24..=0x26), own(0x29..=0x29)].concat();
+    assert_eq!(written(&legacy_thai_program(), false), composed);
+    assert_eq!(written(&legacy_thai_program(), true), composed);
+    assert_eq!(written(&empty, false), own(0x24..=0x28));
+    // A paragraph takes the accent, and its text with it, from the bundled face.
+    let paragraph = written(&empty, true);
+    assert!(paragraph.len() == 5 && paragraph.iter().all(|(font, _)| font.starts_with("PCFull")), "{paragraph:?}");
+}
+
+/// Nor is the empty glyph written where the font lacks the accent, or where another font is chosen for the
+/// text or a part of it: the accent is drawn from another face, or the edit is refused.
+#[test]
+fn an_empty_glyph_for_the_letter_is_never_written() {
+    let plain = "<0024> <0043> <0025> <0061> <0026> <0066> <0027> <0065> <0029> <00e9>";
+    let without_accent = format!("5 beginbfchar {plain} endbfchar");
+    let with_accent = format!("6 beginbfchar {plain} <0028> <0301> endbfchar");
+    let mut empty = legacy_thai_program();
+    drop_sfnt_glyph(&mut empty, 41);
+    let part =
+        |resource: &str| BlockStyle { ranges: vec![RangeStyle { range: 3..6, ..weight_range(None, None, Some(resource)) }], ..Default::default() };
+    let whole = |resource: &str| BlockStyle { resource: Some(resource.into()), ..Default::default() };
+    for unicode in [&without_accent, &with_accent] {
+        // The page's text is in F1; only F2 has the empty glyph when it is the one chosen.
+        for (emptied, style) in [(5, None), (5, Some(BlockStyle::default())), (6, Some(part("F2"))), (6, Some(whole("F2")))] {
+            let mut doc = text_page("BT /F1 16 Tf 50 650 Td <0024002500260027> Tj ET");
+            for (object, name) in [(5, "ABCDEF+Sans"), (6, "GHIJKL+Other")] {
+                let program = if object == emptied { empty.clone() } else { legacy_thai_program() };
+                let font = legacy_thai_font(&mut doc, name, &program, unicode.as_bytes());
+                doc.set(pdfcraft_cos::ObjRef::new(object, 0), Object::Dict(font));
+            }
+            let before = write_incremental(&doc, &SaveOptions::default()).unwrap();
+            let edit = match &style {
+                Some(style) => text::rewrite_block(&mut doc, 0, 0, Some("Cafe\u{301}"), style),
+                None => text::replace_line(&mut doc, 0, 0, "Cafe\u{301}"),
+            };
+            let case = format!("{unicode} {emptied} {style:?}: {edit:?}");
+            if edit.is_err() {
+                assert!(write_incremental(&doc, &SaveOptions::default()).unwrap() == before, "a refused edit changes nothing: {case}");
+                continue;
+            }
+            let font = format!("F{}", emptied - 4);
+            let saved = reopen(&doc);
+            let shown = shown_codes(&saved);
+            assert!(!shown.contains(&(font, vec![0, 0x29])), "{case}: {shown:?}");
+            let text: String = text::text_lines(&saved, 0).unwrap().iter().map(|line| line.text.as_str()).collect();
+            assert_eq!(pdfcraft_fonts::composed(&text), "Café", "{case}");
+        }
+    }
+}
+
+/// An empty glyph the page already shows in another line says nothing about the line that is edited.
+#[test]
+fn an_empty_glyph_elsewhere_on_the_page_does_not_change_how_a_line_is_written() {
+    let unicode = "5 beginbfchar <0024> <0043> <0025> <0061> <0026> <0066> <0027> <0065> <0029> <00e9> endbfchar";
+    let mut empty = legacy_thai_program();
+    drop_sfnt_glyph(&mut empty, 41);
+    for paragraph in [false, true] {
+        let mut doc = text_page("BT /F1 16 Tf 50 650 Td <0024002500260027> Tj ET BT /F2 16 Tf 50 400 Td <0024002500260029> Tj ET");
+        for (object, name, program) in [(5, "ABCDEF+Sans", legacy_thai_program()), (6, "GHIJKL+Other", empty.clone())] {
+            let font = legacy_thai_font(&mut doc, name, &program, unicode.as_bytes());
+            doc.set(pdfcraft_cos::ObjRef::new(object, 0), Object::Dict(font));
+        }
+        let edit = if paragraph {
+            text::rewrite_block(&mut doc, 0, 0, Some("Cafe\u{301}"), &BlockStyle::default())
+        } else {
+            text::replace_line(&mut doc, 0, 0, "Cafe\u{301}")
+        };
+        assert_eq!(edit.unwrap().substituted, None, "paragraph: {paragraph}");
+        let shown = shown_codes(&reopen(&doc));
+        assert!(shown.contains(&("F1".into(), vec![0, 0x29])), "paragraph: {paragraph}, {shown:?}");
+    }
+    // Nor does it hide the empty glyph that an edit would write over it, in the same place.
+    let mut doc = text_page("BT /F1 16 Tf 50 650 Td <0024002500260027> Tj ET BT 1 0 0 rg /F1 16 Tf 50 650 Td <0024002500260029> Tj ET");
+    let font = legacy_thai_font(&mut doc, "ABCDEF+Sans", &empty, unicode.as_bytes());
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+    let edit = text::replace_line(&mut doc, 0, 0, "Cafe\u{301}");
+    let shown = shown_codes(&reopen(&doc));
+    assert_eq!(shown.iter().filter(|code| **code == ("F1".into(), vec![0, 0x29])).count(), 1, "{edit:?}: {shown:?}");
 }
 
 /// Each two-byte code a page's content shows, with the font resource it is shown in.

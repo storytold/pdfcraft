@@ -24,7 +24,7 @@
 use pdfcraft_cos::{Dict, Document, Object, Stream};
 use pdfcraft_fonts::pdf::Metrics;
 use pdfcraft_fonts::shaped_text::{self, Piece, ShapedFonts};
-use pdfcraft_fonts::{UnicodeCMap, cjk_width, helvetica_width, literal, win_ansi, wrap_with};
+use pdfcraft_fonts::{UnicodeCMap, cjk_width, composed, helvetica_width, literal, win_ansi, wrap_with};
 
 use crate::{Field, FieldKind, Widget, acroform, flags};
 
@@ -127,6 +127,13 @@ pub fn text_box(doc: &Document, f: &Field, w: &Widget) -> TextBox {
     }
 }
 
+/// A value as its field draws it: with its accents composed, and a password as one asterisk per character. The value
+/// itself stays as typed.
+fn shown_text(value: &str, password: bool) -> String {
+    let composed = composed(value);
+    if password { "*".repeat(composed.chars().count()) } else { composed.into_owned() }
+}
+
 impl TextBox {
     /// Whether `text` fits: on one line within the width, or, multi-line, wrapped within the
     /// height, as the appearance draws it. An automatic size shrinks before text stops fitting,
@@ -136,7 +143,7 @@ impl TextBox {
         if self.comb || text.is_empty() {
             return true;
         }
-        let shown: String = if self.password { "*".repeat(text.chars().count()) } else { text.to_string() };
+        let shown = shown_text(text, self.password);
         // The font the appearance would choose for this text, and whether the bundled Inter face
         // draws what neither it nor Helvetica holds (as `field_appearance_fit` chooses).
         let holds = |enc: &FontText, s: &str, skip_latin: bool| {
@@ -432,6 +439,7 @@ pub(crate) fn button_caption(
     auto: f64,
 ) -> (Vec<u8>, Vec<u8>, Object, Option<char>) {
     let da = parse_da_raw(da);
+    let caption = &*composed(caption);
     let (name, font, enc) = match dr_font(doc, &da.font).filter(|(_, enc)| enc.can_encode(caption)) {
         Some((o, enc)) => (da.font, o, enc),
         None => (b"Helv".to_vec(), helvetica(), FontText::WinAnsi),
@@ -884,14 +892,14 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     } else {
         values.first().cloned().unwrap_or_default()
     };
-    let text = if f.has(flags::PASSWORD) { "*".repeat(text.chars().count()) } else { text };
+    let text = shown_text(&text, f.has(flags::PASSWORD));
     // Whether `enc` holds what is shown; with `skip_latin`, leaving out what the bundled face draws.
     let can_show = |enc: &FontText, text: &str, skip_latin: bool| {
         let holds = |s: &str| {
             if skip_latin { enc.can_encode(&s.chars().filter(|c| !shaped_text::latin_fallback(*c)).collect::<String>()) } else { enc.can_encode(s) }
         };
         if f.kind == FieldKind::List {
-            f.options.iter().all(|(_, display)| holds(display))
+            f.options.iter().all(|(_, display)| holds(&composed(display)))
         } else if f.kind == FieldKind::Text && f.has(flags::MULTILINE) {
             text.split(['\n', '\r']).all(holds)
         } else {
@@ -961,7 +969,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
                 if picked.binary_search(&i).is_ok() {
                     c.push_str(&format!("0.6 0.75 0.86 rg\n{} {} {} {} re f\n", n(bw), n(y - line), n(width - 2.0 * bw), n(line)));
                 }
-                show(pad, y - line + size * 0.25, display);
+                show(pad, y - line + size * 0.25, &composed(display));
                 y -= line;
             }
         }

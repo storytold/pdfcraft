@@ -496,7 +496,7 @@ fn a_refused_selected_font_draft_stays_editable_and_can_be_retried() {
 #[test]
 fn a_refused_shaped_selected_font_draft_stays_editable_and_can_be_retried() {
     let _gpu = gpu();
-    refused_selected_font_draft("Cafe\u{0301}", "no embedded font program");
+    refused_selected_font_draft("Cafq\u{0301}", "no embedded font program");
 }
 
 fn refused_selected_font_draft(word: &str, reason: &str) {

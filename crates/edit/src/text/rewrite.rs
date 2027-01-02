@@ -1,4 +1,5 @@
 use super::blocks::{BlockStyle, TextBlock, paragraph_separator, row_break, wrap};
+use super::decomposed::{ComposedDraft, write_composed_or_typed};
 use super::fallback::{
     Encoder, MAX_TYPE3_GLYPHS, Type3Fallback, Type3Run, drop_unused_fallback_fonts, is_variation_selector, needs_type3, no_japanese_font,
     source_character_advance, source_encodes, source_fallback_runs, source_family, source_program_completes, source_runs, source_show, source_space,
@@ -11,7 +12,7 @@ use super::lines::{
 };
 use super::{
     Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
-    group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
+    group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step, validated_ranges,
 };
 
 /// What replacing a line did.
@@ -46,6 +47,34 @@ fn refuse_clipping_text(lines: &[TextLine], dropped: &std::collections::HashSet<
 
 /// [`replace_line`] with the most unique characters one generated font may hold (tests lower it).
 pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usize, text: &str, max_glyphs: usize) -> Result<LineEdit, EditError> {
+    let source = || text_lines(doc, page).ok().and_then(|lines| lines.get(line).map(|l| l.text.clone())).unwrap_or_default();
+    let Some(composed) = ComposedDraft::of(text, source) else { return write_line_text(doc, page, line, text, max_glyphs) };
+    let others = lines_except(text_lines(doc, page).unwrap_or_default(), &[line]);
+    write_composed_or_typed(
+        doc,
+        page,
+        &composed,
+        &others,
+        |doc| write_line_text(doc, page, line, &composed.text, max_glyphs),
+        |doc| write_line_text(doc, page, line, text, max_glyphs),
+    )
+}
+
+/// `lines` without those at `edited`.
+fn lines_except(lines: Vec<TextLine>, edited: &[usize]) -> Vec<TextLine> {
+    lines.into_iter().enumerate().filter(|(index, _)| !edited.contains(index)).map(|(_, line)| line).collect()
+}
+
+/// The metrics of the font the page's resources name `name`.
+pub(super) fn page_font(doc: &Document, page: usize, name: &str) -> Option<Metrics> {
+    let page = page_dict(doc, page).ok()?;
+    let resources = doc.dict(page.dict.get(b"Resources")?)?;
+    let fonts = doc.dict(resources.get(b"Font")?)?;
+    Some(Metrics::from_dict(doc, &doc.dict(fonts.get(name.as_bytes())?)?))
+}
+
+/// [`replace_line_with_limit`] with the text exactly as given.
+fn write_line_text(doc: &mut Document, page: usize, line: usize, text: &str, max_glyphs: usize) -> Result<LineEdit, EditError> {
     let text = text.replace(row_break, " ");
     let lines = text_lines(doc, page)?;
     let target = lines.get(line).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no line {}", page + 1, line + 1)))?;
@@ -1131,6 +1160,42 @@ fn source_font(doc: &Document, fonts_res: &Dict, font_name: &str, first: &TextLi
 
 /// [`rewrite_block_with_limit`] with the page's [`text_lines`], read from `doc` as it is now.
 pub(crate) fn rewrite_block_from(
+    doc: &mut Document,
+    page: usize,
+    lines: Vec<TextLine>,
+    block: usize,
+    text: Option<&str>,
+    style: &BlockStyle,
+    max_glyphs: usize,
+) -> Result<LineEdit, EditError> {
+    let source = || group_blocks(&lines).get(block).map(|b| b.editor_text.clone()).unwrap_or_default();
+    let Some(composed) = text.and_then(|draft| ComposedDraft::of(draft, source)) else {
+        return write_block(doc, page, lines, block, text, style, max_glyphs);
+    };
+    // Ranges that split a character are refused here, before they move with their letters.
+    validated_ranges(text.unwrap_or_default(), style)?;
+    // A document font chosen for the text shapes the accents as typed.
+    if style.resource.is_some() {
+        let mut shaped = doc.clone();
+        if let Ok(edit) = write_block(&mut shaped, page, lines.clone(), block, text, style, max_glyphs) {
+            *doc = shaped;
+            return Ok(edit);
+        }
+    }
+    let edited = group_blocks(&lines).get(block).map(|b| b.lines.clone()).unwrap_or_default();
+    let others = lines_except(lines.clone(), &edited);
+    write_composed_or_typed(
+        doc,
+        page,
+        &composed,
+        &others,
+        |doc| write_block(doc, page, lines.clone(), block, Some(&composed.text), &composed.style(style), max_glyphs),
+        |doc| write_block(doc, page, lines.clone(), block, text, style, max_glyphs),
+    )
+}
+
+/// [`rewrite_block_from`] with the draft exactly as given.
+fn write_block(
     doc: &mut Document,
     page: usize,
     lines: Vec<TextLine>,

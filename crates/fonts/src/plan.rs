@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use pdfcraft_cos::ObjRef;
 
-use crate::{EmbeddedFace, GlyphOutline, craft_glyph, document_japanese_font, face_has, fits_win_ansi, win_ansi_char};
+use crate::{EmbeddedFace, GlyphOutline, composed, craft_glyph, document_japanese_font, face_has, fits_win_ansi, win_ansi_char};
 
 /// Unique characters per Type3 font: the same bound the text-editing fallback uses, so one
 /// hostile word cannot balloon into thousands of glyph streams. A face with more characters
@@ -81,14 +81,14 @@ impl TextPlan {
         for word in words {
             if fits_win_ansi(word) {
                 // The WinAnsi path substitutes '?' behind the caller's back; count it.
-                plan.missing += word.chars().filter(|&c| win_ansi_char(c).is_none()).count();
+                plan.missing += win_ansi_losses(word);
                 plan.words.push(Vec::new());
                 continue;
             }
             let Some(face) = choose_face(&faces, word, &mut coverage) else {
                 // No face for this word's script: the WinAnsi path writes '?' for what it
                 // can't encode.
-                plan.missing += word.chars().filter(|&c| win_ansi_char(c).is_none()).count();
+                plan.missing += win_ansi_losses(word);
                 plan.words.push(Vec::new());
                 continue;
             };
@@ -212,6 +212,11 @@ fn document_faces() -> Vec<&'static EmbeddedFace> {
     out
 }
 
+/// How many characters of `word` the WinAnsi path writes as `?`.
+fn win_ansi_losses(word: &str) -> usize {
+    composed(word).chars().filter(|&c| win_ansi_char(c).is_none()).count()
+}
+
 /// The face for a word: the first (in preference order) whose glyphs cover every character,
 /// else the one covering the most characters (ties go to the earlier face). `None` when no
 /// face covers any character of the word.
@@ -292,6 +297,9 @@ mod tests {
         assert!(plan.words.iter().all(Vec::is_empty));
         assert!(plan.fonts.is_empty());
         assert_eq!(plan.missing(), 8, "six Cyrillic + two CJK characters, each reported");
+        // Written as `é`, so nothing of it is lost; `i` with a dot has no such character.
+        assert_eq!(TextPlan::for_words(["Cafe\u{301}"]).missing(), 0);
+        assert_eq!(TextPlan::for_words(["i\u{307}"]).missing(), 1);
     }
 
     #[test]

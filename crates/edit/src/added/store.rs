@@ -1,7 +1,9 @@
+use std::borrow::Cow;
+
 use pdfcraft_content::Matrix;
 
-use super::draw::{draw, params};
-use super::layout::{first_undrawable, is_thai, nums, shaped_arabic, thai_error};
+use super::draw::{DrawnItem, draw, params};
+use super::layout::{drawn_form, first_undrawable, is_thai, nums, shaped_arabic, thai_error};
 use super::types::{Added, AddedImage, AddedText, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan, TAG};
 use super::{Content, Dict, Document, EditError, GlyphError, MarkKind, ObjRef, Object, Stream, align_from, check, contents, page_list, place_tagged};
 
@@ -243,6 +245,7 @@ fn validate(c: &Content) -> Result<(), EditError> {
                 if t.text.chars().any(is_thai) && pdfcraft_fonts::document_thai_font().is_none() {
                     return Err(thai_error(GlyphError::NoFont, &t.text));
                 }
+                let t = &*drawn_form(t);
                 // Without the Arabic face, `draw` decides for the Arabic letters themselves (#403): a new
                 // item is refused with what's missing, and one that already holds Arabic stays movable.
                 // Everything else in it is drawn in the standard font, so it still has to fit.
@@ -273,6 +276,19 @@ fn validate(c: &Content) -> Result<(), EditError> {
 /// both read it here, so they agree on whether the page's /UserUnit changed since.
 fn written_user_unit(params: &Dict) -> f64 {
     params.get(b"UserUnit").and_then(Object::as_f64).filter(|u| u.is_finite() && *u >= 1.0).map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
+}
+
+/// [`draw`] with the text of `c` composed. A font of the page chosen for the item may shape the
+/// accents itself: the text is then drawn as typed, and composed only where that is refused.
+fn draw_item(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict, existing: bool) -> Result<DrawnItem, EditError> {
+    let Content::Text(t) = c else { return draw(doc, c, view, taken, existing) };
+    let Cow::Owned(composed) = drawn_form(t) else { return draw(doc, c, view, taken, existing) };
+    if t.font_resource.is_some()
+        && let Ok(drawn) = draw(doc, c, view, taken, existing)
+    {
+        return Ok(drawn);
+    }
+    draw(doc, &Content::Text(composed), view, taken, existing)
 }
 
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.
@@ -312,7 +328,7 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         drop_fonts(doc, &mut pres, &own_fonts(doc, r));
     }
     let taken = pres.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let drawn = draw(doc, c, view, &taken, obj.is_some())?;
+    let drawn = draw_item(doc, c, view, &taken, obj.is_some())?;
     if obj.is_none() {
         crate::check_on_top(doc, p)?;
     }
