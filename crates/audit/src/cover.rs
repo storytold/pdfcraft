@@ -628,7 +628,7 @@ fn held<'a>(doc: &Document, o: &'a Object) -> Held<'a> {
 /// into `Null` as [`Document::resolve`] does. Undefined, freed, or generation-mismatched
 /// references resolve to `Ok(Object::Null)`, matching ISO 32000-2 §7.3.10.
 fn try_held<'a>(doc: &Document, o: &'a Object) -> Result<Held<'a>, ()> {
-    let Object::Ref(mut r) = o else {
+    let &Object::Ref(mut r) = o else {
         return Ok(Held::Direct(o));
     };
     for _ in 0..32 {
