@@ -3050,6 +3050,103 @@ fn a_calculation_order_with_gaps_and_extra_entries() {
     assert!(!calculation_order(&doc, &fields(&doc)).fixable());
 }
 
+/// An order form whose page was duplicated: the copy repeats every field name in fields of its
+/// own. A name is one field (ISO 32000-2 §12.7.4.2), so each value counts once, in the totals
+/// themselves and in the grand total that reads them.
+#[test]
+fn a_calculation_counts_fields_sharing_a_name_once() {
+    let widget = |page: u32, name: &str, y: u32, rest: &str| {
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [50 {y} 250 {}] /P {page} 0 R {rest} >>", y + 20)
+    };
+    let calc = |op: &str, names: &str| format!("/AA << /C << /S /JavaScript /JS (AFSimple_Calculate\\(\"{op}\", \"{names}\"\\);) >> >>");
+    let page_fields = |page: u32| {
+        [
+            widget(page, "qty", 700, "/V (3)"),
+            widget(page, "price", 660, "/V (10)"),
+            widget(page, "total", 620, &calc("PRD", "qty, price")),
+            widget(page, "sum", 580, &calc("SUM", "qty, price")),
+            widget(page, "average", 540, &calc("AVG", "qty, price")),
+            widget(page, "grand", 500, &calc("SUM", "total, sum")),
+        ]
+    };
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [12 0 R 13 0 R 14 0 R 15 0 R 16 0 R 17 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 16 0 R 17 0 R] /DA (/Helv 0 Tf 0 g) /CO [8 0 R 9 0 R 10 0 R 11 0 R] >>".into(),
+    ];
+    objs.extend(page_fields(3));
+    objs.extend(page_fields(4));
+    let mut doc = document(&objs);
+    let values = |doc: &Document, name: &str| -> Vec<String> { fields(doc).into_iter().filter(|f| f.name == name).flat_map(|f| f.value).collect() };
+    set_value(&mut doc, "qty", &FieldValue::Text("4".into())).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(values(&doc, "qty"), ["4", "4"], "both fields of the name take the value");
+    assert_eq!(values(&doc, "total"), ["40", "40"]);
+    assert_eq!(values(&doc, "sum"), ["14", "14"]);
+    assert_eq!(values(&doc, "average"), ["7", "7"]);
+    assert_eq!(values(&doc, "grand"), ["54", "54"]);
+}
+
+/// `/CO` can calculate a repeated name's second field, then a field that reads the name, and the
+/// name's first field only after that: the value read is the new one, not what the first field
+/// still held.
+#[test]
+fn a_calculation_reads_the_field_of_a_name_calculated_last() {
+    let widget = |name: &str, y: u32, rest: &str| {
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [50 {y} 250 {}] /P 3 0 R {rest} >>", y + 20)
+    };
+    let sum = |name: &str| format!("/AA << /C << /S /JavaScript /JS (AFSimple_Calculate\\(\"SUM\", \"{name}\"\\);) >> >>");
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R 8 0 R] /DA (/Helv 0 Tf 0 g) /CO [7 0 R 8 0 R 6 0 R] >>".into(),
+        widget("qty", 700, "/V (3)"),
+        widget("total", 660, &format!("/V (3) {}", sum("qty"))),
+        widget("total", 620, &format!("/V (3) {}", sum("qty"))),
+        widget("grand", 580, &format!("/V (3) {}", sum("total"))),
+    ];
+    let mut doc = document(&objs);
+    set_value(&mut doc, "qty", &FieldValue::Text("4".into())).unwrap();
+    let values: Vec<(String, Vec<String>)> = fields(&reopen(&doc)).into_iter().map(|f| (f.name, f.value)).collect();
+    assert_eq!(values, ["qty", "total", "total", "grand"].map(|name| (name.to_string(), vec!["4".to_string()])));
+}
+
+/// Of two fields sharing a name, the one a script just wrote counts, not the one calculated before.
+#[test]
+fn a_calculation_reads_the_field_of_a_name_a_script_wrote_last() {
+    struct Writer(ObjRef);
+    impl Scripts for Writer {
+        fn run(&mut self, _: FieldEvent, _: &str, _: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
+            let change = FieldChange { name: "total".into(), object: Some(self.0), value: Some(vec!["9".into()]), ..Default::default() };
+            ScriptResult { rc: true, value: value.into(), value_set: false, changes: vec![change], message: None }
+        }
+    }
+    let widget = |name: &str, y: u32, js: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [50 {y} 250 {}] /P 3 0 R /V (3) /AA << /C << /S /JavaScript /JS ({js}) >> >> >>",
+            y + 20
+        )
+    };
+    let sum = |name: &str| format!("AFSimple_Calculate\\(\"SUM\", \"{name}\"\\);");
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /DA (/Helv 0 Tf 0 g) /CO [7 0 R 8 0 R 9 0 R 6 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (qty) /Rect [50 700 250 720] /P 3 0 R /V (4) >>".into(),
+        widget("total", 660, &sum("qty")),
+        widget("total", 620, &sum("qty")),
+        widget("writer", 580, "writeTheFirstTotal\\(\\);"),
+        widget("grand", 540, &sum("total")),
+    ];
+    let mut doc = document(&objs);
+    recalculate_with(&mut doc, &mut Writer(ObjRef { num: 6, generation: 0 })).unwrap();
+    assert_eq!(field(&fields(&doc), "grand").value, ["9"]);
+}
+
 /// Two calculated fields with one full name (a malformed form: a full name is one field). The
 /// order names them both, so a repeated name stands for the next of them in the current order:
 /// the current order sets back unchanged, and Fix order and moves work around them.

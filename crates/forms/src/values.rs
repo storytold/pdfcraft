@@ -219,6 +219,9 @@ fn recalculate_values(
     // By object: two fields can share a name in a malformed form, and each calculates.
     let order: Vec<ObjRef> = calc_order::run_order(doc, &all).0.into_iter().filter_map(|(i, _)| all.get(i)).map(|f| f.obj).collect();
     let mut changed = 0;
+    // The field of each name that this pass wrote last: the one it calculated, or the one a script
+    // gave a value. Where fields of one name differ, that one's value counts.
+    let mut latest: std::collections::HashMap<String, ObjRef> = std::collections::HashMap::new();
     for obj in order {
         if scripts.stopped() {
             break;
@@ -226,7 +229,21 @@ fn recalculate_values(
         let Some(f) = all.iter().find(|f| f.obj == obj).cloned() else { continue };
         let lookup = |n: &str| -> Vec<String> {
             let prefix = format!("{n}.");
-            all.iter().filter(|x| x.name == n || x.name.starts_with(&prefix)).flat_map(|x| x.value.first().cloned()).collect()
+            // Fields with one full name are one field (ISO 32000-2 §12.7.4.2), such as the copies
+            // Duplicate Pages adds: the value they share counts once. When `/CO` calculates another
+            // of them before the first, that one has the new value.
+            let mut places = std::collections::HashMap::new();
+            let mut values: Vec<&String> = Vec::new();
+            for x in all.iter().filter(|x| x.name == n || x.name.starts_with(&prefix)) {
+                let Some(value) = x.value.first() else { continue };
+                let place = *places.entry(x.name.as_str()).or_insert(values.len());
+                match values.get_mut(place) {
+                    Some(counted) if latest.get(&x.name) == Some(&x.obj) => *counted = value,
+                    Some(_) => {}
+                    None => values.push(value),
+                }
+            }
+            values.into_iter().cloned().collect()
         };
         let current = f.value.first().cloned().unwrap_or_default();
         let v = if let Some(js) = &f.actions.scripts.calculate {
@@ -242,6 +259,11 @@ fn recalculate_values(
                 .and_then(|c| c.value.as_ref())
                 .map(|v| v.first().cloned().unwrap_or_default());
             scripting::apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
+            for c in r.changes.iter().filter(|c| c.value.is_some()) {
+                if let Some(x) = all.iter().find(|x| x.name == c.name && c.object.is_none_or(|obj| obj == x.obj)).filter(|x| x.obj != f.obj) {
+                    latest.insert(x.name.clone(), x.obj);
+                }
+            }
             if !r.changes.is_empty() {
                 all = fields(doc);
             }
@@ -290,6 +312,7 @@ fn recalculate_values(
             }
             changed += 1;
         }
+        latest.insert(f.name, obj);
     }
     Ok(changed)
 }
