@@ -1089,8 +1089,9 @@ struct ParaStyle {
 }
 
 /// Spacing and scaling (text state), with the chosen values. `phrase` is the size an OCR phrase
-/// is drawn at when none is chosen, in place of its first word's own (#3313).
-fn paragraph_style(o: &Origin, style: &BlockStyle, phrase: Option<f64>) -> Result<(String, ParaStyle), EditError> {
+/// is drawn at when none is chosen, in place of its first word's own (#3313). `row_starts` are
+/// the first runs of the paragraph's rows, whose scales the grouping compares.
+fn paragraph_style(o: &Origin, row_starts: &[&TextLine], style: &BlockStyle, phrase: Option<f64>) -> Result<(String, ParaStyle), EditError> {
     let (font_name, old_size) = o.state.font.clone().ok_or_else(|| EditError::Invalid("the paragraph has no font".into()))?;
     let k = o.k.max(1e-6);
     // The size in text space: points ÷ the text-to-user scale.
@@ -1101,6 +1102,11 @@ fn paragraph_style(o: &Origin, style: &BlockStyle, phrase: Option<f64>) -> Resul
     }
     if let Some(sc) = style.scale {
         state.scale = (sc / 100.0).clamp(0.1, 10.0);
+    } else if phrase.is_none() {
+        // The rows of an edited paragraph may differ in scale. With the least one, no row is
+        // stretched, and wraps, because another one was. Mirrored text has a negative scale.
+        let least = row_starts.iter().map(|run| run.origin.state.scale).min_by(|a, b| a.abs().total_cmp(&b.abs()));
+        state.scale = least.unwrap_or(state.scale);
     }
     // At the phrase's size, the first word's text matrix still carries its own width: scale it
     // back, so the line is as wide as the scan whatever size OCR guessed for that word.
@@ -1193,7 +1199,9 @@ pub(crate) fn rewrite_block_from(
     let o = &first.origin;
     let last = members.last().copied().unwrap_or(first);
     let emit = &last.origin;
-    let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, style, b.phrase_size())?;
+    // Only the first run of each row: a narrow note further along must not narrow the paragraph.
+    let row_starts: Vec<&TextLine> = b.rows.iter().filter_map(|row| row.first().and_then(|i| lines.get(*i))).collect();
+    let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, &row_starts, style, b.phrase_size())?;
     let source = source_font(doc, &fonts_res, &font_name, first, &flat, style);
     let reuse = source.reuse;
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.

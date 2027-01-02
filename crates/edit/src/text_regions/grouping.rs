@@ -1,5 +1,15 @@
 use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union};
 
+/// How far the horizontal scales (`Tz`) of two rows of one paragraph may differ, as a fraction.
+/// A rewrite gives a row the scale that keeps its source width. A kerned row ends up a fraction
+/// of a percent away from its neighbours, and a justified one often 2 to 10 %, since the space
+/// that stretched it becomes scale. A row set much narrower on purpose (80 %) stays apart.
+const SCALE_TOLERANCE: f64 = 0.1;
+
+fn same_scale(a: f64, b: f64) -> bool {
+    (a - b).abs() <= SCALE_TOLERANCE * a.abs().max(b.abs())
+}
+
 fn same_plane(a: &TextLine, b: &TextLine) -> bool {
     let at = Matrix(a.origin.tm).then(&Matrix(a.origin.ctm));
     let bt = Matrix(b.origin.tm).then(&Matrix(b.origin.ctm));
@@ -431,8 +441,8 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && (!mixed || !(invisible(prev) || invisible(first)))
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
-                // The rewrite sets every row in the first one's horizontal scale.
-                && (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6
+                // A new family sets every row in one horizontal scale.
+                && same_scale(prev.origin.state.scale, first.origin.state.scale)
                 && aligned
                 && super::super::row_style::compatible(prev_row, row, lines)
                 && gap > first.size.min(prev.size) * 0.8
