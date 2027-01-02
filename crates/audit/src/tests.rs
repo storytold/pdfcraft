@@ -2481,3 +2481,62 @@ fn cs_resets_initial_fill_handles_unreadable_lookup_and_caps_indexed_table() {
     let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
     assert_eq!(findings.len(), 1, "{findings:?}");
 }
+
+#[test]
+fn square_unmodeled_occlusion_translucent_b_budget_and_split_approx_fail_closed() {
+    let annot = "<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /AP << /N 7 0 R >> >>";
+
+    // 1) Non-rectangular clip, /BM /Multiply, /SMask, and dashed stroke must not erase earlier black fill.
+    let cases: [(&str, &str, &str); 4] = [
+        (
+            "triangle clip",
+            "0 g 0 0 105 40 re f\nq 0 0 m 5 0 l 0 5 l h W n 0.85 g 0 0 105 40 re f Q\n",
+            "/Type /XObject /Subtype /Form /BBox [0 0 105 40]",
+        ),
+        (
+            "multiply blend",
+            "0 g 0 0 105 40 re f\n/GS0 gs 0.85 g 0 0 105 40 re f\n",
+            "/Type /XObject /Subtype /Form /BBox [0 0 105 40] /Resources << /ExtGState << /GS0 << /BM /Multiply >> >> >>",
+        ),
+        (
+            "soft mask",
+            "0 g 0 0 105 40 re f\n/GS0 gs 0.85 g 0 0 105 40 re f\n",
+            "/Type /XObject /Subtype /Form /BBox [0 0 105 40] /Resources << /ExtGState << /GS0 << /SMask << /S /Alpha >> >> >> >>",
+        ),
+        ("dashed stroke", "0 g 0 0 105 40 re f\n[2 2] 0 d 0.85 G 40 w 0 20 m 105 20 l S\n", "/Type /XObject /Subtype /Form /BBox [0 0 105 40]"),
+    ];
+    for (label, stream, dict) in cases {
+        let findings = audit_square_annot(annot, &[], Some((stream.as_bytes(), dict)));
+        assert_eq!(findings.len(), 1, "{label}: {findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::CoveredText, "{label}");
+    }
+
+    // 2) Translucent `B` stroke must not let its opaque light-gray fill erase the earlier black fill.
+    let translucent_b = b"0 g 0 0 105 40 re f\n/GS0 gs 0.85 g 0 G 100 w 0 0 105 40 re B\n";
+    let gs_dict = "/Type /XObject /Subtype /Form /BBox [0 0 105 40] /Resources << /ExtGState << /GS0 << /CA 0.3 /ca 1 >> >> >>";
+    let findings = audit_square_annot(annot, &[], Some((translucent_b, gs_dict)));
+    assert_eq!(findings.len(), 1, "translucent B: {findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+
+    // 3) Exhausting the occlusion work budget (360 alternating narrow dark strips) fails closed.
+    let mut strips = String::new();
+    let step = 105.0 / 360.0;
+    for i in 0..360 {
+        let gray = if i % 2 == 0 { "0" } else { "0.1" };
+        let x = f64::from(i) * step;
+        let _ = std::fmt::Write::write_fmt(&mut strips, format_args!("{gray} g {x:.4} 0 {step:.4} 40 re f\n"));
+    }
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 105 40]";
+    let findings = audit_square_annot(annot, &[], Some((strips.as_bytes(), form)));
+    assert_eq!(findings.len(), 1, "budget exhaustion must fail closed: {findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+
+    // 4) Curved black fill split by 1pt light-gray rules every 5pt is measured by combined union area.
+    let mut split_approx = String::from("0 g 0 0 m 35 0 70 0 105 0 c 105 40 l 0 40 l h f\n0.85 g\n");
+    for y in (0..40).step_by(5) {
+        let _ = std::fmt::Write::write_fmt(&mut split_approx, format_args!("0 {y} 105 1 re f\n"));
+    }
+    let findings = audit_square_annot(annot, &[], Some((split_approx.as_bytes(), form)));
+    assert_eq!(findings.len(), 1, "split curved fill must still flag covered text: {findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+}

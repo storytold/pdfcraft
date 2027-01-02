@@ -128,6 +128,15 @@ struct Gs {
     width: f64,
     /// Line cap (`J`, `/LC`): 0 butt, 1 round, 2 projecting square.
     cap: i64,
+    /// A clipping path that `Clip` cannot represent as an axis-aligned rectangle (polygon, curve,
+    /// multi-subpath, skewed rect, or glyph clip) is active.
+    clip_unmodeled: bool,
+    /// Non-Normal blend mode (`/BM` other than `/Normal` or `/Compatible`) is active.
+    non_normal_blend: bool,
+    /// A soft mask (`/SMask` other than `/None` or `null`) is active.
+    has_smask: bool,
+    /// A non-empty stroke dash pattern (`d` or `/D`) is active.
+    dashed: bool,
 }
 
 /// Most subpaths in one path whose painted region is worked out exactly when the fill rule can
@@ -326,7 +335,7 @@ impl Path {
 
     /// The rectangle a fill of this path paints, if the path is that one rectangle alone.
     fn rect(&self) -> Option<[f64; 4]> {
-        if self.unreadable {
+        if self.unreadable || self.unread_area {
             return None;
         }
         match (self.rects.as_slice(), &self.lines) {
@@ -562,6 +571,10 @@ impl Default for Gs {
             glyph_source: None,
             width: 1.0,
             cap: 0,
+            clip_unmodeled: false,
+            non_normal_blend: false,
+            has_smask: false,
+            dashed: false,
         }
     }
 }
@@ -727,10 +740,11 @@ impl<'a> Walker<'a> {
                 [x1 - hx, y0 + hy, x1 + hx, y1 - hy],
             ]
         };
+        let exact = gs.exact_occlusion(true);
         strips
             .into_iter()
             .filter_map(|strip| gs.clip.visible_rect(strip))
-            .map(|rect| AppearancePaint { rect, rgb: Some(gs.stroke), exact: true, stroke_width: None })
+            .map(|rect| AppearancePaint { rect, rgb: Some(gs.stroke), exact, stroke_width: None })
             .collect()
     }
 
@@ -741,11 +755,12 @@ impl<'a> Walker<'a> {
         if gs.stroke_alpha < 1.0 || path.is_empty() || matches!(gs.clip, Clip::Empty) {
             return Vec::new();
         }
+        let exact = gs.exact_occlusion(true);
         if let Some(r) = stroked {
             return gs
                 .clip
                 .visible_rect(r)
-                .map(|rect| AppearancePaint { rect, rgb: Some(gs.stroke), exact: true, stroke_width: None })
+                .map(|rect| AppearancePaint { rect, rgb: Some(gs.stroke), exact, stroke_width: None })
                 .into_iter()
                 .collect();
         }
@@ -795,7 +810,14 @@ impl<'a> Walker<'a> {
         if fills {
             let even_odd = operator.ends_with(b"*");
             let (rects, whole, unmodeled) = path.finish()?;
-            let exact_fill = !whole && (rects.len() <= MAX_EXACT_SUBPATHS || (!even_odd && rects.windows(2).all(|w| w[0].1 == w[1].1)));
+            // A translucent or zero-alpha stroke on `B`/`B*`/`b`/`b*` knocks out the fill beneath
+            // the stroke band (ISO 32000-2 §11.7.4.4) so earlier paint shows through; keep such
+            // fills approximate so they cannot erase earlier layers.
+            let translucent_stroke = strokes && gs.stroke_alpha < 1.0 && gs.width != 0.0;
+            let exact_fill = !whole
+                && !translucent_stroke
+                && gs.exact_occlusion(false)
+                && (rects.len() <= MAX_EXACT_SUBPATHS || (!even_odd && rects.windows(2).all(|w| w[0].1 == w[1].1)));
             // A skewed rectangle's box overstates any hole it cuts, and a subpath that is no
             // rectangle paints over holes unseen (#9421): the fill paints the union of its
             // rectangles, holes and all.
@@ -898,6 +920,11 @@ impl<'a> Walker<'a> {
                         gs.cap = v as i64;
                     }
                 }
+                b"d" => {
+                    if let Some(Object::Array(pattern)) = op.operands.iter().rev().nth(1) {
+                        gs.dashed = !pattern.is_empty();
+                    }
+                }
                 b"gs" => {
                     if let Some(name) = op.last_name() {
                         ext_state(self.doc, resources, name, gs);
@@ -961,12 +988,15 @@ impl<'a> Walker<'a> {
                 b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" | b"n" => {
                     let done = std::mem::take(&mut path);
                     // A clipping operator takes effect after the path-ending paint.
-                    let clip = if clip_next && !done.multiple { done.rect() } else { None };
+                    let clip = if clip_next && !done.multiple && !done.skewed { done.rect() } else { None };
                     if hidden_depth == 0 {
                         self.paint_path(done, op.op.as_slice(), gs, pos)?;
                     }
-                    if let Some(rect) = clip {
-                        gs.clip.intersect_rect(rect);
+                    if clip_next {
+                        match clip {
+                            Some(rect) => gs.clip.intersect_rect(rect),
+                            None => gs.clip_unmodeled = true,
+                        }
                     }
                     clip_next = false;
                 }
@@ -999,6 +1029,7 @@ impl<'a> Walker<'a> {
                     if std::mem::take(&mut glyph_clip_pending) {
                         // Without glyph outlines, retain the rectangular bound as a conservative
                         // estimate. Paint through the clip can still cover independently drawn text.
+                        gs.clip_unmodeled = true;
                         gs.glyph_source =
                             (glyph_only_text && at_do.is_none()).then_some(GlyphSource { operators: text_start..i, painted: glyph_source_painted });
                     }
@@ -1095,6 +1126,10 @@ impl<'a> Walker<'a> {
             let bbox = sub_gs.ctm.bbox(bounds);
             if bbox.iter().all(|v| v.is_finite()) {
                 sub_gs.clip.intersect_rect(bbox);
+            }
+            let [a, b, c, d, ..] = sub_gs.ctm.0;
+            if !((b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0)) {
+                sub_gs.clip_unmodeled = true;
             }
         }
         let mut sub_stack = Vec::new();
@@ -1368,11 +1403,25 @@ impl Gs {
         }
         *self.color(stroking) = rgb;
     }
+
+    /// Whether an opaque rect/strip painted in this state may exactly occlude earlier layers.
+    fn exact_occlusion(&self, for_stroke: bool) -> bool {
+        !self.clip_unmodeled && !self.non_normal_blend && !self.has_smask && (!for_stroke || !self.dashed)
+    }
+}
+
+fn is_normal_blend(doc: &Document, obj: &Object) -> bool {
+    let resolved = held(doc, obj);
+    match &*resolved {
+        Object::Name(n) => matches!(n.as_slice(), b"Normal" | b"Compatible"),
+        Object::Array(items) => items.first().and_then(|o| held(doc, o).as_name().map(|n| matches!(n, b"Normal" | b"Compatible"))).unwrap_or(false),
+        _ => false,
+    }
 }
 
 /// Apply what a named ExtGState sets of the state tracked here: the non-stroking and stroking
-/// alphas (`/ca`, `/CA`), the line width (`/LW`) and the line cap (`/LC`). A key it leaves out
-/// keeps its value.
+/// alphas (`/ca`, `/CA`), the line width (`/LW`), the line cap (`/LC`), the dash pattern (`/D`),
+/// the blend mode (`/BM`) and the soft mask (`/SMask`). A key it leaves out keeps its value.
 fn ext_state(doc: &Document, resources: &Dict, name: &[u8], gs: &mut Gs) {
     // Borrowed, not copied: a `gs` must not cost the size of the whole ExtGState table.
     let states = resources.get(b"ExtGState").map(|o| doc.resolve(o));
@@ -1390,6 +1439,20 @@ fn ext_state(doc: &Document, resources: &Dict, name: &[u8], gs: &mut Gs) {
     }
     if let Some(c) = num(b"LC").filter(|c| [0.0, 1.0, 2.0].contains(c)) {
         gs.cap = c as i64;
+    }
+    if let Some(bm) = state.get(b"BM") {
+        gs.non_normal_blend = !is_normal_blend(doc, bm);
+    }
+    if let Some(smask) = state.get(b"SMask") {
+        let sm = held(doc, smask);
+        gs.has_smask = !matches!(&*sm, Object::Null) && sm.as_name() != Some(b"None");
+    }
+    if let Some(dash) = state.get(b"D")
+        && let Object::Array(pair) = &*held(doc, dash)
+        && let Some(first) = pair.first()
+        && let Object::Array(pattern) = &*held(doc, first)
+    {
+        gs.dashed = !pattern.is_empty();
     }
 }
 
@@ -1483,13 +1546,12 @@ pub(crate) struct AppearancePaint {
 /// earlier paint beneath them.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PaintedStream {
-    /// Exact painted rectangles remaining visible (pairwise disjoint when `disjoint` is true).
+    /// Pairwise-disjoint exact painted rectangles remaining visible.
     pub exact: Vec<AppearancePaint>,
     /// Conservative approximate paints (curved fills, unmodeled strokes, skewed rects, images,
-    /// shadings) remaining visible after subtracting later exact fills.
+    /// shadings, or paints under unmodeled clip/blend/mask/dash state) remaining visible after
+    /// subtracting later exact fills.
     pub approx: Vec<AppearancePaint>,
-    /// True when every rectangle in `exact` is pairwise disjoint.
-    pub disjoint: bool,
 }
 
 impl PaintedStream {
@@ -1648,34 +1710,30 @@ fn merge_exact_same_color(exact: Vec<AppearancePaint>) -> Vec<AppearancePaint> {
 
 /// Resolves paint order for one appearance stream: later exact opaque rectangles occlude earlier
 /// paint underneath them, while approximate bounds add coverage without erasing earlier layers.
-fn visible_paints(paints: Vec<AppearancePaint>) -> PaintedStream {
+/// Returns `None` if either the occlusion work budget or the piece cap is exceeded so the caller
+/// fails closed to [`SquareAppearance::UnknownOpaque`].
+fn visible_paints(paints: Vec<AppearancePaint>) -> Option<PaintedStream> {
     let mut exact: Vec<AppearancePaint> = Vec::new();
     let mut approx: Vec<AppearancePaint> = Vec::new();
-    let mut disjoint = true;
     let mut work = 0usize;
     for paint in paints {
         if paint.exact {
-            if disjoint && !subtract_layer(&mut exact, paint.rect, &mut work) {
-                disjoint = false;
+            if !subtract_layer(&mut exact, paint.rect, &mut work) || !subtract_layer(&mut approx, paint.rect, &mut work) {
+                return None;
             }
-            if !disjoint && work <= MAX_OCCLUSION_WORK {
-                work = work.saturating_add(exact.len());
-                exact.retain(|p| !inside(&p.rect, &paint.rect));
-            }
-            if !subtract_layer(&mut approx, paint.rect, &mut work) && work <= MAX_OCCLUSION_WORK {
-                work = work.saturating_add(approx.len());
-                approx.retain(|p| !inside(&p.rect, &paint.rect));
+            if exact.len() >= MAX_VISIBLE_PIECES {
+                return None;
             }
             exact.push(paint);
         } else {
+            if approx.len() >= MAX_VISIBLE_PIECES {
+                return None;
+            }
             approx.push(paint);
         }
     }
     let exact = merge_exact_same_color(exact);
-    if exact.len() <= 1 {
-        disjoint = true;
-    }
-    PaintedStream { exact, approx, disjoint }
+    Some(PaintedStream { exact, approx })
 }
 
 /// Reads what the appearance streams of annotations paint, with one decode allowance for the
@@ -1798,6 +1856,10 @@ impl AppearanceCheck {
             if let Some(ctm) = mapping {
                 gs.ctm = ctm;
                 gs.clip = Clip::Rect(annot_rect);
+                let [a, b, c, d, ..] = ctm.0;
+                if !((b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0)) {
+                    gs.clip_unmodeled = true;
+                }
             }
             w.walk_ops(ops(&data), &mut gs, &mut Vec::new(), resources, 1, Some((0, 0)))
         });
@@ -1809,7 +1871,7 @@ impl AppearanceCheck {
             // Opaque paint exists, but `/BBox` or `/Matrix` could not map it to `/Rect`: fail closed.
             SquareAppearance::UnknownOpaque
         } else {
-            SquareAppearance::Painted(vec![visible_paints(w.appearance_paints)])
+            visible_paints(w.appearance_paints).map_or(SquareAppearance::UnknownOpaque, |ps| SquareAppearance::Painted(vec![ps]))
         };
         self.budget = w.budget;
         self.off_layers = w.off_layers;

@@ -273,7 +273,14 @@ impl Budget {
     /// protected text when `copying` is false.
     fn hidden_mark(&mut self, lines: &[TextLine], copying: bool, mark: &Annot) -> Result<Option<(LineCover, String)>, AuditError> {
         let work_per_line = match &mark.kind {
-            Mark::Square(SquareCover::Painted(streams)) => streams.iter().map(cover::PaintedStream::paint_count).sum::<usize>().max(1),
+            Mark::Square(SquareCover::Painted(streams)) => streams
+                .iter()
+                .map(|s| {
+                    let n = s.paint_count();
+                    n.saturating_mul(n)
+                })
+                .sum::<usize>()
+                .max(1),
             _ => mark.areas.len(),
         };
         let near = self.near_lines(lines, &mark.areas, work_per_line)?;
@@ -447,7 +454,59 @@ fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
             .is_some_and(|source| line.drawn_within(&source.operators) && !(source.painted && kind == FindingKind::HiddenUnderWhite))
 }
 
-/// Does `cover` hide a substantial part of what `line` draws? Three ways, any is enough:
+/// Exact area of the union of `rects` intersected with box `b`, via an x-slab sweep. Pre-sorts
+/// clipped rectangles once by `y0` so each slab merges y-intervals in linear time without inner
+/// allocations or sorts ($O(k^2)$ total), handling both disjoint and overlapping rectangles.
+fn union_area_in(rects: &[[f64; 4]], b: &[f64; 4]) -> f64 {
+    let mut clipped: Vec<[f64; 4]> = Vec::new();
+    let mut xs: Vec<f64> = Vec::new();
+    for c in rects {
+        let r = [c[0].max(b[0]), c[1].max(b[1]), c[2].min(b[2]), c[3].min(b[3])];
+        if r[2] > r[0] && r[3] > r[1] {
+            clipped.push(r);
+            xs.push(r[0]);
+            xs.push(r[2]);
+        }
+    }
+    if clipped.is_empty() {
+        return 0.0;
+    }
+    if clipped.len() == 1 {
+        return area(&clipped[0]);
+    }
+    clipped.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    let mut total = 0.0;
+    for pair in xs.windows(2) {
+        let (x0, x1) = (pair[0], pair[1]);
+        if x1 <= x0 {
+            continue;
+        }
+        let mut active: Option<(f64, f64)> = None;
+        let mut covered_y = 0.0;
+        for r in &clipped {
+            if r[0] <= x0 && r[2] >= x1 {
+                match active {
+                    Some((cur0, cur1)) if r[1] <= cur1 => active = Some((cur0, cur1.max(r[3]))),
+                    Some((cur0, cur1)) => {
+                        covered_y += cur1 - cur0;
+                        active = Some((r[1], r[3]));
+                    }
+                    None => active = Some((r[1], r[3])),
+                }
+            }
+        }
+        if let Some((cur0, cur1)) = active {
+            covered_y += cur1 - cur0;
+        }
+        total += (x1 - x0) * covered_y;
+    }
+    total
+}
+
+/// Does the union of `rects` (disjoint or overlapping) hide a substantial part of what `line`
+/// draws? Three ways, any is enough:
 ///
 /// - Half of one word lies under the cover. A box over one number in a long line hides a few
 ///   percent of the line, and the number all the same (#2662).
@@ -461,27 +520,39 @@ fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
 ///   flagged, while a cover over the gap alone, with no word under it, stops counting.
 ///
 /// A line without word boxes is measured on its box alone.
-fn covers(cover: &[f64; 4], line: &TextLine) -> bool {
-    covers_disjoint(std::slice::from_ref(cover), line)
-}
-
-/// [`covers`] generalized to a set of pairwise-disjoint rectangles `rects`.
-fn covers_disjoint(rects: &[[f64; 4]], line: &TextLine) -> bool {
+fn covers_union(rects: &[[f64; 4]], line: &TextLine) -> bool {
     if rects.is_empty() {
         return false;
     }
-    let hidden = |b: &[f64; 4]| -> f64 { rects.iter().map(|c| area(&[c[0].max(b[0]), c[1].max(b[1]), c[2].min(b[2]), c[3].min(b[3])])).sum() };
-    let fraction = |boxes: &[[f64; 4]]| {
-        let total: f64 = boxes.iter().map(area).sum();
-        if total > 0.0 { boxes.iter().map(hidden).sum::<f64>() / total } else { 0.0 }
-    };
-    if line.ink.iter().any(|w| area(w) > 0.0 && hidden(w) / area(w) >= WORD_FRACTION) {
+    let mut ink_total = 0.0;
+    let mut ink_hidden = 0.0;
+    let mut word_intersects = false;
+    for w in &line.ink {
+        let wa = area(w);
+        if wa <= 0.0 {
+            continue;
+        }
+        ink_total += wa;
+        let h = union_area_in(rects, w);
+        if h / wa >= WORD_FRACTION {
+            return true;
+        }
+        if h > 0.0 {
+            word_intersects = true;
+            ink_hidden += h;
+        }
+    }
+    if ink_total > 0.0 && ink_hidden / ink_total >= COVER_FRACTION {
         return true;
     }
-    let inked = fraction(&line.ink) >= COVER_FRACTION;
-    let boxed = fraction(std::slice::from_ref(&line.rect)) >= COVER_FRACTION;
-    let word_intersects = || line.ink.iter().any(|w| hidden(w) > 0.0);
-    inked || (boxed && (line.ink.is_empty() || word_intersects()))
+    let box_area = area(&line.rect);
+    let boxed = box_area > 0.0 && union_area_in(rects, &line.rect) / box_area >= COVER_FRACTION;
+    boxed && (line.ink.is_empty() || word_intersects)
+}
+
+/// Whether a single cover rectangle hides a substantial part of `line` (see [`covers_union`]).
+fn covers(cover: &[f64; 4], line: &TextLine) -> bool {
+    covers_union(std::slice::from_ref(cover), line)
 }
 
 /// Appends the text of `line` that `areas` lie on to `out`: the runs whose words one of them
@@ -594,49 +665,10 @@ fn stroke_wide_enough(width: f64, line: &TextLine) -> bool {
         })
 }
 
-fn exact_stream_cover(stream: &cover::PaintedStream, line: &TextLine, hiding_rects: &mut Vec<[f64; 4]>, collect_rects: bool) -> LineCover {
-    let mut dark_exact = Vec::new();
-    let mut white_exact = Vec::new();
-    let mut found = LineCover::None;
-    for p in &stream.exact {
-        let kind = paint_cover(p.rgb, line.color);
-        if kind == LineCover::None {
-            continue;
-        }
-        if collect_rects {
-            hiding_rects.push(p.rect);
-        }
-        if stream.disjoint {
-            match kind {
-                LineCover::Dark => dark_exact.push(p.rect),
-                LineCover::White => white_exact.push(p.rect),
-                LineCover::None => {}
-            }
-        } else if covers(&p.rect, line) {
-            found = found.merge(kind);
-        }
-    }
-    if !stream.disjoint {
-        return found;
-    }
-    if covers_disjoint(&dark_exact, line) {
-        return LineCover::Dark;
-    }
-    if covers_disjoint(&white_exact, line) {
-        return LineCover::White;
-    }
-    if !dark_exact.is_empty() && !white_exact.is_empty() {
-        dark_exact.extend_from_slice(&white_exact);
-        if covers_disjoint(&dark_exact, line) {
-            return LineCover::Dark;
-        }
-    }
-    LineCover::None
-}
-
-fn approx_stream_cover(stream: &cover::PaintedStream, line: &TextLine, hiding_rects: &mut Vec<[f64; 4]>, collect_rects: bool) -> LineCover {
-    let mut found = LineCover::None;
-    for p in &stream.approx {
+fn stream_cover(stream: &cover::PaintedStream, line: &TextLine, hiding_rects: &mut Vec<[f64; 4]>, collect_rects: bool) -> LineCover {
+    let mut dark = Vec::new();
+    let mut white = Vec::new();
+    for p in stream.exact.iter().chain(stream.approx.iter()) {
         if p.stroke_width.is_some_and(|w| !stroke_wide_enough(w, line)) {
             continue;
         }
@@ -647,11 +679,25 @@ fn approx_stream_cover(stream: &cover::PaintedStream, line: &TextLine, hiding_re
         if collect_rects {
             hiding_rects.push(p.rect);
         }
-        if covers(&p.rect, line) {
-            found = found.merge(kind);
+        match kind {
+            LineCover::Dark => dark.push(p.rect),
+            LineCover::White => white.push(p.rect),
+            LineCover::None => {}
         }
     }
-    found
+    if covers_union(&dark, line) {
+        return LineCover::Dark;
+    }
+    if covers_union(&white, line) {
+        return LineCover::White;
+    }
+    if !dark.is_empty() && !white.is_empty() {
+        dark.extend_from_slice(&white);
+        if covers_union(&dark, line) {
+            return LineCover::Dark;
+        }
+    }
+    LineCover::None
 }
 
 fn mark_line_cover(mark: &Annot, line: &TextLine, hiding_rects: &mut Vec<[f64; 4]>, collect_rects: bool) -> LineCover {
@@ -677,9 +723,7 @@ fn mark_line_cover(mark: &Annot, line: &TextLine, hiding_rects: &mut Vec<[f64; 4
         Mark::Square(SquareCover::Painted(streams)) => {
             let mut best = LineCover::None;
             for stream in streams {
-                let exact = exact_stream_cover(stream, line, hiding_rects, collect_rects);
-                let approx = approx_stream_cover(stream, line, hiding_rects, collect_rects);
-                best = best.merge(exact).merge(approx);
+                best = best.merge(stream_cover(stream, line, hiding_rects, collect_rects));
                 if best == LineCover::Dark && !collect_rects {
                     break;
                 }
