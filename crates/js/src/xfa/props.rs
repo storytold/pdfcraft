@@ -643,7 +643,11 @@ fn resolve(h: &XHost, node: usize, path: &str, expr: &str) -> Vec<String> {
     let mut at = vec![path.to_string()];
     for step in expr.split('.').map(str::trim).filter(|s| !s.is_empty()).take(MAX_PATH) {
         let (name, index) = match step.split_once('[') {
-            Some((n, rest)) => (n, Some(rest.trim_end_matches(']').trim())),
+            // An index without its closing bracket names nothing.
+            Some((n, rest)) => match rest.strip_suffix(']') {
+                Some(index) => (n, Some(index.trim())),
+                None => return Vec::new(),
+            },
             None => (step, None),
         };
         let mut next = Vec::new();

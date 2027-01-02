@@ -554,6 +554,26 @@ fn a_child_named_like_a_property_comes_first() {
 }
 
 #[test]
+fn som_name_predicate_selects_the_requested_class_and_keeps_property_steps() {
+    let mut root = form();
+    root.children.insert(0, node("styled", XfaKind::Draw, &[], vec![]));
+    let script = r#"
+        var fields = xfa.resolveNodes('form1.#field[name="styled"]');
+        [fields.length, fields.item(0).className,
+         this.resolveNode('#draw[name="styled"]').className,
+         xfa.resolveNode('form1.#field[ name = "styled" ].border').presence,
+         xfa.resolveNode('$form..#field[name="styled"]').name,
+         this.resolveNode('#field[name="label"]') === null,
+         this.resolveNode('#field[name="plain"') === null,
+         this.resolveNode('#field[name="plain" or name="styled"]') === null,
+         this.resolveNode('#field[name="styled"].border[0') === null,
+         this.resolveNodes('#field[name="styled"].border[0').length,
+         xfa.resolveNode('form1.#field[name="styled"].border[0') === null].join('|')
+    "#;
+    assert_eq!(eval_on(&root, script, "plain"), "1|field|draw|hidden|styled|true|true|true|true|0|true");
+}
+
+#[test]
 fn som_strings_distinguish_escaped_periods_from_child_steps() {
     let dotted = |i: usize, value: &str| XfaNode {
         som: format!(r"form1[0].part\.number[{i}]"),
