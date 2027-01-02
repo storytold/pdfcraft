@@ -442,3 +442,53 @@ fn a_do_with_a_surplus_operand_refuses_the_group() {
         assert_eq!(page_content_bytes(&d, 0), before, "a refusal changes nothing");
     }
 }
+
+fn saved(doc: &Document) -> Vec<u8> {
+    pdfcraft_cos::write_incremental(doc, &pdfcraft_cos::SaveOptions::default()).unwrap()
+}
+
+/// The page of [`TWO`] with a picture mark added by `mark` (which gets the page's own /Im0 as the picture).
+fn page_with_mark(mark: impl FnOnce(&mut Document, crate::MarkSource)) -> Document {
+    let mut doc = page("q 100 0 0 100 100 100 cm /Im0 Do Q");
+    mark(&mut doc, crate::MarkSource { xobject: ObjRef::new(6, 0), size: (4.0, 2.0), image: true });
+    doc
+}
+
+#[test]
+fn objects_from_a_watermark_stream_and_the_page_refuse_the_group_and_change_nothing() {
+    for n in 0..3 {
+        let mut doc = page_with_mark(|d, s| match n {
+            0 => crate::add_watermark(d, &[0], &crate::Watermark { source: Some(s), behind: true, ..Default::default() }, false).unwrap(),
+            1 => crate::add_watermark(d, &[0], &crate::Watermark { source: Some(s), behind: false, ..Default::default() }, false).unwrap(),
+            _ => crate::add_background(d, &[0], &crate::Background { source: Some(s), ..Default::default() }, false).unwrap(),
+        });
+        assert_eq!(images::page_images(&doc, 0).unwrap().len(), 2, "mark {n}");
+        let before = saved(&doc);
+        for order in [[image(0), image(1)], [image(1), image(0)]] {
+            let why = group_objects(&mut doc, 0, &order).unwrap_err().to_string();
+            assert!(why.contains("watermark, background, header or footer"), "mark {n}: {why}");
+            assert_eq!(saved(&doc), before, "mark {n}: a refusal changes nothing");
+        }
+    }
+}
+
+#[test]
+fn page_images_in_different_plain_streams_still_group() {
+    let mut doc = page("q 100 0 0 100 100 100 cm /Im0 Do Q");
+    let second = doc.add(Object::Stream(Stream::flate(pdfcraft_cos::Dict::new(), b"q 150 0 0 150 300 300 cm /Im0 Do Q")));
+    doc.update_dict(ObjRef::new(3, 0), |d| {
+        d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(4, 0)), Object::Ref(second)]));
+    })
+    .unwrap();
+    assert_eq!(images::page_images(&doc, 0).unwrap().len(), 2);
+    group_objects(&mut doc, 0, &[image(0), image(1)]).unwrap();
+    assert_eq!(images::page_images(&doc, 0).unwrap().len(), 1);
+}
+
+#[test]
+fn an_unreadable_inline_image_between_members_refuses_the_group() {
+    let content = ("q 100 0 0 100 100 100 cm /Im0 Do Q BI /W 1 /H 1 /BPC 8 /CS /G 7 ID \u{7f} EI q 150 0 0 150 300 300 cm /Im0 Do Q").to_string();
+    assert!(pdfcraft_content::parse(content.as_bytes()).ambiguous_images > 0, "the fixture must be ambiguous");
+    let why = refused(&content, &[image(0), image(1)]);
+    assert!(why.contains("can't be read exactly"), "{why}");
+}

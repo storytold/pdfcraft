@@ -14,13 +14,13 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use pdfcraft_content::{Matrix, Op};
+use pdfcraft_content::{Matrix, Op, Pieces};
 use pdfcraft_cos::{Dict, Document, Object, Stream};
 
 use crate::EditError;
 use crate::images::{ImageChange, PageImage, balanced_arrange_span, change_image, image_scopes, page_images, page_of};
 use crate::objects::{MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, editable_objects};
-use crate::text::{content_streams, first_op_after_damage, joined, rewritten_contents};
+use crate::text::{ContentStream, content_streams, first_op_after_damage, joined, rewritten_contents};
 
 /// Room the form's box leaves around its members, in points, so an antialiased edge is not cut.
 const BOX_MARGIN: f64 = 1.0;
@@ -72,7 +72,11 @@ fn group_in(doc: &mut Document, page: usize, targets: &[ObjectTarget]) -> Result
     let p = page_of(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let parsed = pieces.parse();
+    if parsed.skipped > 0 || parsed.ambiguous_images > 0 {
+        return Err(refuse("the page has content that can't be read exactly, so the paint order can't be kept"));
+    }
+    let ops = parsed.ops;
     let hidden = first_op_after_damage(&streams, &pieces, &ops);
     let images = page_images(doc, page)?;
     let mut chosen = Vec::with_capacity(targets.len());
@@ -81,6 +85,7 @@ fn group_in(doc: &mut Document, page: usize, targets: &[ObjectTarget]) -> Result
     }
     let (members, ctm) = member_scopes(&ops, &chosen, hidden)?;
     check_between(&ops, &members)?;
+    check_streams(doc, &streams, &pieces, &ops, &members)?;
     check_untagged(doc, &ops, &members, &chosen)?;
 
     let data = pieces.data();
@@ -117,6 +122,26 @@ fn group_in(doc: &mut Document, page: usize, targets: &[ObjectTarget]) -> Result
         d.set(b"Resources".to_vec(), Object::Dict(resources));
     })?;
     Ok(form)
+}
+
+/// Refuse members that span several content streams when any of them is a PdfCraft mark (watermark,
+/// background, header or footer): removing the mark would delete the group or leave part of it.
+/// The whole range from the first member's first stream to the last member's last one is checked,
+/// so a mark stream lying between the members counts too.
+fn check_streams(doc: &Document, streams: &[ContentStream], pieces: &Pieces, ops: &[Op], members: &[Member]) -> Result<(), EditError> {
+    let first = members.iter().filter_map(|m| ops.get(m.first)).map(|o| pieces.pieces_of(o).0).min();
+    let last = members.iter().filter_map(|m| ops.get(m.last)).map(|o| pieces.pieces_of(o).1).max();
+    let (Some(first), Some(last)) = (first, last) else { return Ok(()) };
+    if first == last {
+        return Ok(());
+    }
+    let marked = streams.iter().skip(first).take(last - first + 1).any(|s| crate::place::stream_tag(doc, &s.entry).is_some());
+    if marked {
+        return Err(refuse(
+            "the objects are in different layers of the page's content, one of them a watermark, background, header or footer; group objects from the same layer",
+        ));
+    }
+    Ok(())
 }
 
 fn scope_bytes(ops: &[Op], m: &Member) -> Result<Range<usize>, EditError> {
