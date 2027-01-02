@@ -286,7 +286,9 @@ fn cs_resources(doc: &Document, resources: Option<&Dict>) -> Dict {
     resources.and_then(|r| r.get(b"ColorSpace")).map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default()
 }
 
-/// Canonical bytes of a `/ColorSpace` dictionary, used to key conversions of forms that inherit it.
+/// Serialized bytes of a `/ColorSpace` dictionary, used as a fast lookup key for forms that
+/// inherit it. Identical conversion outputs across differing dictionaries (or key orders) are
+/// deduplicated by `(form, rewritten bytes)` in `Run::by_bytes`.
 fn cs_key(cs: &Dict) -> Vec<u8> {
     let mut key = Vec::new();
     pdfcraft_cos::serialize(&Object::Dict(cs.clone()), &mut key);
@@ -303,11 +305,13 @@ fn replace_stream_bytes(mut form: Stream, bytes: &[u8]) -> Stream {
 /// What a run keeps across pages: each XObject already handled, and the object that now
 /// stands for it (itself, or the converted copy made because a page not being converted draws
 /// it too); the XObjects those other pages draw; and, for forms without `/Resources` of their
-/// own, each `(form, inherited /ColorSpace)` conversion, its original stream, and whether the
-/// form's original object is already claimed by another caller.
+/// own, each `(form, inherited /ColorSpace)` lookup, deduplicated result objects per `(form,
+/// rewritten bytes)`, its original stream, and whether the form's original object is already
+/// claimed by another caller.
 struct Run {
     done: HashMap<ObjRef, ObjRef>,
     done_inherited: HashMap<(ObjRef, Vec<u8>), ObjRef>,
+    by_bytes: HashMap<(ObjRef, Option<Vec<u8>>), ObjRef>,
     /// `true` when `r` was rewritten in place; `false` when a caller kept `r` unmodified.
     used_inherited: HashMap<ObjRef, bool>,
     original: HashMap<ObjRef, Stream>,
@@ -407,22 +411,34 @@ fn convert_inherited_form(
     };
     let to = match new {
         None => {
-            if ctx.run.used_inherited.get(&r) == Some(&true) {
-                doc.add(Object::Stream(s))
+            if let Some(&existing) = ctx.run.by_bytes.get(&(r, None)) {
+                existing
+            } else if ctx.run.used_inherited.get(&r) == Some(&true) {
+                let copy = doc.add(Object::Stream(s));
+                ctx.run.by_bytes.insert((r, None), copy);
+                copy
             } else {
                 ctx.run.used_inherited.entry(r).or_insert(false);
+                ctx.run.by_bytes.insert((r, None), r);
                 r
             }
         }
         Some(bytes) => {
-            ctx.result.colours += n;
-            let form = replace_stream_bytes(s, &bytes);
-            if ctx.run.shared.contains(&r) || ctx.run.used_inherited.contains_key(&r) {
-                doc.add(Object::Stream(form))
+            let bytes_key = (r, Some(bytes.clone()));
+            if let Some(&existing) = ctx.run.by_bytes.get(&bytes_key) {
+                existing
             } else {
-                doc.set(r, Object::Stream(form));
-                ctx.run.used_inherited.insert(r, true);
-                r
+                ctx.result.colours += n;
+                let form = replace_stream_bytes(s, &bytes);
+                let stored = if ctx.run.shared.contains(&r) || ctx.run.used_inherited.contains_key(&r) {
+                    doc.add(Object::Stream(form))
+                } else {
+                    doc.set(r, Object::Stream(form));
+                    ctx.run.used_inherited.insert(r, true);
+                    r
+                };
+                ctx.run.by_bytes.insert(bytes_key, stored);
+                stored
             }
         }
     };
@@ -538,6 +554,7 @@ pub fn convert_colours(
         run: Run {
             done: HashMap::new(),
             done_inherited: HashMap::new(),
+            by_bytes: HashMap::new(),
             used_inherited: HashMap::new(),
             original: HashMap::new(),
             shared: drawn_elsewhere(doc, pages),

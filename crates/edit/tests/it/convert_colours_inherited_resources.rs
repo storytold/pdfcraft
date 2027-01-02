@@ -213,3 +213,54 @@ fn shared_form_without_resources_converts_per_page_color_space() {
         assert!(stream_text(&doc, conv_rgb).contains("0.299 g 0 0 10 10 re f"), "order {order:?}: {}", stream_text(&doc, conv_rgb));
     }
 }
+
+/// Shared resource-less Form XObjects whose rewritten bytes are identical across pages with
+/// differing `/ColorSpace` dictionaries (extra unused entries, different key order, or absent vs
+/// present) reuse a single converted object and count `Converted.colours` once.
+#[test]
+fn shared_form_without_resources_reuses_identical_conversion_across_color_space_dicts() {
+    let mut doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 100 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /XObject << /Fm 7 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /ColorSpace << /Unused /DeviceRGB >> /XObject << /Fm 7 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /ColorSpace << /Other /DeviceCMYK /Unused /DeviceRGB >> /XObject << /Fm 7 0 R >> >> >>",
+        "<< >>stream:/Fm Do",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] >>stream:1 0 0 rg 0 0 10 10 re f",
+    ]);
+    let done = convert_colours(&mut doc, &[0, 1, 2], &ConvertColours::default(), &mut no_images).unwrap();
+    let p0 = form_of(&doc, 0, b"Fm");
+    let p1 = form_of(&doc, 1, b"Fm");
+    let p2 = form_of(&doc, 2, b"Fm");
+    assert_eq!(p0, p1, "pages with unused /ColorSpace differences share one converted form");
+    assert_eq!(p1, p2, "third page also reuses the single converted form");
+    assert_eq!(done.colours, 1, "shared form's colour operator is counted once");
+    assert!(stream_text(&doc, p0).contains("0.299 g 0 0 10 10 re f"), "{}", stream_text(&doc, p0));
+
+    // When page 0 rewrites the form in place via /CS1 and pages 1 and 2 both leave it unchanged
+    // under different /ColorSpace dictionaries, pages 1 and 2 share one copy of the original.
+    let tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>";
+    let unchanged_p1 = format!(
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R \
+         /Resources << /ColorSpace << /CS1 [/Separation /None /DeviceCMYK {tint}] >> /XObject << /Fm 7 0 R >> >> >>"
+    );
+    let unchanged_p2 = format!(
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R \
+         /Resources << /ColorSpace << /Extra /DeviceRGB /CS1 [/Separation /None /DeviceCMYK {tint}] >> /XObject << /Fm 7 0 R >> >> >>"
+    );
+    let mut unchanged = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 100 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /ColorSpace << /CS1 /DeviceRGB >> /XObject << /Fm 7 0 R >> >> >>",
+        &unchanged_p1,
+        &unchanged_p2,
+        "<< >>stream:/Fm Do",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] >>stream:/CS1 cs 1 scn 0 0 10 10 re f",
+    ]);
+    convert_colours(&mut unchanged, &[0, 1, 2], &ConvertColours::default(), &mut no_images).unwrap();
+    let c0 = form_of(&unchanged, 0, b"Fm");
+    let u1 = form_of(&unchanged, 1, b"Fm");
+    let u2 = form_of(&unchanged, 2, b"Fm");
+    assert_ne!(c0, u1);
+    assert_eq!(u1, u2, "unchanged pages reuse one single copy of the original stream");
+}
