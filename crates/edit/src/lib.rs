@@ -19,9 +19,9 @@
 //! so its graphics state cannot reach the mark. The closing stream also ends known unfinished
 //! marked-content sequences before the new mark.
 //!
-//! Text uses standard Helvetica (WinAnsi) added to the page resources as `/PCHelv`; headers and
-//! footers may use standard Times (`/PCTimes`) or Courier (`/PCCour`) instead (#3754). Printer
-//! marks take another name when the page already uses `/PCHelv` for a font of its own.
+//! Text uses standard Helvetica (WinAnsi) added to the page resources as `/PCHelv`, or
+//! under a free name such as `/PCHelv_1` where the page uses that one for a font of its own;
+//! headers and footers may use standard Times (`/PCTimes`) or Courier (`/PCCour`) instead (#3754).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -89,6 +89,7 @@ pub use added::{
 };
 
 mod apply;
+mod font_names;
 mod marks;
 mod place;
 
