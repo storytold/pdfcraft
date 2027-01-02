@@ -185,6 +185,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::LayoutTableToBlocks { .. }
         | Edit::AddOcrText { .. }
         | Edit::EnhanceScan { .. }
+        | Edit::SetDocumentActions { .. }
         | Edit::SetDocumentScript { .. }
         | Edit::SetFieldScript { .. }
         | Edit::RemoveStandardId { .. }
@@ -293,6 +294,39 @@ fn note_actions_dropped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf
         if count == 1 { "" } else { "s" },
         shown.join("; ")
     ));
+}
+
+/// Doc.setAction overwrites the selected trigger's whole action. Build new
+/// dictionaries because another trigger may share the old action or even AA.
+fn set_document_actions(
+    doc: &mut pdfcraft_cos::Document,
+    actions: &std::collections::BTreeMap<pdfcraft_js::ActionTrigger, String>,
+) -> Result<(), EditError> {
+    use pdfcraft_cos::{Dict, Object, PdfString};
+    use pdfcraft_js::ActionTrigger;
+    let invalid = || EditError::Invalid("cannot edit this document's additional actions".into());
+    let root = doc.root().ok_or_else(invalid)?;
+    let mut catalog = doc.get(root).as_dict().cloned().ok_or_else(invalid)?;
+    let mut aa = match catalog.get(b"AA") {
+        Some(a) => doc.dict(a).ok_or_else(invalid)?,
+        None => Dict::new(),
+    };
+    for (trigger, source) in actions {
+        let key = match trigger {
+            ActionTrigger::WillClose => b"WC",
+            ActionTrigger::WillSave => b"WS",
+            ActionTrigger::DidSave => b"DS",
+            ActionTrigger::WillPrint => b"WP",
+            ActionTrigger::DidPrint => b"DP",
+        };
+        let mut action = Dict::new();
+        action.set(b"S".to_vec(), Object::name("JavaScript"));
+        action.set(b"JS".to_vec(), PdfString::text(source));
+        aa.set(key.to_vec(), Object::Ref(doc.add(Object::Dict(action))));
+    }
+    catalog.set(b"AA".to_vec(), Object::Dict(aa));
+    doc.set(root, Object::Dict(catalog));
+    Ok(())
 }
 
 /// Up to the first five of `names`, quoted and joined, then how many more there are.
@@ -1133,6 +1167,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::RemoveStandardId { standard } => pdfcraft_organize::remove_standard_id(doc, *standard)?,
         Edit::UnembedFonts { fonts, keep_subset_tag } => cx.unembedded = Some(unembed_fonts(doc, fonts, *keep_subset_tag)?),
+        Edit::SetDocumentActions { actions } => set_document_actions(doc, actions)?,
         Edit::SetDocumentScript { name, script } => pdfcraft_forms::set_document_script(doc, name, script.as_deref())?,
         Edit::AddOcrText { page, words } => {
             crate::ocr::layer::add_text(doc, *page, words)?;

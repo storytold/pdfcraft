@@ -7,6 +7,49 @@ use super::host::{
 use super::model::{DISPLAY_HIDDEN, DISPLAY_VISIBLE, FieldType, Request};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, js_string};
 
+/// Replace a document action when the script commits. Never evaluate the new
+/// source here, including when it names the currently active trigger.
+pub(crate) fn set_document_action(_: &JsValue, args: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    use crate::ActionTrigger;
+    {
+        let mut h = host(c)?.borrow_mut();
+        if !h.allow_document_actions || h.calculate_depth != 0 {
+            h.notice("Doc.setAction is available only to a button or the console");
+            return Ok(JsValue::undefined());
+        }
+        // Replacing a single trigger in a loop still incurs source checks each time.
+        if h.document_action_calls >= 32 {
+            return Err(error("too many Doc.setAction calls"));
+        }
+        h.document_action_calls += 1;
+    }
+    let first = arg(args, 0);
+    let (trigger, source) = match first.as_object() {
+        Some(o) => (o.get(js_string!("cTrigger"), c)?, o.get(js_string!("cScript"), c)?),
+        None => (first, arg(args, 1)),
+    };
+    let trigger = match trigger.as_string().filter(|s| s.len() <= "WillClose".len()).map(|s| s.to_std_string_escaped()).as_deref() {
+        Some("WillClose") => ActionTrigger::WillClose,
+        Some("WillSave") => ActionTrigger::WillSave,
+        Some("DidSave") => ActionTrigger::DidSave,
+        Some("WillPrint") => ActionTrigger::WillPrint,
+        Some("DidPrint") => ActionTrigger::DidPrint,
+        _ => return Err(error("Doc.setAction needs WillClose, WillSave, DidSave, WillPrint or DidPrint")),
+    };
+    let invalid = || error("Doc.setAction needs a nonempty script within the script size limit");
+    let source = source
+        .as_string()
+        .filter(|s| !s.is_empty() && s.len() <= crate::MAX_SCRIPT_BYTES)
+        .ok_or_else(invalid)?
+        .to_std_string()
+        .map_err(|_| invalid())?;
+    if let Some(why) = crate::run::refuse(&source) {
+        return Err(error(format!("Doc.setAction: {why}")));
+    }
+    host(c)?.borrow_mut().document_actions.insert(trigger, source);
+    Ok(JsValue::undefined())
+}
+
 macro_rules! getter {
     ($ctx:expr, $name:expr, |$f:ident, $c:ident| $body:expr) => {{
         fn get(_: &JsValue, _: &[JsValue], name: &FieldKey, $c: &mut Context) -> JsResult<JsValue> {

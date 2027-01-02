@@ -498,6 +498,10 @@ pub enum Edit {
     LayoutTableToBlocks {
         object: pdfcraft_cos::ObjRef,
     },
+    /// Replace the selected catalog actions together, leaving other triggers alone.
+    SetDocumentActions {
+        actions: std::collections::BTreeMap<pdfcraft_js::ActionTrigger, String>,
+    },
     /// Document JavaScripts: add, replace (`script`) or remove (`None`) the document-level
     /// script `name`.
     SetDocumentScript {

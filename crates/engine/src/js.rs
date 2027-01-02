@@ -1319,6 +1319,7 @@ impl Session {
     ) -> Result<Outcome, EditError> {
         if o.execution_refused {
             o.changed.clear();
+            o.document_actions.clear();
             o.requests.clear();
             return Ok(o);
         }
@@ -1408,6 +1409,18 @@ impl Session {
         let written: Vec<String> = changes.iter().filter(|c| c.display.is_some() || c.icon.is_some()).map(|c| c.name.clone()).collect();
         if !changes.is_empty() {
             edits.push(Edit::ApplyScriptChanges { changes });
+        }
+        if !o.document_actions.is_empty() && (!may_change_pages || opening) {
+            o.console.push("setAction needs a button or the console".into());
+            o.document_actions.clear();
+        }
+        if !o.document_actions.is_empty() {
+            for trigger in o.document_actions.keys() {
+                if !matches!(trigger, pdfcraft_js::ActionTrigger::WillSave | pdfcraft_js::ActionTrigger::WillPrint) {
+                    o.console.push(format!("Doc.setAction: PdfCraft can store {trigger:?} but cannot run it yet"));
+                }
+            }
+            edits.push(Edit::SetDocumentActions { actions: std::mem::take(&mut o.document_actions) });
         }
         edits.extend(pages);
         if !edits.is_empty() {
