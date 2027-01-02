@@ -1026,6 +1026,62 @@ fn flattening_keeps_a_no_rotate_widget_upright_on_a_rotated_page() {
     }
 }
 
+/// #12079: flattening an annotation whose appearance `/BBox` is much larger than its `/Rect`
+/// needs more than three decimal places in the placement `cm` matrix; rounding to 3 places
+/// collapsed scales below 0.0005 to zero and clipped moderate ones like 0.0014 to 0.001.
+#[test]
+fn flattening_keeps_small_scale_placement_matrix() {
+    let page = stream("", " ");
+    for (bbox, rect, want) in [
+        ("[0 0 30000 30000]", "[100 100 112 112]", [0.0004, 0.0, 0.0, 0.0004, 100.0, 100.0]),
+        ("[0 0 10000 10000]", "[100 100 114 114]", [0.0014, 0.0, 0.0, 0.0014, 100.0, 100.0]),
+    ] {
+        let form = stream(&format!("/Type /XObject /Subtype /Form /BBox {bbox}"), "0 0 100 100 re f");
+        let annot = format!("<< /Type /Annot /Subtype /Stamp /Rect {rect} /F 4 /AP << /N 6 0 R >> >>");
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >> /Contents 4 0 R /Annots [5 0 R] >>",
+            &page,
+            &annot,
+            &form,
+        ]);
+        assert_eq!(flatten(&mut doc, &[0], true, false).unwrap(), 1);
+        let doc = reopen(&doc);
+        let p = &pdfcraft_model::pages(&doc)[0];
+        assert!(!p.dict.contains(b"Annots"), "stamp is removed after flattening");
+        let flat = streams(&doc, 0).pop().unwrap();
+        assert!(!flat.contains(['e', 'E']), "PDF numbers cannot use exponents: {flat}");
+        let parsed = pdfcraft_content::parse(flat.as_bytes());
+        assert_eq!(parsed.skipped, 0, "{flat}");
+        let cm = parsed.ops.iter().find(|op| op.is("cm")).expect("placement cm");
+        assert_eq!(cm.operands.len(), 6);
+        let matrix = cm.nums::<6>().unwrap();
+        for (actual, expected) in matrix.into_iter().zip(want) {
+            assert!((actual - expected).abs() < 1e-12, "bbox={bbox} rect={rect}: got {matrix:?}, want {want:?} ({flat})");
+        }
+    }
+    // A degenerate or overflowing `/BBox` produces no non-finite `cm` and leaves the annotation intact.
+    let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "0 0 10 10 re f");
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >> /Contents 4 0 R /Annots [5 0 R] >>",
+        &page,
+        "<< /Type /Annot /Subtype /Stamp /Rect [100 100 112 112] /F 4 /AP << /N 6 0 R >> >>",
+        &form,
+    ]);
+    let ap = pdfcraft_cos::ObjRef::new(6, 0);
+    doc.update_dict(ap, |d| {
+        d.set(b"BBox".to_vec(), Object::Array([-1e308, -1e308, 1e308, 1e308].into_iter().map(Object::Real).collect()));
+    })
+    .unwrap();
+    let before = streams(&doc, 0);
+    assert_eq!(flatten(&mut doc, &[0], true, false).unwrap(), 0);
+    assert!(pdfcraft_model::pages(&doc)[0].dict.contains(b"Annots"), "degenerate annotation stays");
+    assert_eq!(streams(&doc, 0), before, "nothing drawn for degenerate BBox");
+}
+
 /// #1317: a cloudy square this builder cannot draw stays on the page. A solid square, a hidden
 /// cloudy square and a cloudy square that already has an appearance keep their previous results.
 #[test]
