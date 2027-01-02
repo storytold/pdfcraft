@@ -12,6 +12,7 @@ mod cjk_scripts;
 mod craft;
 pub mod embedding;
 pub mod fallback;
+pub mod layout;
 pub mod pdf;
 pub mod plan;
 mod script;

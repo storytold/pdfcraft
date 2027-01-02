@@ -1,10 +1,11 @@
-use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
+use pdfcraft_fonts::GlyphError;
+use pdfcraft_fonts::layout::{LayoutConfig, layout_line, relayout_line};
+use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters};
 
 use super::{Dict, Document, EditError, Object, Rgb, added};
 
-/// The Thai of a header, footer or text watermark, drawn from the Thai face as Add text draws it:
-/// Type 3 fonts added to the document once and to each page the mark goes on, beside the page
-/// font that draws the rest.
+/// The shaped text of a header, footer or text watermark: Type 3 fonts added to the document
+/// once and to each page the mark goes on, beside the standard font that draws the rest.
 #[derive(Default)]
 pub(crate) struct MarkText {
     shaped: ShapedFonts,
@@ -13,17 +14,26 @@ pub(crate) struct MarkText {
 }
 
 impl MarkText {
-    /// The fonts for the Thai in `lines` (every line the mark draws, on any page), named so that
-    /// none of `pages` (of `all`) has the name already. Thai this build can't draw (it has no Thai
-    /// face, or the face lacks a character) is refused, saying what to do.
+    /// Prepare the fonts for the shaped runs in `lines`, with resource names free on all target
+    /// pages. Refuse any line this appearance cannot draw rather than writing replacement glyphs.
     pub(crate) fn new<'a>(
         doc: &mut Document,
         all: &[pdfcraft_model::Page],
         pages: &[usize],
         lines: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self, EditError> {
-        let thai = |line: &str| thai_pieces(line).map_err(|e| EditError::Invalid(thai_message(e, line)));
-        let pieces = lines.into_iter().filter(|l| l.chars().any(is_thai)).map(thai).collect::<Result<Vec<_>, _>>()?;
+        let mut pieces: Vec<Vec<Piece>> = Vec::new();
+        for text in lines {
+            // A shaping failure can belong to a different run than the first character the
+            // standard font cannot draw. Do not use that character to classify the failure.
+            let line = layout_line(text, 1.0, LayoutConfig::TEXT_BOX, |_, _| 0.0).map_err(|failure| mark_font_error(failure.why))?;
+            if let Some(undrawable) = line.undrawable {
+                return Err(super::place::undrawable(undrawable.c));
+            }
+            if line.pieces.iter().any(|piece| matches!(piece, Piece::Shaped(_))) {
+                pieces.push(line.pieces);
+            }
+        }
         if pieces.is_empty() {
             return Ok(Self::default());
         }
@@ -38,11 +48,11 @@ impl MarkText {
             ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), pdfcraft_fonts::shaped_glyph, &taken, &mut fonts, "PCTh", &mut |o| {
                 Object::Ref(doc.add(o))
             })
-            .map_err(|(e, c)| EditError::Invalid(thai_message(e, &c.text)))?;
+            .map_err(|(e, _)| mark_font_error(e))?;
         Ok(Self { shaped, fonts })
     }
 
-    /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: its Thai from the fonts,
+    /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: shaped runs from these fonts,
     /// the rest in the page font `latin` (selected when `current` is `None`), `width` wide.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn show(
@@ -56,9 +66,8 @@ impl MarkText {
         width: impl Fn(&str) -> f64,
         current: &mut Option<usize>,
     ) {
-        let plain = || vec![Piece::Latin(line.into())];
-        // `new` shaped every line drawn, so this shapes.
-        let pieces = if self.fonts.is_empty() || !line.chars().any(is_thai) { plain() } else { thai_pieces(line).unwrap_or_else(|_| plain()) };
+        // The same pieces `new` shaped, so a mark draws exactly what the gate judged drawable.
+        let pieces = relayout_line(line, size, LayoutConfig::TEXT_BOX, |_, _| 0.0).pieces;
         self.shaped.show_line(out, &pieces, x, y, size, latin, pdfcraft_fonts::win_ansi, width, current);
     }
 
@@ -68,6 +77,39 @@ impl MarkText {
             return Ok(());
         }
         crate::place::add_page_fonts(doc, page, &self.fonts)
+    }
+}
+
+fn mark_font_error(error: GlyphError) -> EditError {
+    let message = match error {
+        GlyphError::NoFont => "this build lacks a fallback font needed to draw the mark text",
+        GlyphError::Missing => "a fallback font lacks a glyph needed to draw the mark text",
+        GlyphError::TooComplex => "a glyph outline is too complex to draw in the mark text",
+    };
+    EditError::Invalid(message.into())
+}
+
+#[cfg(test)]
+mod mark_text_tests {
+    use super::*;
+
+    #[test]
+    fn new_refuses_undrawable_text_instead_of_replacing_it() {
+        let mut doc = Document::new_empty();
+        let mut prepare = |text| MarkText::new(&mut doc, &[], &[], [text]).err();
+        assert_eq!(prepare("Café"), None);
+        let mixed = prepare("中ก");
+        if pdfcraft_fonts::document_thai_font().is_none() {
+            // The failed Thai run follows a character the standard font cannot draw. Both
+            // lines must take the same missing-face error path, regardless of the prefix.
+            assert_eq!(mixed, Some(mark_font_error(GlyphError::NoFont)));
+            assert_eq!(mixed, prepare("ก"));
+        } else {
+            // With the Thai face the shaping succeeds, but the standard-font gap still fails.
+            assert_eq!(mixed, Some(crate::place::undrawable('中')));
+            assert_eq!(prepare("ก"), None);
+        }
+        assert_eq!(prepare("中"), Some(crate::place::undrawable('中')));
     }
 }
 
@@ -141,7 +183,12 @@ impl HeaderFooter {
     /// `expand`'s output is, covers every page (and a `\r` that would be drawn is refused too).
     /// The dialog asks this too, so its preview never offers text that applying refuses (#2013).
     pub fn first_undrawable(&self) -> Option<char> {
-        self.text.iter().flat_map(|t| t.lines()).find_map(first_undrawable_in_line)
+        let gate = |line: &str| relayout_line(line, 1.0, LayoutConfig::TEXT_BOX, |_, _| 0.0).undrawable.map(|u| u.c);
+        // Checked after the tokens expand, because that is the text applying draws: a field the
+        // token parser drops must not block the header. Tokens add digits and separators only, so
+        // the characters checked do not depend on the page. A blank slot is not drawn, so it is
+        // not checked (the paint loop skips it too).
+        self.text.iter().filter(|t| !t.trim().is_empty()).find_map(|t| expand(t, 1, 1, 1, &Context::default()).lines().find_map(gate))
     }
 
     /// The room the header and the footer take at the top and the bottom of a page, in points:
@@ -373,9 +420,10 @@ impl Watermark {
     /// the standard fonts nor (for Thai) the Thai face can draw it (#125). A picture watermark
     /// draws no text.
     pub fn first_undrawable(&self) -> Option<char> {
+        let gate = |line: &str| relayout_line(line, 1.0, LayoutConfig::TEXT_BOX, |_, _| 0.0).undrawable.map(|u| u.c);
         match self.source {
             Some(_) => None,
-            None => self.text.trim().lines().find_map(first_undrawable_in_line),
+            None => self.text.trim().lines().find_map(gate),
         }
     }
 }
@@ -549,5 +597,20 @@ mod expand_tests {
         assert_eq!(expand("<<<1>>>", 3, 9, 1, &cx), "<3>");
         assert_eq!(expand("<< <<1>>", 3, 9, 1, &cx), "<< 3");
         assert_eq!(expand("<<x>> <<1>>", 3, 9, 1, &cx), "<<x>> 3");
+    }
+
+    #[test]
+    fn a_header_is_checked_after_its_tokens_expand() {
+        let hf = |t: &str| HeaderFooter {
+            text: [t.into(), String::new(), String::new(), String::new(), String::new(), String::new()],
+            ..HeaderFooter::default()
+        };
+        // The token parser drops the invalid start field, so applying draws ASCII only: the gate
+        // must not refuse the header for a character nothing would draw.
+        assert_eq!(hf("<<Bates Number#6#中#ACME#>>").first_undrawable(), None);
+        // A field the expansion keeps is still refused: here the prefix is drawn.
+        assert_eq!(hf("<<Bates Number#6#1#中以#>>").first_undrawable(), Some('中'));
+        // Text the expansion keeps is still refused.
+        assert_eq!(hf("中以").first_undrawable(), Some('中'));
     }
 }
