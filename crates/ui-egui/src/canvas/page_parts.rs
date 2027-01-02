@@ -6,7 +6,8 @@
 use craft::behavior::{CursorIcon, HitLevel, HitPriority, HitShape, Input, Intent, Metrics, MoveMods, NavMove, PartKey, PartRef, PressPhase, Sense};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::contract::{
-    Common, Component, Cx, Focus as _, MeasureCx, NoValue, Outcome, PartsCx, Pointer as _, Props as _, Role, TooltipAt, TooltipSpec, TooltipWhen,
+    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PartsCx, Pointer as _, Props as _, Role, TooltipAt, TooltipSpec,
+    TooltipWhen,
 };
 use craft::ui::runtime::commands::FireSource;
 use craft::ui::runtime::env::Label;
@@ -27,6 +28,8 @@ pub(crate) enum Owner {
     TextLink { index: usize },
     /// A form field's widget, by the field's index in the form and the widget's in the field.
     Field { field: usize, widget: usize },
+    /// A printed, non-widget checkbox candidate on the page.
+    PrintedCheck { index: usize },
     /// Prepare Form: a field's widget, to select and move.
     PrepareField { field: usize, widget: usize },
     /// Edit text: a paragraph, by its index among the page's.
@@ -49,6 +52,7 @@ const COMMENT: PartKey = PartKey::new("comment");
 const LINK: PartKey = PartKey::new("link");
 const TEXT_LINK: PartKey = PartKey::new("text_link");
 const FIELD: PartKey = PartKey::new("field");
+const PRINTED_CHECK: PartKey = PartKey::new("printed_check");
 const PREPARE_FIELD: PartKey = PartKey::new("prepare_field");
 const PARAGRAPH: PartKey = PartKey::new("paragraph");
 const PICTURE: PartKey = PartKey::new("picture");
@@ -87,6 +91,7 @@ impl Owner {
             Owner::Link { index } => (LINK, pack(page, index)?),
             Owner::TextLink { index } => (TEXT_LINK, pack(page, index)?),
             Owner::Field { field, widget } => (FIELD, pack(field, widget)?),
+            Owner::PrintedCheck { index, .. } => (PRINTED_CHECK, pack(page, index)?),
             Owner::PrepareField { field, widget } => (PREPARE_FIELD, pack(field, widget)?),
             Owner::Paragraph { block } => (PARAGRAPH, pack(page, block)?),
             Owner::Picture { index } => (PICTURE, pack(page, index)?),
@@ -110,6 +115,7 @@ impl Owner {
             LINK => paged(Owner::Link { index: low }),
             TEXT_LINK => paged(Owner::TextLink { index: low }),
             FIELD => Some((Owner::Field { field: high, widget: low }, None)),
+            PRINTED_CHECK => paged(Owner::PrintedCheck { index: low }),
             PREPARE_FIELD => Some((Owner::PrepareField { field: high, widget: low }, None)),
             PARAGRAPH => paged(Owner::Paragraph { block: low }),
             PICTURE => paged(Owner::Picture { index: low }),
@@ -183,6 +189,7 @@ pub(crate) struct PagePart {
     context_only: bool,
     hover_only: bool,
     focusable: bool,
+    checked: bool,
 }
 
 impl PagePart {
@@ -202,7 +209,14 @@ impl PagePart {
             context_only: false,
             hover_only: false,
             focusable: false,
+            checked: false,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
     }
 
     /// Where the part stacks among the parts of its layer, the higher on top, in place of its place in the list: for
@@ -333,6 +347,7 @@ pub(crate) struct PagePartsOutput {
     pub(crate) activated: Option<(Owner, usize)>,
     /// The part under the pointer this pass, and its page.
     pub(crate) hovered: Option<(Owner, usize)>,
+    pub(crate) active_printed_check: Option<(Owner, usize)>,
     /// The part focus arrived on this pass (Tab, a focus request or a click): a form field opens on it.
     pub(crate) focused: Option<(Owner, usize)>,
     /// The part focus arrived on by the keyboard or a focus request this pass, not by a press: a link under the Link tool
@@ -373,6 +388,7 @@ struct Report {
     tab: Option<(Owner, bool)>,
     activated: Option<(Owner, usize)>,
     hovered: Option<(Owner, usize)>,
+    active_printed_check: Option<(Owner, usize)>,
     focused: Option<(Owner, usize)>,
     focused_by_key: Option<(Owner, usize)>,
     arrow: Option<(NavMove, MoveMods)>,
@@ -462,10 +478,25 @@ impl Component for PageParts<'_> {
                 let at = if part.tip_below { TooltipAt::Control } else { TooltipAt::Pointer };
                 builder = builder.tooltip(TooltipSpec::new(Label::from(tip.clone())).at(at).when(*when));
             }
+            if matches!(part.owner, Owner::PrintedCheck { .. }) {
+                builder = builder.holds_drafts();
+            }
             if part.focusable {
                 builder.focusable();
             } else {
                 builder.pointer_only("the comments and fields panels and the selected object's commands reach page content");
+            }
+        }
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        for part in self.parts {
+            if matches!(part.owner, Owner::PrintedCheck { .. })
+                && let Some(at) = part.owner.part_ref(part.page)
+            {
+                let node = access.node(at, Role::CHECK_BOX);
+                node.name = Name::Text(tl!("Printed checkbox").to_string());
+                node.flags.set(craft::ui::style::Flags::CHECKED, part.checked);
             }
         }
     }
@@ -519,10 +550,13 @@ impl Component for PageParts<'_> {
                     .filter(|owner| matches!(owner, Owner::Field { .. }))
                     .map(|owner| (cx.active_part(), owner))
             });
-        // A focused link takes Enter alone: Tab goes on to the next stop in the order the parts are given, and the
-        // arrows are the page view's.
-        if let Some((Some(active), owner @ (Owner::Link { .. } | Owner::TextLink { .. }))) = field_owner {
-            if cx.part_activated(active) == Some(FireSource::Key) {
+        // A focused link takes Enter alone: Tab goes on to the next stop in the order the parts are given.
+        if let Some((Some(active), owner @ (Owner::Link { .. } | Owner::TextLink { .. } | Owner::PrintedCheck { .. }))) = field_owner {
+            if matches!(owner, Owner::PrintedCheck { .. }) && cx.is_focused() {
+                self.report.active_printed_check = self.part_named(active).map(|part| (owner, part.page));
+            }
+            let source = cx.part_activated(active);
+            if source == Some(FireSource::Key) || (matches!(owner, Owner::PrintedCheck { .. }) && source == Some(FireSource::Access)) {
                 self.report.activated = self.part_named(active).map(|part| (owner, part.page));
             }
             self.report.arrow = cx.intents().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward));
@@ -552,7 +586,19 @@ impl Component for PageParts<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PagePartsOutput {
-        let Report { press, context, key, tab, activated, hovered, focused, focused_by_key, arrow } = self.report;
-        PagePartsOutput { response: cx.response.clone(), press, context, key, tab, activated, hovered, focused, focused_by_key, arrow }
+        let Report { press, context, key, tab, activated, hovered, focused, focused_by_key, arrow, active_printed_check } = self.report;
+        PagePartsOutput {
+            response: cx.response.clone(),
+            press,
+            context,
+            key,
+            tab,
+            activated,
+            hovered,
+            focused,
+            focused_by_key,
+            arrow,
+            active_printed_check,
+        }
     }
 }

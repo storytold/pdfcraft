@@ -156,6 +156,19 @@ pub fn set_annots(doc: &mut Document, page: ObjRef, list: Vec<Object>) -> Result
     Ok(())
 }
 
+/// Is this page annotation a visible Fill & Sign check?
+pub fn is_check_stamp(doc: &Document, page: usize, index: usize) -> bool {
+    let Ok(page) = page_ref(doc, page) else { return false };
+    let obj = doc.get(page);
+    let Some(array) = obj.as_dict().and_then(|d| d.get(b"Annots")) else { return false };
+    let array = doc.resolve(array);
+    let Some(entry) = array.as_array().and_then(|a| a.get(index)) else { return false };
+    let entry = doc.resolve(entry);
+    let Some(d) = entry.as_dict() else { return false };
+    let name_is = |key: &[u8], name: &[u8]| d.get(key).is_some_and(|v| doc.resolve(v).as_name() == Some(name));
+    name_is(b"Subtype", b"Stamp") && name_is(b"Name", b"PCCheck") && annotation_flags(doc, d) & (FLAG_HIDDEN | FLAG_NO_VIEW) == 0
+}
+
 /// Whether the annotation dictionary `d` has a comment `/Subtype` ([`is_comment_subtype`]).
 pub(crate) fn is_comment_dict(d: &Dict) -> bool {
     d.name(b"Subtype").is_some_and(|s| is_comment_subtype(&String::from_utf8_lossy(s)))

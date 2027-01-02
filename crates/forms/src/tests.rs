@@ -9088,3 +9088,39 @@ fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
     }
     assert_eq!(cache.hits(), 1, "the second round came from the cache");
 }
+
+#[test]
+fn detection_finds_ballot_box_glyphs_as_checkboxes() {
+    use crate::detect::*;
+    // Printed check boxes set as text (U+2610), with the label above (as in Evet/Hayır grids).
+    let words = vec![
+        Word { text: "Evet".into(), rect: [300.0, 440.0, 330.0, 452.0] },
+        Word { text: "☐".into(), rect: [322.0, 418.0, 340.0, 436.0] },
+        Word { text: "☑".into(), rect: [420.0, 418.0, 438.0, 436.0] },
+        Word { text: "Name:".into(), rect: [50.0, 700.0, 80.0, 710.0] },
+    ];
+    let found = detect(&words, &Shapes::default(), &[], &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, Kind::CheckBox);
+    assert_eq!(found[0].rect, [322.0, 418.0, 340.0, 436.0]);
+    assert_eq!(found[0].name, "Evet", "{found:?}");
+}
+
+#[test]
+fn printed_check_candidates_skip_vector_ink_but_not_empty_boxes() {
+    // Two boxes, a tick in one and an unpainted diagonal in the other. Separate
+    // strokes and a translation ensure we use painted user-space coordinates.
+    let content = "60 240 14 14 re S 100 240 14 14 re S 63 247 m 70 250 l n q 1 0 0 1 100 240 cm 3 7 m 6 4 l S 6 4 m 11 11 l S Q";
+    let doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), content),
+    ]);
+    let boxes = crate::detect::printed_check_candidates(&doc, 0, &[], &[]);
+    assert_eq!(boxes.len(), 1, "{boxes:?}");
+    assert_eq!(boxes[0].rect, [60.0, 240.0, 74.0, 254.0]);
+    // Prepare Form may still turn both printed graphics into interactive fields.
+    let shapes = crate::detect::page_shapes(&doc, 0);
+    assert_eq!(crate::detect::detect(&[], &shapes, &[], &[]).len(), 2);
+}

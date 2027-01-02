@@ -1,5 +1,5 @@
 //! Prepare a form ▸ automatic field detection: find where a printed form expects answers —
-//! underscore runs, rules (horizontal lines), empty boxes, rows of comb cells and small squares —
+//! underscore runs, rules (horizontal lines), empty boxes, rows of comb cells, small squares and ballot-box glyphs —
 //! and name each new field from the label next to it (Acrobat's auto-naming).
 //!
 //! [`detect`] is a pure function over the page's words and drawn shapes; [`page_shapes`] reads
@@ -193,6 +193,44 @@ pub fn page_shapes(doc: &Document, page: usize) -> Shapes {
 /// [`page_shapes`], decoding against `budget`: a stream `/Contents` lists again is charged again,
 /// and one past what is left reads as empty.
 pub(crate) fn shapes_within(doc: &Document, page: usize, budget: &mut DecodeBudget) -> Shapes {
+    shapes_and_marks(doc, page, budget, None)
+}
+
+/// Unlike preparing a form, direct filling must leave ink already printed on the page alone.
+pub fn printed_check_candidates(doc: &Document, page: usize, words: &[Word], existing: &[[f64; 4]]) -> Vec<Candidate> {
+    let mut marks = Vec::new();
+    let shapes = shapes_and_marks(doc, page, &mut DecodeBudget::page(), Some(&mut marks));
+    // No reliable absence of printed ink if the mark budget was exhausted.
+    if marks.len() >= MAX_DETECTION_BOXES {
+        return Vec::new();
+    }
+    let ink_words: Vec<_> =
+        words.iter().filter(|w| matches!(w.text.as_str(), "✓" | "✔" | "☑" | "☒" | "✗" | "✘")).take(MAX_DETECTION_BOXES).map(|w| w.rect).collect();
+    if ink_words.len() >= MAX_DETECTION_BOXES {
+        return Vec::new();
+    }
+    detect(words, &shapes, existing, &[])
+        .into_iter()
+        .filter(|c| {
+            c.kind == Kind::CheckBox && !marks.iter().any(|r| interior_mark(c.rect, *r)) && !ink_words.iter().any(|r| rectangles_overlap(c.rect, *r))
+        })
+        .collect()
+}
+
+fn interior_mark(box_rect: [f64; 4], mark: [f64; 4]) -> bool {
+    let w = box_rect[2] - box_rect[0];
+    let h = box_rect[3] - box_rect[1];
+    // Require substantial diagonal ink strictly inside the square, not a border or a
+    // nearby label: both a printed tick and a cross may be drawn as separate strokes.
+    mark[0] > box_rect[0] + w * 0.05
+        && mark[1] > box_rect[1] + h * 0.05
+        && mark[2] < box_rect[2] - w * 0.05
+        && mark[3] < box_rect[3] - h * 0.05
+        && mark[2] - mark[0] >= w * 0.15
+        && mark[3] - mark[1] >= h * 0.15
+}
+
+fn shapes_and_marks(doc: &Document, page: usize, budget: &mut DecodeBudget, mut marks: Option<&mut Vec<[f64; 4]>>) -> Shapes {
     let mut out = Shapes::default();
     let Some(p) = pdfcraft_model::pages(doc).into_iter().nth(page) else { return out };
     let list: Vec<Object> = match p.dict.get(b"Contents").map(|c| doc.resolve(c)) {
@@ -212,6 +250,7 @@ pub(crate) fn shapes_within(doc: &Document, page: usize, budget: &mut DecodeBudg
     let mut ctm = Matrix::IDENTITY;
     let mut saves = Saves::default();
     let mut path_boxes: Vec<[f64; 4]> = Vec::new();
+    let mut path_marks: Vec<[f64; 4]> = Vec::new();
     let mut subpaths: Vec<DetectionPath> = Vec::new();
     let mut path = DetectionPath::default();
     let mut cur: Option<[f64; 2]> = None;
@@ -232,6 +271,7 @@ pub(crate) fn shapes_within(doc: &Document, page: usize, budget: &mut DecodeBudg
             // Painted where the matrix isn't known: dropped, as `n` drops a path.
             b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" if saves.unknown => {
                 path_boxes.clear();
+                path_marks.clear();
                 subpaths.clear();
                 path = DetectionPath::default();
                 cur = None;
@@ -274,6 +314,14 @@ pub(crate) fn shapes_within(doc: &Document, page: usize, budget: &mut DecodeBudg
                             path.points.push(b);
                         }
                     }
+                    if marks.is_some()
+                        && path_marks.len() < MAX_DETECTION_BOXES
+                        && a.iter().chain(b.iter()).all(|v| v.is_finite())
+                        && (a[0] - b[0]).abs() >= 1.0
+                        && (a[1] - b[1]).abs() >= 1.0
+                    {
+                        path_marks.push([a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]);
+                    }
                     if (a[1] - b[1]).abs() < 0.5 && (a[0] - b[0]).abs() > 1.0 {
                         path.rules.push([a[0].min(b[0]), a[1], a[0].max(b[0]), a[1]]);
                     }
@@ -315,10 +363,15 @@ pub(crate) fn shapes_within(doc: &Document, page: usize, budget: &mut DecodeBudg
                     }
                 }
                 out.rules.append(&mut path_rules);
+                if let Some(marks) = marks.as_mut() {
+                    let remaining = MAX_DETECTION_BOXES.saturating_sub(marks.len());
+                    marks.extend(path_marks.drain(..).take(remaining));
+                }
                 cur = None;
             }
             b"n" => {
                 path_boxes.clear();
+                path_marks.clear();
                 subpaths.clear();
                 path = DetectionPath::default();
                 cur = None;
@@ -654,10 +707,24 @@ pub fn detect(words: &[Word], shapes: &Shapes, existing: &[[f64; 4]], taken: &[S
             checkboxes.push(*r);
         }
     }
+    // A printed ballot box may be text, not a drawn path. Do not propose an already checked box.
+    for w in labels.iter().take(MAX_DETECTION_BOXES).filter(|w| matches!(w.text.as_str(), "☐" | "□")) {
+        let r = w.rect;
+        let (width, height) = (r[2] - r[0], r[3] - r[1]);
+        if (6.0..=25.0).contains(&width)
+            && (6.0..=25.0).contains(&height)
+            && (width / height - 1.0).abs() < 0.25
+            && !out.iter().map(|c| &c.rect).chain(checkboxes.iter()).any(|e| overlaps(*e, r))
+        {
+            checkboxes.push(r);
+        }
+    }
     let checkboxes = sort_reading_order(checkboxes, |r| *r);
     let mut used_words = std::collections::HashSet::new();
     for r in &checkboxes {
         let l = checkbox_label(&labels, *r, &checkboxes, &mut used_words);
+        let l =
+            if l.is_empty() && labels.iter().any(|w| w.rect == *r && matches!(w.text.as_str(), "☐" | "□")) { label_for(&labels, *r) } else { l };
         push(Kind::CheckBox, *r, l, &mut out);
     }
     // Empty boxes big enough to write in: text fields inside them.
