@@ -8,7 +8,7 @@ use std::sync::Arc;
 use craft::host::{AppInfo, Host, Wake};
 use craft::platform::clipboard::EventClipboard;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_engine::StampKind;
 use pdfcraft_ui_egui::comments::CommentTool;
 use pdfcraft_ui_egui::fill_sign::FillTool;
@@ -1866,6 +1866,31 @@ fn a_fill_and_sign_click_places_nothing_while_a_mark_is_moved() {
     h.drop_at(to);
     h.run_steps(4);
     assert_eq!(marks(&h), before, "no mark is placed");
+}
+
+#[test]
+fn the_page_menu_starts_crop_and_opens_find_with_the_replace_row() {
+    for (row, tool) in [("Crop pages", QuickTool::Crop), ("Find and replace…", QuickTool::EditText)] {
+        let mut h = open(two_pages_pdf(), "100", false);
+        let point = h.state().views[0].page_screen_rect(0).expect("first page on screen").center();
+        right_click(&mut h, point);
+        crate::support::menu_row(&h, row).click();
+        h.run_steps(3);
+        assert_eq!(h.state().quick_tool, tool, "{row}");
+        if tool == QuickTool::EditText {
+            assert!(h.state().views[0].find.as_ref().is_some_and(|find| find.replacing));
+        }
+    }
+}
+
+#[test]
+fn the_page_menu_allows_crop_but_disables_replace_with_assembly_and_no_modification() {
+    let locked = crate::editing::encrypted(two_pages_pdf(), pdfcraft_cos::Algorithm::Aes256, "", "owner", -1 ^ 8);
+    let mut h = open(locked, "100", false);
+    let point = h.state().views[0].page_screen_rect(0).expect("first page on screen").center();
+    right_click(&mut h, point);
+    assert!(!crate::support::menu_row(&h, "Crop pages").accesskit_node().is_disabled());
+    assert!(crate::support::menu_row(&h, "Find and replace…").accesskit_node().is_disabled());
 }
 
 /// A right-click between the pages anchors no page's menu, so Delete page and Paste act on the

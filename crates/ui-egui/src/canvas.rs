@@ -2666,6 +2666,9 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
         None => {}
     }
     match page_action {
+        Some(PageMenuAction::Command(id)) => {
+            app.execute(ctx, id);
+        }
         Some(PageMenuAction::Copy) => {
             if let Some(sel) = app.views[index].session.image_selection.clone() {
                 app.copy_page_image(sel.page, sel.index);
