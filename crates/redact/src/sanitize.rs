@@ -942,11 +942,13 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
                 pdfcraft_content::Pieces::join(&data).data(),
                 pdfcraft_content::Pieces::join(&page_content).data(),
             );
-            crate::tags::clean(doc, page.obj, None, &changed_ids, &empty_ids)?;
+            let own = crate::tags::OwnContent::of(doc, &list);
+            crate::tags::clean(doc, page.obj, &own, None, &changed_ids, &empty_ids)?;
             pages = pdfcraft_model::pages(doc);
         }
+        let own = crate::tags::OwnContent::default();
         for (old, new, changed, empty) in out.tag_changes {
-            crate::tags::clean(doc, page.obj, Some((old, new)), &changed, &empty)?;
+            crate::tags::clean(doc, page.obj, &own, Some((old, new)), &changed, &empty)?;
         }
     }
     // What a page no longer draws must not stay reachable through an inherited or shared
