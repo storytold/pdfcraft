@@ -168,7 +168,13 @@ impl Layouter<'_> {
                 _ => None,
             };
             let value = data_value.as_ref().or(shown_default.as_ref()).unwrap_or(&f.value);
-            return self.draw_value_text(value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            let masked = match value {
+                Value::Text(raw) if f.ui == Ui::TextEdit && f.data_picture.is_none() => {
+                    f.display_picture.as_deref().and_then(|p| crate::picture::masked_text(p, raw.trim())).map(Value::Text)
+                }
+                _ => None,
+            };
+            return self.draw_value_text(masked.as_ref().unwrap_or(value), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.

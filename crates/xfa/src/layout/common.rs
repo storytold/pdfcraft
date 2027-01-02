@@ -1,7 +1,9 @@
 use std::cell::{Cell, RefCell};
 
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
-use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
+use super::{
+    DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, Value, data_path, date_letters, iso_to_pattern,
+};
 use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
@@ -18,6 +20,10 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         let picture = if is_time_field(f) && f.data_picture.is_none() && !date_display {
             // A bind picture may reorder the components, so only assume canonical data without one.
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(time_letters).map(EmbedPicture::Time)
+        } else if f.ui == Ui::TextEdit && f.data_picture.is_none() {
+            // A rich default is drawn as it is (the field's text mask takes plain text only).
+            let plain_default = matches!(f.value, Value::Text(_));
+            f.display_picture.as_deref().map(|picture| EmbedPicture::Text { picture, plain_default })
         } else if f.ui == Ui::DateTimeEdit {
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
         } else {
@@ -39,14 +45,19 @@ pub(crate) struct EmbedSource<'t> {
     pub(super) default: String,
     /// The value of its first instance, as shown.
     pub(super) value: String,
-    picture: Option<EmbedPicture>,
+    picture: Option<EmbedPicture<'t>>,
     /// A list's `value` with its saved values shown as labels, as far as the largest budget an
     /// embed has asked: made on the first embed, so a long saved value is not scanned again for
     /// each span that embeds the field (see [`EmbedSource::first_labelled`]).
     labelled: RefCell<Option<LabelCache>>,
 }
 
-enum EmbedPicture {
+enum EmbedPicture<'t> {
+    /// Display picture, and whether the template's default is plain text, so it may be masked.
+    Text {
+        picture: &'t str,
+        plain_default: bool,
+    },
     /// Display pattern and optional data pattern.
     Date(String, Option<String>),
     Time(String),
@@ -186,6 +197,11 @@ impl EmbedSource<'_> {
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {
+            (value, Some(EmbedPicture::Text { picture, plain_default })) => {
+                let masks = value.is_some() || *plain_default;
+                let raw = value.unwrap_or_else(|| self.default.clone());
+                masks.then(|| crate::picture::masked_text(picture, raw.trim())).flatten().unwrap_or(raw)
+            }
             (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
             (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,
@@ -454,9 +470,12 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
     picture.and_then(date_letters).unwrap_or_else(|| "yyyy-mm-dd".into())
 }
 
-/// A field's `formattedValue` for scripts: show a canonical date or time through its first
+/// A field's `formattedValue` for scripts: show an identifier, date or time through its
 /// display picture. Keep the raw value when the picture or value is unsupported or unchanged.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
+    if picture.trim_start().starts_with("text") {
+        return crate::picture::masked_text(picture, raw);
+    }
     if picture.trim_start().starts_with("time") {
         let pattern = crate::data::time_letters(picture)?;
         let shown = crate::data::canonical_to_pattern(raw, &pattern);

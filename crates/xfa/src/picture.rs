@@ -26,6 +26,27 @@ pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
     out
 }
 
+/// A fixed text display mask (XFA 3.3 p. 1183). Insert separators only when the whole
+/// value fits. Unsupported clauses and already formatted input keep their original text.
+pub(crate) fn masked_text(picture: &str, raw: &str) -> Option<String> {
+    // Limit the work and inserted text per instance of a repeating identifier field.
+    if raw.is_empty() || picture.len() > 256 {
+        return None;
+    }
+    let mask = picture.trim().strip_prefix("text{")?.strip_suffix('}')?;
+    let mut input = raw.chars();
+    let mut shown = String::new();
+    for token in mask.chars() {
+        shown.push(match token {
+            '9' => input.next().filter(char::is_ascii_digit)?,
+            'A' => input.next().filter(|c| c.is_alphabetic())?,
+            ' ' | '-' | '.' | '/' | '(' | ')' => token,
+            _ => return None,
+        });
+    }
+    (input.next().is_none() && shown != raw).then_some(shown)
+}
+
 /// `text` typed into the date field at `som` by one of its edit picture's alternatives after the
 /// first, written in the first, which the field shows and checks typed dates against (`261018`
 /// becomes `20261018` for `date{YYYYMMDD}|date{YYMMDD}`). A pattern reads the text only when the

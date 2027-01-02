@@ -8,7 +8,7 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, Object, PdfString};
 
 use crate::data::{DataNode, data_path, parse_datasets};
-use crate::model::{Access, Field, Node, Presence, Props, Script, SomIndices, Template};
+use crate::model::{Access, Field, Node, Presence, Props, Script, SomIndices, Template, Value};
 use crate::{Report, XfaError};
 
 /// Private key on the AcroForm: presence scripts set, by SOM path.
@@ -54,8 +54,12 @@ pub struct FormNode {
     /// Fields: the display picture (see [`Field::display_picture`]), for `formattedValue`. A
     /// time picture is kept only for a date-time field, the one kind that shows a time through it,
     /// and a time field without a usable display picture has the picture it is typed in, else the
-    /// canonical one, as its page shows it.
+    /// canonical one, as its page shows it. A text mask is not kept while the value is the
+    /// field's rich-text default, which its page shows as it is.
     pub display_picture: Option<String>,
+    /// Fields outside an exclusion group: the value is the rich-text default, the data holding
+    /// none. Tells [`refresh_value`] when that changes, whether or not a picture was kept.
+    pub rich_default: bool,
     /// The object's attributes and property elements as the template gives them, for scripts to
     /// read: shared with the template and every other instance of the object, never copied.
     pub props: Arc<Props>,
@@ -196,7 +200,7 @@ struct Walker<'a> {
     bytes_left: usize,
     /// Template fields in tree order. Defer optional formatting until all raw values and
     /// scripts have had their share of the allowance.
-    pending_fields: VecDeque<&'a Field>,
+    pending_fields: VecDeque<(&'a Field, bool)>,
     /// Objects built so far.
     nodes: usize,
     truncated: bool,
@@ -278,9 +282,10 @@ impl<'a> Walker<'a> {
     /// exclusion group (`radio` is the group's selected value) its value is its on value when picked,
     /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
     fn field(&mut self, f: &'a Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
-        self.pending_fields.push_back(f);
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
-        let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value = Walker::data_value(self.tpl, self.data, &som);
+        let rich_default = radio.is_none() && data_value.is_none() && matches!(f.value, Value::Rich(_));
+        self.pending_fields.push_back((f, rich_default));
         let value = match (radio, data_value) {
             // A radio button's value is its on value when the group picked it.
             (Some(selected), _) => {
@@ -306,6 +311,7 @@ impl<'a> Walker<'a> {
             index,
             children: Vec::new(),
             display_picture: None,
+            rich_default,
             props: Arc::clone(&f.common.props),
         }
     }
@@ -315,8 +321,8 @@ impl<'a> Walker<'a> {
     /// formatting a large picture just to discard it.
     fn reserve_pictures(&mut self, node: &mut FormNode) -> bool {
         if node.kind == Some(NodeKind::Field)
-            && let Some(f) = self.pending_fields.pop_front()
-            && let Some(p) = script_display_picture(f)
+            && let Some((f, rich_default)) = self.pending_fields.pop_front()
+            && let Some(p) = script_display_picture(f, rich_default)
         {
             if !self.charge_bytes(p.len()) {
                 return false;
@@ -351,11 +357,15 @@ impl<'a> Walker<'a> {
         crate::data::data_to_iso(v, crate::data::data_date_letters(f).as_deref())
     }
 
+    /// The data's value for the field at `som`, trimmed; `None` when missing or blank.
+    fn data_value(tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<String> {
+        data.and_then(|d| d.value_at(&data_path(tpl, som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    }
+
     /// What [`Self::field`] gives a field outside an exclusion group: its data value (as saved,
     /// as scripts read it) or its template default.
     fn plain_field_value(tpl: &Template, data: Option<&DataNode>, f: &Field, som: &str) -> String {
-        let data_value = data.and_then(|d| d.value_at(&data_path(tpl, som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-        match data_value {
+        match Walker::data_value(tpl, data, som) {
             Some(v) => f.saved_value(&Walker::as_scripts_read(f, &v)),
             None => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         }
@@ -408,6 +418,7 @@ impl<'a> Walker<'a> {
                             index,
                             children,
                             display_picture: None,
+                            rich_default: false,
                             props: Arc::clone(&sf.common.props),
                         });
                     }
@@ -939,12 +950,24 @@ pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
 
 /// The display picture a script's snapshot formats the field's value through, if it has one.
 /// Only a date-time field shows a time through its picture; the same fallback as its page
-/// applies when the display picture is missing or unsupported.
-fn script_display_picture(f: &Field) -> Option<String> {
+/// applies when the display picture is missing or unsupported. A text mask applies to a text
+/// field without a bind picture only, and not to its rich-text default (`rich_default`: the
+/// value is that default), as on its page.
+fn script_display_picture(f: &Field, rich_default: bool) -> Option<String> {
     if crate::data::is_time_field(f) {
         Some(crate::data::time_display_picture(f))
     } else {
-        f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()).cloned()
+        let text_mask = f.ui == crate::model::Ui::TextEdit && f.data_picture.is_none();
+        f.display_picture
+            .as_ref()
+            .filter(|p| {
+                if p.trim_start().starts_with("text") {
+                    // A bind picture reads the data another way, so only a plain text field masks.
+                    return text_mask && !rich_default;
+                }
+                f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()
+            })
+            .cloned()
     }
 }
 
@@ -957,8 +980,10 @@ fn script_display_picture(f: &Field) -> Option<String> {
 /// shrinks), so the limit holds after a refresh as after a build. `None`: a node bound there
 /// is not a plain field the tree can refresh alone (a radio button, an exclusion group, an
 /// object the template doesn't have), or the new output of a picture does not fit in what is
-/// left, or some picture was left out for want of room and the value, or its output under the
-/// field's own picture (kept or left out), shrinks, so one may now fit: rebuild the tree.
+/// left, or a field with a text mask and a rich-text default gains or loses its data (the
+/// pictures a build keeps may then differ), or some picture was left out for want of room and
+/// the value, or its output under the field's own picture (kept or left out), shrinks, so one
+/// may now fit: rebuild the tree.
 pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
     let path = data_path(tpl, som);
@@ -1003,6 +1028,14 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
             }
             let f = crate::data::template_field(cx.tpl, &c.som)?;
             let value = Walker::plain_field_value(cx.tpl, cx.data, f, &c.som);
+            let rich_default = matches!(f.value, Value::Rich(_)) && Walker::data_value(cx.tpl, cx.data, &c.som).is_none();
+            // A rich default has no text mask and data has one: when the data arrives or goes,
+            // even as the same text, the pictures a build would keep are not the tree's. A mask
+            // left out for want of room is no such change.
+            if c.rich_default != rich_default && script_display_picture(f, false).is_some_and(|p| p.trim_start().starts_with("text")) {
+                return None;
+            }
+            c.rich_default = rich_default;
             if c.value != value {
                 // The output of the picture the build reserved for the old value, and of the
                 // new one (none for a field without a kept picture).
@@ -1013,7 +1046,7 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
                 // have (its own, if it was left out) shrinks, frees room a left-out picture
                 // may now use.
                 if cx.left_out {
-                    let own = script_display_picture(f);
+                    let own = script_display_picture(f, rich_default);
                     let own = kept.or(own.as_deref());
                     if value.len() < c.value.len() || shown_len(own, &value) < shown_len(own, &c.value) {
                         return None;

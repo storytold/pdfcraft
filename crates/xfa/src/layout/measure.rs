@@ -344,8 +344,15 @@ impl Layouter<'_> {
             return 0.0;
         }
         let bound = self.data.filter(|_| if f.access == Access::NonInteractive { f.binds_data() } else { f.common.name.is_some() });
-        let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+        let data = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty());
+        let plain = data.is_some() || matches!(f.value, Value::Text(_));
+        let value = data.or_else(|| f.value.plain());
         let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
+        let value = if plain && f.access == Access::NonInteractive && f.data_picture.is_none() {
+            f.display_picture.as_deref().and_then(|p| crate::picture::masked_text(p, value.trim())).unwrap_or(value)
+        } else {
+            value
+        };
         // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
         // padding on each side, a non-interactive field's (drawn as text) none, so it wraps
         // where it is drawn.
