@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 use pdfcraft_cos::{SaveOptions, write_incremental};
 use pdfcraft_render::{DocInfo, OpenError, RenderConfig, RenderPool, inspect};
 
+use crate::document::{REPEATED_PAGE_WARNING, RepeatedPages};
 use crate::history::{AsOpened, Editor, Keys, TextBlocksCache};
 use crate::{
     AppearanceCache, DocId, Document, Session, StatusCaptions, TrustStore, XFA_SCRIPTS_OFF, XfaLayout, display_bytes, display_config,
@@ -274,12 +275,16 @@ impl Session {
             },
             (_, cos) => (bytes, info, cos),
         };
+        let (page_count, repeated) = match &cos {
+            Ok(Ok(cos)) if !info.pages.is_empty() => pdfcraft_organize::page_count_with_repeats(cos).unwrap_or_default(),
+            _ => (0, false),
+        };
         // The catalog leads to no page, but the reader found pages by scanning: gather the page
         // objects into a page tree as one more revision, or page edits address none of them
         // (#1656). Kept only when the reader then shows the same pages, and never on a signed
         // document, where writing the repair could rewrite the file under its signatures.
         let (bytes, info, cos) = match cos {
-            Ok(Ok(cos)) if !info.pages.is_empty() && pdfcraft_organize::page_count(&cos).unwrap_or(0) == 0 => {
+            Ok(Ok(cos)) if !info.pages.is_empty() && page_count == 0 => {
                 let mut work = cos.clone();
                 let signed = || pdfcraft_sign::pdf::list(&cos, &bytes, &context.trust).iter().any(|s| s.signed);
                 let rebuilt = match pdfcraft_organize::recover_page_tree(&mut work) {
@@ -303,6 +308,10 @@ impl Session {
             context,
             DocumentOpenData { name, path, bytes, file, info, structure: cos, render_password, password, xfa, as_opened },
         );
+        if repeated {
+            document.repeated_pages = RepeatedPages::Hidden;
+            document.info.warnings.push(REPEATED_PAGE_WARNING.into());
+        }
         // A script that ran away on open turns the form's scripts off for this document.
         document.xfa_template = if ran_away { None } else { xfa_template };
         document.js_output.append(script_output);
@@ -392,6 +401,7 @@ impl Session {
             bytes,
             display,
             info,
+            repeated_pages: RepeatedPages::None,
             renderer,
             password: render_password,
             dirty: false,

@@ -14,6 +14,18 @@ use crate::{
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
 
+/// Only documents opened with repeated pages need their tree checked again on
+/// refresh. Undo can restore a repeated entry after a page edit removed it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepeatedPages {
+    None,
+    Hidden,
+    Removed,
+}
+
+pub(crate) const REPEATED_PAGE_WARNING: &str =
+    "This PDF lists the same page more than once. PdfCraft shows it once. Adding, moving or deleting pages will remove the extra copies.";
+
 pub struct Document {
     pub id: DocId,
     pub name: String,
@@ -25,6 +37,7 @@ pub struct Document {
     /// states of named-layer signatures. Never saved.
     pub display: Arc<Vec<u8>>,
     pub info: DocInfo,
+    pub(crate) repeated_pages: RepeatedPages,
     pub renderer: RenderPool,
     /// The password the document was opened with (needed to read attachments, etc.).
     pub password: Option<String>,
@@ -103,6 +116,8 @@ pub struct Document {
 pub enum EditNotice {
     /// Text stored as typed but drawn with `?`.
     Undrawn(TextNotice),
+    /// Rebuilding the page tree left out the repeated references the viewer skipped.
+    RepeatedPagesRemoved,
     /// Remove background couldn't turn back on the white backdrop these pages (0-based,
     /// ascending) paint themselves: their content changed after the background replaced it, so
     /// turning it on could paint over something (`pdfcraft_edit::backdrops_left_off`). They look
@@ -129,6 +144,7 @@ impl std::fmt::Display for EditNotice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EditNotice::Undrawn(n) => n.fmt(f),
+            EditNotice::RepeatedPagesRemoved => f.write_str("The extra copies of a repeated page were removed."),
             EditNotice::BackdropsLeftOff { pages } => {
                 let (which, own) = if pages.len() == 1 { ("page", "its") } else { ("pages", "their") };
                 write!(

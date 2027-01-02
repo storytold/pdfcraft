@@ -102,14 +102,17 @@ type Owners = [Option<std::sync::Arc<Object>>; 4];
 /// at the seen check and at most a million nodes are visited.
 struct PageWalk<'a> {
     doc: &'a Document,
-    seen: std::collections::HashSet<ObjRef>,
+    /// True only for an object already returned as a page. Revisiting a branch
+    /// (including a cycle) must not be reported as a repeated page.
+    seen: std::collections::HashMap<ObjRef, bool>,
+    repeated_page: bool,
     pending: Vec<(std::sync::Arc<Object>, usize, Owners)>,
 }
 
 impl<'a> PageWalk<'a> {
     fn new(doc: &'a Document, top: ObjRef) -> Self {
         let top = std::sync::Arc::new(Object::Array(vec![Object::Ref(top)]));
-        Self { doc, seen: Default::default(), pending: vec![(top, 0, Default::default())] }
+        Self { doc, seen: Default::default(), repeated_page: false, pending: vec![(top, 0, Default::default())] }
     }
 }
 
@@ -129,9 +132,13 @@ impl Iterator for PageWalk<'_> {
                 self.pending.clear();
                 return None;
             }
-            if !self.seen.insert(node) {
-                continue;
-            }
+            let returned = match self.seen.entry(node) {
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    self.repeated_page |= *entry.get();
+                    continue;
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(false),
+            };
             let obj = self.doc.get(node);
             let Some(d) = obj.as_dict() else { continue };
             let mut owners = inherited.clone();
@@ -152,6 +159,7 @@ impl Iterator for PageWalk<'_> {
                         attrs.set(k.to_vec(), v.clone());
                     }
                 }
+                *returned = true;
                 return Some((node, attrs));
             }
         }
@@ -178,7 +186,14 @@ pub fn page_rotations(doc: &Document) -> Result<Vec<i64>, OrganizeError> {
 }
 
 pub fn page_count(doc: &Document) -> Result<usize, OrganizeError> {
-    Ok(walk(doc)?.len())
+    Ok(page_count_with_repeats(doc)?.0)
+}
+
+/// The displayed page count and whether the walk skipped another reference to a leaf page.
+pub fn page_count_with_repeats(doc: &Document) -> Result<(usize, bool), OrganizeError> {
+    let mut walk = PageWalk::new(doc, pages_root(doc)?);
+    let count = walk.by_ref().count();
+    Ok((count, walk.repeated_page))
 }
 
 fn resolved_rotation(doc: &Document, attrs: &Dict) -> i64 {

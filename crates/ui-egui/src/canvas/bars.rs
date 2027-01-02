@@ -246,6 +246,7 @@ pub(super) fn notices(
     } else {
         None
     };
+    let mut shown_warning = None;
     let msg = if scripts_off {
         Some((IconId::new("triangle-alert"), Tone::Info, crate::js_ui::scripts_off_notice(), true))
     } else if secured {
@@ -265,8 +266,9 @@ pub(super) fn notices(
             tl!("This file was damaged and has been repaired. Saving keeps the repaired version.").to_string(),
             false,
         ))
-    } else if !info.warnings.is_empty() {
-        Some((IconId::new("triangle-alert"), Tone::Warn, info.warnings[0].clone(), false))
+    } else if let Some(warning) = info.warnings.first() {
+        shown_warning = Some(warning.clone());
+        Some((IconId::new("triangle-alert"), Tone::Warn, crate::i18n::words(warning), false))
     } else {
         None
     };
@@ -308,6 +310,7 @@ pub(super) fn notices(
             return Some(Notice::DismissFormReminder);
         }
         view.notice_dismissed = true;
+        view.warning_dismissed = shown_warning;
     }
     let taken = results.into_iter().nth(out.action?)?;
     Some(taken.unwrap_or_else(|| {

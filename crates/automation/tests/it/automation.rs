@@ -1369,6 +1369,22 @@ fn added_text_editor_background_hides_only_the_item_without_editing() {
 }
 
 #[test]
+fn repeated_page_entries_warn_in_the_page_edit_result() {
+    let dir = workdir("repeated-page");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 3 0 R 4 0 R] /Count 3 /MediaBox [0 0 144 144] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ]);
+    std::fs::write(dir.join("repeated.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "repeated.pdf" }))["doc"].as_u64().unwrap();
+    let result = ok(&mut a, "page_move", json!({ "doc": doc, "pages": [2], "to": 1 }));
+    assert_eq!(result["warnings"], json!(["The extra copies of a repeated page were removed."]));
+}
+
+#[test]
 fn edit_undo_redo_and_save_round_trip() {
     let dir = workdir("edit");
     let mut a = auto(&dir);

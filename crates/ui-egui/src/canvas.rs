@@ -199,6 +199,10 @@ pub struct DocView {
     /// Select the replacement page label once if its editor remains focused.
     pub(crate) page_input_reselect: bool,
     pub notice_dismissed: bool,
+    /// The file warning the reader dismissed with `notice_dismissed`. Once the document no longer
+    /// lists it (an edit removed it), the dismissal ends, so the same warning shows again if Undo
+    /// brings it back.
+    warning_dismissed: Option<String>,
     /// The signature state whose notice bar the reader dismissed (#8637): the bar stays
     /// hidden until that state changes. Holds the key from `sign_ui::banner`.
     pub signature_dismissed: Option<String>,
@@ -677,6 +681,7 @@ impl DocView {
             page_input_draft: false,
             page_input_reselect: false,
             notice_dismissed: false,
+            warning_dismissed: None,
             signature_dismissed: None,
             scripts_off_noted: false,
             disk_changed: false,
@@ -729,6 +734,12 @@ impl DocView {
     /// it holds page indexes from before the change.
     pub fn document_changed(&mut self, ctx: &egui::Context, info: &DocInfo) {
         self.invalidate_content();
+        // A dismissed file warning the document no longer lists is gone for good: if Undo brings
+        // it back, it is news again. One that stays listed stays dismissed.
+        if self.warning_dismissed.as_ref().is_some_and(|w| !info.warnings.contains(w)) {
+            self.warning_dismissed = None;
+            self.notice_dismissed = false;
+        }
         self.page_count = info.pages.len();
         self.page_sizes = info.pages.iter().map(|p| (p.width, p.height)).collect();
         let last = self.page_count.saturating_sub(1);
@@ -768,6 +779,7 @@ impl DocView {
         fresh.organize = self.organize;
         fresh.thumbnail_zoom = self.thumbnail_zoom;
         fresh.notice_dismissed = self.notice_dismissed;
+        fresh.warning_dismissed = self.warning_dismissed.take();
         fresh.cut_notice_dismissed = std::mem::take(&mut self.cut_notice_dismissed);
         fresh.signature_dismissed = self.signature_dismissed.clone();
         fresh.warn_notice_dismissed = std::mem::take(&mut self.warn_notice_dismissed);
@@ -824,6 +836,7 @@ impl DocView {
         v.pinned = self.pinned;
         v.page_input = self.page_input.clone();
         v.notice_dismissed = self.notice_dismissed;
+        v.warning_dismissed = self.warning_dismissed.clone();
         v.scripts_off_noted = self.scripts_off_noted;
         v.full_screen_fill = self.full_screen_fill;
         v.imported_image_baseline = self.imported_image_baseline.clone();
