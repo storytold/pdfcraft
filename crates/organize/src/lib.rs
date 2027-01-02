@@ -838,10 +838,9 @@ fn set_info_entry(doc: &mut Document, key: &[u8], entry: Option<Object>) -> Resu
             })?;
         }
         _ => {
-            let mut d = match doc.trailer().get(b"Info") {
-                Some(Object::Dict(d)) => d.clone(),
-                _ => Dict::new(),
-            };
+            // The Info dictionary may be direct or reached through a standalone reference
+            // alias. Keep every other property when replacing the trailer's Info reference.
+            let mut d = doc.trailer().get(b"Info").and_then(|o| doc.resolve(o).as_dict().cloned()).unwrap_or_default();
             match entry {
                 Some(v) => d.set(key.to_vec(), v),
                 None => {

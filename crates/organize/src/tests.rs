@@ -449,6 +449,49 @@ fn document_info_edits_round_trip_with_unicode() {
     assert_eq!(info(&doc, "Producer"), None);
 }
 
+// A producer may give the trailer's Info dictionary through a standalone reference alias.
+// The description fields already read it; edits must preserve its other unrelated entries.
+fn document_with_info_reference_chain() -> Document {
+    let b = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>".into(),
+            body("X"),
+            "<< /Title (Old title) /Author (Demo writer) /Project (Demo project) /Trapped /False >>".into(),
+            "5 0 R".into(),
+            "6 0 R".into(),
+        ],
+        "/Root 1 0 R /Info 7 0 R",
+    );
+    open(b)
+}
+
+#[test]
+fn editing_document_info_preserves_entries_through_reference_chains() {
+    let mut doc = document_with_info_reference_chain();
+    assert_eq!(info(&doc, "Title").as_deref(), Some("Old title"));
+    assert_eq!(info(&doc, "Author").as_deref(), Some("Demo writer"));
+    set_info(&mut doc, "Title", "New title").unwrap();
+    let doc = save_and_reopen(&doc);
+    assert_eq!(info(&doc, "Title").as_deref(), Some("New title"));
+    assert_eq!(info(&doc, "Author").as_deref(), Some("Demo writer"));
+    assert_eq!(custom_info(&doc), [("Project".to_string(), "Demo project".to_string())]);
+    assert!(has_info(&doc, "Trapped"), "the unrelated non-text entry also remains");
+}
+
+#[test]
+fn clearing_document_info_preserves_entries_through_reference_chains() {
+    let mut doc = document_with_info_reference_chain();
+    assert_eq!(info(&doc, "Title").as_deref(), Some("Old title"));
+    set_info(&mut doc, "Title", "").unwrap();
+    let doc = save_and_reopen(&doc);
+    assert_eq!(info(&doc, "Title"), None);
+    assert_eq!(info(&doc, "Author").as_deref(), Some("Demo writer"));
+    assert_eq!(custom_info(&doc), [("Project".to_string(), "Demo project".to_string())]);
+    assert!(has_info(&doc, "Trapped"));
+}
+
 /// Page transitions (§12.4.4): written as `/Trans` and `/Dur` with only the entries the style
 /// reads and that differ from the defaults, removed again, checked before any page changes, and
 /// kept through a save.
