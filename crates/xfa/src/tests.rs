@@ -7379,6 +7379,158 @@ fn a_flowed_cell_taller_than_the_page_huge_margins_and_deep_nesting_stay_bounded
     assert!(layout_xml(&one_area_form(r#"layout="tb""#, &deep)).is_ok());
 }
 
+#[test]
+fn saved_image_links_in_unnamed_containers_do_not_replace_a_sibling() {
+    let doc = Document::open(Arc::new(crate::fixtures::linked_image_shell())).unwrap();
+    let field = r#"<field name="logo" w="2in" h="0.5in"><ui><imageEdit/></ui></field>"#;
+    for kind in ["subform", "subformSet", "area"] {
+        let xml =
+            one_area_form(r#"layout="tb" restoreState="auto""#, &format!("{field}<{kind}>{field}</{kind}>")).replace(r#"name="form" "#, "").replace(
+                "</xdp:xdp>",
+                &format!(
+                    r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform>
+                <field name="logo"><value><image href="missing.png"/></value></field>
+                <{kind}><field name="logo"><value><image href=".\logo.png"/></value></field></{kind}>
+            </subform></form></xdp:xdp>"#
+                ),
+            );
+        let (mut tpl, _) = parse(&xml).unwrap();
+        crate::linked_images::resolve(&mut tpl, &doc);
+        let form = layout(&tpl, None).unwrap();
+        assert_eq!(form.pages[0].items.iter().filter(|i| matches!(i, Item::Image { .. })).count(), 1, "{kind}");
+        assert!(form.warnings.iter().any(|w| w.contains("linked field picture")), "{kind}");
+    }
+}
+
+#[test]
+fn restored_image_links_charge_each_copy_of_item_properties() {
+    let row = r#"<subform name="row"><field name="logo"><value><image href="logo.png"/></value></field></subform>"#;
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        &format!(
+            r#"
+        <subform name="row"><occur max="-1"/><field name="logo"><ui><imageEdit/></ui><items>{}</items></field></subform>"#,
+            "<text>x</text>".repeat(1000)
+        ),
+    )
+    .replace(
+        "</xdp:xdp>",
+        &format!(r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">{}</subform></form></xdp:xdp>"#, row.repeat(350)),
+    );
+    let (tpl, warnings) = parse(&xml).unwrap();
+    assert!(!tpl.saved_images.is_empty() && tpl.saved_images.len() < 350);
+    assert!(warnings.iter().any(|w| w.contains("saved image links")));
+}
+
+#[test]
+fn restored_image_links_follow_the_saved_row_and_yield_to_row_data() {
+    use base64::Engine;
+    use pdfcraft_cos::{ObjRef, PdfString, Stream};
+    let mut doc = Document::open(Arc::new(crate::fixtures::linked_image_shell())).unwrap();
+    let gif = doc.add(Object::Stream(Stream::flate(Dict::new(), TINY_GIF)));
+    doc.update_dict(ObjRef::new(7, 0), |d| {
+        d.set(
+            b"Names".to_vec(),
+            Object::Array(vec![
+                Object::String(PdfString::text("a.png")),
+                Object::Ref(ObjRef::new(8, 0)),
+                Object::String(PdfString::text("b.gif")),
+                Object::Ref(gif),
+            ]),
+        );
+    })
+    .unwrap();
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        r#"
+        <subform name="row" layout="tb"><occur min="1" max="-1"/>
+          <field name="logo" w="2in" h="1in"><ui><imageEdit/></ui></field>
+        </subform>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"
+        <form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+          <subform name="row"><field name="logo"><value><image href="a.png"/></value></field></subform>
+          <subform name="row"><field name="logo"><value><image href="b.gif"/></value></field></subform>
+          <subform name="row"><field name="logo"><value><image href="a.png"/></value></field></subform>
+          <subform name="row"><field name="logo"/></subform>
+        </subform></form></xdp:xdp>"#,
+    );
+    let data = parse_datasets(&template_with_data(
+        1,
+        &format!("<form><row/><row/><row><logo>{}</logo></row><row/></form>", base64::engine::general_purpose::STANDARD.encode(TINY_GIF)),
+    ))
+    .unwrap();
+    let (mut tpl, _) = parse(&xml).unwrap();
+    crate::linked_images::resolve(&mut tpl, &doc);
+    let form = layout(&tpl, Some(&data)).unwrap();
+    let images: Vec<_> = form.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Image { data, .. } => Some(data.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, [tiny_png().as_slice(), TINY_GIF, TINY_GIF]);
+
+    let mut ov = Overrides::default();
+    let mut rows = data;
+    rows.apply(&crate::data::DataOp::Remove(som_to_path("form.row")));
+    assert!(ov.remap_saved_images(&tpl, |som| match som {
+        "form[0].row[0].logo[0]" => None,
+        "form[0].row[1].logo[0]" => Some("form[0].row[0].logo[0]".into()),
+        _ => Some("form[0].row[1].logo[0]".into()),
+    }));
+    let form = crate::layout::layout_with_overrides(&tpl, Some(&rows), &ov).unwrap();
+    let images: Vec<_> = form.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Image { data, .. } => Some(data.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, [TINY_GIF, TINY_GIF]);
+}
+
+#[test]
+fn saved_linked_image_replaces_the_template_picture_on_automatic_restore() {
+    use base64::Engine;
+    let doc = Document::open(Arc::new(crate::fixtures::linked_image_shell())).unwrap();
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        &format!(
+            r#"<field name="logo" w="2in" h="1in"><ui><imageEdit data="link"/></ui>
+        <value><image contentType="image/gif">{}</image></value></field>"#,
+            base64::engine::general_purpose::STANDARD.encode(TINY_GIF)
+        ),
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+        <field name="logo"><value><image href=".\logo.png" contentType="image/png"/></value></field>
+        </subform></form></xdp:xdp>"#,
+    );
+    let shown = |xml: &str| {
+        let (mut tpl, _) = parse(xml).unwrap();
+        crate::linked_images::resolve(&mut tpl, &doc);
+        let form = crate::layout::layout(&tpl, None).unwrap();
+        let missing = xml.contains("missing.png");
+        assert_eq!(form.warnings.iter().any(|w| w.contains("linked field picture")), missing);
+        form.pages[0].items.iter().find_map(|i| match i {
+            Item::Image { data, .. } => Some(data.as_ref().clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(shown(&xml), Some(tiny_png()));
+    assert_eq!(shown(&xml.replace(r#"<imageEdit data="link"/>"#, "<imageEdit/>")), Some(tiny_png()));
+    assert_eq!(shown(&xml.replace("auto", "manual")).as_deref(), Some(TINY_GIF));
+    assert_eq!(shown(&xml.replace("data=\"link\"", "data=\"embed\"")).as_deref(), Some(TINY_GIF));
+    assert_eq!(shown(&xml.replace("logo.png", "missing.png")), None);
+}
+
 /// A picture the template links (`href`) is drawn from the `XFAImages` name tree the PDF keeps
 /// it in (XFA 3.3 pp. 257–258), through the tree's `Kids`. A link the file holds nothing for
 /// stays out, as before, and is never looked for outside the file.

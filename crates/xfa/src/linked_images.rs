@@ -263,6 +263,9 @@ fn resolve_found<'a>(tpl: &mut Template, doc: &'a Document) -> Option<Found<'a>>
         return None;
     }
     let mut found = Found { doc, names, read: HashMap::new(), kept: 0, total: 0, warnings: Vec::new() };
+    for image in tpl.saved_images.values_mut().flat_map(|fields| fields.values_mut()) {
+        found.value(std::sync::Arc::make_mut(&mut image.value));
+    }
     found.subform(&mut tpl.root, 0);
     found.warnings.dedup();
     Some(found)

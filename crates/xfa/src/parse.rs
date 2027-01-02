@@ -893,6 +893,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .filter(|t| !t.is_empty());
     Field {
         common: parse_common(n, warnings),
+        image_link: (kind == Ui::ImageEdit && ui_el.and_then(|e| e.attribute("data")).is_none_or(|v| v.trim() == "link")).then(|| n.range().start),
         ui: kind,
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
@@ -1479,12 +1480,22 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
         root: root_sf,
+        saved_images: Default::default(),
         page_roles,
         embedded,
         embedded_paths: Default::default(),
         drawn_paths: Default::default(),
         cache: Default::default(),
     };
+    if sf.attribute("restoreState") == Some("auto")
+        && let Some(saved_root) = saved.and_then(|f| children(f, "subform").next())
+    {
+        let mut path = tpl.root.common.name.as_ref().map(|name| format!("{name}[0]")).unwrap_or_default();
+        let mut budget = SavedImageBudget { bytes: 16 << 20, lookups: 4096, steps: MAX_NODES as usize };
+        if !saved_images(&tpl.root.children, saved_root, &mut path, 0, &mut budget, &mut tpl.saved_images) {
+            warnings.push("the saved image links exceed the form limit; the rest are left out".into());
+        }
+    }
     let mut paths = std::collections::BTreeSet::new();
     let mut drawn = std::collections::BTreeSet::new();
     // Every field, not only those with an `id`: a field drawn as text needs none.
@@ -1538,6 +1549,141 @@ fn props_cost(props: &Props) -> (usize, usize) {
         total = (total.0 + elements, total.1 + bytes);
     }
     total
+}
+
+// Bound repeated template scans as well as saved links and their copies.
+struct SavedImageBudget {
+    bytes: usize,
+    lookups: usize,
+    steps: usize,
+}
+
+/// Heap storage cloned for a saved link, including the list entries exempt
+/// from the template property limit. Text is shared via Arc.
+fn cloned_props_bytes(props: &Props) -> usize {
+    fn attrs(a: &[(String, String)]) -> usize {
+        std::mem::size_of_val(a) + a.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()
+    }
+    fn nodes(list: &[Prop]) -> usize {
+        std::mem::size_of_val(list) + list.iter().map(|p| p.tag.len() + attrs(&p.attrs) + nodes(&p.children)).sum::<usize>()
+    }
+    attrs(&props.attrs) + nodes(&props.elements)
+}
+
+/// In link mode the saved URI replaces any old picture (XFA 3.3 p. 753).
+/// Leave resolution to the bounded XFAImages lookup inside the PDF.
+fn saved_image_link(f: &Field, som: &str, image: XmlNode, remaining: &mut usize, links: &mut crate::model::SavedImages) {
+    let Some(id) = f.image_link else { return };
+    let Some(href) = image.attribute("href").map(str::trim).filter(|s| !s.is_empty()) else { return };
+    let content_type = image.attribute("contentType").unwrap_or("");
+    if href.len().saturating_add(content_type.len()) > MAX_OBJECT_PROP_BYTES {
+        return;
+    }
+    if cloned_props_bytes(&f.common.props) > *remaining {
+        *remaining = 0;
+        return;
+    }
+    let mut props = (*f.common.props).clone();
+    let mut attrs = vec![("href".into(), href.into())];
+    if !content_type.is_empty() {
+        attrs.push(("contentType".into(), content_type.into()));
+    }
+    let image = Prop { tag: "image".into(), attrs, ..Default::default() };
+    if let Some(value) = props.elements.iter_mut().find(|p| p.tag == "value") {
+        value.children = vec![image];
+    } else {
+        props.elements.push(Prop { tag: "value".into(), children: vec![image], ..Default::default() });
+    }
+    let (elements, bytes) = props_cost(&props);
+    if elements > MAX_OBJECT_PROPS || bytes > MAX_OBJECT_PROP_BYTES {
+        return;
+    }
+    let cost = cloned_props_bytes(&props).saturating_add(href.len() + content_type.len());
+    if cost > *remaining {
+        *remaining = 0;
+        return;
+    }
+    *remaining -= cost;
+    let value = Value::Image { content_type: content_type.into(), data: Vec::new(), href: Some(href.into()) };
+    links.entry(som.to_owned()).or_default().insert(id, crate::model::SavedImage { props: props.into(), value: value.into() });
+}
+
+/// Match within each container, including unnamed ones that have no SOM
+/// segment. A repeating subform supplies one template for several saved rows.
+fn saved_images(
+    nodes: &[Node],
+    saved: XmlNode,
+    path: &mut String,
+    depth: usize,
+    budget: &mut SavedImageBudget,
+    links: &mut crate::model::SavedImages,
+) -> bool {
+    use std::fmt::Write;
+    if depth > MAX_DEPTH || nodes.len() > budget.steps {
+        return false;
+    }
+    budget.steps -= nodes.len();
+    let mut by_name = std::collections::HashMap::<_, Vec<&Node>>::new();
+    for node in nodes {
+        let kind = match node {
+            Node::Subform(sf) if sf.set => "subformSet",
+            Node::Subform(_) => "subform",
+            Node::Area(_) => "area",
+            Node::Field(_) => "field",
+            Node::Draw(_) => "draw",
+            Node::ExclGroup(_) => "exclGroup",
+        };
+        let name = node.common().name.as_deref();
+        by_name.entry((name, if name.is_some() { "" } else { kind })).or_default().push(node);
+    }
+    let mut seen = std::collections::HashMap::<_, usize>::new();
+    for c in saved.children().filter(|c| c.is_element()) {
+        let kind = c.tag_name().name();
+        if !matches!(kind, "subform" | "subformSet" | "area" | "field" | "draw" | "exclGroup") {
+            continue;
+        }
+        let name = c.attribute("name").filter(|n| !n.is_empty());
+        let key = (name, if name.is_some() { "" } else { kind });
+        let Some(same) = by_name.get(&key) else { continue };
+        let index = seen.entry(key).or_default();
+        let nth = *index;
+        *index += 1;
+        let target = same.get(nth).or_else(|| same.last().filter(|n| matches!(n, Node::Subform(s) if s.occur.max != Some(1))));
+        let Some(target) = target else { continue };
+        let before = path.len();
+        if let Some(name) = name.or((kind == "field").then_some("field")) {
+            if before > 0 {
+                path.push('.');
+            }
+            let _ = write!(path, "{name}[{nth}]");
+        }
+        let children = match target {
+            Node::Field(f) if kind == "field" => {
+                if let Some(image) = child(c, "value").and_then(|v| child(v, "image")) {
+                    if budget.lookups == 0 || path.len() > budget.bytes {
+                        return false;
+                    }
+                    budget.lookups -= 1;
+                    budget.bytes -= path.len();
+                    saved_image_link(f, path, image, &mut budget.bytes, links);
+                    if budget.bytes == 0 {
+                        return false;
+                    }
+                }
+                None
+            }
+            Node::Subform(s) if matches!(kind, "subform" | "subformSet") => Some(&s.children),
+            Node::Area(a) if kind == "area" => Some(&a.children),
+            _ => None,
+        };
+        if let Some(children) = children
+            && !saved_images(children, c, path, depth + 1, budget, links)
+        {
+            return false;
+        }
+        path.truncate(before);
+    }
+    true
 }
 
 /// A saved plain tooltip replaces the template text for the widget and for

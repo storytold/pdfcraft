@@ -11216,6 +11216,60 @@ fn xfa_focus_follows_the_surviving_row_after_removal() {
 }
 
 #[test]
+fn xfa_saved_image_links_follow_surviving_rows_across_reopen() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"<subform name="form" layout="tb">"#, r#"<subform name="form" layout="tb" restoreState="auto">"#)
+        .replace(r#"<field name="item" h="0.3in"><ui><textEdit/></ui></field>"#, r#"<field name="logo" h="0.3in"><ui><imageEdit/></ui></field>"#)
+        .replace("table._row.removeInstance(table._row.count - 1)", "table._row.removeInstance(0)")
+        .replace(
+            "</xdp:xdp>",
+            r#"
+          <form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form"><subform name="page1"><subform name="table">
+            <subform name="row"><field name="logo"><value><image href="a.png"/></value></field></subform>
+            <subform name="row"><field name="logo"><value><image href="b.png"/></value></field></subform>
+          </subform></subform></subform></form>
+          <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+            <form><page1><table><row/><row/></table></page1></form>
+          </xfa:data></xfa:datasets></xdp:xdp>"#,
+        );
+    let links = |s: &Session, id| {
+        let doc = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let tpl = pdfcraft_xfa::template_of(doc).unwrap();
+        let tree = pdfcraft_xfa::form_tree(&tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc));
+        let table = tree.root.children.iter().find(|f| f.name == "page1").unwrap().children.iter().find(|f| f.name == "table").unwrap();
+        table
+            .children
+            .iter()
+            .map(|row| {
+                let logo = row.children.iter().find(|f| f.name == "logo").unwrap();
+                logo.props
+                    .elements
+                    .iter()
+                    .find(|v| v.tag == "value")
+                    .and_then(|v| v.children.iter().find(|i| i.tag == "image"))
+                    .and_then(|i| i.attrs.iter().find(|(k, _)| k == "href"))
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut s = Session::new();
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    assert_eq!(links(&s, id), ["a.png", "b.png"]);
+    s.run_javascript(id, "", Some("removeRow")).unwrap();
+    assert_eq!(links(&s, id), ["b.png"]);
+    s.run_javascript(id, "", Some("addRow")).unwrap();
+    assert_eq!(links(&s, id), ["b.png", ""]);
+    let saved = s.get(id).unwrap().bytes.clone();
+    let reopened = s.open("saved.pdf", None, saved, None).unwrap();
+    assert_eq!(links(&s, reopened), ["b.png", ""]);
+    s.run_javascript(reopened, "", Some("removeRow")).unwrap();
+    let no_links = s.get(reopened).unwrap().bytes.clone();
+    let fresh = s.open("removed.pdf", None, no_links, None).unwrap();
+    assert_eq!(links(&s, fresh), [""]);
+}
+
+#[test]
 fn xfa_scripts_can_remove_rows_twice_and_reset_fields_by_name() {
     let tpl = pdfcraft_xfa::fixtures::scripted_template()
         .replace(r#"if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }"#, r#"table._row.setInstances(1);"#)
