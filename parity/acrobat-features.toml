@@ -2448,11 +2448,11 @@ title = "Run-a-JavaScript action"
 area = "C"
 tier = "P1"
 milestone = "M6"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["link_add", "link_edit", "link_list", "link_run_javascript"]
+evidence = ["crates/automation/src/tests.rs::link_javascript_is_authored_listed_edited_and_run", "crates/annot/src/tests.rs::a_link_script_replaces_only_the_primary_action_and_keeps_its_continuation"]
+notes = "Automation authors and edits a link's primary JavaScript, reports the bounded source and the presence of /Next, and runs its primary script. Replacing an action preserves its continuation and isolates a shared action. The Link Properties JavaScript editor and authoring bookmark actions remain unavailable."
 
 [[feature]]
 id = "edit.action-thread"
