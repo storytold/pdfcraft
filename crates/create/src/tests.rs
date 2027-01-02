@@ -1658,6 +1658,115 @@ fn tiff_pages_are_decoded_within_a_total_budget() {
     assert!(image_xobject(&mut doc, "t.tif", &tif).is_ok(), "the unreadable last page is never decoded");
 }
 
+/// An uncompressed 8-bit grayscale TIFF IFD of `w`×`h` pixels at default 72 dpi.
+fn gray_ifd(w: u32, h: u32) -> craft_tiff::IfdBuilder {
+    let mut ifd = craft_tiff::IfdBuilder::new()
+        .with(craft_tiff::tags::IMAGE_WIDTH, craft_tiff::Value::Long(vec![w]))
+        .with(craft_tiff::tags::IMAGE_LENGTH, craft_tiff::Value::Long(vec![h]))
+        .with(craft_tiff::tags::BITS_PER_SAMPLE, craft_tiff::Value::Short(vec![8]))
+        .with(craft_tiff::tags::COMPRESSION, craft_tiff::Value::Short(vec![1]))
+        .with(craft_tiff::tags::PHOTOMETRIC, craft_tiff::Value::Short(vec![1]))
+        .with(craft_tiff::tags::SAMPLES_PER_PIXEL, craft_tiff::Value::Short(vec![1]));
+    ifd.set_image(craft_tiff::ImageData::Strips { rows_per_strip: h, strips: vec![vec![128; (w * h) as usize]] });
+    ifd
+}
+
+fn write_tiff(ifds: &[craft_tiff::IfdBuilder]) -> Vec<u8> {
+    craft_tiff::TiffWriter::new(craft_tiff::ByteOrder::Little, false).write(ifds).unwrap()
+}
+
+/// Transparency-mask IFDs (`NewSubfileType` bit 2) and reduced-resolution thumbnails (bit 0) are
+/// skipped when full-resolution pages exist, while multi-page images (`NewSubfileType = 2`) and
+/// TIFF/EP full-resolution SubIFDs become PDF pages.
+#[test]
+fn tiff_transparency_masks_and_thumbnails_are_skipped_when_full_res_pages_exist() {
+    use craft_tiff::Value;
+    use craft_tiff::tags::NEW_SUBFILE_TYPE;
+
+    // 1 full-res page (0) + 1 transparency-mask IFD (4) -> 1 PDF page, not 2.
+    let masked =
+        write_tiff(&[gray_ifd(10, 6).with(NEW_SUBFILE_TYPE, Value::Long(vec![0])), gray_ifd(10, 6).with(NEW_SUBFILE_TYPE, Value::Long(vec![4]))]);
+    let doc = reopen(&from_images(&[("masked.tif".into(), masked)]).unwrap());
+    assert_eq!(pages(&doc).len(), 1);
+    assert_eq!(media(&pages(&doc)[0]), [0.0, 0.0, 10.0, 6.0]);
+
+    // 1 full-res page (0) + 1 reduced-resolution thumbnail (1) -> 1 PDF page (the full-res one).
+    let with_thumb =
+        write_tiff(&[gray_ifd(12, 8).with(NEW_SUBFILE_TYPE, Value::Long(vec![0])), gray_ifd(4, 3).with(NEW_SUBFILE_TYPE, Value::Long(vec![1]))]);
+    let doc = reopen(&from_images(&[("thumb.tif".into(), with_thumb)]).unwrap());
+    assert_eq!(pages(&doc).len(), 1);
+    assert_eq!(media(&pages(&doc)[0]), [0.0, 0.0, 12.0, 8.0]);
+
+    // Multi-page TIFF (2) mixed with reduced-res (1, 3), masks (4, 6, 7) and SubIFDs -> 2 pages.
+    let mut page1 = gray_ifd(10, 4).with(NEW_SUBFILE_TYPE, Value::Long(vec![2]));
+    page1.add_sub_ifd(gray_ifd(5, 2).with(NEW_SUBFILE_TYPE, Value::Long(vec![1])));
+    page1.add_sub_ifd(gray_ifd(10, 4).with(NEW_SUBFILE_TYPE, Value::Long(vec![4])));
+    let mixed = write_tiff(&[
+        page1,
+        gray_ifd(5, 2).with(NEW_SUBFILE_TYPE, Value::Long(vec![3])),
+        gray_ifd(10, 4).with(NEW_SUBFILE_TYPE, Value::Long(vec![6])),
+        gray_ifd(5, 2).with(NEW_SUBFILE_TYPE, Value::Long(vec![7])),
+        gray_ifd(8, 6).with(NEW_SUBFILE_TYPE, Value::Long(vec![2])),
+    ]);
+    let doc = reopen(&from_images(&[("mixed.tif".into(), mixed)]).unwrap());
+    assert_eq!(pages(&doc).len(), 2);
+    assert_eq!(media(&pages(&doc)[0]), [0.0, 0.0, 10.0, 4.0]);
+    assert_eq!(media(&pages(&doc)[1]), [0.0, 0.0, 8.0, 6.0]);
+
+    // TIFF/EP layout: reduced-res IFD0 with a full-res SubIFD -> picks the full-res SubIFD.
+    let mut ep = gray_ifd(4, 2).with(NEW_SUBFILE_TYPE, Value::Long(vec![1]));
+    ep.add_sub_ifd(gray_ifd(16, 10).with(NEW_SUBFILE_TYPE, Value::Long(vec![0])));
+    let doc = reopen(&from_images(&[("ep.tif".into(), write_tiff(&[ep]))]).unwrap());
+    assert_eq!(pages(&doc).len(), 1);
+    assert_eq!(media(&pages(&doc)[0]), [0.0, 0.0, 16.0, 10.0]);
+}
+
+/// A TIFF with only reduced-resolution IFDs (`NewSubfileType = 1` or legacy `SubfileType = 2`)
+/// falls back to those non-mask IFDs instead of producing an invalid 0-page PDF.
+#[test]
+fn tiff_reduced_resolution_only_falls_back_to_valid_pdf() {
+    use craft_tiff::Value;
+    use craft_tiff::tags::{NEW_SUBFILE_TYPE, SUBFILE_TYPE};
+
+    let reduced_only = write_tiff(&[gray_ifd(6, 4).with(NEW_SUBFILE_TYPE, Value::Long(vec![1]))]);
+    let doc = reopen(&from_images(&[("reduced.tif".into(), reduced_only)]).unwrap());
+    assert_eq!(pages(&doc).len(), 1);
+    assert_eq!(media(&pages(&doc)[0]), [0.0, 0.0, 6.0, 4.0]);
+
+    let legacy_reduced = write_tiff(&[gray_ifd(8, 5).with(SUBFILE_TYPE, Value::Short(vec![2]))]);
+    let doc = reopen(&from_images(&[("legacy.tif".into(), legacy_reduced)]).unwrap());
+    assert_eq!(pages(&doc).len(), 1);
+    assert_eq!(media(&pages(&doc)[0]), [0.0, 0.0, 8.0, 5.0]);
+
+    // Falling back to reduced-resolution still skips transparency-mask IFDs.
+    let reduced_and_mask =
+        write_tiff(&[gray_ifd(6, 4).with(NEW_SUBFILE_TYPE, Value::Long(vec![1])), gray_ifd(6, 4).with(NEW_SUBFILE_TYPE, Value::Long(vec![4]))]);
+    let doc = reopen(&from_images(&[("reduced_mask.tif".into(), reduced_and_mask)]).unwrap());
+    assert_eq!(pages(&doc).len(), 1);
+    assert_eq!(media(&pages(&doc)[0]), [0.0, 0.0, 6.0, 4.0]);
+}
+
+/// A TIFF containing only transparency-mask IFDs is refused with an error instead of creating
+/// an invalid 0-page PDF or turning masks into pages.
+#[test]
+fn tiff_mask_only_is_refused_instead_of_making_zero_pages() {
+    use craft_tiff::Value;
+    use craft_tiff::tags::NEW_SUBFILE_TYPE;
+
+    let single_mask = write_tiff(&[gray_ifd(4, 4).with(NEW_SUBFILE_TYPE, Value::Long(vec![4]))]);
+    assert!(matches!(from_images(&[("mask.tif".into(), single_mask.clone())]), Err(CreateError::Image(..))));
+    let mut doc = Document::new_empty();
+    assert!(matches!(image_xobject(&mut doc, "mask.tif", &single_mask), Err(CreateError::Image(..))));
+
+    let all_masks = write_tiff(&[
+        gray_ifd(4, 4).with(NEW_SUBFILE_TYPE, Value::Long(vec![4])),
+        gray_ifd(2, 2).with(NEW_SUBFILE_TYPE, Value::Long(vec![5])),
+        gray_ifd(4, 4).with(NEW_SUBFILE_TYPE, Value::Long(vec![6])),
+        gray_ifd(2, 2).with(NEW_SUBFILE_TYPE, Value::Long(vec![7])),
+    ]);
+    assert!(matches!(from_images(&[("masks.tif".into(), all_masks)]), Err(CreateError::Image(..))));
+}
+
 /// A one-pixel GIF on a `w`×`h` logical screen: the decoder paints it on a canvas that size.
 fn gif_on_screen(w: u16, h: u16) -> Vec<u8> {
     let mut gif = b"GIF89a".to_vec();
