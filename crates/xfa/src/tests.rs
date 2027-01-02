@@ -962,6 +962,83 @@ fn dynamic_rendering_is_read_from_the_configuration_only() {
     assert!(required("<config><acrobat><acrobat7><dynamicRender>required</dynamicRender></acrobat7></acrobat></config>"), "a bare config packet");
 }
 
+#[test]
+fn laid_out_text_and_widgets_have_parent_tree_entries_on_their_new_pages() {
+    let xml = template(2);
+    let (tpl, _) = parse(&xml).unwrap();
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    let root = doc.root().unwrap();
+    let stale = doc.add(Object::Dict(Dict::new()));
+    doc.update_dict(root, |d| d.set(b"StructTreeRoot".to_vec(), Object::Ref(stale))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut previous = stale;
+    for pass in 0..2 {
+        if pass != 0 {
+            rerender(&mut doc, &tpl).unwrap();
+        }
+        let catalog = doc.get(root);
+        let catalog = catalog.as_dict().unwrap();
+        assert_eq!(catalog.get(b"MarkInfo").unwrap().as_dict().unwrap().get(b"Marked"), Some(&Object::Bool(true)));
+        let tree = catalog.get(b"StructTreeRoot").unwrap().as_ref().unwrap();
+        assert_ne!(tree, previous);
+        previous = tree;
+        let tree = doc.get(tree);
+        let tree = tree.as_dict().unwrap();
+        let document = doc.resolve(tree.get(b"K").unwrap());
+        let elements = document.as_dict().unwrap().get(b"K").unwrap().as_array().unwrap();
+        let parents = doc.resolve(tree.get(b"ParentTree").unwrap());
+        let nums = parents.as_dict().unwrap().get(b"Nums").unwrap().as_array().unwrap();
+        let (pairs, remainder) = nums.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        let lookup = |key| pairs.iter().find(|p| p[0].as_int() == Some(key)).map(|p| &p[1]).unwrap();
+        let pages = doc.resolve(catalog.get(b"Pages").unwrap());
+        let kids = pages.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap();
+        let mut found_widget = false;
+        for page in kids {
+            let p = doc.resolve(page);
+            let p = p.as_dict().unwrap();
+            assert_eq!(p.name(b"Tabs"), Some(b"S".as_slice()));
+            let stream = doc.resolve(p.get(b"Contents").unwrap());
+            let Object::Stream(stream) = &*stream else { panic!("content stream") };
+            let content = String::from_utf8_lossy(&stream.decoded().unwrap()).into_owned();
+            let spans = lookup(p.int(b"StructParents").unwrap()).as_array().unwrap();
+            assert!(!spans.is_empty());
+            assert_eq!(content.matches("/MCID ").count(), spans.len());
+            if page == &kids[0] {
+                assert!(content.contains("/Artifact BMC"));
+                for line in content.lines().filter(|line| line.ends_with(" re f") || line.ends_with(" l S Q")) {
+                    assert!(content.contains(&format!("/Artifact BMC\n{line}\nEMC")));
+                }
+            }
+            for (index, span) in spans.iter().enumerate() {
+                assert!(content.contains(&format!("/MCID {index}>> BDC")));
+                assert!(elements.contains(span));
+                let element = doc.resolve(span);
+                let element = element.as_dict().unwrap();
+                assert_eq!(element.get(b"Pg"), Some(page));
+                assert_eq!(element.int(b"K"), Some(index as i64));
+            }
+            for widget in p.get(b"Annots").and_then(Object::as_array).into_iter().flatten() {
+                let annotation = doc.resolve(widget);
+                let annotation = annotation.as_dict().unwrap();
+                if annotation.name(b"Subtype") != Some(b"Widget") {
+                    continue;
+                }
+                let form = lookup(annotation.int(b"StructParent").unwrap());
+                found_widget = true;
+                assert!(elements.contains(form));
+                let form = doc.resolve(form);
+                let form = form.as_dict().unwrap();
+                assert_eq!(form.name(b"S"), Some(b"Form".as_slice()));
+                let objr = form.get(b"K").unwrap().as_dict().unwrap();
+                assert_eq!(objr.get(b"Obj"), Some(widget));
+                assert_eq!(objr.get(b"Pg"), Some(page));
+            }
+        }
+        assert!(found_widget);
+    }
+}
+
 /// Laying a dynamic form out into its PDF replaces the placeholder page with the template's pages
 /// and adds its fields (a radio group once), keeps the XFA packets and `/NeedsRendering` for Adobe's
 /// viewers, writes each `/DR` font as an object of its own, and marks the form so it isn't laid out
@@ -8185,8 +8262,16 @@ fn a_turned_print_only_draw_nests_its_group_inside_the_turn() {
     let content = page_content(&doc, &page);
     let mut open = Vec::new();
     let mut turned_groups = 0;
+    let mut artifacts = 0;
     for token in content.split_whitespace() {
         match token {
+            "BMC" => {
+                artifacts += 1;
+                open.push(token);
+            }
+            "EMC" if open.last() == Some(&"BMC") => {
+                open.pop();
+            }
             "q" | "BDC" => {
                 if token == "BDC" && open.contains(&"cm") {
                     turned_groups += 1;
@@ -8206,6 +8291,7 @@ fn a_turned_print_only_draw_nests_its_group_inside_the_turn() {
     }
     assert!(open.is_empty(), "{content}");
     assert_eq!(turned_groups, 1, "the turned draw is in a group of its own inside the turn: {content}");
+    assert_eq!(artifacts, draws.matches("<draw").count(), "each decorative line is marked inside its graphics state: {content}");
     let lines = stroked_lines(&content);
     assert_eq!(lines.len(), 3, "{lines:?}");
     let top = 792.0 - 18.0 - 0.95 * 72.0;

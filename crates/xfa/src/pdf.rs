@@ -15,6 +15,7 @@ use crate::text::{Face, Family, Span};
 
 mod common;
 mod strip;
+mod structure;
 mod widgets;
 
 pub use common::jpeg_size;
@@ -29,8 +30,8 @@ pub use strip::{Stripped, XfaShape, existing_layout, strip, xfa_shape};
 
 /// Private key on generated fields: the template's SOM path, so data can be put back.
 pub const SOM_KEY: &[u8] = b"PCSom";
-/// Private key on the AcroForm: what laying the form out produced, so a reopened file is not
-/// laid out again.
+/// Private key on the AcroForm recording the layout, and on the generated structure
+/// tree identifying its limited set of roles.
 pub const LAYOUT_KEY: &[u8] = b"PCXfaLayout";
 /// Private key on generated push buttons whose template has a click script: the button has no
 /// PDF action (the script is XFA's, not Acrobat JavaScript); PdfCraft runs the script by the
@@ -87,6 +88,7 @@ const MAX_REMEMBERED_IMAGES: usize = 1000;
 
 struct Emitter<'a> {
     doc: &'a mut Document,
+    structure: structure::Structure,
     /// Image XObjects by content hash: those from earlier passes, then this one's.
     images: HashMap<[u8; 32], ObjRef>,
     fields: Vec<ObjRef>,
@@ -751,6 +753,7 @@ impl Emitter<'_> {
     /// in its text as annotations. Returns the page object.
     fn page(&mut self, page: &Page, pages_ref: ObjRef) -> Result<ObjRef, XfaError> {
         let page_ref = self.doc.add(Object::Dict(Dict::new()));
+        let mut spans = Vec::new();
         let mut content: Vec<u8> = Vec::new();
         let mut fonts: BTreeMap<&'static str, &'static str> = BTreeMap::new();
         let mut xobjects = Dict::new();
@@ -821,12 +824,16 @@ impl Emitter<'_> {
             }
             match item {
                 Item::Fill { rect, color } => {
-                    content.extend(format!("{} rg {} {} {} {} re f\n", rgb(*color), n(rect.x), n(h - rect.bottom()), n(rect.w), n(rect.h)).bytes());
+                    write_artifact(
+                        &mut content,
+                        &format!("{} rg {} {} {} {} re f\n", rgb(*color), n(rect.x), n(h - rect.bottom()), n(rect.w), n(rect.h)),
+                    );
                 }
-                Item::Rounded(r) => content.extend(rounded(r, h).bytes()),
+                Item::Rounded(r) => write_artifact(&mut content, &rounded(r, h)),
                 Item::Line { from, to, width, color, dashed } => {
-                    content.extend(
-                        format!(
+                    write_artifact(
+                        &mut content,
+                        &format!(
                             "q {} RG {} w {}{} {} m {} {} l S Q\n",
                             rgb(*color),
                             n(*width),
@@ -835,8 +842,7 @@ impl Emitter<'_> {
                             n(h - from.1),
                             n(to.0),
                             n(h - to.1)
-                        )
-                        .bytes(),
+                        ),
                     );
                 }
                 Item::Text(s) => {
@@ -856,7 +862,9 @@ impl Emitter<'_> {
                     }
                     let name = s.face.resource_name();
                     fonts.insert(name, s.face.family.base_font(s.face.bold, s.face.italic));
+                    self.structure.text(self.doc, page_ref, &mut spans, &mut content);
                     write_text(&mut content, s, name, pieces, &shaped, h);
+                    content.extend_from_slice(b"EMC\n");
                     if let Some(r) = self.text_link(s, h, page_ref, &mut last_link, turn)? {
                         // A link works only where its text shows: one in print-only text is
                         // NoView (32), so it can't be clicked on screen, and one in screen-only
@@ -877,6 +885,7 @@ impl Emitter<'_> {
                 Item::Turned(_) => {}
                 Item::Widget(w) => {
                     if let Some(r) = self.widget(w, page, page_ref)? {
+                        self.structure.widget(self.doc, page_ref, r)?;
                         annots.push(Object::Ref(r));
                     }
                 }
@@ -912,6 +921,7 @@ impl Emitter<'_> {
         pd.set(b"MediaBox".to_vec(), Object::Array([0.0, 0.0, page.width, page.height].iter().map(|v| Object::Real(*v)).collect()));
         pd.set(b"Resources".to_vec(), Object::Dict(res));
         pd.set(b"Contents".to_vec(), Object::Ref(contents));
+        self.structure.page(&mut pd, spans);
         if let Some(area) = &page.area {
             pd.set(AREA_KEY.to_vec(), Object::String(PdfString::text(area)));
         }
@@ -1048,6 +1058,13 @@ fn undrawable(s: &Span, pieces: Option<&Vec<Piece>>) -> Option<char> {
         }),
         None => pdfcraft_fonts::first_undrawable(&s.text),
     }
+}
+
+/// Borders, fills and rules are layout decoration, not reading-order content.
+fn write_artifact(content: &mut Vec<u8>, path: &str) {
+    content.extend_from_slice(b"/Artifact BMC\n");
+    content.extend_from_slice(path.as_bytes());
+    content.extend_from_slice(b"EMC\n");
 }
 
 /// Write span `s` (on a page `h` tall) in its standard font, resource `name`; with `pieces`, its
@@ -1234,7 +1251,6 @@ fn page_list(doc: &Document, pages: ObjRef) -> Result<Vec<ObjRef>, XfaError> {
 pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> {
     let catalog_ref = doc.root().ok_or_else(|| XfaError::Malformed("the document has no catalog".into()))?;
     let mut catalog = doc.get(catalog_ref).as_dict().cloned().ok_or_else(|| XfaError::Malformed("the catalog is not a dictionary".into()))?;
-    let mut catalog_changed = false;
     let pages_ref = match catalog.get(b"Pages").and_then(Object::as_ref) {
         Some(r) if doc.get(r).as_dict().is_some() => r,
         _ => {
@@ -1242,7 +1258,6 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
             p.set(b"Type".to_vec(), Object::name("Pages"));
             let r = doc.add(Object::Dict(p));
             catalog.set(b"Pages".to_vec(), Object::Ref(r));
-            catalog_changed = true;
             r
         }
     };
@@ -1260,6 +1275,7 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     let (signed, taken) = existing_fields(doc, &catalog);
     let groups = earlier_groups(doc, &catalog);
     let mut em = Emitter {
+        structure: structure::Structure::new(doc),
         doc,
         images,
         fields: Vec::new(),
@@ -1299,11 +1315,11 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     for (node, kids) in nodes {
         em.doc.update_dict(node, |d| d.set(b"Kids".to_vec(), Object::Array(kids.iter().map(|r| Object::Ref(*r)).collect())))?;
     }
-    let Emitter { doc, fields, field_count, mut warnings, groups, used, .. } = em;
-    kept_widgets.restore(doc, &kids, &mut warnings)?;
+    let Emitter { doc, fields, field_count, mut warnings, groups, used, mut structure, .. } = em;
+    kept_widgets.restore(doc, &kids, &mut structure, &mut warnings)?;
     let drawn: Vec<ObjRef> = groups.iter().zip(used).filter(|(_, u)| *u).filter_map(|(g, _)| *g).collect();
     if !drawn.is_empty() {
-        catalog_changed |= register_groups(doc, &mut catalog, &groups, used)?;
+        register_groups(doc, &mut catalog, &groups, used)?;
     }
     let count = kids.len();
     // Bookmarks and named destinations that named the pages above are pointed at the
@@ -1316,10 +1332,7 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
         d.remove(b"Parent");
     })?;
     let remap_skipped = match remap_destinations(doc, &mut catalog, &old_pages, &new_pages) {
-        Ok(changed) => {
-            catalog_changed |= changed;
-            remap_skipped
-        }
+        Ok(_) => remap_skipped,
         Err(why) => Some(why.to_string()),
     };
     if let Some(why) = remap_skipped {
@@ -1367,16 +1380,12 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     acro.set(LAYOUT_KEY.to_vec(), Object::Dict(mark));
     match acro_ref {
         Some(r) => doc.set(r, Object::Dict(acro)),
-        None => {
-            catalog.set(b"AcroForm".to_vec(), Object::Dict(acro));
-            catalog_changed = true;
-        }
+        None => catalog.set(b"AcroForm".to_vec(), Object::Dict(acro)),
     }
     // The pages and fields are new: usage rights signed over the form as it was are void now.
     let usage_rights = drop_usage_rights(doc, &mut catalog);
-    if catalog_changed || usage_rights {
-        doc.set(catalog_ref, Object::Dict(catalog));
-    }
+    structure.finish(doc, &mut catalog);
+    doc.set(catalog_ref, Object::Dict(catalog));
     Ok(Written { pages: count, fields: field_count, warnings, usage_rights })
 }
 
@@ -1930,6 +1939,7 @@ mod tests {
     fn a_picture_past_the_earlier_pass_cap_is_still_embedded_once() {
         let mut doc = Document::new_empty();
         let mut em = Emitter {
+            structure: structure::Structure::new(&mut doc),
             doc: &mut doc,
             images: HashMap::new(),
             fields: Vec::new(),

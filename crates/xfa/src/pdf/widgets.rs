@@ -1,5 +1,5 @@
 //! Ordinary AcroForm widgets belong to the document, not to an XFA layout pass.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
@@ -132,7 +132,13 @@ pub(super) fn capture(doc: &Document, catalog: &Dict, pages: ObjRef) -> Kept {
 }
 
 impl Kept {
-    pub(super) fn restore(self, doc: &mut Document, pages: &[Object], warnings: &mut Vec<String>) -> Result<(), XfaError> {
+    pub(super) fn restore(
+        self,
+        doc: &mut Document,
+        pages: &[Object],
+        structure: &mut super::structure::Structure,
+        warnings: &mut Vec<String>,
+    ) -> Result<(), XfaError> {
         if self.truncated {
             warnings.push("The ordinary form widget scan reached its safety limit; some widgets may not have been carried to the new pages.".into());
         }
@@ -142,7 +148,7 @@ impl Kept {
             }
             return Ok(());
         }
-        let mut by_page: HashMap<usize, Vec<ObjRef>> = HashMap::new();
+        let mut by_page: BTreeMap<usize, Vec<ObjRef>> = BTreeMap::new();
         let mut moved = 0;
         for (index, widget) in self.widgets {
             let destination = index.min(pages.len() - 1);
@@ -156,6 +162,7 @@ impl Kept {
                 object.as_dict().and_then(|d| d.get(b"Annots")).map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
             for widget in widgets {
                 doc.update_dict(widget, |d| d.set(b"P".to_vec(), Object::Ref(page)))?;
+                structure.widget(doc, page, widget)?;
                 annots.push(Object::Ref(widget));
             }
             doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(annots)))?;

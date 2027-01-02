@@ -66,8 +66,26 @@ fn ordinary_widget_stays(doc: &Document, field: ObjRef, widget: ObjRef, page_ind
     assert_eq!(annots(doc, page).iter().filter(|&&r| r == widget).count(), 1, "the ordinary widget is listed exactly once on its new page");
     let mut expected = original.clone();
     expected.set(b"P".to_vec(), Object::Ref(page));
-    assert_eq!(doc.get(widget).as_dict(), Some(&expected), "only the widget page association changes");
     let catalog = doc.get(doc.root().unwrap());
+    let tree = doc.resolve(catalog.as_dict().unwrap().get(b"StructTreeRoot").unwrap());
+    let parents = doc.resolve(tree.as_dict().unwrap().get(b"ParentTree").unwrap());
+    let nums = parents.as_dict().unwrap().get(b"Nums").unwrap().as_array().unwrap();
+    let (pairs, remainder) = nums.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    let (key, form) = pairs
+        .iter()
+        .find_map(|[key, value]| {
+            let element = doc.resolve(value);
+            let form = element.as_dict()?;
+            let objr = form.get(b"K")?.as_dict()?;
+            (objr.get(b"Obj")?.as_ref() == Some(widget)).then(|| (key.clone(), form.clone()))
+        })
+        .expect("the carried widget has a parent tree entry");
+    assert_eq!(form.name(b"S"), Some(b"Form".as_slice()));
+    assert_eq!(form.get(b"Pg"), Some(&Object::Ref(page)));
+    assert_eq!(form.get(b"K").unwrap().as_dict().unwrap().get(b"Pg"), Some(&Object::Ref(page)));
+    expected.set(b"StructParent".to_vec(), key);
+    assert_eq!(doc.get(widget).as_dict(), Some(&expected), "only the page and its structure association change");
     let acro = doc.resolve(catalog.as_dict().unwrap().get(b"AcroForm").unwrap());
     let fields = doc.resolve(acro.as_dict().unwrap().get(b"Fields").unwrap());
     assert!(fields.as_array().unwrap().iter().any(|f| f.as_ref() == Some(field)), "the original field remains registered");
