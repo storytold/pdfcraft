@@ -22,6 +22,8 @@ const MAX_NAME_BYTES: usize = 1024;
 pub struct PrinterSetup {
     /// The paper's name: a standard size's canonical name, or a custom paper's (print.page-setup).
     pub paper: String,
+    /// Driver forms are local to the printer: remember their dimensions as well as the name.
+    pub driver_paper_size: Option<(f64, f64)>,
     pub size: SizeMode,
     /// The percent `SizeMode::Custom` prints at.
     pub custom_scale: f64,
@@ -39,7 +41,7 @@ pub fn record(setups: &mut Vec<(String, PrinterSetup)>, printer: &str, setup: Pr
     setups.truncate(MAX_PRINTERS);
 }
 
-/// The setups for the settings file: the paper by its name (as `print_paper`), sizing and
+/// The setups for the settings file: the paper by its name (and size for driver forms), sizing and
 /// two-sided by the names `doc_print` and the `print` setting use ([`names`]).
 pub fn to_json(setups: &[(String, PrinterSetup)]) -> serde_json::Value {
     setups
@@ -48,6 +50,7 @@ pub fn to_json(setups: &[(String, PrinterSetup)]) -> serde_json::Value {
             serde_json::json!({
                 "printer": printer,
                 "paper": s.paper,
+                "driver_paper_size": s.driver_paper_size,
                 "size": names::size_mode(s.size),
                 "custom_scale": s.custom_scale,
                 "duplex": names::duplex(s.duplex),
@@ -78,6 +81,15 @@ fn read_entry(entry: &serde_json::Value) -> Option<(String, PrinterSetup)> {
     let printer = entry.get("printer")?.as_str().filter(|p| !p.is_empty() && p.len() <= MAX_NAME_BYTES)?;
     // A custom paper's name is kept even when the paper isn't on this list: it may be added again.
     let paper = entry.get("paper")?.as_str().filter(|name| is_paper_name(name))?.to_string();
+    // Old settings have only the name. Do not guess a size for those entries.
+    let driver_paper_size = match entry.get("driver_paper_size") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => {
+            let sides = v.as_array().filter(|s| s.len() == 2)?;
+            let side = |v: &serde_json::Value| v.as_f64().filter(|n| n.is_finite() && *n >= 72.0);
+            Some((side(&sides[0])?, side(&sides[1])?))
+        }
+    };
     let custom_scale = entry.get("custom_scale")?.as_f64().filter(|s| CUSTOM_SCALE.contains(s))?;
     let size = names::parse_size_mode(entry.get("size")?.as_str()?, custom_scale)?;
     let duplex = names::parse_duplex(entry.get("duplex")?.as_str()?)?;
@@ -86,7 +98,7 @@ fn read_entry(entry: &serde_json::Value) -> Option<(String, PrinterSetup)> {
         None => false,
         Some(v) => v.as_bool()?,
     };
-    Some((printer.to_string(), PrinterSetup { paper, size, custom_scale, duplex, reverse }))
+    Some((printer.to_string(), PrinterSetup { paper, driver_paper_size, size, custom_scale, duplex, reverse }))
 }
 
 #[cfg(test)]
@@ -94,7 +106,14 @@ mod tests {
     use super::*;
 
     fn setup(paper: usize, size: SizeMode, duplex: Option<Duplex>) -> PrinterSetup {
-        PrinterSetup { paper: pdfcraft_engine::print::PAPERS[paper].0.to_string(), size, custom_scale: 62.5, duplex, reverse: false }
+        PrinterSetup {
+            paper: pdfcraft_engine::print::PAPERS[paper].0.to_string(),
+            driver_paper_size: None,
+            size,
+            custom_scale: 62.5,
+            duplex,
+            reverse: false,
+        }
     }
 
     #[test]
@@ -107,6 +126,11 @@ mod tests {
         record(&mut setups, "Shrinker", setup(1, SizeMode::Shrink, Some(Duplex::ShortEdge)));
         // A custom paper goes by the name it was given (print.page-setup).
         record(&mut setups, "Labeller", PrinterSetup { paper: "Label 4×6".into(), ..setup(0, SizeMode::Actual, None) });
+        record(
+            &mut setups,
+            "Driver",
+            PrinterSetup { paper: "Driver form".into(), driver_paper_size: Some((340.0, 540.0)), ..setup(0, SizeMode::Fit, None) },
+        );
         assert_eq!(from_json(&to_json(&setups)), Some(setups));
     }
 
@@ -118,6 +142,7 @@ mod tests {
         let read = from_json(&serde_json::json!([old])).unwrap();
         assert_eq!(read.len(), 1, "the setup is kept");
         assert!(!read[0].1.reverse);
+        assert_eq!(read[0].1.driver_paper_size, None);
         assert_eq!(read[0].1.size, SizeMode::Actual);
         for bad in [serde_json::json!("yes"), serde_json::json!(1), serde_json::Value::Null] {
             let mut entry = old.clone();
@@ -138,6 +163,9 @@ mod tests {
             ("paper", serde_json::json!("")),
             ("paper", serde_json::json!("x".repeat(65))),
             ("paper", serde_json::json!(4)),
+            ("driver_paper_size", serde_json::json!([0, 500])),
+            ("driver_paper_size", serde_json::json!([300])),
+            ("driver_paper_size", serde_json::json!([300, "500"])),
             ("size", serde_json::json!("fit-to-page")),
             ("size", serde_json::Value::Null),
             ("custom_scale", serde_json::json!(0.5)),

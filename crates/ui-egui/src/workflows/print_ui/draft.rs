@@ -323,6 +323,12 @@ impl PrintDraft {
                 }
             });
         }
+        // The paper before Label may have been appended after the custom selection was rebased.
+        if let Some(c_idx) = custom_paper_idx
+            && c_idx < self.custom_papers.len()
+        {
+            self.paper = self.papers.len() + c_idx;
+        }
     }
 
     /// Auto-select the printer's configured default paper (from DEVMODE / driver settings).
@@ -424,9 +430,11 @@ impl PrintDraft {
         let Some(printer) = self.printer.clone() else { return };
         // Label's stock is that job's; the printer keeps the paper Label replaced.
         let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
-        // By name, so a custom paper is found again however the list changes.
+        // By name, so an app-added custom paper is found again however the list changes.
+        // Driver forms also need dimensions because they can be absent from the next catalog.
         let setup = PrinterSetup {
             paper: self.paper_name_at(paper).to_string(),
+            driver_paper_size: self.papers.get(paper).filter(|_| paper >= PAPERS.len()).map(|(_, size)| *size),
             size: self.size,
             custom_scale: self.custom_scale,
             duplex: self.duplex,
@@ -448,7 +456,25 @@ impl PrintDraft {
         self.size = setup.size;
         self.custom_scale = setup.custom_scale;
         self.duplex = setup.duplex;
-        if let Some(paper) = self.paper_index(&setup.paper) {
+        let chosen_paper = if let Some(size) = setup.driver_paper_size {
+            // A driver may have supplied a form that was never in its catalog. Keep the
+            // printed dimensions; the background catalog refresh preserves this explicit choice.
+            if let Some(pos) = self.papers.iter().position(|(name, dimensions)| name == &setup.paper && *dimensions == size) {
+                Some(pos)
+            } else {
+                let custom_paper_idx = self.paper.checked_sub(self.papers.len()).filter(|idx| *idx < self.custom_papers.len());
+                self.papers.push((setup.paper.clone(), size));
+                // In Label, the selected app-added stock stays selected while the restored
+                // driver form is the paper to return to on leaving Label.
+                if let Some(idx) = custom_paper_idx {
+                    self.paper = self.papers.len() + idx;
+                }
+                Some(self.papers.len() - 1)
+            }
+        } else {
+            self.paper_index(&setup.paper)
+        };
+        if let Some(paper) = chosen_paper {
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
             } else {
