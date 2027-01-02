@@ -46,7 +46,7 @@ pub(crate) use metal_fullscreen::MetalFullscreen;
 
 pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
 pub(crate) use control::AgentInput;
-pub(crate) use files::same_file;
+pub(crate) use files::{dedup_recent, same_file};
 pub(crate) use prefs::{MAX_AUTHOR_CHARS, date_text_for_pdf};
 
 /// Where the update check asks for the newest release, in place of GitHub (tests).

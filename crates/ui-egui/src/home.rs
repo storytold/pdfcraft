@@ -131,9 +131,13 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         app.schedule_pinned_rescan(ui.ctx());
     }
 
+    // StartScreen keys each recent row/card by PathBuf; drop any duplicate path spellings so two
+    // entries never collide on the same widget id in one pass (#9724).
+    let mut seen_recent = std::collections::HashSet::with_capacity(app.recent.len());
     let files: Vec<RecentFile> = app
         .recent
         .iter()
+        .filter(|r| seen_recent.insert(std::path::Path::new(&r.path)))
         .map(|r| {
             let pages = crate::i18n::trn(crate::i18n::current(), r.pages as u64, "{n} page", "{n} pages");
             RecentFile::new(r.path.as_str(), r.name.as_str()).note(format!("{pages} · {}", human_size(r.size)))
@@ -274,7 +278,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             StartAction::OpenRecent(path) | StartAction::OpenPinnedFile(path) => app.open_recent(&path.to_string_lossy()),
             StartAction::RemoveRecent(path) => {
                 let path = path.to_string_lossy();
-                app.recent.retain(|r| r.path != path);
+                app.recent.retain(|r| !crate::same_file(&r.path, &path));
             }
             StartAction::ClearRecent => {
                 app.execute(ui.ctx(), "file.clear_recent");
@@ -331,5 +335,76 @@ mod tests {
             .map(|grid| grid.query_all_by_role_and_label(egui::accesskit::Role::ListItem, tl!(label)).count())
             .sum();
         assert_eq!(tiles, 1, "one tile for the tool");
+    }
+
+    #[test]
+    fn saved_recent_with_duplicate_path_spellings_deduplicates_on_load() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let mut entries = vec![
+            crate::RecentFile { name: "plan.pdf".into(), path: "/dir/plan.pdf".into(), pages: 3, size: 1024 },
+            crate::RecentFile { name: "plan.pdf".into(), path: "/dir//plan.pdf".into(), pages: 2, size: 512 },
+            crate::RecentFile { name: "plan.pdf".into(), path: "/dir/./plan.pdf".into(), pages: 1, size: 256 },
+            crate::RecentFile { name: "other.pdf".into(), path: "/dir/other.pdf".into(), pages: 5, size: 2048 },
+        ];
+        #[cfg(windows)]
+        {
+            entries.push(crate::RecentFile { name: "win.pdf".into(), path: r"C:\dir\win.pdf".into(), pages: 4, size: 400 });
+            entries.push(crate::RecentFile { name: "win.pdf".into(), path: "C:/dir/win.pdf".into(), pages: 1, size: 100 });
+            entries.push(crate::RecentFile { name: "win.pdf".into(), path: r"c:\dir\.\win.pdf".into(), pages: 1, size: 100 });
+        }
+        let mut settings = crate::settings::PdfCraftSettings::default();
+        settings.recent.recent = Some(serde_json::to_string(&entries).unwrap());
+        app.apply_settings(&settings);
+
+        let paths: Vec<&str> = app.recent.iter().map(|r| r.path.as_str()).collect();
+        #[cfg(windows)]
+        assert_eq!(paths, vec!["/dir/plan.pdf", "/dir/other.pdf", r"C:\dir\win.pdf"]);
+        #[cfg(not(windows))]
+        assert_eq!(paths, vec!["/dir/plan.pdf", "/dir/other.pdf"]);
+        assert_eq!(app.recent[0].pages, 3, "the earliest (most recent) spelling is kept");
+    }
+
+    #[test]
+    fn home_renders_duplicate_recent_path_spellings_without_panicking() {
+        for view in [craft::ui::shell::RecentView::List, craft::ui::shell::RecentView::Grid] {
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 900.0)).build_eframe(|cc| {
+                crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+                let info = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" };
+                let jobs = std::sync::Arc::new(craft::host::ManualJobs::new());
+                let host = craft::host::Host::builder(info).jobs(jobs).build();
+                let mut app = PdfCraftApp::for_unit_tests_on(std::sync::Arc::new(host));
+                app.set_option(&egui::Context::default(), "language", "en").ok();
+                app.recent_view = view;
+                // Populate duplicate path spellings directly to verify Home's own guard in addition
+                // to settings deduplication (both cross-platform and Windows slash spellings).
+                app.recent = vec![
+                    crate::RecentFile { name: "plan.pdf".into(), path: "/dir/plan.pdf".into(), pages: 3, size: 1024 },
+                    crate::RecentFile { name: "plan.pdf".into(), path: "/dir//plan.pdf".into(), pages: 3, size: 1024 },
+                    #[cfg(windows)]
+                    crate::RecentFile { name: "win.pdf".into(), path: r"C:\dir\win.pdf".into(), pages: 2, size: 512 },
+                    #[cfg(windows)]
+                    crate::RecentFile { name: "win.pdf".into(), path: "C:/dir/win.pdf".into(), pages: 2, size: 512 },
+                ];
+                app
+            });
+            h.run_steps(4);
+            assert!(!h.state().frame_panicked && h.state().panicking_frames == 0, "Home must not panic in {view:?} view");
+        }
+    }
+
+    #[test]
+    fn opening_same_file_with_different_path_spelling_replaces_recent_entry() {
+        const PDF: &[u8] = include_bytes!("../tests/data/form.pdf");
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        #[cfg(windows)]
+        let (first, second) = (r"C:\dir\plan.pdf", "C:/dir/plan.pdf");
+        #[cfg(not(windows))]
+        let (first, second) = ("/dir/plan.pdf", "/dir//plan.pdf");
+
+        app.open_bytes(&ctx, "plan.pdf", Some(first.into()), PDF.to_vec()).unwrap();
+        app.open_bytes(&ctx, "plan.pdf", Some(second.into()), PDF.to_vec()).unwrap();
+        assert_eq!(app.recent.len(), 1);
+        assert_eq!(app.recent[0].path, second);
     }
 }
