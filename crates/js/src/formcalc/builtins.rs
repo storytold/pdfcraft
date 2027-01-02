@@ -27,6 +27,35 @@ fn encode_markup(s: &str) -> R<String> {
     Ok(out)
 }
 
+/// XFA 3.3, numeric pictures. Only a percent symbol in a numeric pattern scales
+/// the value. Leave quoted literals, other categories and compound pictures alone.
+fn percent_picture(pic: &str) -> bool {
+    let pattern = pic.strip_prefix("num{").and_then(|s| s.strip_suffix('}')).unwrap_or(pic);
+    pattern.strip_suffix('%').is_some_and(|body| body.contains(['9', 'z', 'Z']) && body.chars().all(|c| matches!(c, '9' | 'z' | 'Z' | ',' | '.')))
+}
+
+/// A rate with a trailing percent sign. Check grouping before removing commas so a
+/// misplaced separator cannot silently change the magnitude.
+fn parse_percent(text: &str, grouped: bool) -> Option<f64> {
+    let value = text.trim().strip_suffix('%')?;
+    let unsigned = value.strip_prefix(['-', '+']).unwrap_or(value);
+    let (integer, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut groups = integer.split(',');
+    let first = groups.next()?;
+    if !first.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if integer.contains(',')
+        && (!grouped || !(1..=3).contains(&first.len()) || groups.any(|g| g.len() != 3 || !g.bytes().all(|b| b.is_ascii_digit())))
+    {
+        return None;
+    }
+    value.replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v / 100.0)
+}
+
 /// A fresh version-4 UUID, in the compact or hyphenated FormCalc representation.
 fn random_uuid(dashed: bool) -> R<String> {
     let mut bytes = [0u8; 16];
@@ -329,7 +358,14 @@ impl Interp<'_> {
                         None => parse_date(&text, "YYYY-MM-DD").map_or(Val::Str(text), |(y, m, d)| Val::Str(format_date(y, m, d, &pic))),
                     });
                 }
-                let num = self.to_num(&v);
+                let percent = percent_picture(&pic);
+                let mut num = self.to_num(&v);
+                if percent {
+                    num *= 100.0;
+                    if !num.is_finite() {
+                        return Ok(Val::Null);
+                    }
+                }
                 let decimals = pic.split_once('.').map_or(0, |(_, f)| f.chars().filter(|c| matches!(c, '9' | 'z' | 'Z')).count()).min(20);
                 // `9` in the integer part forces a digit; `z` does not.
                 let min_int = pic.split('.').next().map_or(0, |i| i.chars().filter(|c| *c == '9').count()).min(20);
@@ -354,6 +390,9 @@ impl Interp<'_> {
                 if num < 0.0 && nonzero {
                     text = format!("-{text}");
                 }
+                if percent {
+                    text.push('%');
+                }
                 Val::Str(text)
             }
             "parse" => {
@@ -362,6 +401,9 @@ impl Interp<'_> {
                 if pic.to_ascii_uppercase().contains("YY") {
                     // The canonical form of a date is ISO.
                     return Ok(parse_date(&s, &pic).map_or(Val::Null, |(y, m, d)| Val::Str(format_date(y, m, d, "YYYY-MM-DD"))));
+                }
+                if percent_picture(&pic) {
+                    return Ok(parse_percent(&s, pic.contains(',')).map_or(Val::Null, Val::Num));
                 }
                 let cleaned: String = s.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
                 parse_num(&cleaned).map_or(Val::Null, Val::Num)
