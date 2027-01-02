@@ -46,6 +46,9 @@ pub struct FormNode {
     pub numeric: bool,
     pub presence: String,
     pub access: String,
+    pub print_relevant: Option<bool>,
+    /// The unmodified print rule for instances created by a script.
+    pub template_print_relevant: Option<bool>,
     pub repeatable: bool,
     pub occur_min: usize,
     pub occur_max: Option<usize>,
@@ -94,11 +97,21 @@ pub struct LiveForm {
 pub struct Overrides {
     pub presence: BTreeMap<String, String>,
     pub access: BTreeMap<String, String>,
+    pub relevant: BTreeMap<String, String>,
 }
 
 impl Overrides {
     pub fn is_empty(&self) -> bool {
-        self.presence.is_empty() && self.access.is_empty()
+        self.presence.is_empty() && self.access.is_empty() && self.relevant.is_empty()
+    }
+
+    pub(crate) fn print_relevant(&self, som: &str, template: Option<bool>) -> Option<bool> {
+        match self.relevant.get(som).map(String::as_str) {
+            Some("+print") => Some(true),
+            Some("-print") => Some(false),
+            Some("") => None,
+            _ => template,
+        }
     }
 }
 
@@ -134,7 +147,7 @@ pub fn overrides(doc: &Document) -> Overrides {
     let Some((_, acro)) = acroform(doc) else { return out };
     let Some(o) = acro.get(OVERRIDES_KEY).map(|o| doc.resolve(o)) else { return out };
     let Some(d) = o.as_dict() else { return out };
-    for (which, map) in [(&b"Presence"[..], &mut out.presence), (&b"Access"[..], &mut out.access)] {
+    for (which, map) in [(&b"Presence"[..], &mut out.presence), (&b"Access"[..], &mut out.access), (&b"Relevant"[..], &mut out.relevant)] {
         if let Some(m) = d.get(which).map(|m| doc.resolve(m))
             && let Some(m) = m.as_dict()
         {
@@ -156,7 +169,7 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
         acro.remove(OVERRIDES_KEY);
     } else {
         let mut d = Dict::new();
-        for (which, map) in [("Presence", &ov.presence), ("Access", &ov.access)] {
+        for (which, map) in [("Presence", &ov.presence), ("Access", &ov.access), ("Relevant", &ov.relevant)] {
             if map.is_empty() {
                 continue;
             }
@@ -175,7 +188,7 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
     Ok(())
 }
 
-fn child_som(parent: &str, name: Option<&str>, index: usize) -> String {
+pub(crate) fn child_som(parent: &str, name: Option<&str>, index: usize) -> String {
     match name {
         Some(n) if !parent.is_empty() => format!("{parent}.{n}[{index}]"),
         Some(n) => format!("{n}[{index}]"),
@@ -300,6 +313,8 @@ impl<'a> Walker<'a> {
             numeric: f.numeric,
             presence: self.presence(Some("field"), &som, f.common.presence),
             access: self.access(&som, f.access),
+            print_relevant: self.ov.print_relevant(&som, f.common.relevant),
+            template_print_relevant: f.common.relevant,
             repeatable: false,
             occur_min: 1,
             occur_max: Some(1),
@@ -402,6 +417,8 @@ impl<'a> Walker<'a> {
                             numeric: false,
                             presence: self.presence(sf.common.name.as_deref(), &som, sf.common.presence),
                             access: "open".into(),
+                            print_relevant: None,
+                            template_print_relevant: None,
                             repeatable: sf.occur.max != Some(1),
                             occur_min: sf.occur.min,
                             occur_max: sf.occur.max,
@@ -681,7 +698,7 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
     }
 }
 
-/// The template with `ov` applied to its objects (instance 0 of each; scripts that hide one
+/// The template with presence and access applied to its objects (instance 0 of each; scripts that hide one
 /// instance of a repeating subform hide them all). Page-master content is left as it is: a page
 /// area makes many pages, each with its own SOM path, so `ov` is applied to it page by page as
 /// the pages are laid out ([`crate::layout::layout_with_overrides`]).

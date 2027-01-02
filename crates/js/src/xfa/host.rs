@@ -18,6 +18,8 @@ pub(crate) struct HNode {
     pub(crate) numeric: bool,
     pub(crate) presence: Arc<str>,
     pub(crate) access: Arc<str>,
+    pub(crate) relevant: Arc<str>,
+    pub(crate) template_relevant: &'static str,
     pub(crate) repeatable: bool,
     pub(crate) occur_min: usize,
     pub(crate) occur_max: Option<usize>,
@@ -60,6 +62,8 @@ fn flattened(root: &XfaNode) -> Vec<HNode> {
         numeric: false,
         presence: "visible".into(),
         access: "open".into(),
+        relevant: "".into(),
+        template_relevant: "",
         repeatable: false,
         occur_min: 0,
         occur_max: None,
@@ -237,10 +241,34 @@ impl XHost {
             match &e {
                 XfaEffect::SetPresence { presence, .. } => n.presence = presence.as_str().into(),
                 XfaEffect::SetAccess { access, .. } => n.access = access.as_str().into(),
+                XfaEffect::SetRelevant { relevant, .. } => n.relevant = relevant.as_str().into(),
                 _ => {}
             }
         }
         self.record(e);
+    }
+
+    pub(crate) fn set_relevant(&mut self, i: usize, value: &str) -> Result<(), String> {
+        let Some(n) = self.nodes.get(i).filter(|n| n.kind == XfaKind::Field) else {
+            return Err("relevant writes are supported on fields only".into());
+        };
+        let mut ancestor = Some(i);
+        while let Some(node) = ancestor.and_then(|idx| self.nodes.get(idx)) {
+            if node.gone {
+                return Err("cannot change relevant on a removed instance".into());
+            }
+            ancestor = node.parent;
+        }
+        let relevant = match value.trim() {
+            "print" | "+print" => "+print",
+            "-print" => "-print",
+            "" => "",
+            _ => return Err("relevant supports only the print view".into()),
+        };
+        if n.relevant.as_ref() != relevant {
+            self.set_state(i, XfaEffect::SetRelevant { som: n.som.to_string(), relevant: relevant.into() });
+        }
+        Ok(())
     }
 
     /// `e` with its text cut to the lengths an effect keeps.
@@ -380,6 +408,14 @@ pub(super) fn host(ctx: &Context) -> JsResult<&Shared> {
     ctx.get_data::<Shared>().ok_or_else(|| error("the XFA script host is not set up"))
 }
 
+fn relevance(rule: Option<bool>) -> &'static str {
+    match rule {
+        Some(true) => "+print",
+        Some(false) => "-print",
+        None => "",
+    }
+}
+
 /// The snapshot `n` and its descendants flattened into `out` under `parent` (to [`MAX_DEPTH`]
 /// and [`MAX_NODES`]): the index of `n`'s node, `None` past the limits.
 fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usize) -> Option<usize> {
@@ -394,6 +430,8 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
         value: n.value.clone(),
         numeric: n.numeric,
         presence: if n.presence.is_empty() { "visible".into() } else { n.presence.as_str().into() },
+        relevant: relevance(n.print_relevant).into(),
+        template_relevant: relevance(n.template_print_relevant),
         access: if n.access.is_empty() { "open".into() } else { n.access.as_str().into() },
         repeatable: n.repeatable,
         occur_min: n.occur_min,

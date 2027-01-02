@@ -244,7 +244,7 @@ struct Layouter<'t> {
     preferred_area: Option<usize>,
     /// Bumped when an explicit break selects [`Self::preferred_area`].
     preferred_epoch: u64,
-    /// What scripts set on page-master content, applied to each page's copy by its own SOM path.
+    /// Page-master changes and field print rules, matched by instance SOM path.
     overrides: Option<&'t crate::script::Overrides>,
     /// The pages' copies of master content that overrides changed, kept for the whole layout so
     /// their addresses stay unique (the measurement cache keys on them).
@@ -277,7 +277,7 @@ pub fn layout(tpl: &Template, data: Option<&DataNode>) -> Result<Form, XfaError>
 
 /// [`layout`], with what scripts set (`ov`) applied to page-master content page by page: a
 /// field hidden on the second page made from a page area is hidden there only. The rest of the
-/// template takes `ov` before this ([`crate::script::apply_overrides`]).
+/// template takes presence and access before this ([`crate::script::apply_overrides`]).
 pub fn layout_with_overrides(tpl: &Template, data: Option<&DataNode>, ov: &crate::script::Overrides) -> Result<Form, XfaError> {
     layout_inner(tpl, data, Some(ov))
 }

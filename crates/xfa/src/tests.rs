@@ -6882,6 +6882,34 @@ fn a_row_outside_a_table_keeps_its_minimum_height() {
     }
 }
 
+#[test]
+fn an_unnamed_radio_group_uses_its_script_path_only_for_print_rules() {
+    let xml = one_area_form("", r#"<exclGroup w="2in" h="1in"><field name="choice" w="1in" h="0.3in"><ui><checkButton/></ui></field></exclGroup>"#);
+    let (tpl, _) = crate::parse(&xml).unwrap();
+    let mut ov = Overrides::default();
+    let before = crate::layout::layout_with_overrides(&tpl, None, &ov).unwrap();
+    ov.relevant.insert("form[0].group[0].choice[0]".into(), "-print".into());
+    let after = crate::layout::layout_with_overrides(&tpl, None, &ov).unwrap();
+    let choice = widgets(&after.pages[0])[0];
+    assert!(choice.views.screen && !choice.views.print);
+    assert_eq!(choice.som, widgets(&before.pages[0])[0].som);
+}
+
+#[test]
+fn an_unnamed_master_uses_its_script_path_for_print_rules() {
+    let xdp = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+        <subform name="form" layout="tb"><pageSet><pageArea>
+        <contentArea w="7in" h="9in"/>
+        <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+        </pageArea></pageSet></subform></template>"#;
+    let (tpl, _) = crate::parse(xdp).unwrap();
+    let mut ov = Overrides::default();
+    ov.relevant.insert("#pageArea[0].note[0]".into(), "-print".into());
+    let form = crate::layout::layout_with_overrides(&tpl, None, &ov).unwrap();
+    let note = widgets(&form.pages[0])[0];
+    assert!(note.views.screen && !note.views.print);
+}
+
 /// What a script sets on page-master content (a field hidden on the second page made from a
 /// page area) is applied to that page's copy only, when the form is laid out again: the other
 /// pages keep the field.

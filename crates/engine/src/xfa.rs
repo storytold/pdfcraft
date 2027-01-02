@@ -278,6 +278,8 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
         numeric: n.numeric,
         presence: n.presence.clone(),
         access: n.access.clone(),
+        print_relevant: n.print_relevant,
+        template_print_relevant: n.template_print_relevant,
         repeatable: n.repeatable,
         occur_min: n.occur_min,
         occur_max: n.occur_max,
@@ -1066,6 +1068,14 @@ impl<'a, 'b> Runner<'a, 'b> {
                         relayout = true;
                     }
                 }
+                XfaEffect::SetRelevant { som, relevant } => {
+                    if self.ov.relevant.insert(som.clone(), relevant.clone()).as_ref() != Some(relevant) {
+                        self.ov_dirty = true;
+                        self.changes.visibility += 1;
+                        self.invalidate();
+                        relayout = true;
+                    }
+                }
                 XfaEffect::SetAccess { som, access } => {
                     if self.ov.access.insert(som.clone(), access.clone()).as_ref() != Some(access) {
                         self.ov_dirty = true;
@@ -1090,6 +1100,29 @@ impl<'a, 'b> Runner<'a, 'b> {
                         if let Some((prefix, removed)) = indexed_som_tail(som) {
                             for (_, target) in &mut self.focus_requests {
                                 shift_som_after_removal(target, prefix, removed);
+                            }
+                            // Rebuild this subtree together so shifting row 10 to
+                            // row 9 cannot overwrite the rule that row 9 still needs.
+                            let start = format!("{prefix}[");
+                            let keys: Vec<_> = self
+                                .ov
+                                .relevant
+                                .range(start.clone()..)
+                                .take_while(|(path, _)| path.starts_with(&start))
+                                .map(|(path, _)| path.clone())
+                                .collect();
+                            if !keys.is_empty() {
+                                let mut shifted = Vec::new();
+                                for path in keys {
+                                    let rule = self.ov.relevant.remove(&path);
+                                    let mut target = Some(path);
+                                    shift_som_after_removal(&mut target, prefix, removed);
+                                    if let (Some(key), Some(rule)) = (target, rule) {
+                                        shifted.push((key, rule));
+                                    }
+                                }
+                                self.ov.relevant.extend(shifted);
+                                self.ov_dirty = true;
                             }
                         }
                         let mut path = parent;
