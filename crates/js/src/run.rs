@@ -1,9 +1,7 @@
 use super::globals::{event_object, install};
 use super::host::{Host, Shared, host, text};
 use super::model::{DocInfo, Event, FieldState, Limits, Outcome};
-use super::{
-    Arc, BTreeSet, Context, HostHooks, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Realm, RefCell, Source, js_string,
-};
+use super::{Arc, BTreeSet, Context, HostHooks, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Realm, RefCell, js_string};
 
 /// Longest script, in bytes.
 pub(crate) const MAX_SCRIPT_BYTES: usize = 256 * 1024;
@@ -169,10 +167,16 @@ impl HostHooks for NoCodeFromStrings {
 }
 
 /// Host hooks that hold code compiled from strings to the checks a script passes ([`refuse`]),
-/// for runners that start the script itself through `eval`.
+/// for XFA scripts and any nested eval calls.
 pub(crate) struct CheckedCodeFromStrings;
 
 impl HostHooks for CheckedCodeFromStrings {
+    // XFA has a fresh realm for each script. Bind top-level this separately
+    // from the global object so the source can run directly in the evaluator.
+    fn create_global_this(&self, _: &boa_engine::context::intrinsics::Intrinsics) -> Option<JsObject> {
+        Some(JsObject::with_null_proto())
+    }
+
     fn ensure_can_compile_strings(&self, _: Realm, parameters: &[JsString], body: &JsString, _: bool, _: &mut Context) -> JsResult<()> {
         let units = parameters.iter().chain(std::iter::once(body)).fold(0usize, |n, s| n.saturating_add(s.len()));
         if units > MAX_SCRIPT_BYTES {
@@ -284,6 +288,7 @@ pub(crate) fn run_in_context(
         calculation_limit_exceeded: setup.calculation_limit_exceeded,
         calculation_work: 0,
         current_event: JsValue::undefined(),
+        pending_timer: JsValue::undefined(),
         reset_calls: setup.reset_calls,
         reset_limit_exceeded: false,
         kept: 0,
@@ -297,6 +302,14 @@ pub(crate) fn run_in_context(
     let result = (|| -> JsResult<()> {
         if setup.initialize {
             install(ctx)?;
+            // A read-once getter supplies the callable without evaluating a
+            // stringified function, losing its closure or overwriting a global.
+            let timer = crate::host::function(ctx, NativeFunction::from_fn_ptr(take_timer));
+            ctx.global_object().define_property_or_throw(
+                js_string!("__pdfcraft_pending_timer"),
+                boa_engine::property::PropertyDescriptor::builder().get(timer).enumerable(false).configurable(false),
+                ctx,
+            )?;
             let get = crate::host::function(ctx, NativeFunction::from_fn_ptr(get_event));
             let set = crate::host::function(ctx, NativeFunction::from_fn_ptr(set_event));
             ctx.global_object().define_property_or_throw(
@@ -312,15 +325,24 @@ pub(crate) fn run_in_context(
             // An initializer that throws or reaches a VM limit must not block later scripts.
             // Definitions it made before the error stay available to field scripts (#3940).
             for &(i, d) in setup.doc_scripts {
-                if let Err(e) = ctx.eval(Source::from_bytes(d)) {
+                let mut interrupted = false;
+                if let Err(e) = crate::interrupt::eval_observed(ctx, d.as_bytes(), crate::interrupt::MAX_STEPS, &mut interrupted) {
                     doc_errors.push((i, doc_error(i, &e)));
+                    if interrupted {
+                        return Err(e);
+                    }
                 }
             }
         }
         let (ev, value_store) = bind_event(ctx, event)?;
         let r = match &setup.call {
-            Some(f) => f.call(&JsValue::undefined(), &[], ctx)?,
-            None => ctx.eval(Source::from_bytes(script))?,
+            Some(f) => {
+                host(ctx)?.borrow_mut().pending_timer = f.clone().into();
+                // A bare call supplies undefined as before, while the script
+                // evaluator now owns the timer's bytecode frame.
+                crate::interrupt::eval(ctx, b"(0, this.__pdfcraft_pending_timer)()")?
+            }
+            None => crate::interrupt::eval(ctx, script)?,
         };
         if !r.is_undefined() {
             out.result = Some(text(&r, ctx)?);
@@ -426,6 +448,10 @@ mod review4_lexical_tests {
             assert!(refuse(&format!("{}1", fragment.repeat(6000))).is_some(), "{fragment}");
         }
     }
+}
+
+fn take_timer(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(std::mem::take(&mut host(ctx)?.borrow_mut().pending_timer))
 }
 
 /// Read the host-owned event binding without redefining a retained global property.

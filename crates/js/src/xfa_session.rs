@@ -7,6 +7,7 @@
 //! every script also got a thread of its own and the caller rebuilt the form for each: a form
 //! with hundreds of calculations spent its open-time budget on that.
 //!
+//! An abandoned JavaScript evaluation does not return its buffered effects.
 //! A script that runs past its time limit is abandoned on the thread and the session is dead
 //! from then on. A script that fails from a fault in the engine (a panic) loses only itself:
 //! the thread is replaced for the next script. On wasm there are no threads: scripts run here.
@@ -78,7 +79,7 @@ mod native {
     use crate::interaction::{InteractiveEvent, MAX_PROMPTS, Prompt};
     use crate::xfa::{ENGINE_START_LIMIT, XfaDoc, XfaOutcome};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// Longest a script waits for the user to answer one message box, as an AcroForm script's
     /// prompt waits; then it gets the buttons' safe default.
@@ -98,13 +99,15 @@ mod native {
     struct Worker {
         to: Sender<Box<Script>>,
         from: Receiver<Reply>,
+        /// The JavaScript evaluator checks this flag between polls.
+        stop: Arc<AtomicBool>,
     }
 
     /// The scripts of one event, run on one thread.
     pub struct XfaSession {
         doc: XfaDoc,
         worker: Option<Worker>,
-        /// A script ran past its limit: its thread is left to it and nothing more runs.
+        /// A script was abandoned. Do not send another script for this event.
         dead: Option<String>,
         /// How long the engine has to be ready for a script ([`ENGINE_START_LIMIT`] by default).
         start_limit: Duration,
@@ -150,6 +153,8 @@ mod native {
                 let (reply, from) = channel::<Reply>();
                 let doc = self.doc.clone();
                 let asking = self.prompts.is_some();
+                let stop = Arc::new(AtomicBool::new(false));
+                let stopping = stop.clone();
                 let spawned = std::thread::Builder::new().name("pdfcraft-xfa-session".into()).stack_size(crate::SCRIPT_STACK).spawn(move || {
                     // The scripts' questions reach the session (which passes them on and stops
                     // the clock while the user answers) through the reply channel. The host is
@@ -169,6 +174,7 @@ mod native {
                             crate::interaction::set_host(Some(questions));
                         }
                     }
+                    crate::interrupt::set_stop(Some(stopping));
                     crate::xfa::warm_up();
                     // The caller is gone when a send fails: nothing to report then.
                     let _ = reply.send(Reply::Ready);
@@ -190,7 +196,7 @@ mod native {
                     }
                     Err(RecvTimeoutError::Disconnected) => return Err("the script engine stopped with an internal error".into()),
                 }
-                self.worker = Some(Worker { to, from });
+                self.worker = Some(Worker { to, from, stop });
             }
             self.worker.as_mut().ok_or_else(|| "the script engine is not running".into())
         }
@@ -225,8 +231,7 @@ mod native {
                 let left = deadline.map_or(limit, |d| d.saturating_duration_since(Instant::now()));
                 match worker.from.recv_timeout(left) {
                     Ok(Reply::Outcome(mut o)) => {
-                        // A FormCalc script its own clock stopped reports as abandoned: the
-                        // session ends as it does when the wait runs out first.
+                        // An evaluator can stop the script before the caller's deadline.
                         if o.abandoned {
                             self.dead = o.error.clone();
                             self.worker = None;
@@ -263,8 +268,9 @@ mod native {
                         } else {
                             format!("the script engine took longer than {:.0} s to start", start_limit.as_secs_f64())
                         };
+                        // JavaScript checks the flag between polls. FormCalc uses its own clock.
+                        worker.stop.store(true, Ordering::SeqCst);
                         self.dead = Some(why.clone());
-                        // Dropping the sender ends the thread's loop once the script is done.
                         self.worker = None;
                         return abandoned(why);
                     }
@@ -283,7 +289,7 @@ mod native {
     use super::{Script, run_script};
     use crate::xfa::{XfaDoc, XfaOutcome};
 
-    /// The scripts of one event, run here (no threads on wasm: a script's own limits bound it).
+    /// Scripts run on the caller's thread on wasm.
     pub struct XfaSession {
         doc: XfaDoc,
     }

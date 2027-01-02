@@ -641,6 +641,7 @@ fn app_alert_titles_are_clipped_and_charged() {
         calculation_limit_exceeded: false,
         calculation_work: 0,
         current_event: JsValue::undefined(),
+        pending_timer: JsValue::undefined(),
         reset_calls: 0,
         reset_limit_exceeded: false,
         kept: 0,
@@ -1083,6 +1084,29 @@ mod xfa_model {
         let ev = XfaEvent { activity: activity.into(), target: target.into(), ..Default::default() };
         let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, ..Default::default() };
         run_xfa(script, &ev, &doc, &form(), Limits::default())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn xfa_source_can_yield_while_preserving_this_and_completion() {
+        use std::sync::{Arc, atomic::AtomicBool};
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let run = |script| crate::xfa::run_here(script, &event, &XfaDoc::default(), Arc::new(form()), false, Limits::default(), &|| {});
+        let normal = run("this.rawValue = 42; this === xfa.event.target && this.rawValue == 42 && globalThis.xfa === xfa");
+        assert_eq!(normal.result_bool, Some(true), "{normal:?}");
+        for source in [
+            "function f(){ return this.xfa.host.numPages; } f() === xfa.host.numPages",
+            "var qty = 2; qty === 2",
+            "'use strict'; var qty = 2; qty === 2",
+            "typeof qty === 'undefined'; var qty",
+        ] {
+            let result = run(source);
+            assert_eq!(result.result_bool, Some(true), "{source}: {result:?}");
+        }
+        crate::interrupt::set_stop(Some(Arc::new(AtomicBool::new(true))));
+        let stopped = run("for (var i = 0; i < 10000; i++) {} 42");
+        crate::interrupt::set_stop(None);
+        assert!(stopped.error.is_some(), "{stopped:?}");
     }
 
     #[test]

@@ -123,7 +123,14 @@ impl Realm {
     }
     /// Validate sources, initialize once when needed, and execute this job in the retained document realm.
     fn run(&mut self, job: Job) -> Outcome {
-        let out = self.run_job(job);
+        let mut out = self.run_job(job);
+        if out.execution_refused && !out.realm_untouched {
+            // A pending Boa frame may have been abandoned. Never run another
+            // callback or initializer in that context.
+            self.context = None;
+            out.timers.clear();
+            return out;
+        }
         // The realm keeps its globals and field objects, not the job's field snapshot: the engine
         // keeps that snapshot and patches it in place for the next callback.
         if let Some(ctx) = self.context.as_ref() {
@@ -416,6 +423,8 @@ pub struct ScriptSession {
     reset_realm: bool,
     busy: Arc<std::sync::atomic::AtomicBool>,
     worker_lifetime: std::sync::Weak<()>,
+    /// Set when the worker is given up on: its script then stops at its next step.
+    stop: Arc<std::sync::atomic::AtomicBool>,
     instances: FieldInstances,
     icon_epoch: u64,
     icon_versions: Arc<std::collections::BTreeMap<u64, u64>>,
@@ -443,12 +452,15 @@ impl ScriptSession {
             let lifetime = Arc::new(());
             self.worker_lifetime = Arc::downgrade(&lifetime);
             let executing = self.executing.clone();
+            self.stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop = self.stop.clone();
             std::thread::Builder::new()
                 .name("pdfcraft-document-js".into())
                 .stack_size(crate::run::DOCUMENT_WORKER_STACK)
                 .spawn(move || {
                     let _lifetime = lifetime;
                     let _permit = permit;
+                    crate::interrupt::set_stop(Some(stop));
                     let mut realm = Realm::new();
                     while let Ok(WorkerJob { request, reset_realm, reply }) = rx.recv() {
                         if reset_realm {
@@ -532,6 +544,8 @@ impl ScriptSession {
     }
     /// Detach the old worker and retain its lifetime so it still occupies this document's slot.
     pub fn retire_timed_out_worker(&mut self) {
+        // The script is told to stop at its next step, so the worker exits and frees its slot.
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         self.sender = None;
         self.acknowledge_completion();
     }
@@ -543,6 +557,7 @@ impl ScriptSession {
             sender: self.sender.take(),
             executing: self.executing.clone(),
             worker_lifetime: self.worker_lifetime.clone(),
+            stop: self.stop.clone(),
             reset_realm: true,
             ..Self::default()
         }
@@ -669,6 +684,30 @@ impl ScriptSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_transferred_worker_keeps_its_cancellation_flag() {
+        let mut session = ScriptSession::default();
+        let flag = session.stop.clone();
+        let next = session.fresh_realm();
+        assert!(Arc::ptr_eq(&flag, &next.stop));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_interrupted_initializer_stops_the_job_and_discards_the_realm() {
+        let mut realm = Realm::new();
+        crate::interrupt::set_stop(Some(Arc::new(std::sync::atomic::AtomicBool::new(true))));
+        let out = realm.run(Job {
+            doc_scripts: vec!["for(var i=0;i<100000;i++);".into(), "console.println('second');".into()],
+            ..job("console.println('action');")
+        });
+        crate::interrupt::set_stop(None);
+        assert!(out.execution_refused);
+        assert!(out.console.is_empty());
+        assert!(realm.context.is_none());
+    }
+
     /// Create a small button-event job with document globals used by persistent-session regressions.
     fn job(source: &str) -> Job {
         Job {

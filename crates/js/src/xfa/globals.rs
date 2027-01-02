@@ -1,3 +1,4 @@
+use boa_engine::{object::JsObject, property::PropertyDescriptor};
 use std::collections::HashSet;
 
 use super::host::host;
@@ -213,7 +214,15 @@ pub(super) fn field_event(activity: &str) -> (&str, Option<&'static str>) {
 pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current: usize) -> JsResult<()> {
     let rw = Attribute::CONFIGURABLE;
     let form = node_object(ctx, 0)?;
-    let this_node = node_object(ctx, current)?;
+    // The realm's separate this binding forwards property reads and writes
+    // to the actual XFA node. Keep globalThis pointing at the normal globals.
+    let global = ctx.global_object();
+    let this_node = global.get(js_string!("globalThis"), ctx)?;
+    let node = node_object(ctx, current)?;
+    if !this_node.as_object().is_some_and(|o| o.set_prototype(node.as_object())) {
+        return Err(super::error("could not bind the current XFA node"));
+    }
+    ctx.register_global_property(js_string!("globalThis"), global.clone(), Attribute::WRITABLE | Attribute::CONFIGURABLE)?;
     let host_obj = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(message_box), js_string!("messageBox"), 4)
         .function(NativeFunction::from_fn_ptr(reset_data), js_string!("resetData"), 1)
@@ -313,9 +322,6 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(recalculate), js_string!("recalculate"), 1)
         .function(NativeFunction::from_fn_ptr(relayout), js_string!("remerge"), 0)
         .build();
-    ctx.register_global_property(js_string!("xfa"), xfa, rw)?;
-    ctx.register_global_property(js_string!("event"), acrobat_ev, rw)?;
-    ctx.register_global_property(js_string!("__xfa_this"), this_node, rw)?;
     let highlight_get = function(ctx, NativeFunction::from_fn_ptr(runtime_highlight));
     let highlight_set = function(ctx, NativeFunction::from_fn_ptr(set_runtime_highlight));
     let app = ObjectInitializer::new(ctx)
@@ -335,21 +341,45 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .property(js_string!("platform"), s(platform()), Attribute::READONLY)
         .property(js_string!("language"), s("ENU"), Attribute::READONLY)
         .build();
-    ctx.register_global_property(js_string!("app"), app, rw)?;
     let console = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(console_println), js_string!("println"), 1)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("show"), 0)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("hide"), 0)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("clear"), 0)
         .build();
-    ctx.register_global_property(js_string!("console"), console, rw)?;
     let util = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(printf), js_string!("printf"), 1)
         .function(NativeFunction::from_fn_ptr(printd), js_string!("printd"), 2)
         .function(NativeFunction::from_fn_ptr(printx), js_string!("printx"), 2)
         .function(NativeFunction::from_fn_ptr(scand), js_string!("scand"), 2)
         .build();
-    ctx.register_global_property(js_string!("util"), util, rw)?;
+    // Inherited bindings stay visible until a declaration creates its own slot in the script's realm.
+    let fields = JsObject::with_object_proto(ctx.intrinsics());
+    for (name, value) in [
+        ("xfa", xfa.into()),
+        ("event", acrobat_ev.into()),
+        ("__xfa_this", this_node.clone()),
+        ("app", app.into()),
+        ("console", console.into()),
+        ("util", util.into()),
+    ] {
+        fields.define_property_or_throw(JsString::from(name), PropertyDescriptor::builder().value(value).configurable(true), ctx)?;
+    }
+    if !global.set_prototype(Some(fields.clone())) {
+        return Err(super::error("could not install the XFA field scope"));
+    }
+    // Sloppy helper calls receive the same receiver as the top-level script.
+    // Preserve host globals there while node properties still use the proxy.
+    if let Some(receiver) = this_node.as_object() {
+        for name in ["xfa", "event", "app", "console", "util", "globalThis"] {
+            if super::nodes::child_named(&host(ctx)?.borrow(), current, name).is_some() {
+                continue;
+            }
+            let key = JsString::from(name);
+            let value = global.get(key.clone(), ctx)?;
+            receiver.define_property_or_throw(key, PropertyDescriptor::builder().value(value).configurable(true), ctx)?;
+        }
+    }
     // Unqualified names: the current node's children, its siblings, then each ancestor's
     // children, the nearest first. Instance managers as `_name`.
     let scopes: Vec<usize> = {
@@ -376,7 +406,6 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         "util",
         "this",
         "__xfa_this",
-        "__xfa_src",
         "eval",
         "arguments",
         "globalThis",
@@ -435,13 +464,13 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
                 continue;
             }
             let obj = node_object(ctx, c)?;
-            ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
+            fields.define_property_or_throw(JsString::from(name.as_str()), PropertyDescriptor::builder().value(obj).configurable(true), ctx)?;
             // The instance manager's name is resolved nearest first too: a nearer `_name`
             // keeps it, and a farther one doesn't replace it.
             let alias = format!("_{name}");
             if repeatable && !defined.contains(&alias) {
                 let im = instance_manager(ctx, scope, &name)?;
-                ctx.register_global_property(JsString::from(alias.as_str()), im, rw)?;
+                fields.define_property_or_throw(JsString::from(alias.as_str()), PropertyDescriptor::builder().value(im).configurable(true), ctx)?;
                 defined.insert(alias);
             }
             defined.insert(name);
@@ -477,4 +506,17 @@ fn is_identifier(name: &str) -> bool {
                 | "undefined"
                 | "typeof"
         )
+}
+
+#[cfg(test)]
+#[test]
+fn script_variables_can_shadow_the_host_event() {
+    for directive in ["", "'use strict';"] {
+        let cases = ["var event = 'local'; event === 'local'", "var event; event === undefined", "typeof event === 'object' && this.event === event"];
+        for body in cases {
+            let source = format!("{directive}{body}");
+            let result = super::run_xfa(&source, &XfaEvent::default(), &XfaDoc::default(), &super::XfaNode::default(), super::Limits::default());
+            assert_eq!(result.result_bool, Some(true), "{source}: {result:?}");
+        }
+    }
 }
