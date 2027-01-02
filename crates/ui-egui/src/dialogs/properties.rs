@@ -411,6 +411,12 @@ impl PdfCraftApp {
         if let Some(page) = i.pages.first() {
             rows.push(value("Page size", self.units.size(f64::from(page.width), f64::from(page.height))));
         }
+        // The current page's /Rotate as the document has it now, unsaved rotations included;
+        // turning only the view leaves it alone (#7497).
+        let current = self.active_ids().and_then(|(view, _)| self.views.get(view)).map_or(0, |v| v.current());
+        if let Some(page) = i.pages.get(current) {
+            rows.push(value("Current page rotation", format!("{}°", page.rotation)));
+        }
         rows.extend([
             value("Number of pages", i.pages.len().to_string()),
             value("Tagged PDF", yes(i.tagged)),
