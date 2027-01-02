@@ -65,7 +65,6 @@ pub struct PendingLock {
     /// What was to run once the document is written (close its tab, quit).
     after: SaveThen,
     /// What runs when the save does not happen after all.
-    // PLAN: a cancelled Lock signatures dialog drops this without running it (`dialogs.rs`, pdf-hub-w2): run it there
     failed: SaveThen,
 }
 
@@ -508,6 +507,12 @@ impl PdfCraftApp {
             failed(self, ctx);
         }
         saved
+    }
+
+    pub(crate) fn cancel_lock_signatures(&mut self, ctx: &egui::Context) {
+        if let Some(p) = self.pending_lock.take() {
+            (p.failed)(self, ctx);
+        }
     }
 
     /// The Lock signatures dialog answered (#2149): lock the document's Fill & Sign marks into

@@ -29,6 +29,9 @@
 //!   The window manager may constrain it; `ui.state.window` reports the observed result.
 //! - `ui.quit {}`: normal native exit, or `quitting: false, needs_confirmation: true` and the
 //!   existing save prompt when any document has unsaved edits or typing. No discard parameter.
+//!   With macOS save sheets enabled, Quit returns an error while a tab close owns a question or save.
+//!   Answer its sheet or in-window question, or finish or cancel the pending save, then retry Quit.
+//!   `ui.dialog.cancel` can dismiss an in-window question. A system sheet needs an answer on its window.
 //! - `ui.command {id}`: run a registry command (as the menu would). `ui.commands` lists them.
 //! - `ui.set {key, value}`: view options (`--page`, `--zoom`, …), plus persistent preferences.
 //!   `select` accepts physical page numbers and ranges such as `1,12,16-18`; blank clears the
@@ -105,7 +108,9 @@ impl PdfCraftApp {
         channel.poll_input(&host);
         // The agents link's requests run held to the agent folders; the launch options' as before.
         let guard = self.agent_guard.clone();
-        while let Some(req) = channel.next_request() {
+        // A close request needs to see the channel so it asks a question the client can answer.
+        self.control = Some(channel);
+        while let Some(req) = self.control.as_mut().and_then(|channel| channel.next_request()) {
             let reply = crate::agent_scope::confine(guard.as_ref(), || self.answer(ctx, &req));
             if let Some(guard) = &guard
                 && matches!(reply, Reply::AfterInput)
@@ -113,9 +118,10 @@ impl PdfCraftApp {
                 self.hold_agent_input(guard.clone());
             }
             let settle = settle_ms(ctx.global_style().animation_time);
-            channel.settle(req, reply, document, settle);
+            if let Some(channel) = self.control.as_mut() {
+                channel.settle(req, reply, document, settle);
+            }
         }
-        self.control = Some(channel);
     }
 
     /// Counts the pass that just ran and issues the captures admitted for it. Call at the end of every UI pass.
