@@ -1279,6 +1279,21 @@ pub fn filled_rects(doc: &Document, page: &Dict, blank_clips: &HashSet<usize>) -
     Ok(w.out)
 }
 
+/// What a `/Square` annotation's normal appearance stream (`/AP /N`) paints.
+pub(crate) enum SquareAppearance {
+    /// No normal appearance stream (`/AP` absent or `null`, or `/AP` dict with `/N` absent or
+    /// `null`): the viewer synthesizes the annotation from `/IC`, `/ca` and `/CA`.
+    Absent,
+    /// A readable normal appearance stream that paints no opaque fill, stroke or other shape.
+    Transparent,
+    /// A readable normal appearance stream that paints opaque rectangles or thick strokes with
+    /// these sRGB-ish colours (deduplicated).
+    Painted(Vec<[f64; 3]>),
+    /// A malformed non-null `/AP` or `/N`, an undecodable or budget-exceeding stream, or an
+    /// opaque non-rectangular shape (curved path, image, shading): fail closed as an opaque cover.
+    UnknownOpaque,
+}
+
 /// Reads what the appearance streams of annotations paint, with one decode allowance for the
 /// page they are on.
 pub(crate) struct AppearanceCheck {
@@ -1291,35 +1306,69 @@ impl AppearanceCheck {
         Self { budget: DecodeBudget::page(), off_layers: off_layers(doc) }
     }
 
-    /// Whether the normal appearance of the annotation `annot` paints an opaque rectangle (as a
-    /// fill, or a stroke wide enough to be one) or any other opaque shape (a filled curve such as
-    /// a cloudy border, an image, a shading), with the opacity its own graphics state gives:
-    /// the annotation's `/ca` and `/CA` do not apply to what an appearance stream paints. An
-    /// appearance that cannot be read counts as opaque: it might be, and the audit says so.
-    pub(crate) fn paints_opaque(&mut self, doc: &Document, annot: &Dict) -> bool {
-        let Some(ap) = annot.get(b"AP").map(|o| held(doc, o)) else { return true };
-        let Some(normal) = ap.as_dict().and_then(|d| d.get(b"N")).map(|o| held(doc, o)) else { return true };
+    /// Inspects the normal appearance of the annotation `annot` with the opacity its own graphics
+    /// state gives: the annotation's `/ca` and `/CA` do not apply to what an appearance stream
+    /// paints. Absent or `null` `/AP` or `/AP /N` reports [`SquareAppearance::Absent`] so callers
+    /// fall back to `/IC` and `/ca`/`/CA`; malformed non-null entries, undecodable streams and
+    /// opaque non-rectangular shapes report [`SquareAppearance::UnknownOpaque`] so the audit fails
+    /// closed.
+    pub(crate) fn check(&mut self, doc: &Document, annot: &Dict) -> SquareAppearance {
+        let Some(ap) = annot.get(b"AP").map(|o| held(doc, o)) else {
+            return SquareAppearance::Absent;
+        };
+        let ap_dict = match &*ap {
+            Object::Null => return SquareAppearance::Absent,
+            Object::Dict(d) => d,
+            _ => return SquareAppearance::UnknownOpaque,
+        };
+        let Some(normal) = ap_dict.get(b"N").map(|o| held(doc, o)) else {
+            return SquareAppearance::Absent;
+        };
         match &*normal {
-            Object::Stream(stream) => self.stream_paints_opaque(doc, stream),
+            Object::Null => SquareAppearance::Absent,
+            Object::Stream(stream) => self.check_stream(doc, stream),
             // A set of states: the one `/AS` names, or any of them when it names none.
-            Object::Dict(states) => {
-                let current = annot.get(b"AS").map(|o| held(doc, o));
-                match current.as_deref().and_then(Object::as_name) {
-                    Some(name) => match states.get(name).map(|o| held(doc, o)) {
-                        Some(state) => matches!(&*state, Object::Stream(stream) if self.stream_paints_opaque(doc, stream)),
-                        None => false,
-                    },
-                    None => states.iter().any(|(_, o)| match &*held(doc, o) {
-                        Object::Stream(stream) => self.stream_paints_opaque(doc, stream),
-                        _ => false,
-                    }),
-                }
-            }
-            _ => true,
+            Object::Dict(states) => self.check_states(doc, annot, states),
+            _ => SquareAppearance::UnknownOpaque,
         }
     }
 
-    fn stream_paints_opaque(&mut self, doc: &Document, stream: &pdfcraft_cos::Stream) -> bool {
+    fn check_states(&mut self, doc: &Document, annot: &Dict, states: &Dict) -> SquareAppearance {
+        let current = annot.get(b"AS").map(|o| held(doc, o));
+        if let Some(name) = current.as_deref().and_then(Object::as_name) {
+            return match states.get(name).map(|o| held(doc, o)) {
+                Some(state) => self.check_state(doc, &state),
+                None => SquareAppearance::Transparent,
+            };
+        }
+        let mut colors = Vec::new();
+        let mut seen = HashSet::new();
+        for (_, o) in states.iter() {
+            let state = held(doc, o);
+            match self.check_state(doc, &state) {
+                SquareAppearance::UnknownOpaque => return SquareAppearance::UnknownOpaque,
+                SquareAppearance::Painted(rgbs) => {
+                    for rgb in rgbs {
+                        if seen.insert(rgb.map(f64::to_bits)) {
+                            colors.push(rgb);
+                        }
+                    }
+                }
+                SquareAppearance::Absent | SquareAppearance::Transparent => {}
+            }
+        }
+        if colors.is_empty() { SquareAppearance::Transparent } else { SquareAppearance::Painted(colors) }
+    }
+
+    fn check_state(&mut self, doc: &Document, state: &Object) -> SquareAppearance {
+        match state {
+            Object::Stream(stream) => self.check_stream(doc, stream),
+            Object::Null => SquareAppearance::Transparent,
+            _ => SquareAppearance::UnknownOpaque,
+        }
+    }
+
+    fn check_stream(&mut self, doc: &Document, stream: &pdfcraft_cos::Stream) -> SquareAppearance {
         let resources = stream.dict.get(b"Resources").map(|o| held(doc, o));
         let empty = Dict::new();
         let resources = resources.as_deref().and_then(Object::as_dict).unwrap_or(&empty);
@@ -1343,9 +1392,22 @@ impl AppearanceCheck {
             let mut gs = Gs::default();
             w.walk_ops(ops(&data), &mut gs, &mut Vec::new(), resources, 1, Some((0, 0)))
         });
-        let opaque = walked.is_err() || !w.out.is_empty() || w.other_paint;
+        let appearance = if walked.is_err() || w.other_paint {
+            SquareAppearance::UnknownOpaque
+        } else if w.out.is_empty() {
+            SquareAppearance::Transparent
+        } else {
+            let mut colors = Vec::new();
+            let mut seen = HashSet::new();
+            for rect in &w.out {
+                if seen.insert(rect.rgb.map(f64::to_bits)) {
+                    colors.push(rect.rgb);
+                }
+            }
+            SquareAppearance::Painted(colors)
+        };
         self.budget = w.budget;
         self.off_layers = w.off_layers;
-        opaque
+        appearance
     }
 }

@@ -1804,6 +1804,136 @@ fn square_cover_follows_what_its_appearance_paints() {
     assert!(findings.is_empty(), "{findings:?}");
 }
 
+/// Builds a one-page PDF with text `SECRET`, annotation `annot` (object 6), optional extra direct
+/// objects (starting at object 7), and an optional stream object, then runs `audit_redactions`.
+fn audit_square_annot(annot: &str, extra_objs: &[&str], stream_obj: Option<(&[u8], &str)>) -> Vec<AuditFinding> {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n");
+    b.add(FONT);
+    b.add(annot);
+    for obj in extra_objs {
+        b.add(obj);
+    }
+    if let Some((data, dict_extra)) = stream_obj {
+        b.add_stream_with(data, dict_extra);
+    }
+    audit_redactions(&open(b.build())).expect("audit must run")
+}
+
+/// #12093: a `/Square` with a normal appearance stream is judged by what that stream paints even
+/// when `/IC` is omitted or carries a different colour, while border-only appearances and hidden
+/// annotations are not flagged.
+#[test]
+fn square_appearance_paints_without_ic_and_overrides_ic() {
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 105 40]";
+
+    // Opaque black, white, or curved-path `/AP /N` over text with NO `/IC` is flagged.
+    for (stream, expected) in [
+        (b"0 g 0 0 105 40 re f\n".as_slice(), FindingKind::CoveredText),
+        (b"1 g 0 0 105 40 re f\n".as_slice(), FindingKind::HiddenUnderWhite),
+        (b"0 g 10 0 m 50 -5 90 5 100 20 c 90 35 50 45 10 40 c 0 20 l h f\n".as_slice(), FindingKind::CoveredText),
+    ] {
+        let findings = audit_square_annot("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /AP << /N 7 0 R >> >>", &[], Some((stream, form)));
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].kind, expected);
+        assert_eq!(findings[0].covered_text, "SECRET");
+    }
+
+    // Painted `/AP /N` colour overrides `/IC`: dark `/AP /N` overrides light/white `/IC`, white
+    // `/AP /N` overrides dark `/IC`, and light gray `/AP /N` over black text is not flagged.
+    for (ic, stream, expected) in [
+        ("/IC [0.85 0.85 0.85]", b"0 0 0 rg 0 0 105 40 re f\n".as_slice(), Some(FindingKind::CoveredText)),
+        ("/IC [1 1 1]", b"0 0 0 rg 0 0 105 40 re f\n".as_slice(), Some(FindingKind::CoveredText)),
+        ("/IC [0 0 0]", b"1 g 0 0 105 40 re f\n".as_slice(), Some(FindingKind::HiddenUnderWhite)),
+        ("/IC [0 0 0]", b"0.85 g 0 0 105 40 re f\n".as_slice(), None),
+    ] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] {ic} /AP << /N 7 0 R >> >>");
+        let findings = audit_square_annot(&annot, &[], Some((stream, form)));
+        let actual = findings.first().map(|f| f.kind.clone());
+        assert_eq!((findings.len(), actual), (usize::from(expected.is_some()), expected), "{ic}: {findings:?}");
+    }
+
+    // Border-only `/AP /N` (stroke, no fill) and Hidden/NoView squares with opaque `/AP /N` are
+    // not flagged.
+    for (extra, stream) in [
+        ("", b"0 G 1 w 0 0 105 40 re S\n".as_slice()),
+        ("/IC [0 0 0]", b"0 G 1 w 0 0 105 40 re S\n".as_slice()),
+        ("/F 2", b"0 g 0 0 105 40 re f\n".as_slice()),
+        ("/F 32", b"0 g 0 0 105 40 re f\n".as_slice()),
+    ] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] {extra} /AP << /N 7 0 R >> >>");
+        let findings = audit_square_annot(&annot, &[], Some((stream, form)));
+        assert!(findings.is_empty(), "{extra}: {findings:?}");
+    }
+
+    // Appearance state subdictionary without `/IC`: follows `/AS`, or checks all states when absent.
+    let audit_states = |as_key: &str| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n");
+        b.add(FONT);
+        b.add(&format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] {as_key} /AP << /N << /On 7 0 R /Off 8 0 R >> >> >>"));
+        b.add_stream_with(b"0 g 0 0 105 40 re f\n", form);
+        b.add_stream_with(b"", form);
+        audit_redactions(&open(b.build())).expect("audit must run")
+    };
+    assert_eq!(audit_states("/AS /On").len(), 1);
+    assert!(audit_states("/AS /Off").is_empty());
+    assert_eq!(audit_states("").len(), 1);
+}
+
+/// #12093: absent or `null` `/AP` or `/AP /N` falls back to `/IC` + `/ca`/`/CA`, while malformed
+/// non-null `/AP` or undecodable `/AP /N` still fails closed.
+#[test]
+fn square_absent_or_null_ap_falls_back_while_malformed_ap_fails_closed() {
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 105 40]";
+
+    // Translucent `/Square` with `/AP null` (direct or indirect), `/AP << >>`, `/AP << /R ... >>`,
+    // or `/AP << /N null >>` (direct or indirect) falls back to `/IC` + `/ca` and is not flagged.
+    for (ap, extras, stream) in [
+        ("/AP null", &[][..], None),
+        ("/AP 7 0 R", &["null"][..], None),
+        ("/AP << >>", &[][..], None),
+        ("/AP << /R 7 0 R >>", &[][..], Some((b"0 g 0 0 105 40 re f\n".as_slice(), form))),
+        ("/AP << /N null >>", &[][..], None),
+        ("/AP << /N 7 0 R >>", &["null"][..], None),
+    ] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.3 {ap} >>");
+        let findings = audit_square_annot(&annot, extras, stream);
+        assert!(findings.is_empty(), "translucent fallback for {ap}: {findings:?}");
+    }
+
+    // Opaque `/Square` (`/IC [0 0 0]`, `/ca 1.0`) with `/AP null` or `/AP << >>` falls back and is
+    // still flagged.
+    for ap in ["/AP null", "/AP << >>", "/AP << /N null >>"] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 1.0 {ap} >>");
+        let findings = audit_square_annot(&annot, &[], None);
+        assert_eq!(findings.len(), 1, "opaque fallback for {ap}: {findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    }
+
+    // Malformed non-null `/AP` or `/AP /N`, and undecodable `/AP /N` streams, still fail closed
+    // even with `/ca 0.3` and without `/IC`.
+    for (annot, stream) in [
+        ("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.3 /AP 42 >>", None),
+        ("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /AP 42 >>", None),
+        ("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /ca 0.3 /AP << /N 42 >> >>", None),
+        (
+            "<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /AP << /N 7 0 R >> >>",
+            Some((b"not-valid-flate".as_slice(), "/Type /XObject /Subtype /Form /BBox [0 0 105 40] /Filter /FlateDecode")),
+        ),
+    ] {
+        let findings = audit_square_annot(annot, &[], stream);
+        assert_eq!(findings.len(), 1, "fail-closed for {annot}: {findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    }
+}
+
 /// `sc`/`scn` in an ICC-based, CIE-based or Separation space paints a dark cover after a light
 /// fill; so does a space that is not read, which must not keep the light colour.
 #[test]

@@ -283,14 +283,16 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         // hide the text under them (annotations are drawn over the page's content): dark enough
         // against it, or, for a square, white, like a white rectangle in the content.
         for mark in annots(doc, &page.dict)? {
-            let (kind, hides) = match mark.kind {
-                Mark::Redact => (FindingKind::UnappliedMark, None),
-                Mark::Square(rgb) if luminance(rgb) >= WHITE_LUMINANCE => (FindingKind::HiddenUnderWhite, None),
-                Mark::Highlight(rgb) | Mark::Square(rgb) => (FindingKind::CoveredText, Some(rgb)),
-            };
-            if let Some(covered) = budget.hidden_text(&lines, copying, &mark.areas, |line| {
-                mark.areas.iter().any(|a| covers(a, line)) && hides.is_none_or(|rgb| contrast(line.color, rgb) < COVER_CONTRAST)
-            })? {
+            let dark_hit = std::cell::Cell::new(false);
+            let covered = budget.hidden_text(&lines, copying, &mark.areas, |line| {
+                mark.areas.iter().any(|a| covers(a, line)) && mark_hides(&mark.kind, line.color, &dark_hit)
+            })?;
+            if let Some(covered) = covered {
+                let kind = match mark.kind {
+                    Mark::Redact => FindingKind::UnappliedMark,
+                    Mark::Square(SquareCover::Colors { .. }) if !dark_hit.get() => FindingKind::HiddenUnderWhite,
+                    Mark::Highlight(_) | Mark::Square(_) => FindingKind::CoveredText,
+                };
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind, rect: mark.rect, covered_text });
             }
@@ -447,9 +449,69 @@ fn luminance(rgb: [f64; 3]) -> f64 {
 
 /// WCAG contrast ratio between two sRGB colors: 1.0 (identical) to 21.0 (black on white).
 fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let (l1, l2) = (luminance(a), luminance(b));
+    contrast_lum(luminance(a), luminance(b))
+}
+
+/// WCAG contrast ratio between two relative luminances.
+fn contrast_lum(l1: f64, l2: f64) -> f64 {
     let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
     (hi + 0.05) / (lo + 0.05)
+}
+
+/// Whether any sorted cover luminance in `lums` has WCAG contrast below [`COVER_CONTRAST`]
+/// against `text_lum`. Contrast is minimized at the nearest luminance on either side.
+fn hides_luminance(text_lum: f64, lums: &[f64]) -> bool {
+    let idx = lums.partition_point(|&l| l < text_lum);
+    let right = lums.get(idx).is_some_and(|&l| contrast_lum(text_lum, l) < COVER_CONTRAST);
+    let left = idx.checked_sub(1).and_then(|i| lums.get(i)).is_some_and(|&l| contrast_lum(text_lum, l) < COVER_CONTRAST);
+    right || left
+}
+
+/// Whether `mark` hides text of `text_color` by colour contrast (or unconditionally for `/Redact`,
+/// white `/Square`, or an unreadable/non-rectangular `/Square` appearance). Sets `dark_hit` when
+/// a non-white colour hides the text, so a `/Square` that paints both white and dark colours
+/// reports [`FindingKind::CoveredText`] when a dark colour hides the line.
+fn mark_hides(mark: &Mark, text_color: [f64; 3], dark_hit: &std::cell::Cell<bool>) -> bool {
+    match mark {
+        Mark::Redact | Mark::Square(SquareCover::Unknown) => true,
+        Mark::Highlight(rgb) => contrast(text_color, *rgb) < COVER_CONTRAST,
+        Mark::Square(SquareCover::Colors { lums, white }) => {
+            if hides_luminance(luminance(text_color), lums) {
+                dark_hit.set(true);
+                true
+            } else {
+                *white
+            }
+        }
+    }
+}
+
+/// How an opaque `/Square` annotation covers the text under it.
+enum SquareCover {
+    /// Known opaque colours (from `/AP /N`, or from `/IC` when no normal appearance exists):
+    /// sorted WCAG luminances below [`WHITE_LUMINANCE`], and whether any painted colour is white.
+    Colors { lums: Vec<f64>, white: bool },
+    /// Malformed, undecodable, or non-rectangular opaque appearance (curved path, image, shading):
+    /// fail closed as a dark cover over any text under `/Rect`.
+    Unknown,
+}
+
+impl SquareCover {
+    fn from_colors(rgbs: impl IntoIterator<Item = [f64; 3]>) -> Self {
+        let mut lums = Vec::new();
+        let mut white = false;
+        for rgb in rgbs {
+            let lum = luminance(rgb);
+            if lum >= WHITE_LUMINANCE {
+                white = true;
+            } else {
+                lums.push(lum);
+            }
+        }
+        lums.sort_by(f64::total_cmp);
+        lums.dedup();
+        Self::Colors { lums, white }
+    }
 }
 
 /// An annotation the audit looks at.
@@ -457,8 +519,8 @@ enum Mark {
     Redact,
     /// An opaque highlight, with its color.
     Highlight([f64; 3]),
-    /// An opaque filled square, with its interior color (`/IC`).
-    Square([f64; 3]),
+    /// An opaque filled square, judged by its normal appearance or `/IC`.
+    Square(SquareCover),
 }
 
 struct Annot {
@@ -510,28 +572,15 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
             }
             Some(rgb.map(|v| v.clamp(0.0, 1.0)))
         };
-        let alpha = |key: &[u8]| dict.get(key).and_then(|a| doc.resolve(a).as_f64());
         let kind = match subtype(doc, dict)?.as_deref() {
             Some(b"Redact") => Mark::Redact,
-            Some(b"Highlight") => match opaque(b"C", alpha(b"CA").unwrap_or(1.0)) {
+            Some(b"Highlight") => match opaque(b"C", annot_alpha(doc, dict, b"CA").unwrap_or(1.0)) {
                 Some(rgb) if drawn => Mark::Highlight(rgb),
                 _ => continue,
             },
-            Some(b"Square") => {
-                // With an appearance stream, what that paints is what shows: its own opacity
-                // decides, not the annotation's keys. Without one, the fill's opacity is `/ca`,
-                // or `/CA` when `/ca` is absent; `/CA` alone is then for the border (as
-                // pdfcraft-annot reads the pair).
-                let fill_alpha = if dict.get(b"AP").is_some() {
-                    let checker = appearances.get_or_insert_with(|| cover::AppearanceCheck::new(doc));
-                    if checker.paints_opaque(doc, dict) { 1.0 } else { 0.0 }
-                } else {
-                    alpha(b"ca").or_else(|| alpha(b"CA")).unwrap_or(1.0)
-                };
-                match opaque(b"IC", fill_alpha) {
-                    Some(rgb) if drawn => Mark::Square(rgb),
-                    _ => continue,
-                }
+            Some(b"Square") if drawn => {
+                let Some(cover) = square_cover(doc, dict, &mut appearances, |a| opaque(b"IC", a)) else { continue };
+                Mark::Square(cover)
             }
             _ => continue,
         };
@@ -565,6 +614,36 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
         }
     }
     Ok(out)
+}
+
+fn annot_alpha(doc: &Document, dict: &Dict, key: &[u8]) -> Option<f64> {
+    dict.get(key).and_then(|a| doc.resolve(a).as_f64())
+}
+
+/// What a drawn `/Square` annotation covers: with a normal appearance stream, what that stream
+/// paints (its own opacity and painted colours, ignoring `/IC`, `/ca` and `/CA`); without one
+/// (`/AP` absent or `null`, or `/AP` dict without `/N` or with `/N null`), `/IC` with `/ca`
+/// (falling back to `/CA` when `/ca` is absent, as pdfcraft-annot reads the pair).
+fn square_cover(
+    doc: &Document,
+    dict: &Dict,
+    appearances: &mut Option<cover::AppearanceCheck>,
+    fallback_ic: impl FnOnce(f64) -> Option<[f64; 3]>,
+) -> Option<SquareCover> {
+    let appearance = if dict.get(b"AP").is_some() {
+        appearances.get_or_insert_with(|| cover::AppearanceCheck::new(doc)).check(doc, dict)
+    } else {
+        cover::SquareAppearance::Absent
+    };
+    match appearance {
+        cover::SquareAppearance::Absent => {
+            let fill_alpha = annot_alpha(doc, dict, b"ca").or_else(|| annot_alpha(doc, dict, b"CA")).unwrap_or(1.0);
+            fallback_ic(fill_alpha).map(|rgb| SquareCover::from_colors([rgb]))
+        }
+        cover::SquareAppearance::Transparent => None,
+        cover::SquareAppearance::Painted(rgbs) => Some(SquareCover::from_colors(rgbs)),
+        cover::SquareAppearance::UnknownOpaque => Some(SquareCover::Unknown),
+    }
 }
 
 /// The `/Subtype` name of `dict`, following an indirect reference. A reference that cannot be
