@@ -443,9 +443,14 @@ fn advanced_section(d: &PrintDraft) -> PrintSection {
                 "note.black_only",
                 tl!("Prints the pages as pure black and white pictures: everything that isn't white comes out solid black, with no grey screen."),
             ),
+            check("match_printer", lbl(tl!("Match printer resolution")), d.match_printer),
+            note(
+                "note.match_printer",
+                tl!("In the preview window, draws the part in view as finely as the printer prints, up to 1200 dpi, once the view is still. Fine drawings of heavy pages take time and memory."),
+            ),
         ],
     )
-    .folded(d.as_image || d.black_only)
+    .folded(d.as_image || d.black_only || d.match_printer)
 }
 
 /// The values of every row the draft decides.
@@ -475,6 +480,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("content", id_of(&CONTENT, d.content));
     f.set("as_image", d.as_image);
     f.set("black_only", d.black_only);
+    f.set("match_printer", d.match_printer);
     f.set("dpi", (d.dpi.round() as u32).to_string());
     f.set("paper", d.paper_name());
     f.set("custom_open", d.custom_new.is_some());
@@ -647,6 +653,11 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(v) = f.bool("black_only")
     {
         d.black_only = v;
+    }
+    if on("match_printer")
+        && let Some(v) = f.bool("match_printer")
+    {
+        d.match_printer = v;
     }
     if on("dpi")
         && let Some(v) = text("dpi").and_then(|t| t.parse::<f64>().ok()).filter(|v| IMAGE_DPI.contains(v))

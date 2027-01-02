@@ -85,6 +85,9 @@ pub struct PrintDraft {
     pub dpi: f64,
     /// Print colours as black: the pages go as pure black and white pictures at `dpi`.
     pub black_only: bool,
+    /// Match printer resolution: the preview window draws the part in view up to the printer's resolution. Off by
+    /// default and not kept with the settings, since a fine drawing of a heavy page takes time and memory.
+    pub match_printer: bool,
     /// Index into the paper list: the standard sizes, then `custom_papers`.
     pub paper: usize,
     /// Paper sizes added with Custom…, kept with the settings.
@@ -169,6 +172,7 @@ impl Default for PrintDraft {
             content: Content::DocumentAndMarkups,
             as_image: false,
             black_only: false,
+            match_printer: false,
             dpi: 300.0,
             paper: 0,
             custom_papers: Vec::new(),
