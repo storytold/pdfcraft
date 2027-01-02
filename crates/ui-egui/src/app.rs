@@ -282,6 +282,7 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             file_panels: None,
             settings: None,
+            settings_save: Default::default(),
             dialogs: craft::ui::dialog::DialogHost::new(),
             prompts: Default::default(),
             preferences: None,
@@ -820,8 +821,10 @@ impl eframe::App for PdfCraftApp {
         self.save_settings();
     }
 
-    /// Starts an update that waits for the exit. On macOS the process ends before the app is dropped.
+    /// Finishes a save that is still due, and starts an update that waits for the exit. On macOS the process ends before the app is dropped.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.finish_settings();
         #[cfg(not(target_arch = "wasm32"))]
         if !crate::settings::is_nightly() {
             self.updater.start_pending_update();
@@ -962,6 +965,10 @@ impl PdfCraftApp {
         self.reopen_returned_rename(ctx);
         self.settle_presign(ctx);
         self.sync_titles(ctx);
+        // A hidden window draws nothing: this is the end of its pass.
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.settings_tick(ctx, web_time::Instant::now());
+        }
     }
 
     fn ui_unguarded(&mut self, ui: &mut egui::Ui) {
@@ -1024,6 +1031,9 @@ impl PdfCraftApp {
         // Addresses `open_url` queued: the runtime opens them in the browser.
         for url in self.pending_urls.drain(..) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+        if !ctx.will_discard() {
+            self.settings_tick(&ctx, web_time::Instant::now());
         }
     }
 
