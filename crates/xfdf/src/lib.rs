@@ -270,8 +270,9 @@ fn csv_text(cell: String) -> String {
 }
 
 // Inspect the first logical record: tabs within quoted CSV cells are data. A quote
-// in the middle of an unquoted TSV name stays literal, as in the TSV reader.
-fn has_tab_delimiter(text: &str) -> bool {
+// in the middle of an unquoted TSV name stays literal, as in the TSV reader. `delimiters` are the
+// characters a quoted CSV cell can start after.
+fn has_tab_delimiter(text: &str, delimiters: &[char]) -> bool {
     let mut quoted = false;
     let mut cell_start = true;
     let mut chars = text.chars().peekable();
@@ -286,7 +287,7 @@ fn has_tab_delimiter(text: &str) -> bool {
             }
             '\t' if !quoted => return true,
             '\r' | '\n' if !quoted => return false,
-            ',' if !quoted => cell_start = true,
+            c if !quoted && delimiters.contains(&c) => cell_start = true,
             _ => cell_start = false,
         }
     }
@@ -294,8 +295,42 @@ fn has_tab_delimiter(text: &str) -> bool {
     quoted && text.lines().next().is_some_and(|line| line.contains('\t'))
 }
 
-/// Form data from XML, CSV or tab-delimited text.
-fn import_table(doc: &mut Document, text: &str) -> Result<Report, DataError> {
+/// Whether `text` is tab-delimited. A tab in quotes that start after a semicolon is data of a CSV
+/// cell, unless the tabs give one of the form's field names: a field name can hold `;"` itself.
+fn is_tab_delimited(doc: &Document, text: &str) -> bool {
+    if has_tab_delimiter(text, &[',', ';']) {
+        return true;
+    }
+    has_tab_delimiter(text, &[','])
+        && text.lines().next().is_some_and(|head| {
+            let names: HashSet<String> = head.split('\t').map(|name| csv_text(name.to_string())).collect();
+            pdfcraft_forms::fields(doc).iter().any(|f| names.contains(&f.name))
+        })
+}
+
+/// The character between the cells of CSV `text`: a comma when every name it gives in the first
+/// record is one of the form's fields, else a semicolon if that finds more of them. Spreadsheet
+/// programs set up for a decimal comma write CSV with semicolons.
+fn csv_delimiter(doc: &Document, text: &str) -> char {
+    let fields = pdfcraft_forms::fields(doc);
+    let known: HashSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+    let found = |delimiter: char| {
+        let (mut count, mut all) = (0, 0);
+        craft_csv::parse_records(text, delimiter, '"', usize::MAX, |head| {
+            let blank = matches!(head.as_slice(), [only] if only.is_empty());
+            all = head.len();
+            count = head.into_iter().filter(|name| known.contains(csv_text(name.clone()).as_str())).count();
+            blank
+        });
+        (count, all)
+    };
+    let (commas, all) = found(',');
+    if commas < all && found(';').0 > commas { ';' } else { ',' }
+}
+
+/// Form data from XML, CSV or tab-delimited text. `utf8` is false when the file isn't UTF-8 and
+/// `text` has U+FFFD for what couldn't be read.
+fn import_table(doc: &mut Document, text: &str, utf8: bool) -> Result<Report, DataError> {
     let mut report = Report::default();
     let t = text.trim_start_matches('\u{feff}');
     let values: Vec<(String, Vec<String>)> = if t.trim_start().starts_with('<') {
@@ -308,10 +343,15 @@ fn import_table(doc: &mut Document, text: &str) -> Result<Report, DataError> {
                 (name, vec![el_text(c)])
             })
             .collect()
-    } else if has_tab_delimiter(t) {
+    } else if is_tab_delimited(doc, t) {
         tab_delimited(t)?
     } else {
-        // CSV with quotes: a quoted value may hold commas, doubled quotes and line breaks.
+        let delimiter = csv_delimiter(doc, t);
+        // Spreadsheet programs that write semicolons often save in the system's legacy code page.
+        if delimiter == ';' && !utf8 {
+            return Err(DataError::Malformed("it isn't UTF-8 text; save it again as CSV UTF-8".into()));
+        }
+        // CSV with quotes: a quoted value may hold delimiters, doubled quotes and line breaks.
         let mut records: Vec<(Vec<String>, bool)> = Vec::new();
         let mut record = Vec::new();
         let mut cur = String::new();
@@ -328,7 +368,7 @@ fn import_table(doc: &mut Document, text: &str) -> Result<Report, DataError> {
                     quoted = !quoted;
                     has_quotes = true;
                 }
-                ',' if !quoted => record.push(std::mem::take(&mut cur)),
+                c if c == delimiter && !quoted => record.push(std::mem::take(&mut cur)),
                 '\r' if !quoted && chars.peek() == Some(&'\n') => {}
                 '\n' if !quoted => {
                     record.push(std::mem::take(&mut cur));
@@ -377,14 +417,15 @@ fn import_into(doc: &mut Document, bytes: &[u8]) -> Result<Report, DataError> {
         import_fdf(doc, bytes)?
     } else {
         let text = String::from_utf8_lossy(bytes);
+        let utf8 = matches!(text, std::borrow::Cow::Borrowed(_));
         let t = text.trim_start_matches('\u{feff}').trim_start();
         if t.starts_with("<?xml") || t.starts_with("<xfdf") || t.starts_with('<') {
             match import_xfdf(doc, t) {
-                Err(DataError::UnknownFormat) => import_table(doc, t)?,
+                Err(DataError::UnknownFormat) => import_table(doc, t, utf8)?,
                 other => other?,
             }
         } else {
-            import_table(doc, &text)?
+            import_table(doc, &text, utf8)?
         }
     };
     if report.comments == 0 && report.fields == 0 && report.rejected.is_empty() {
