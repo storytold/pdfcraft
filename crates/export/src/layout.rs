@@ -280,6 +280,49 @@ fn para_level(runs: &[Run], body: f64) -> u8 {
     runs.iter().filter(|r| !marker(r)).map(|r| level(r.block, body)).min().unwrap_or(0)
 }
 
+/// Whether the paragraph can be a heading at body size, where only bold type marks one: a line without a
+/// letter ("100" in a table) is none.
+fn large_or_worded(runs: &[Run], body: f64) -> bool {
+    runs.iter().any(|r| r.block.size >= body * 1.25 || r.block.text.chars().any(char::is_alphabetic))
+}
+
+/// The widest gap between a section number and its title, in the number's font sizes: a tab or two.
+const TITLE_GAP: f64 = 8.0;
+
+/// Paragraphs one page may look through for section number titles; past it a number is no section
+/// number, so a hostile page of many bold numbers stays quick.
+const TITLE_BUDGET: usize = 4_000_000;
+
+/// Whether paragraph `i` is the number of the heading beside it: "2.1.2", with the next paragraph on
+/// its line, a tab away, a worded heading. Each search spends the page's paragraphs from `budget`; a
+/// search the budget cannot pay for finds nothing.
+pub(crate) fn numbers_a_heading(paragraphs: &[Vec<Run>], i: usize, body: f64, budget: &mut usize) -> bool {
+    let Some(number) = paragraphs.get(i).filter(|runs| para_level(runs, body) > 0) else { return false };
+    let (Some(from), Some(to)) = (number.first().map(|r| r.block), number.last().map(|r| r.block)) else { return false };
+    let text: String = number.iter().map(|r| r.text.as_str()).collect();
+    let text = text.trim().trim_end_matches(['.', ')']);
+    if !text.split('.').all(|part| (1..=2).contains(&part.chars().count()) && part.chars().all(char::is_numeric)) {
+        return false;
+    }
+    let Some(left) = budget.checked_sub(paragraphs.len()) else { return false };
+    *budget = left;
+    let ([_, y0, _, y1], x1) = (from.rect, to.rect[2]);
+    let on_line = |b: &Block| {
+        let [left, bottom, _, top] = b.rect;
+        left >= x1 - 1.0 && top.min(y1) - bottom.max(y0) > 0.5 * (top - bottom).min(y1 - y0)
+    };
+    paragraphs
+        .iter()
+        .filter_map(|runs| Some((runs, runs.first()?.block)))
+        .filter(|(_, first)| on_line(first))
+        .min_by(|(_, a), (_, b)| a.rect[0].total_cmp(&b.rect[0]))
+        .is_some_and(|(title, first)| {
+            first.rect[0] - x1 <= TITLE_GAP * from.size
+                && title.iter().any(|r| r.block.text.chars().any(char::is_alphabetic))
+                && para_level(title, body) > 0
+        })
+}
+
 /// A cell is short: taller blocks are body text (or a multi-column layout), not table cells.
 fn is_cell_like(b: &Block) -> bool {
     (b.rect[3] - b.rect[1]) <= b.size * 5.0 && !b.text.trim().is_empty()
@@ -748,12 +791,17 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
         let (tables, consumed) = tables(&p.blocks, &p.rules);
         // A paragraph sits where its first run does: its other runs follow along its line and the
         // lines it wraps onto.
-        let mut parts: Vec<([f64; 4], f64, Item)> = flowing_paragraphs(&p.blocks, &consumed, body)
+        let flowing = flowing_paragraphs(&p.blocks, &consumed, body);
+        let mut budget = TITLE_BUDGET;
+        let heads: Vec<bool> =
+            flowing.iter().enumerate().map(|(i, runs)| large_or_worded(runs, body) || numbers_a_heading(&flowing, i, body, &mut budget)).collect();
+        let mut parts: Vec<([f64; 4], f64, Item)> = flowing
             .into_iter()
-            .filter_map(|runs| {
+            .zip(heads)
+            .filter_map(|(runs, head)| {
                 let first = runs.first()?.block;
                 let x1 = runs.iter().map(|r| r.block.rect[2]).fold(first.rect[2], f64::max);
-                let lvl = para_level(&runs, body);
+                let lvl = if head { para_level(&runs, body) } else { 0 };
                 Some(([first.rect[0], first.rect[1], x1, first.rect[3]], first.size, Item::Para(runs, lvl)))
             })
             .collect();
