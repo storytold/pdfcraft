@@ -1,4 +1,4 @@
-use super::common::clean_name;
+use super::common::{clean_name, solid_extent};
 use super::items::{Item, Rounded, Turned};
 use super::{
     Arc, Border, Ctx, Draw, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_IMAGE_BYTES, Node, Para, Rect, SomIndices, Stroke,
@@ -34,11 +34,18 @@ impl Layouter<'_> {
         let inner = rect.inset(&row.common.margin);
         let (cells, _) = self.cells(row, cols, inner.w, &ctx, depth);
         let sibs = SomIndices::of(&row.children);
+        let first = self.item_count();
         for (i, r) in cells {
             if let Some(k) = row.children.get(i) {
                 // Cells stretch to the row height.
                 self.draw_node(k, Rect::new(inner.x + r.x, inner.y, r.w, inner.h), &ctx, depth + 1, sibs.at(i))?;
             }
+        }
+        // The row advances by its own height, so content a cell draws below the content area
+        // is not seen by the flow: reject the single-page retry for it.
+        let bottom = self.cursor().0.bottom();
+        if self.pages.last().and_then(|p| p.items.get(first..)).unwrap_or_default().iter().filter_map(solid_extent).any(|e| e.1 > bottom + 0.01) {
+            self.refit_valid = false;
         }
         Ok(())
     }

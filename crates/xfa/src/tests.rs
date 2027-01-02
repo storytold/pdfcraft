@@ -3611,6 +3611,13 @@ fn single_page_retry_checks_drawn_bounds_inside_a_fixed_height_block() {
         |x| format!(r#"<exclGroup w="100pt" h="20pt"><field name="choice" x="{x}pt" w="10pt" h="10pt"><ui><checkButton/></ui></field></exclGroup>"#);
     assert_eq!(master(&group(80)), "single");
     assert_eq!(master(&group(120)), "normal");
+    let row = |y| {
+        format!(
+            r#"<subform layout="table" columnWidths="1in"><subform layout="row" h="20pt"><subform layout="position" w="1in" h="20pt"><field name="line" y="{y}pt" w="1in" h="20pt"><ui><textEdit/></ui></field></subform></subform></subform>"#
+        )
+    };
+    assert_eq!(master(&row(0)), "single");
+    assert_eq!(master(&row(90)), "normal");
 }
 
 #[test]
