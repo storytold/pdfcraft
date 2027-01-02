@@ -117,6 +117,18 @@ pub(crate) struct XHost {
 }
 
 impl XHost {
+    /// Live peers in document order, including the node itself. Instance indices
+    /// count by name, so they cannot supply the position within this collection.
+    pub(crate) fn class_siblings(&self, idx: usize) -> impl Iterator<Item = usize> + '_ {
+        let node = self.nodes.get(idx);
+        let parent = node.and_then(|n| n.parent).and_then(|p| self.nodes.get(p));
+        parent
+            .into_iter()
+            .flat_map(|p| p.children.iter().copied())
+            .chain(parent.is_none().then_some(idx))
+            .filter(move |&i| self.nodes.get(i).is_some_and(|n| !n.gone && node.is_some_and(|own| n.kind == own.kind)))
+    }
+
     /// The host for a script on `root` (the template's root subform), with `this` at the node
     /// named by `target`. `xfa.form` is a synthetic root whose child is the root subform.
     /// With `reuse`, the flattened form is kept on this thread for the next script given the

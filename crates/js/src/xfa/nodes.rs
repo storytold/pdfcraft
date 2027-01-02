@@ -241,6 +241,11 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "name" => s(&name),
         "somExpression" => s(&som),
         "className" => s(kind.class_name()),
+        "classAll" => {
+            let peers: Vec<_> = host(ctx)?.borrow().class_siblings(idx).collect();
+            list_object(ctx, &peers)?
+        }
+        "classIndex" => host(ctx)?.borrow().class_siblings(idx).position(|i| i == idx).map_or_else(JsValue::null, |i| JsValue::from(i as f64)),
         "index" | "instanceIndex" => JsValue::from(index as f64),
         "presence" => s(&presence),
         "access" => s(&access),

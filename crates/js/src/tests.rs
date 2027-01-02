@@ -1098,6 +1098,22 @@ mod xfa_model {
     }
 
     #[test]
+    fn class_siblings_share_scope_and_order_in_both_languages() {
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let doc = XfaDoc::default();
+        let root = form();
+        let js = r#"var second = xfa.resolveNode("table.row[1]");
+            table._row.removeInstance(0);
+            [price.classIndex, price.classAll.item(0).name, table.classIndex, second.classIndex, second.classAll.length].join("|")"#;
+        let calc = r#"table._row.removeInstance(0)
+            Concat(price.classIndex, "|", price.classAll[0].name, "|", table.classIndex, "|", table.row.classIndex, "|", Count(table.row.classAll[*].amount))"#;
+        for out in [run_xfa(js, &ev, &doc, &root, Limits::default()), crate::formcalc::run_formcalc(calc, &ev, &doc, &root, Limits::default())] {
+            assert_eq!(out.error, None);
+            assert_eq!(out.result.as_deref(), Some("1|qty|1|0|1"));
+        }
+    }
+
+    #[test]
     fn som_descendant_indices_stay_with_the_first_matching_branch() {
         let mut root = form();
         let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
