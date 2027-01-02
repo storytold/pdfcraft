@@ -1024,3 +1024,30 @@ fn assist_speak_reads_its_text_and_attributes() {
     assert_eq!(eval_on(&root, expr, "spoken"), "Say this|toolTip|1|speak");
     assert_eq!(eval_on(&root, "this.assist.speak.value + '|' + this.assist.isPropertySpecified('speak')", "plain"), "|false");
 }
+
+#[test]
+fn escaped_periods_select_named_properties_inside_a_description() {
+    let desc = p(
+        "desc",
+        &[],
+        vec![
+            t("text", &[("name", "part.number")], "first"),
+            t("text", &[("name", "part.number")], "second"),
+            t("text", &[("name", "number")], "other"),
+        ],
+    );
+    let mut root = form();
+    root.children.push(node("parts", XfaKind::Field, &[], vec![desc]));
+    let o = go_on(
+        &root,
+        r#"
+        var all = this.resolveNodes('desc.part\\.number[*]');
+        [all.length, this.desc.resolveNode('part\\.number[1]').value,
+         this.resolveNode('desc.part\\.number').value,
+         this.desc.resolveNode('part.number') === null].join('|')
+    "#,
+        "parts",
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("2|second|first|true"));
+}

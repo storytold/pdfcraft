@@ -94,6 +94,11 @@ pub(super) fn som_segments(expr: &str, split_indexes: bool) -> impl Iterator<Ite
     })
 }
 
+/// Decode literal periods only after separating a step from its neighbours and index.
+pub(super) fn som_name(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.contains(r"\.") { name.replace(r"\.", ".").into() } else { name.into() }
+}
+
 /// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
 /// `parent`, `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
 pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
@@ -122,14 +127,8 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
         rest = rest.trim_start_matches('.');
         let end = som_segments(rest, true).next().map_or(rest.len(), str::len);
         let (name, after) = rest.split_at(end);
-        let name = name.trim();
-        let unescaped;
-        let name = if name.contains(r"\.") {
-            unescaped = name.replace(r"\.", ".");
-            unescaped.as_str()
-        } else {
-            name
-        };
+        let decoded = som_name(name.trim());
+        let name = decoded.as_ref();
         let (index, after) = match after.strip_prefix('[') {
             Some(a) => {
                 let close = a.find(']').unwrap_or(a.len());
