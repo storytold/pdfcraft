@@ -1478,15 +1478,19 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
     // Only the XDP packet can set the default, never a similarly named node in the data.
-    let config_locale = (root.tag_name().name() == "xdp")
-        .then(|| child(root, "config"))
-        .flatten()
-        .and_then(|c| child(c, "common"))
-        .and_then(|c| child(c, "locale"))
-        .and_then(|n| n.text())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 64)
-        .map(str::to_owned);
+    // Designer writes it under `acrobat/common` or `present/common`; a bare `common` is the last
+    // fallback. The first of those with a usable value wins.
+    let config_locale = (root.tag_name().name() == "xdp").then(|| child(root, "config")).flatten().and_then(|config| {
+        [child(config, "acrobat"), child(config, "present"), Some(config)]
+            .into_iter()
+            .flatten()
+            .filter_map(|parent| child(parent, "common"))
+            .filter_map(|common| child(common, "locale"))
+            .filter_map(|n| n.text())
+            .map(str::trim)
+            .find(|s| !s.is_empty() && s.len() <= 64)
+            .map(str::to_owned)
+    });
     let mut tpl = Template {
         root: root_sf,
         config_locale,

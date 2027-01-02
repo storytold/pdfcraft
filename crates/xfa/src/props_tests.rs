@@ -268,3 +268,35 @@ fn a_saved_tooltip_keeps_the_property_limits() {
     // Within the text limit by itself, past it with the tags beside it.
     assert_eq!(restored(0, &"x".repeat(MAX_OBJECT_PROP_BYTES)), (None, None));
 }
+
+/// The default locale is read from the config packet's `acrobat/common`, then `present/common`,
+/// then `common`; an empty or over-long one is skipped, and only an XDP's packet counts.
+#[test]
+fn the_config_locale_is_found_where_designer_writes_it() {
+    let locale = |config: &str| {
+        let xml = format!(r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">{config}{}</xdp:xdp>"#, template(""));
+        parse(&xml).expect("parses").0.config_locale
+    };
+    let cfg = |inner: &str| format!(r#"<config xmlns="http://www.xfa.org/schema/xci/3.0/">{inner}</config>"#);
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(locale(&cfg("<acrobat><common><locale> en_GB </locale></common></acrobat>")), some("en_GB"));
+    assert_eq!(locale(&cfg("<present><common><locale>en_GB</locale></common></present>")), some("en_GB"));
+    assert_eq!(locale(&cfg("<common><locale>en_GB</locale></common>")), some("en_GB"));
+    assert_eq!(
+        locale(&cfg(
+            "<common><locale>fr_FR</locale></common><present><common><locale>de_DE</locale></common></present><acrobat><common><locale>en_GB</locale></common></acrobat>"
+        )),
+        some("en_GB")
+    );
+    assert_eq!(
+        locale(&cfg("<acrobat><common><locale> </locale></common></acrobat><present><common><locale>en_GB</locale></common></present>")),
+        some("en_GB")
+    );
+    let long = "x".repeat(65);
+    assert_eq!(
+        locale(&cfg(&format!("<acrobat><common><locale>{long}</locale></common></acrobat><common><locale>en_GB</locale></common>"))),
+        some("en_GB")
+    );
+    assert_eq!(locale(&cfg("<acrobat><common/></acrobat>")), None);
+    assert_eq!(locale(""), None);
+}
