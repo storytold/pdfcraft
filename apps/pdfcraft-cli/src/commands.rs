@@ -70,6 +70,7 @@ pub(crate) fn info(args: &[String]) -> Result<(), CliError> {
         "encrypted": info.encrypted, "tagged": info.tagged, "javascript": info.has_javascript,
         "pdfa": declared.pdfa.as_ref().map(|(part, conformance)| format!("PDF/A-{part}{}", conformance.to_lowercase())),
         "pdfua": declared.pdfua,
+        "pdfe": declared.pdfe,
         "output_intents": declared.output_intents,
         "xfa": info.xfa.map(|x| match x { pdfcraft_render::Xfa::Static => "static", pdfcraft_render::Xfa::Dynamic => "dynamic" }),
         "xfa_layout": xfa_layout,
