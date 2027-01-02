@@ -30,6 +30,11 @@ spool::submit(&pdf, &spool::Job { printer: None, copies: 2, ..Default::default()
   fold by its place from the outside times the creep (points per sheet, up to `MAX_CREEP`),
   clipped at the fold. Headless: `doc_print` with `layout: "booklet"` and `creep`.
 - **Poster**: tile scale, overlap shared by neighbouring tiles, cut marks.
+  Tile labels (page, row and column above each sheet) take their wording from
+  `Settings::label_template`. The printed sheet uses a standard 14 font in WinAnsi, so only
+  ASCII, Latin-1 and the common typographic marks print. A translation with any other character
+  (Cyrillic, Greek, CJK, Arabic and so on) prints the English label instead, never `?`. The
+  preview applies the same rule, so it shows what will print.
 - **Comments & forms**: document, + markups, + stamps, or form fields only; annotations print
   only with their Print flag, drawn from their appearance streams (Algorithm 8.1).
   Existing Link appearances are document content in the first three modes; Link appearances
@@ -116,7 +121,7 @@ In a browser there is no spooler: the app (`pdfcraft-ui-egui`'s `web_print`) dra
 PDF's sheets with PdfCraft's renderer and prints them through the browser's print dialog, which
 sets copies, two-sided printing and colour. This crate stays free of web APIs.
 
-Not yet: poster labels, PostScript output, colour conversion for
+Not yet: PostScript output, colour conversion for
 grayscale.
 
 ## Architectural sheets and scale
