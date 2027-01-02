@@ -179,6 +179,8 @@ impl Session {
         doc.xfa_exited.clear();
         doc.generation += 1;
         doc.content_generation += 1;
+        doc.doc_attachments_generation += 1;
+        doc.annot_attachments_generation += 1;
         Self::refresh(doc).inspect_err(|_| Self::show_released(doc))?;
         // Reverting reopens the saved file, in a fresh realm: its opening scripts run again,
         // as they do on opening it (#269).
@@ -200,8 +202,15 @@ impl Session {
         if doc.js_runtime.lock().map_err(|_| OpenError::Invalid("script runtime unavailable".into()))?.is_executing() {
             return Err(OpenError::Invalid("a script is still running in this document; retry the reload once it finishes".into()));
         }
-        let (name, path, generation, content_generation, reload_generation) =
-            (doc.name.clone(), doc.path.clone(), doc.generation, doc.content_generation, doc.reload_generation);
+        let (name, path, generation, content_generation, doc_attachments_generation, annot_attachments_generation, reload_generation) = (
+            doc.name.clone(),
+            doc.path.clone(),
+            doc.generation,
+            doc.content_generation,
+            doc.doc_attachments_generation,
+            doc.annot_attachments_generation,
+            doc.reload_generation,
+        );
         let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
         let new_id = self.open(name, path, bytes, password.as_deref())?;
         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
@@ -219,6 +228,8 @@ impl Session {
         // Caches keyed by the edit generation (edit lines, images, measurements) must see a new one.
         doc.generation = generation + 1;
         doc.content_generation = content_generation + 1;
+        doc.doc_attachments_generation = doc_attachments_generation + 1;
+        doc.annot_attachments_generation = annot_attachments_generation + 1;
         doc.reload_generation = reload_generation + 1;
         // `open` pushed the new version last, so the old one is still at `old`.
         *self.docs.get_mut(old).ok_or_else(|| OpenError::Invalid("the document is not open".into()))? = doc;
@@ -452,6 +463,7 @@ impl Session {
         let doc = self.doc_mut(id)?;
         // A signature fixes the pages: a recognition that started before it must not add its words after it.
         doc.content_generation += 1;
+        doc.annot_attachments_generation += 1;
         if let Some(e) = doc.editor.as_mut() {
             e.undo.clear();
             e.redo.clear();

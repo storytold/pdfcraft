@@ -997,6 +997,53 @@ fn attachments_of_both_kinds_are_listed_and_extracted() {
     );
 }
 
+#[test]
+fn attachments_with_same_decoded_key_extract_their_own_bytes() {
+    const SAME_KEY: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /Collection << /Type /Collection /D <FEFF0041> >> /Names << /EmbeddedFiles << /Names [(A) 5 0 R <FEFF0041> 7 0 R () 9 0 R null 11 0 R] >> >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [12 0 R 13 0 R] >> endobj
+4 0 obj << /Type /EmbeddedFile /Length 5 >> stream
+first
+endstream endobj
+5 0 obj << /Type /Filespec /F (first.txt) /UF (first.txt) /EF << /F 4 0 R >> >> endobj
+6 0 obj << /Type /EmbeddedFile /Length 6 >> stream
+second
+endstream endobj
+7 0 obj << /Type /Filespec /F (second.txt) /UF (second.txt) /EF << /F 6 0 R >> >> endobj
+8 0 obj << /Type /EmbeddedFile /Length 5 >> stream
+empty
+endstream endobj
+9 0 obj << /Type /Filespec /F (empty.txt) /UF (empty.txt) /EF << /F 8 0 R >> >> endobj
+10 0 obj << /Type /EmbeddedFile /Length 6 >> stream
+nonkey
+endstream endobj
+11 0 obj << /Type /Filespec /F (nonkey.txt) /UF (nonkey.txt) /EF << /F 10 0 R >> >> endobj
+12 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] >> >> endobj
+13 0 obj << /Type /Annot /Subtype /Link /Rect [10 0 20 10] /A << /S /GoToE /T << /R /C /N <FEFF0041> >> /D [0 /Fit] >> >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let bytes = Arc::new(SAME_KEY.to_vec());
+    let info = inspect(bytes.clone(), None).expect("opens");
+    assert_eq!(info.attachments.len(), 4);
+    assert_eq!(attachment_data(&bytes, None, &info.attachments[0]).as_deref(), Ok(&b"first"[..]));
+    assert_eq!(attachment_data(&bytes, None, &info.attachments[1]).as_deref(), Ok(&b"second"[..]));
+    assert_eq!(attachment_data(&bytes, None, &info.attachments[2]).as_deref(), Ok(&b"empty"[..]));
+    assert_eq!(attachment_data(&bytes, None, &info.attachments[3]).as_deref(), Ok(&b"nonkey"[..]));
+    // Portfolio /D <FEFF0041> selects the UTF-16BE entry, not (A).
+    assert_eq!(info.portfolio.as_ref().and_then(|p| p.initial), Some(1));
+    // Embedded Go-To links preserve raw /N bytes so each targets its own attachment.
+    let targets: Vec<_> = info
+        .links
+        .iter()
+        .map(|l| match &l.target {
+            LinkTarget::EmbeddedGoTo { source, .. } => source.find_in(&info.attachments).map(|a| a.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets, [Some("first.txt"), Some("second.txt")]);
+}
+
 const LAYERS: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R 7 0 R] /D << /OFF [6 0 R] /RBGroups [[5 0 R 6 0 R] [7 0 R] 8 0 R] >> >> >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
@@ -1758,8 +1805,14 @@ fn embedded_file_keys_sharing_a_long_string_keep_it_within_a_budget() {
     let doc = Document::load_mem(pdf.as_bytes()).expect("loads");
     let mut info = DocInfo::default();
     Inspector::new(&doc).fill(&mut info);
-    let kept: usize =
-        info.attachments.iter().map(|a| a.name.len() + if let AttachmentSource::Document { key } = &a.source { key.len() } else { 0 }).sum();
+    let kept: usize = info
+        .attachments
+        .iter()
+        .map(|a| {
+            a.name.len()
+                + if let AttachmentSource::Document { key, raw_key } = &a.source { key.len() + raw_key.as_deref().map_or(0, <[u8]>::len) } else { 0 }
+        })
+        .sum();
     assert!(!info.attachments.is_empty());
     // Past the budget an attachment still has the generic name.
     let generic = info.attachments.len() * "attachment".len();
@@ -2465,7 +2518,7 @@ fn links_read_embedded_go_to_actions_to_attached_pdfs() {
         targets,
         [
             embedded(
-                &AttachmentSource::Document { key: "inner.pdf".into() },
+                &AttachmentSource::Document { key: "inner.pdf".into(), raw_key: Some(b"inner.pdf".to_vec()) },
                 RemoteDestination::Page { page: 2, view: DestView::FitH { top: Some(100.0) } },
                 Some(true)
             ),
@@ -3149,7 +3202,7 @@ fn bookmark_actions_are_read_as_links_read_them() {
                 None,
                 Top,
                 Some(LinkTarget::EmbeddedGoTo {
-                    source: AttachmentSource::Document { key: "inner.pdf".into() },
+                    source: AttachmentSource::Document { key: "inner.pdf".into(), raw_key: Some(b"inner.pdf".to_vec()) },
                     destination: RemoteDestination::Page { page: 1, view: Fit },
                     new_window: None
                 })

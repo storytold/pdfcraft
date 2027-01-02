@@ -286,7 +286,7 @@ impl PdfCraftApp {
     /// PDF, and otherwise offered to save. Other files aren't launched in other programs.
     fn open_script_attachment(&mut self, ctx: &egui::Context, id: DocId, name: &str, open: bool) {
         let Some(doc) = self.session.get(id) else { return };
-        let keyed = |a: &pdfcraft_render::Attachment| matches!(&a.source, pdfcraft_render::AttachmentSource::Document { key } if key == name);
+        let keyed = |a: &pdfcraft_render::Attachment| matches!(&a.source, pdfcraft_render::AttachmentSource::Document { key, .. } if key == name);
         let index = doc.info.attachments.iter().position(keyed).or_else(|| doc.info.attachments.iter().position(|a| a.name == name));
         let Some(i) = index else {
             // The name is the form's own text: shortened, as file names are elsewhere.

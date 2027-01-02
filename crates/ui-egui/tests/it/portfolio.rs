@@ -233,7 +233,7 @@ fn a_deleted_attachment_doesnt_change_which_document_opens() {
         app.open_bytes(&egui::Context::default(), "locked.pdf", None, locked()).unwrap();
     });
     let ctx_h = h.ctx.clone();
-    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeleteAttachment { key: "intro.pdf".into() }));
+    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeleteAttachment { key: "intro.pdf".into(), raw_key: None }));
     answer_password(&mut h, None);
     h.run_steps(4);
     assert_eq!(tabs(&h), (vec!["portfolio.pdf".into(), "form.pdf".into()], Some("form.pdf".into())));

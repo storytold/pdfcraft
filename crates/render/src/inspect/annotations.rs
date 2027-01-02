@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use super::core::{limited_pdf_string, pretty_date, spend};
+use super::core::{limited_pdf_string, pretty_date, spend, spend_key};
 use super::model::{
     Annot3d, Annotation, AttachmentSource, DestView, Dimension3d, Field, FieldKind, Format3d, LayerOp, Link, LinkTarget, Popup, Projection3d,
     RemoteDestination, View3d, fill_group_text, link_replies, state_or_default,
@@ -1037,7 +1037,8 @@ impl<'a> Inspector<'a> {
             Ok(n) => {
                 let Object::String(bytes, _) = self.resolve(n) else { return None };
                 // Converted as the EmbeddedFiles keys `DocInfo::attachments` lists are.
-                AttachmentSource::Document { key: spend(bytes, text_budget, text_string)? }
+                let (key, raw_key) = spend_key(bytes, text_budget)?;
+                AttachmentSource::Document { key, raw_key: Some(raw_key) }
             }
             Err(_) => {
                 let page = match self.resolve(t.get(b"P").ok()?) {

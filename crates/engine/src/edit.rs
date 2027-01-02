@@ -439,9 +439,11 @@ pub enum Edit {
         description: Option<String>,
         mime: Option<String>,
     },
-    /// Remove the document-level attachment whose name-tree key is `key`.
+    /// Remove the document-level attachment whose name-tree key is `key` (or `raw_key` when
+    /// known, to distinguish entries with different raw bytes that decode to the same text).
     DeleteAttachment {
         key: String,
+        raw_key: Option<Vec<u8>>,
     },
     /// Print production ▸ Convert colours: every colour on the pages in grayscale, RGB or CMYK.
     ConvertColours {
@@ -453,9 +455,11 @@ pub enum Edit {
     ConvertSpotsToProcess {
         inks: Vec<String>,
     },
-    /// Change or clear only `/Desc` on a document-level attachment's file specification.
+    /// Change or clear only `/Desc` on a document-level attachment's file specification (matching
+    /// `raw_key` when known).
     EditAttachmentDescription {
         key: String,
+        raw_key: Option<Vec<u8>>,
         description: Option<String>,
     },
     /// Build a tagged structure tree for an untagged, text-only document.

@@ -5013,6 +5013,241 @@ fn attachment_description_changes_only_the_file_spec_and_can_be_cleared() {
 }
 
 #[test]
+fn same_text_attachment_keys_are_refused_by_text_and_preserved_when_deleting_another() {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let objs: [&[u8]; 9] = [
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(A) 5 0 R <FEFF0041> 7 0 R (B) 9 0 R] >> >> >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nfirst\nendstream",
+        b"<< /Type /Filespec /F (first.txt) /UF (first.txt) /EF << /F 4 0 R >> >>",
+        b"<< /Type /EmbeddedFile /Length 6 >>\nstream\nsecond\nendstream",
+        b"<< /Type /Filespec /F (second.txt) /UF (second.txt) /EF << /F 6 0 R >> >>",
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nthird\nendstream",
+        b"<< /Type /Filespec /F (third.txt) /UF (third.txt) /EF << /F 8 0 R >> >>",
+    ];
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+
+    let mut doc = Document::open(Arc::new(out.clone())).unwrap();
+    assert!(delete_attachment(&mut doc, "A").is_err(), "ambiguous decoded key must be refused");
+    assert!(set_attachment_description(&mut doc, "A", Some("ambiguous")).is_err(), "ambiguous description edit must be refused");
+    assert_eq!(crate::attachments::entries(&doc).len(), 3, "refused edits must leave all attachments");
+
+    // Raw-byte description edit touches only <FEFF0041>, leaving (A) unchanged.
+    let utf16_a = [0xFE, 0xFF, 0x00, 0x41];
+    set_attachment_description_bytes(&mut doc, &utf16_a, Some("Second only")).unwrap();
+    let entries_after_desc = crate::attachments::entries(&doc);
+    let desc_of =
+        |d: &Document, obj: &Object| d.resolve(obj).as_dict().and_then(|s| s.get(b"Desc")).and_then(Object::as_string).map(PdfString::to_text);
+    assert_eq!(desc_of(&doc, &entries_after_desc[0].1), None, "(A) description stays unset");
+    assert_eq!(desc_of(&doc, &entries_after_desc[1].1).as_deref(), Some("Second only"), "<FEFF0041> description updated");
+
+    // Raw-byte delete removes only <FEFF0041>, leaving (A) and (B) intact.
+    delete_attachment_bytes(&mut doc, &utf16_a).unwrap();
+    let remaining: Vec<Vec<u8>> = crate::attachments::entries(&doc).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(remaining, vec![b"A".to_vec(), b"B".to_vec()]);
+    assert!(delete_attachment_bytes(&mut doc, &utf16_a).is_err(), "deleted raw key is now absent");
+
+    // Deleting an unrelated attachment (B) or adding (C) does not rename pre-existing <FEFF0041>.
+    let mut doc2 = Document::open(Arc::new(out)).unwrap();
+    delete_attachment(&mut doc2, "B").unwrap();
+    let raw_keys: Vec<Vec<u8>> = crate::attachments::entries(&doc2).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(raw_keys, vec![b"A".to_vec(), utf16_a.to_vec()], "deleting B must not rename <FEFF0041>");
+    add_attachment(&mut doc2, "C.txt", b"fourth", None, None, None).unwrap();
+    let raw_keys: Vec<Vec<u8>> = crate::attachments::entries(&doc2).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(raw_keys, vec![b"A".to_vec(), b"C.txt".to_vec(), utf16_a.to_vec()], "adding C must not rename <FEFF0041>");
+    // Deleting (A) by raw bytes leaves <FEFF0041> and (C.txt).
+    delete_attachment_bytes(&mut doc2, b"A").unwrap();
+    let raw_keys: Vec<Vec<u8>> = crate::attachments::entries(&doc2).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(raw_keys, vec![b"C.txt".to_vec(), utf16_a.to_vec()]);
+}
+
+#[test]
+fn duplicate_raw_attachment_keys_are_refused_by_byte_helpers() {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let objs: [&[u8]; 7] = [
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(A) 5 0 R (A) 7 0 R] >> >> >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nfirst\nendstream",
+        b"<< /Type /Filespec /F (first.txt) /UF (first.txt) /Desc (First) /EF << /F 4 0 R >> >>",
+        b"<< /Type /EmbeddedFile /Length 6 >>\nstream\nsecond\nendstream",
+        b"<< /Type /Filespec /F (second.txt) /UF (second.txt) /Desc (Second) /EF << /F 6 0 R >> >>",
+    ];
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+
+    let mut doc = Document::open(Arc::new(out)).unwrap();
+    assert!(delete_attachment_bytes(&mut doc, b"A").is_err(), "duplicate raw key delete must be refused");
+    assert!(set_attachment_description_bytes(&mut doc, b"A", Some("Changed")).is_err(), "duplicate raw key description edit must be refused");
+    let entries = crate::attachments::entries(&doc);
+    assert_eq!(entries.len(), 2, "both duplicate-key entries must stay intact");
+    let desc_of = |obj: &Object| doc.resolve(obj).as_dict().and_then(|s| s.get(b"Desc")).and_then(Object::as_string).map(PdfString::to_text);
+    assert_eq!(desc_of(&entries[0].1).as_deref(), Some("First"));
+    assert_eq!(desc_of(&entries[1].1).as_deref(), Some("Second"));
+}
+
+#[test]
+fn deleting_raw_attachment_key_invalidates_exact_portfolio_and_gotoe_references() {
+    let build = |objs: &[&[u8]]| {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        Document::open(Arc::new(out)).unwrap()
+    };
+
+    // Catalog has /Collection /D (A), links targeting (A), <FEFF0041>, chained /Next GoToE (A),
+    // external /F GoToE (A), and an outline bookmark targeting (A).
+    let mut doc = build(&[
+        b"<< /Type /Catalog /Pages 2 0 R /Collection << /Type /Collection /D (A) >> /Outlines 14 0 R /Names << /EmbeddedFiles << /Names [(A) 5 0 R <FEFF0041> 7 0 R (B) 9 0 R] >> >> >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [10 0 R 11 0 R 12 0 R 13 0 R] >>",
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nfirst\nendstream",
+        b"<< /Type /Filespec /F (first.pdf) /UF (first.pdf) /EF << /F 4 0 R >> >>",
+        b"<< /Type /EmbeddedFile /Length 6 >>\nstream\nsecond\nendstream",
+        b"<< /Type /Filespec /F (second.pdf) /UF (second.pdf) /EF << /F 6 0 R >> >>",
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nthird\nendstream",
+        b"<< /Type /Filespec /F (third.pdf) /UF (third.pdf) /EF << /F 8 0 R >> >>",
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] /Next << /S /URI /URI (https://example.org) >> >> >>",
+        b"<< /Type /Annot /Subtype /Link /Rect [10 0 20 10] /A << /S /GoToE /T << /R /C /N <FEFF0041> >> /D [0 /Fit] >> >>",
+        b"<< /Type /Annot /Subtype /Link /Rect [20 0 30 10] /A << /S /GoTo /D [3 0 R /Fit] /Next << /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] >> >> >>",
+        b"<< /Type /Annot /Subtype /Link /Rect [30 0 40 10] /A << /S /GoToE /F (other.pdf) /T << /R /C /N (A) >> /D [0 /Fit] >> >>",
+        b"<< /Type /Outlines /First 15 0 R /Last 15 0 R /Count 1 >>",
+        b"<< /Title (Open A) /Parent 14 0 R /A << /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] >> >>",
+    ]);
+
+    delete_attachment_bytes(&mut doc, b"A").unwrap();
+
+    let catalog = doc.get(doc.root().unwrap()).as_dict().unwrap().clone();
+    let collection = doc.resolve(catalog.get(b"Collection").unwrap()).as_dict().unwrap().clone();
+    assert!(collection.get(b"D").is_none(), "exact /Collection /D (A) must be cleared");
+
+    let link_a = |num: u32| doc.get(ObjRef::new(num, 0)).as_dict().unwrap().get(b"A").unwrap().as_dict().unwrap().clone();
+    assert!(link_a(10).get(b"T").is_none(), "exact GoToE /N (A) must be disabled");
+    assert!(link_a(10).get(b"Next").is_some(), "chained /Next after disabled GoToE must be preserved");
+    assert!(link_a(11).get(b"T").is_some(), "sibling GoToE /N <FEFF0041> must stay intact");
+    assert!(link_a(12).get(b"Next").unwrap().as_dict().unwrap().get(b"T").is_none(), "chained exact GoToE /N (A) must be disabled");
+    assert!(link_a(13).get(b"T").is_some(), "external /F GoToE must stay intact");
+    let bookmark_a = doc.get(ObjRef::new(15, 0)).as_dict().unwrap().get(b"A").unwrap().as_dict().unwrap().clone();
+    assert!(bookmark_a.get(b"T").is_none(), "outline exact GoToE /N (A) must be disabled");
+
+    // Cross-encoding compatibility: deleting an unrelated key (B) keeps /Collection /D (A)
+    // and GoToE /N (A) intact so they still resolve to <FEFF0041>.
+    let mut cross = build(&[
+        b"<< /Type /Catalog /Pages 2 0 R /Collection 8 0 R /Names << /EmbeddedFiles << /Names [<FEFF0041> 5 0 R (B) 7 0 R] >> >> >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [9 0 R] >>",
+        b"<< /Type /EmbeddedFile /Length 6 >>\nstream\nsecond\nendstream",
+        b"<< /Type /Filespec /F (second.pdf) /UF (second.pdf) /EF << /F 4 0 R >> >>",
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nthird\nendstream",
+        b"<< /Type /Filespec /F (third.pdf) /UF (third.pdf) /EF << /F 6 0 R >> >>",
+        b"<< /Type /Collection /D (A) >>",
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A 10 0 R >>",
+        b"<< /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] /Next 10 0 R >>",
+    ]);
+    delete_attachment_bytes(&mut cross, b"B").unwrap();
+    let cross_col = cross.get(ObjRef::new(8, 0)).as_dict().unwrap().clone();
+    assert!(cross_col.get(b"D").is_some(), "cross-encoding /Collection /D (A) must stay when deleting (B)");
+    let cross_act = cross.get(ObjRef::new(10, 0)).as_dict().unwrap().clone();
+    assert!(cross_act.get(b"T").is_some(), "cross-encoding GoToE /N (A) must stay when deleting (B)");
+}
+
+#[test]
+fn deleting_raw_attachment_key_cleans_gotoe_beyond_depth_32_cutoff() {
+    // Build a chain of 16 indirect /Next actions (objects 10..=25) whose tail forks into two
+    // 17th indirect actions:
+    // - Object 26 (no direct link shortcut): exact GoToE /N (A) with an inline /Next array
+    //   containing an inline GoToE /N (A) and sibling GoToE /N <FEFF0041> (object 27).
+    // - Object 28 (also linked directly from Link 9): exact GoToE /N (A), catching any premature
+    //   visited insertion at a depth cutoff without masking deep-chain traversal to object 26.
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(A) 5 0 R <FEFF0041> 7 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [8 0 R 9 0 R] >>".to_vec(),
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nfirst\nendstream".to_vec(),
+        b"<< /Type /Filespec /F (first.pdf) /UF (first.pdf) /EF << /F 4 0 R >> >>".to_vec(),
+        b"<< /Type /EmbeddedFile /Length 6 >>\nstream\nsecond\nendstream".to_vec(),
+        b"<< /Type /Filespec /F (second.pdf) /UF (second.pdf) /EF << /F 6 0 R >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A 10 0 R >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [10 0 20 10] /A 28 0 R >>".to_vec(),
+    ];
+    // Objects 10..=24: 15 indirect /GoTo actions chained via /Next.
+    for num in 10u32..=24 {
+        objs.push(format!("<< /S /GoTo /D [3 0 R /Fit] /Next {} 0 R >>", num + 1).into_bytes());
+    }
+    // Object 25: 16th indirect action, branching to both 17th actions (26 and 28).
+    objs.push(b"<< /S /GoTo /D [3 0 R /Fit] /Next [26 0 R 28 0 R] >>".to_vec());
+    // Object 26: 17th indirect action (chain-only) — exact GoToE /N (A) with an inline /Next
+    // GoToE /N (A) and an indirect sibling action 27 in a /Next array.
+    objs.push(b"<< /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] /Next [<< /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] >> 27 0 R] >>".to_vec());
+    // Object 27: sibling GoToE /N <FEFF0041> that must stay intact.
+    objs.push(b"<< /S /GoToE /T << /R /C /N <FEFF0041> >> /D [0 /Fit] >>".to_vec());
+    // Object 28: 17th indirect action also referenced directly by Link 9.
+    objs.push(b"<< /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] >>".to_vec());
+
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+
+    let mut doc = Document::open(Arc::new(out)).unwrap();
+    delete_attachment_bytes(&mut doc, b"A").unwrap();
+
+    let act17 = doc.get(ObjRef::new(26, 0)).as_dict().unwrap().clone();
+    assert!(act17.get(b"T").is_none(), "17th indirect GoToE /N (A) reachable only via deep chain must be disabled");
+    let next_arr = act17.get(b"Next").unwrap().as_array().unwrap();
+    assert!(next_arr[0].as_dict().unwrap().get(b"T").is_none(), "inline /Next GoToE /N (A) inside 17th action must be written back disabled");
+    let sibling = doc.get(ObjRef::new(27, 0)).as_dict().unwrap().clone();
+    assert!(sibling.get(b"T").is_some(), "sibling GoToE /N <FEFF0041> must stay intact");
+    let shared17 = doc.get(ObjRef::new(28, 0)).as_dict().unwrap().clone();
+    assert!(shared17.get(b"T").is_none(), "17th indirect GoToE /N (A) shared with direct Link 9 must be disabled");
+}
+
+#[test]
 fn rotate_repeated_indices_accumulate_from_the_current_page_value() {
     for level in 0..3 {
         for indices in [vec![0, 0], vec![0, 1, 0]] {

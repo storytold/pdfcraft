@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::core::inspect;
-use super::core::{load_options, spend};
+use super::core::{load_options, spend_key};
 use super::model::{DestView, LinkTarget, OutlineItem, PageInfo};
 use super::{
     Arc, AssertUnwindSafe, BTreeMap, Dictionary, Document, HashMap, HashSet, Inspector, LazyStructure, MAX_LABEL_BYTES, MAX_LABEL_TOTAL_BYTES,
@@ -123,15 +123,16 @@ impl<'a> Inspector<'a> {
         }
     }
 
-    /// The entries of an embedded-files name tree. Each string key is spent from `text_budget`
-    /// (see [`MAX_LINK_ATTACHMENT_TEXT_BYTES`]), and an entry whose key does not fit is left out.
+    /// The entries of an embedded-files name tree: decoded key text, raw key bytes (`None` for a
+    /// non-string key), and value. Each string key is spent from `text_budget` (see
+    /// [`MAX_LINK_ATTACHMENT_TEXT_BYTES`]), and an entry whose key does not fit is left out.
     pub(super) fn name_tree(
         &self,
         node: &'a Dictionary,
         seen: &mut HashSet<*const Dictionary>,
         depth: u32,
         text_budget: &mut usize,
-    ) -> Vec<(String, &'a Object)> {
+    ) -> Vec<(String, Option<Vec<u8>>, &'a Object)> {
         let mut out = Vec::new();
         if depth > 32 || !seen.insert(node as *const _) {
             return out;
@@ -139,14 +140,14 @@ impl<'a> Inspector<'a> {
         if let Ok(Object::Array(pairs)) = node.get(b"Names").map(|o| self.resolve(o)) {
             for pair in pairs.chunks(2) {
                 if let [k, v] = pair {
-                    let key = match self.resolve(k) {
-                        Object::String(bytes, _) => match spend(bytes, text_budget, text_string) {
-                            Some(key) => key,
+                    let (key, raw_key) = match self.resolve(k) {
+                        Object::String(bytes, _) => match spend_key(bytes, text_budget) {
+                            Some((key, raw)) => (key, Some(raw)),
                             None => continue,
                         },
-                        _ => String::new(),
+                        _ => (String::new(), None),
                     };
-                    out.push((key, v));
+                    out.push((key, raw_key, v));
                 }
             }
         }
@@ -160,11 +161,19 @@ impl<'a> Inspector<'a> {
         out
     }
 
-    /// The first entry of an embedded-files name tree whose key is `key`, in the order
-    /// [`Self::name_tree`] lists them, with no key budget. It keeps no key, and converts a key
-    /// object or `/Names` array that several places reference only once (a second visit cannot
-    /// match, since the first would have returned).
-    pub(super) fn name_tree_find(&self, node: &'a Dictionary, key: &str, seen: &mut NameTreeSeen, depth: u32) -> Option<&'a Object> {
+    /// The first entry of an embedded-files name tree matching `raw_key` (by exact bytes when
+    /// `Some`, or a non-string key when `None` and `key` is empty, else decoded text `key`), in
+    /// the order [`Self::name_tree`] lists them, with no key budget. It keeps no key, and converts
+    /// a key object or `/Names` array that several places reference only once (a second visit
+    /// cannot match, since the first would have returned).
+    pub(super) fn name_tree_find(
+        &self,
+        node: &'a Dictionary,
+        key: &str,
+        raw_key: Option<&[u8]>,
+        seen: &mut NameTreeSeen,
+        depth: u32,
+    ) -> Option<&'a Object> {
         if depth > 32 || !seen.nodes.insert(node as *const _) {
             return None;
         }
@@ -178,9 +187,11 @@ impl<'a> Inspector<'a> {
                     if self.resolved_id(k).is_some_and(|id| !seen.objects.insert(id)) {
                         continue;
                     }
-                    let found = match self.resolve(k) {
-                        Object::String(bytes, _) => text_string(bytes) == key,
-                        _ => key.is_empty(),
+                    let found = match (self.resolve(k), raw_key) {
+                        (Object::String(bytes, _), Some(raw)) => bytes.as_slice() == raw,
+                        (Object::String(bytes, _), None) => !key.is_empty() && text_string(bytes) == key,
+                        (_, None) => key.is_empty(),
+                        (_, Some(_)) => false,
                     };
                     if found {
                         return Some(v);
@@ -191,7 +202,7 @@ impl<'a> Inspector<'a> {
         if let Ok(Object::Array(kids)) = node.get(b"Kids").map(|o| self.resolve(o)) {
             for k in kids {
                 if let Some(d) = self.dict(k)
-                    && let Some(v) = self.name_tree_find(d, key, seen, depth + 1)
+                    && let Some(v) = self.name_tree_find(d, key, raw_key, seen, depth + 1)
                 {
                     return Some(v);
                 }

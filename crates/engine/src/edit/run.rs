@@ -875,7 +875,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::AddAttachment { name, bytes, description, mime } => {
             pdfcraft_organize::add_attachment(doc, name, bytes, description.as_deref(), mime.as_deref(), cx.date.as_deref())?;
         }
-        Edit::DeleteAttachment { key } => pdfcraft_organize::delete_attachment(doc, key)?,
+        Edit::DeleteAttachment { key, raw_key } => delete_attachment_edit(doc, key, raw_key.as_deref())?,
         Edit::ConvertColours { pages, settings } => {
             let mut recolour = |doc: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, t: pdfcraft_edit::ColourTarget| {
                 let target = match t {
@@ -906,8 +906,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(why)));
             }
         }
-        Edit::EditAttachmentDescription { key, description } => {
-            pdfcraft_organize::set_attachment_description(doc, key, description.as_deref())?;
+        Edit::EditAttachmentDescription { key, raw_key, description } => {
+            edit_attachment_description_edit(doc, key, raw_key.as_deref(), description.as_deref())?;
         }
         Edit::ReplaceText { page, quads, text, author, strike, caret } => {
             // One `/NM` each: the strikeout is grouped with the caret, and XFDF names that link by
@@ -1441,6 +1441,27 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
             }
             js.refresh_after_batch_edit(doc, e);
         }
+    }
+    Ok(())
+}
+
+fn delete_attachment_edit(doc: &mut pdfcraft_cos::Document, key: &str, raw_key: Option<&[u8]>) -> Result<(), EditError> {
+    match raw_key {
+        Some(raw) => pdfcraft_organize::delete_attachment_bytes(doc, raw)?,
+        None => pdfcraft_organize::delete_attachment(doc, key)?,
+    }
+    Ok(())
+}
+
+fn edit_attachment_description_edit(
+    doc: &mut pdfcraft_cos::Document,
+    key: &str,
+    raw_key: Option<&[u8]>,
+    description: Option<&str>,
+) -> Result<(), EditError> {
+    match raw_key {
+        Some(raw) => pdfcraft_organize::set_attachment_description_bytes(doc, raw, description)?,
+        None => pdfcraft_organize::set_attachment_description(doc, key, description)?,
     }
     Ok(())
 }

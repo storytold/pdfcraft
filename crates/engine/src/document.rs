@@ -37,6 +37,12 @@ pub struct Document {
     /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload, signing), not
     /// by a save or a change of how the pages are shown.
     pub(crate) content_generation: u64,
+    /// Bumped when an edit, undo, redo, revert, or reload may have added, removed, or replaced
+    /// document-level attachments (`/Names /EmbeddedFiles`).
+    pub(crate) doc_attachments_generation: u64,
+    /// Bumped when an edit, undo, redo, revert, reload, or signing may have added, removed,
+    /// replaced, or reindexed page annotations or pages.
+    pub(crate) annot_attachments_generation: u64,
     /// Changes when reload replaces this document while retaining its id.
     pub(crate) reload_generation: u64,
     /// Why the document cannot be edited (e.g. encryption), if so.
@@ -496,6 +502,21 @@ impl Document {
     /// Identities of redaction edits present in the working state, restored by undo and redo.
     pub fn redaction_lineage(&self) -> Arc<Vec<u64>> {
         self.editor.as_ref().map_or_else(|| Arc::new(Vec::new()), |editor| editor.redaction_lineage.clone())
+    }
+
+    /// Generation of the attachment table `source` indexes into: unchanged by unrelated edits
+    /// (such as metadata, bookmarks, page content, or form values), bumped whenever the
+    /// corresponding attachment list or its indices may have changed.
+    pub fn attachment_generation(&self, source: &pdfcraft_render::AttachmentSource) -> u64 {
+        match source {
+            pdfcraft_render::AttachmentSource::Document { .. } => self.doc_attachments_generation,
+            pdfcraft_render::AttachmentSource::Annotation { .. } => self.annot_attachments_generation,
+        }
+    }
+
+    pub(crate) fn bump_attachments(&mut self, impact: crate::history::AttachmentImpact) {
+        self.doc_attachments_generation += u64::from(impact.doc);
+        self.annot_attachments_generation += u64::from(impact.annot);
     }
 
     /// Identifies the current loaded incarnation of this document id.

@@ -352,7 +352,7 @@ pub struct PdfCraftApp {
     /// A portfolio that just opened and the name-tree key of the attachment it presents first
     /// (`/Collection /D`), opened by [`Self::present_portfolios`] on the next frame while the
     /// portfolio is still the active tab.
-    portfolio_initial: Option<(DocId, String)>,
+    portfolio_initial: Option<(DocId, pdfcraft_render::AttachmentSource)>,
     /// The document whose tab [`Self::present_portfolios`] last saw active.
     portfolio_seen: Option<DocId>,
     /// A portfolio's file list is showing in place of this panel (`None`: the panel was

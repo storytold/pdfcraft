@@ -148,11 +148,9 @@ pub(crate) fn target_label(info: &DocInfo, target: &LinkTarget) -> String {
         LinkTarget::SetLayers { .. } => tl!("Set layer visibility").to_string(),
         LinkTarget::RemoteGoTo { file, .. } => file.clone(),
         // The attachment's name, as the Attachments panel lists it.
-        LinkTarget::EmbeddedGoTo { source, .. } => info
-            .attachments
-            .iter()
-            .find(|a| a.source == *source)
-            .map_or_else(|| crate::i18n::fmt(tl!("{s} action"), &[("s", "GoToE")]), |a| a.name.clone()),
+        LinkTarget::EmbeddedGoTo { source, .. } => {
+            source.find_in(&info.attachments).map_or_else(|| crate::i18n::fmt(tl!("{s} action"), &[("s", "GoToE")]), |a| a.name.clone())
+        }
         LinkTarget::JavaScript(_) => crate::i18n::fmt(tl!("{s} action"), &[("s", "JavaScript")]),
         // A name that is missing or unreadable is kept empty: the action is still a named one.
         LinkTarget::Named(s) if s.is_empty() => crate::i18n::fmt(tl!("{s} action"), &[("s", "Named")]),

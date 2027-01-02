@@ -125,10 +125,161 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
     }
 }
 
+/// Which attachment tables an edit (or its undo/redo) may add, remove, replace, or reindex.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AttachmentImpact {
+    pub(crate) doc: bool,
+    pub(crate) annot: bool,
+}
+
+impl AttachmentImpact {
+    pub(crate) const NONE: Self = Self { doc: false, annot: false };
+    pub(crate) const DOC: Self = Self { doc: true, annot: false };
+    pub(crate) const ANNOT: Self = Self { doc: false, annot: true };
+    pub(crate) const BOTH: Self = Self { doc: true, annot: true };
+
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self { doc: self.doc || other.doc, annot: self.annot || other.annot }
+    }
+}
+
+pub(crate) fn attachment_impact(edit: &Edit) -> AttachmentImpact {
+    match edit {
+        Edit::SetInfo { .. }
+        | Edit::SetInitialView(..)
+        | Edit::SetTabOrder { .. }
+        | Edit::SetTransition { .. }
+        | Edit::SetPageBox { .. }
+        | Edit::ScalePages { .. }
+        | Edit::RotatePages { .. }
+        | Edit::NumberPages { .. }
+        | Edit::AddBookmark { .. }
+        | Edit::RenameBookmark { .. }
+        | Edit::DeleteBookmark { .. }
+        | Edit::MoveBookmark { .. }
+        | Edit::SetBookmarkPage { .. }
+        | Edit::SetBookmarkColor { .. }
+        | Edit::SetBookmarkStyle { .. }
+        | Edit::ImportBookmarks { .. }
+        | Edit::BookmarksFromStructure
+        | Edit::BookmarksFromTextStyles { .. }
+        | Edit::EditAttachmentDescription { .. }
+        | Edit::SetAnnotationContents { .. }
+        | Edit::LockAnnotation { .. }
+        | Edit::MoveAnnotation { .. }
+        | Edit::ReshapeAnnotation { .. }
+        | Edit::SetMarkupRange { .. }
+        | Edit::ResizeAnnotation { .. }
+        | Edit::StyleAnnotation { .. }
+        | Edit::FillAnnotation { .. }
+        | Edit::PartOpacity { .. }
+        | Edit::FontSizeAnnotation { .. }
+        | Edit::BorderColorAnnotation { .. }
+        | Edit::BorderShapeAnnotation { .. }
+        | Edit::SetAnnotationInfo { .. }
+        | Edit::SetLink { .. }
+        | Edit::SetFieldValue { .. }
+        | Edit::ResetForm { .. }
+        | Edit::SetFieldProps { .. }
+        | Edit::SetFieldImage { .. }
+        | Edit::SetFieldImageTarget { .. }
+        | Edit::ApplyScriptChanges { .. }
+        | Edit::SetFieldScript { .. }
+        | Edit::SetCalculationOrder { .. }
+        | Edit::MoveInTabOrder { .. }
+        | Edit::SetDocumentScript { .. }
+        | Edit::MoveObjects { .. }
+        | Edit::DeleteObjects { .. }
+        | Edit::EditTextLine { .. }
+        | Edit::EditTextBlock { .. }
+        | Edit::PrepareText { .. }
+        | Edit::RegisterTextFont { .. }
+        | Edit::EditPageImage { .. }
+        | Edit::EnhanceScan { .. }
+        | Edit::AddText { .. }
+        | Edit::AddImage { .. }
+        | Edit::UpdateContent { .. }
+        | Edit::DeleteContent { .. }
+        | Edit::ReplaceImage { .. }
+        | Edit::PasteContent { .. }
+        | Edit::PasteObjects { .. }
+        | Edit::AddHeaderFooter { .. }
+        | Edit::UpdateHeaderFooter { .. }
+        | Edit::AddWatermark { .. }
+        | Edit::AddBackground { .. }
+        | Edit::RemoveMarks { .. }
+        | Edit::RemoveBates
+        | Edit::ConvertColours { .. }
+        | Edit::ConvertSpotsToProcess { .. }
+        | Edit::FixHairlines { .. }
+        | Edit::AddPrinterMarks { .. }
+        | Edit::RenameInk { .. }
+        | Edit::AddOcrText { .. }
+        | Edit::AutoTagText
+        | Edit::SetAltText { .. }
+        | Edit::AutoTagFormFields
+        | Edit::SetTagProperty { .. }
+        | Edit::MoveTag { .. }
+        | Edit::MarkDecorative { .. }
+        | Edit::MarkTagArtifact { .. }
+        | Edit::MarkUntaggedArtifact { .. }
+        | Edit::LayoutTableToBlocks { .. }
+        | Edit::RemoveStandardId { .. }
+        | Edit::UnembedFonts { .. }
+        | Edit::Protect(..)
+        | Edit::RemoveProtection
+        | Edit::SetMeasurementScale { .. }
+        | Edit::MeasurementGroup(..) => AttachmentImpact::NONE,
+        Edit::AddAttachment { .. } | Edit::DeleteAttachment { .. } => AttachmentImpact::DOC,
+        Edit::AddAnnotation(..)
+        | Edit::AddCustomStamp { .. }
+        | Edit::AddModel3d { .. }
+        | Edit::DeleteAnnotation { .. }
+        | Edit::ReplyToAnnotation { .. }
+        | Edit::SetAnnotationStatus { .. }
+        | Edit::MarkAnnotation { .. }
+        | Edit::SetAnnotationPopup { .. }
+        | Edit::ReplaceText { .. }
+        | Edit::EraseInk { .. }
+        | Edit::AddMeasurement(..)
+        | Edit::PasteComments { .. }
+        | Edit::AddLink { .. }
+        | Edit::DeleteLink { .. }
+        | Edit::RemoveLinks { .. }
+        | Edit::AddLinks { .. }
+        | Edit::AddField { .. }
+        | Edit::DuplicateField { .. }
+        | Edit::PasteField { .. }
+        | Edit::CopyField { .. }
+        | Edit::DeleteField { .. }
+        | Edit::DeleteWidget { .. }
+        | Edit::DeletePages { .. }
+        | Edit::MovePages { .. }
+        | Edit::ReversePages { .. }
+        | Edit::InsertBlankPage { .. }
+        | Edit::DuplicatePages { .. }
+        | Edit::SpawnTemplate { .. }
+        | Edit::SetTemplateHidden { .. }
+        | Edit::ReplacePages { .. }
+        | Edit::ClearRedactions
+        | Edit::ApplyRedactions { .. }
+        | Edit::Flatten { .. }
+        | Edit::FlattenFillSign
+        | Edit::ImportData { .. } => AttachmentImpact::ANNOT,
+        Edit::Batch { edits, .. } => edits.iter().fold(AttachmentImpact::NONE, |acc, e| acc.union(attachment_impact(e))),
+        Edit::InsertPagesFrom { .. }
+        | Edit::RemoveHidden { .. }
+        | Edit::Sanitize
+        | Edit::ConvertPdfA { .. }
+        | Edit::XfaEvent { .. }
+        | Edit::XfaToStatic => AttachmentImpact::BOTH,
+    }
+}
+
 /// One undo/redo step: its label, the document state, its passwords, what it changed, the
-/// redaction lineage (the identities of the Apply redactions steps in that state), and which
-/// step it is.
-pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope, Arc<Vec<u64>>, HistoryStep);
+/// redaction lineage (the identities of the Apply redactions steps in that state), which
+/// step it is, and which attachment tables it may have modified.
+pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope, Arc<Vec<u64>>, HistoryStep, AttachmentImpact);
 
 /// Which step of a document's history an undo/redo entry is. It stays the same while the step
 /// moves between Undo and Redo, and when older steps are dropped past [`MAX_UNDO`] or a save

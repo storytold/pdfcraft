@@ -926,10 +926,25 @@ pub struct Attachment {
 /// Where an attachment lives (so its bytes can be fetched on demand).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AttachmentSource {
-    /// Document-level: `/Names /EmbeddedFiles` entry with this key.
-    Document { key: String },
+    /// Document-level: `/Names /EmbeddedFiles` entry with this decoded key and raw name-tree key
+    /// bytes (`None` only when a malformed tree stored a non-string key).
+    Document { key: String, raw_key: Option<Vec<u8>> },
     /// A FileAttachment annotation: page index and position in the page's `/Annots`.
     Annotation { page: usize, index: usize },
+}
+
+impl AttachmentSource {
+    /// The attachment matching `self`: an exact source match first, falling back to decoded
+    /// key text only for a document reference (such as a GoToE `/N` encoded differently from
+    /// `/EmbeddedFiles`) when no exact match exists.
+    pub fn find_in<'a>(&self, attachments: &'a [Attachment]) -> Option<&'a Attachment> {
+        attachments.iter().find(|a| a.source == *self).or_else(|| match self {
+            Self::Document { key, raw_key: Some(_) } => {
+                attachments.iter().find(|a| matches!(&a.source, Self::Document { key: k, raw_key: Some(_) } if k == key))
+            }
+            Self::Document { .. } | Self::Annotation { .. } => None,
+        })
+    }
 }
 
 /// A PDF portfolio: a catalog with a `/Collection` (ISO 32000-2 §7.11.6, Table 153). Its pages
