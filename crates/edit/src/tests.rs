@@ -19094,6 +19094,35 @@ fn widening_japanese_rows_of_different_colours_keeps_the_colours() {
     assert_eq!(red, middle);
 }
 
+/// A hyphen that ends a row goes with its line break, and one that begins the next row stays: each
+/// character keeps the run of the row it came from.
+#[test]
+fn a_hyphen_on_both_sides_of_a_wrap_is_told_apart_when_rows_rejoin() {
+    let block = |editor_text: &str, spans: Vec<(std::ops::Range<usize>, usize)>| text::TextBlock {
+        text: String::new(),
+        rect: [0.0; 4],
+        base_font: String::new(),
+        size: 12.0,
+        bold: false,
+        italic: false,
+        color: [0.0; 3],
+        rotation: 0.0,
+        lines: vec![0, 1],
+        rows: vec![vec![0], vec![1]],
+        editor_text: editor_text.into(),
+        reflow_text: String::new(),
+        spans,
+        invisible: false,
+        clips: false,
+    };
+    let joined = block("ab-\n-cd", vec![(0..4, 0), (4..8, 1)]);
+    assert_eq!(joined.edited_spans("ab-cd"), vec![(0..2, 0), (2..5, 1)]);
+    // A hyphen the draft keeps at the wrap still matches first.
+    let kept = block("well-\nknown", vec![(0..6, 0), (6..11, 1)]);
+    assert_eq!(kept.edited_spans("well-known"), vec![(0..5, 0), (5..10, 1)]);
+    assert_eq!(kept.edited_spans("wellknown"), vec![(0..4, 0), (4..9, 1)]);
+}
+
 /// Punctuation that Chinese shares with Latin text wraps without a space beside Chinese only, and
 /// halfwidth Hangul is Korean, whose words have spaces.
 #[test]

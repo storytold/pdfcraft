@@ -120,31 +120,79 @@ fn source_spans(new: &[(usize, char)], sources: &[usize], original: &[usize]) ->
 /// The source run of each character of `new` when it is `old` with rows rejoined and nothing else
 /// changed ([`TextBlock::reflow_text`]): a line break became spaces or went, with the hyphen before
 /// it. Chinese and Japanese rows join into one word, which the alignment by words can't take apart.
+/// A hyphen before a line break may be the one that went or one the draft keeps (the next row may
+/// begin with a hyphen of its own): the match tries keeping it first, then dropping it, within
+/// [`MAX_CHANGED_WORDS`] retries.
 fn rejoined(original: &[usize], old: &[char], new: &[char]) -> Option<Vec<usize>> {
     let mut sources = Vec::with_capacity(new.len());
-    let mut at = 0usize;
+    let (mut i, mut at) = (0usize, 0usize);
     // Right after a line break that went: spaces may stand for it.
     let mut joint = false;
-    for c in new {
-        while old.get(at) != Some(c) {
-            let hyphen = usize::from(old.get(at) == Some(&'-'));
-            if old.get(at.saturating_add(hyphen)) != Some(&'\n') {
-                break;
+    // Where a hyphen was kept that could have gone instead: the char of `new`, the position in
+    // `old`, whether a break had just gone and how many sources were set by then.
+    let mut retries: Vec<(usize, usize, bool, usize)> = Vec::new();
+    let mut spent = 0usize;
+    // The hyphen at `at` goes, with the line break after it, whatever the char is.
+    let mut dropping = false;
+    loop {
+        let step = match new.get(i) {
+            Some(c) => {
+                if !dropping && *c == '-' && old.get(at) == Some(&'-') && old.get(at.saturating_add(1)) == Some(&'\n') {
+                    retries.push((i, at, joint, sources.len()));
+                }
+                rejoined_char(original, old, *c, at, joint, dropping, &mut sources)
             }
-            at = at.saturating_add(hyphen).saturating_add(1);
-            joint = true;
-        }
-        if old.get(at) == Some(c) {
-            sources.push(original.get(at).copied()?);
-            at = at.saturating_add(1);
-            joint = false;
-        } else if joint && *c == ' ' {
-            sources.push(sources.last().copied().or_else(|| original.get(at).copied())?);
-        } else {
-            return None;
+            None => (at == old.len()).then_some((at, joint)),
+        };
+        match step {
+            Some((next, after)) if i < new.len() => {
+                (at, joint, dropping, i) = (next, after, false, i.saturating_add(1));
+            }
+            Some(_) => return Some(sources),
+            None => {
+                spent = spent.saturating_add(1);
+                let (again, position, was_joint, kept) = retries.pop().filter(|_| spent <= MAX_CHANGED_WORDS)?;
+                sources.truncate(kept);
+                (i, at, joint, dropping) = (again, position, was_joint, true);
+            }
         }
     }
-    (at == old.len()).then_some(sources)
+}
+
+/// One step of [`rejoined`]: `c`, the next char of the draft, matched in `old` from `at` after the
+/// line breaks (and hyphens before them) it may have replaced. Gives the position after it and
+/// whether a break had just gone, or `None` when it matches nothing.
+fn rejoined_char(
+    original: &[usize],
+    old: &[char],
+    c: char,
+    at: usize,
+    joint: bool,
+    dropping: bool,
+    sources: &mut Vec<usize>,
+) -> Option<(usize, bool)> {
+    let (mut at, mut joint) = (at, joint);
+    if dropping {
+        at = at.saturating_add(2);
+        joint = true;
+    }
+    while old.get(at) != Some(&c) {
+        let hyphen = usize::from(old.get(at) == Some(&'-'));
+        if old.get(at.saturating_add(hyphen)) != Some(&'\n') {
+            break;
+        }
+        at = at.saturating_add(hyphen).saturating_add(1);
+        joint = true;
+    }
+    if old.get(at) == Some(&c) {
+        sources.push(original.get(at).copied()?);
+        Some((at.saturating_add(1), false))
+    } else if joint && c == ' ' {
+        sources.push(sources.last().copied().or_else(|| original.get(at).copied())?);
+        Some((at, joint))
+    } else {
+        None
+    }
 }
 
 /// Changed words [`TextBlock::edited_spans`] aligns before it treats the draft as one change.
