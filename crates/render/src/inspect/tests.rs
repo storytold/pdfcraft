@@ -997,6 +997,56 @@ fn attachments_of_both_kinds_are_listed_and_extracted() {
     );
 }
 
+/// #12095: `/EF /UF` takes precedence over `/EF /F` (ISO 32000-1 §7.11.3) for both listing size
+/// and extraction, falling back to `/EF /F` when `/EF /UF` is `null` (direct or indirect), and
+/// `/Filter []` or `/Filter null` is read as unfiltered rather than passed through decompression.
+#[test]
+fn attachments_prefer_uf_stream_over_f_and_fall_back_past_null() {
+    let stream = |extra: &str, body: &str| format!("<< /Type /EmbeddedFile {extra} /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let bodies = [
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [\
+            (both.txt) 4 0 R \
+            (empty-filter.txt) 12 0 R \
+            (indirect-null-uf.txt) 9 0 R \
+            (null-f.txt) 11 0 R \
+            (null-filter.txt) 14 0 R \
+            (null-uf.txt) 7 0 R\
+        ] >> >> >>"
+            .to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R >>".to_string(),
+        "<< /Type /Filespec /F (both.txt) /UF (both.txt) /EF << /UF 5 0 R /F 6 0 R >> >>".to_string(),
+        stream("", "from /UF ok!"),
+        stream("", "from F"),
+        "<< /Type /Filespec /F (null-uf.txt) /EF << /UF null /F 8 0 R >> >>".to_string(),
+        stream("", "fallback!"),
+        "<< /Type /Filespec /F (indirect-null-uf.txt) /EF << /UF 16 0 R /F 10 0 R >> >>".to_string(),
+        stream("", "indirect-fall"),
+        "<< /Type /Filespec /F (null-f.txt) /EF << /F null /UF 5 0 R >> >>".to_string(),
+        "<< /Type /Filespec /F (empty-filter.txt) /EF << /UF 13 0 R >> >>".to_string(),
+        stream("/Filter []", "plain empty"),
+        "<< /Type /Filespec /F (null-filter.txt) /EF << /UF 15 0 R >> >>".to_string(),
+        stream("/Filter null", "plain null"),
+        "null".to_string(),
+    ];
+    let bytes = Arc::new(pdf_of(&bodies));
+    let info = inspect(bytes.clone(), None).expect("opens");
+    let by_name = |name: &str| info.attachments.iter().find(|a| a.name == name).unwrap_or_else(|| panic!("{name} listed"));
+
+    for (name, expected) in [
+        ("both.txt", b"from /UF ok!".as_slice()),
+        ("null-uf.txt", b"fallback!".as_slice()),
+        ("indirect-null-uf.txt", b"indirect-fall".as_slice()),
+        ("null-f.txt", b"from /UF ok!".as_slice()),
+        ("empty-filter.txt", b"plain empty".as_slice()),
+        ("null-filter.txt", b"plain null".as_slice()),
+    ] {
+        let att = by_name(name);
+        assert_eq!(att.size, Some(expected.len()), "{name}: size");
+        assert_eq!(attachment_data(&bytes, None, att).as_deref(), Ok(expected), "{name}: data");
+    }
+}
+
 const LAYERS: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R 7 0 R] /D << /OFF [6 0 R] /RBGroups [[5 0 R 6 0 R] [7 0 R] 8 0 R] >> >> >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
@@ -2931,6 +2981,37 @@ fn an_xfa_form_without_fields_is_static_when_its_config_forbids_dynamic_renderin
     assert_eq!(xfa_of(&config("required"), ""), Some(Xfa::Dynamic));
     assert_eq!(xfa_of("<config/>", ""), Some(Xfa::Dynamic), "no field and no word from the config: dynamic, as before");
     assert_eq!(xfa_of(&config("forbidden"), "/NeedsRendering true"), Some(Xfa::Dynamic), "/NeedsRendering still wins");
+}
+
+/// #12095: an XFA config stream with `/Filter null` (direct or indirect) or `/Filter []` (direct
+/// or indirect) is unfiltered, so `dynamicRender` is still read from its raw bytes.
+#[test]
+fn xfa_config_with_null_or_empty_filter_is_read_as_unfiltered() {
+    let xfa_of = |fields: &str, filter: &str, filter_obj: &str, dynamic_render: &str| {
+        let config = format!(
+            r#"<config xmlns="http://www.xfa.org/schema/xci/3.0/"><acrobat><acrobat7><dynamicRender>{dynamic_render}</dynamicRender></acrobat7></acrobat></config>"#
+        );
+        let bodies = [
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] /XFA [(config) 4 0 R (template) 5 0 R] >> >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R >>".to_string(),
+            format!("<< /Filter {filter} /Length {} >>\nstream\n{config}\nendstream", config.len()),
+            "<< /Length 11 >>\nstream\n<template/>\nendstream".to_string(),
+            filter_obj.to_string(),
+            "<< /FT /Tx /T (name) >>".to_string(),
+        ];
+        inspect(Arc::new(pdf_of(&bodies)), None).expect("opens").xfa
+    };
+
+    for (label, filter, filter_obj) in [
+        ("direct null", "null", "null"),
+        ("indirect null", "6 0 R", "null"),
+        ("direct empty array", "[]", "[]"),
+        ("indirect empty array", "6 0 R", "[]"),
+    ] {
+        assert_eq!(xfa_of("", filter, filter_obj, "forbidden"), Some(Xfa::Static), "{label}: forbidden");
+        assert_eq!(xfa_of("7 0 R", filter, filter_obj, "required"), Some(Xfa::Dynamic), "{label}: required");
+    }
 }
 
 /// A file whose objects are `bodies` in order (object 1 first), with a cross-reference table.

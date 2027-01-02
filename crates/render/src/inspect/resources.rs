@@ -98,7 +98,7 @@ impl<'a> Inspector<'a> {
             whole => whole,
         };
         let stream = stream.as_stream().ok()?;
-        let bytes = if stream.dict.get(b"Filter").is_ok() {
+        let bytes = if self.is_filtered(stream) {
             stream.decompressed_content_with_limit(MAX_XFA_CONFIG_BYTES).ok()?
         } else {
             stream.content.get(..stream.content.len().min(MAX_XFA_CONFIG_BYTES))?.to_vec()
@@ -416,11 +416,8 @@ impl<'a> Inspector<'a> {
         let (size, declared_size) = d
             .and_then(|d| d.get(b"EF").ok())
             .and_then(|o| self.dict(o))
-            .and_then(|ef| ef.get(b"F").ok().or_else(|| ef.get(b"UF").ok()))
-            .and_then(|f| match self.resolve(f) {
-                Object::Stream(s) => Some(self.embedded_size(s)),
-                _ => None,
-            })
+            .and_then(|ef| self.embedded_file_stream(ef))
+            .map(|s| self.embedded_size(s))
             .unwrap_or_default();
         let display = d
             .and_then(|d| self.budgeted_text(d, b"UF", text_budget).or_else(|| self.budgeted_text(d, b"F", text_budget)))
@@ -437,6 +434,26 @@ impl<'a> Inspector<'a> {
         }
     }
 
+    /// The embedded file stream from a file specification's `/EF` dictionary (ISO 32000-1
+    /// §7.11.3): `/UF` takes precedence over `/F`, falling back to `/F` when `/UF` is absent or
+    /// does not resolve to a stream (such as `null`).
+    fn embedded_file_stream<'o>(&self, ef: &'o Dictionary) -> Option<&'o lopdf::Stream>
+    where
+        'a: 'o,
+    {
+        ef.get(b"UF").ok().and_then(|o| self.resolve(o).as_stream().ok()).or_else(|| ef.get(b"F").ok().and_then(|o| self.resolve(o).as_stream().ok()))
+    }
+
+    /// Whether `s` has any stream filter applied: an absent `/Filter`, `null` (direct or
+    /// indirect), or an empty filter array `[]` means the stream bytes are stored unfiltered.
+    fn is_filtered(&self, s: &lopdf::Stream) -> bool {
+        match s.dict.get(b"Filter").ok().map(|f| self.resolve(f)) {
+            None | Some(Object::Null) => false,
+            Some(Object::Array(filters)) => !filters.is_empty(),
+            Some(_) => true,
+        }
+    }
+
     /// An embedded file's size and, when it disagrees, the `/Params /Size` it declares. An
     /// unfiltered stream's bytes are the file, so they are counted; a filtered one would have to
     /// be decoded, so its declared size is taken as it stands. A size that is not a
@@ -450,12 +467,7 @@ impl<'a> Inspector<'a> {
             .and_then(|p| p.get(b"Size").ok())
             .and_then(|o| self.resolve(o).as_i64().ok())
             .and_then(|n| usize::try_from(n).ok());
-        let filtered = match s.dict.get(b"Filter").ok().map(|f| self.resolve(f)) {
-            None | Some(Object::Null) => false,
-            Some(Object::Array(filters)) => !filters.is_empty(),
-            Some(_) => true,
-        };
-        if filtered {
+        if self.is_filtered(s) {
             return (declared.or(Some(s.content.len())), None);
         }
         let counted = s.content.len();
@@ -497,13 +509,8 @@ pub fn attachment_data(bytes: &[u8], password: Option<&str>, att: &Attachment) -
         };
         let fs = insp.dict(spec).ok_or("bad file specification")?;
         let ef = fs.get(b"EF").ok().and_then(|o| insp.dict(o)).ok_or("the file is not embedded (external reference)")?;
-        let stream = ef.get(b"UF").ok().or_else(|| ef.get(b"F").ok()).map(|o| insp.resolve(o)).ok_or("no embedded stream")?;
-        let stream = stream.as_stream().map_err(|e| e.to_string())?;
-        if stream.dict.get(b"Filter").is_ok() {
-            stream.decompressed_content_with_limit(1 << 30).map_err(|e| e.to_string())
-        } else {
-            Ok(stream.content.clone())
-        }
+        let stream = insp.embedded_file_stream(ef).ok_or("no embedded stream")?;
+        if insp.is_filtered(stream) { stream.decompressed_content_with_limit(1 << 30).map_err(|e| e.to_string()) } else { Ok(stream.content.clone()) }
     };
     catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|p| Err(format!("reading the attachment crashed: {}", crate::raster::panic_message(&p))))
 }
