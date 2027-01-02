@@ -1,5 +1,5 @@
 use super::look::redraw_field;
-use super::tree::{add_to_page, attach, clash, detach, ensure_form, free_name, inherited, name_parts, top_names};
+use super::tree::{add_to_page, attach, clash, detach, ensure_form, free_name, inherited, list_of, name_parts, top_names};
 use super::{
     Dict, Document, Field, FieldKind, FormError, MIN_FIELD_SIDE, NewField, ObjRef, Object, PdfString, Widget, appearance, fields, flags, invalid,
     page_refs, rgb,
@@ -21,6 +21,37 @@ fn widget_dict(page: ObjRef, rect: [f64; 4]) -> Dict {
     bs.set(b"S".to_vec(), Object::name("S"));
     d.set(b"BS".to_vec(), Object::Dict(bs));
     d
+}
+
+/// The `/Opt` of the check box or radio group `f` with `added` more buttons of the on state `state`
+/// at the end of its `/Kids`. `/Opt` holds one export value per button (ISO 32000-2 Table 230), and
+/// one with fewer is not read, so the export values set before would be lost. A new button exports
+/// what the others of its state do, or else its state. `None` when `f` has no such `/Opt`.
+fn opt_with_added(f: &Field, state: &str, added: usize) -> Option<Object> {
+    let exports = f.button_exports()?;
+    let same = f.widgets.iter().position(|w| w.on_state.as_deref() == Some(state));
+    let export = same.and_then(|i| f.export_of(i)).unwrap_or(state);
+    let all = exports.iter().map(|(e, _)| e.as_str()).chain(std::iter::repeat_n(export, added));
+    Some(Object::Array(all.map(|e| Object::String(PdfString::text(e))).collect()))
+}
+
+/// Whether a new button of the on state `state` would export what another choice of `f` does: `f`
+/// has an export value per button, none of its buttons has that state (so the new one exports its
+/// state name, see [`opt_with_added`]), and that name is already a button's export value.
+fn export_clashes(f: &Field, state: &str) -> bool {
+    let Some(exports) = f.button_exports() else { return false };
+    !f.widgets.iter().any(|w| w.on_state.as_deref() == Some(state)) && exports.iter().any(|(e, _)| e == state)
+}
+
+/// The `/Kids` of `field` with the widgets `added` at the end, after every one of its `widgets`: an
+/// indirect array is read, and a widget found only through its `/Parent` is listed too. The added
+/// ones would otherwise come before it, out of step with [`opt_with_added`].
+fn kids_with_added(doc: &Document, field: ObjRef, widgets: &[Widget], added: &[ObjRef]) -> Object {
+    let mut kids = list_of(doc, field, b"Kids");
+    let listed: std::collections::HashSet<ObjRef> = kids.iter().filter_map(Object::as_ref).collect();
+    let unlisted = widgets.iter().map(|w| w.obj).filter(|w| *w != field && !listed.contains(w));
+    kids.extend(unlisted.chain(added.iter().copied()).map(Object::Ref));
+    Object::Array(kids)
 }
 
 /// Add a field on `page` (0-based) in `rect` (user space). Returns its full name.
@@ -50,6 +81,11 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
         && let Some(why) = existing.iter().find_map(|f| clash(&name, &f.name))
     {
         return invalid(why);
+    }
+    if let (Some(g), NewField::Radio { export, .. }) = (&radio_group, kind)
+        && export_clashes(g, export)
+    {
+        return invalid("export value conflicts with another button choice");
     }
     let af = ensure_form(doc)?;
     let mut w = widget_dict(page_ref, rect);
@@ -141,7 +177,16 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
     match kind {
         NewField::Radio { export, .. } => {
             let group = match &radio_group {
-                Some(g) => g.obj,
+                Some(g) => {
+                    // A group of one can be its button too: that button becomes a kid, or it would
+                    // no longer count as one of the group's.
+                    if let [only] = g.widgets.as_slice()
+                        && only.obj == g.obj
+                    {
+                        split_merged(doc, g, only)?;
+                    }
+                    g.obj
+                }
                 None => {
                     let mut g = Dict::new();
                     g.set(b"FT".to_vec(), Object::name("Btn"));
@@ -155,10 +200,13 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
                 }
             };
             doc.update_dict(widget, |d| d.set(b"Parent".to_vec(), Object::Ref(group)))?;
+            let opt = radio_group.as_ref().and_then(|g| opt_with_added(g, export, 1));
+            let kids = kids_with_added(doc, group, radio_group.as_ref().map_or(&[][..], |g| g.widgets.as_slice()), &[widget]);
             doc.update_dict(group, |d| {
-                let mut kids = d.get(b"Kids").and_then(|k| k.as_array().cloned()).unwrap_or_default();
-                kids.push(Object::Ref(widget));
-                d.set(b"Kids".to_vec(), Object::Array(kids));
+                d.set(b"Kids".to_vec(), kids);
+                if let Some(opt) = opt {
+                    d.set(b"Opt".to_vec(), opt);
+                }
             })?;
             let w = Widget {
                 obj: widget,
@@ -546,10 +594,13 @@ pub fn duplicate_field(doc: &mut Document, name: &str, pages: &[usize]) -> Resul
         }
         added.push(wr);
     }
+    let opt = model.on_state.as_deref().and_then(|state| opt_with_added(&f, state, added.len()));
+    let kids = kids_with_added(doc, f.obj, &f.widgets, &added);
     doc.update_dict(f.obj, |d| {
-        let mut kids = d.get(b"Kids").and_then(|k| k.as_array().cloned()).unwrap_or_default();
-        kids.extend(added.iter().map(|r| Object::Ref(*r)));
-        d.set(b"Kids".to_vec(), Object::Array(kids));
+        d.set(b"Kids".to_vec(), kids);
+        if let Some(opt) = opt {
+            d.set(b"Opt".to_vec(), opt);
+        }
     })?;
     redraw_field(doc, name)?;
     Ok(added.len())
@@ -601,5 +652,93 @@ pub(super) fn split_merged(doc: &mut Document, f: &Field, model: &Widget) -> Res
             _ => {}
         }
     }
+    retarget_tag(doc, f.obj, kr)?;
     Ok(kr)
+}
+
+/// The most structure-tree objects [`retarget_tag`] reads.
+const MAX_TAG_OBJECTS: usize = 1_000_000;
+
+/// `o` with every object reference (`/Type /OBJR`) to `from` that is written in place in it, or in
+/// the `/K` of an element written in place, made one to `to`. `None` when it has none.
+fn retarget_direct(o: &Object, from: ObjRef, to: ObjRef) -> Option<Object> {
+    match o {
+        Object::Array(a) => {
+            let new: Vec<Option<Object>> = a.iter().map(|x| retarget_direct(x, from, to)).collect();
+            new.iter().any(Option::is_some).then(|| Object::Array(a.iter().zip(new).map(|(x, n)| n.unwrap_or_else(|| x.clone())).collect()))
+        }
+        Object::Dict(d) if d.name(b"Type") == Some(b"OBJR") => (d.get(b"Obj").and_then(Object::as_ref) == Some(from)).then(|| {
+            let mut n = d.clone();
+            n.set(b"Obj".to_vec(), Object::Ref(to));
+            Object::Dict(n)
+        }),
+        Object::Dict(d) => {
+            let k = retarget_direct(d.get(b"K")?, from, to)?;
+            let mut n = d.clone();
+            n.set(b"K".to_vec(), k);
+            Some(Object::Dict(n))
+        }
+        _ => None,
+    }
+}
+
+/// The references in `o` and in the `/K` of the elements written in place in it.
+fn refs_within(o: &Object, out: &mut Vec<ObjRef>) {
+    match o {
+        Object::Ref(r) => out.push(*r),
+        Object::Array(a) => a.iter().for_each(|x| refs_within(x, out)),
+        Object::Dict(d) => d.get(b"K").into_iter().for_each(|k| refs_within(k, out)),
+        _ => {}
+    }
+}
+
+/// A widget that was split off its field (`from`) is what the structure tree tags: its object
+/// reference (`/OBJR /Obj`) names `from`, which is no annotation any more (no `/Subtype`, no
+/// `/Rect`), so it is made to name the widget `to`. The tree is read from its root's `/K`; a tree
+/// of more than [`MAX_TAG_OBJECTS`] objects is read as far as that.
+fn retarget_tag(doc: &mut Document, from: ObjRef, to: ObjRef) -> Result<(), FormError> {
+    let Some(root) = doc
+        .root()
+        .and_then(|r| doc.get(r).as_dict().cloned())
+        .and_then(|c| c.get(b"StructTreeRoot").map(|s| doc.resolve(s)).and_then(|s| s.as_dict().cloned()))
+    else {
+        return Ok(());
+    };
+    let mut todo = Vec::new();
+    if let Some(k) = root.get(b"K") {
+        refs_within(k, &mut todo);
+    }
+    let mut seen = std::collections::HashSet::new();
+    while let Some(r) = todo.pop() {
+        if seen.len() >= MAX_TAG_OBJECTS {
+            break;
+        }
+        if !seen.insert(r) {
+            continue;
+        }
+        let Some(d) = doc.get(r).as_dict().cloned() else { continue };
+        if d.name(b"Type") == Some(b"OBJR") {
+            if d.get(b"Obj").and_then(Object::as_ref) == Some(from) {
+                doc.update_dict(r, |o| o.set(b"Obj".to_vec(), Object::Ref(to)))?;
+            }
+            continue;
+        }
+        let Some(k) = d.get(b"K") else { continue };
+        // The kids are an array of their own, or the one kid.
+        let held = k.as_ref();
+        let value: Object = (*doc.resolve(k)).clone();
+        if held.is_some() && !matches!(value, Object::Array(_)) {
+            // The one kid is an object of its own: read it in turn.
+            todo.extend(held);
+            continue;
+        }
+        refs_within(&value, &mut todo);
+        if let Some(new) = retarget_direct(&value, from, to) {
+            match held {
+                Some(ar) => doc.set(ar, new),
+                None => doc.update_dict(r, |o| o.set(b"K".to_vec(), new))?,
+            }
+        }
+    }
+    Ok(())
 }

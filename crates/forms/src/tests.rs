@@ -3468,6 +3468,175 @@ fn duplicating_a_field_across_pages_shares_its_value() {
     assert!(duplicate_field(&mut doc.clone(), &name, &[7]).is_err());
 }
 
+/// `/Opt` holds one export value per button, so a button added to a radio group, or a box or button
+/// shown on another page, keeps the export values set before it came.
+#[test]
+fn added_and_duplicated_buttons_keep_the_export_values() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ];
+    let mut doc = document(&objs.map(String::from));
+    let export = |doc: &mut Document, name: &str, i: usize, value: &str| {
+        set_props(doc, name, &FieldProps { export_value: Some((i, value.into())), ..FieldProps::default() }).unwrap();
+    };
+    let exports = |doc: &Document, name: &str| -> Vec<String> {
+        let all = fields(doc);
+        let f = field(&all, name);
+        (0..f.widgets.len()).filter_map(|i| f.export_of(i).map(str::to_owned)).collect()
+    };
+    let radio = |group: Option<&str>, export: &str| NewField::Radio { group: group.map(String::from), export: export.into() };
+
+    let group = add_field(&mut doc, 0, [50.0, 600.0, 64.0, 614.0], &radio(None, "Choice1"), None).unwrap();
+    export(&mut doc, &group, 0, "Oui");
+    add_field(&mut doc, 0, [80.0, 600.0, 94.0, 614.0], &radio(Some(&group), "Choice2"), None).unwrap();
+    assert_eq!(exports(&doc, &group), ["Oui", "Choice2"], "the first button keeps its export value");
+    export(&mut doc, &group, 1, "Non");
+    // Another button of the first one's state is the same choice.
+    add_field(&mut doc, 0, [110.0, 600.0, 124.0, 614.0], &radio(Some(&group), "Choice1"), None).unwrap();
+    assert_eq!(exports(&reopen(&doc), &group), ["Oui", "Non", "Oui"]);
+    duplicate_field(&mut doc, &group, &[1]).unwrap();
+    assert_eq!(exports(&reopen(&doc), &group), ["Oui", "Non", "Oui", "Oui"], "the copy is of the first button");
+
+    let check = add_field(&mut doc, 0, [50.0, 500.0, 64.0, 514.0], &NewField::CheckBox, None).unwrap();
+    export(&mut doc, &check, 0, "Accepted");
+    duplicate_field(&mut doc, &check, &[1]).unwrap();
+    assert_eq!(exports(&reopen(&doc), &check), ["Accepted", "Accepted"]);
+    // One choice still: the export value ticks both boxes.
+    set_value(&mut doc, &check, &FieldValue::Text("Accepted".into())).unwrap();
+    let all = fields(&reopen(&doc));
+    assert!(field(&all, &check).widget_on(0) && field(&all, &check).widget_on(1));
+}
+
+/// A new button that would export what another choice of its group does is refused, and the
+/// document stays as it was; one of a state the group has already joins that choice.
+#[test]
+fn a_new_button_cannot_export_what_another_choice_does() {
+    let objs =
+        ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>", "<< /Type /Page /Parent 2 0 R >>"];
+    let mut doc = document(&objs.map(String::from));
+    let radio = |group: &str, export: &str| NewField::Radio { group: Some(group.into()), export: export.into() };
+    let group = add_field(&mut doc, 0, [50.0, 600.0, 64.0, 614.0], &NewField::Radio { group: None, export: "Choice1".into() }, None).unwrap();
+    set_props(&mut doc, &group, &FieldProps { export_value: Some((0, "Choice2".into())), ..FieldProps::default() }).unwrap();
+    let before = doc.clone();
+    assert!(add_field(&mut doc, 0, [80.0, 600.0, 94.0, 614.0], &radio(&group, "Choice2"), None).is_err());
+    assert_eq!(fields(&doc).len(), fields(&before).len());
+    assert_eq!(field(&fields(&doc), &group).widgets.len(), 1);
+    // The state of the first button is the same choice, and a free state is another.
+    add_field(&mut doc, 0, [80.0, 600.0, 94.0, 614.0], &radio(&group, "Choice1"), None).unwrap();
+    add_field(&mut doc, 0, [110.0, 600.0, 124.0, 614.0], &radio(&group, "Choice3"), None).unwrap();
+    let all = fields(&reopen(&doc));
+    let f = field(&all, &group);
+    assert_eq!((0..f.widgets.len()).filter_map(|i| f.export_of(i)).collect::<Vec<_>>(), ["Choice2", "Choice2", "Choice3"]);
+}
+
+/// The group's own buttons stay first when its `/Kids` is an indirect array, or leaves out a button
+/// that only names the group as its `/Parent`: a new button is listed after them, as in `/Opt`.
+#[test]
+fn an_added_button_comes_after_the_groups_own_however_kids_lists_them() {
+    let button = |x: i32, state: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /AS /Off /Rect [{x} 700 {} 715] /P 3 0 R /AP << /N << /{state} 9 0 R /Off 9 0 R >> >> >>",
+            x + 15
+        )
+    };
+    for (kids, listed) in [("8 0 R", "[6 0 R 7 0 R]"), ("[6 0 R]", "null"), ("8 0 R", "[6 0 R]")] {
+        let start = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 0 Tf 0 g) >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            format!("<< /FT /Btn /T (ship) /Ff 49152 /V /Off /Opt [(Post) (Pick-up)] /Kids {kids} >>"),
+            button(100, "A"),
+            button(200, "B"),
+            listed.into(),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+        ]);
+        let own: Vec<ObjRef> = field(&fields(&start), "ship").widgets.iter().map(|w| w.obj).collect();
+        assert_eq!(own.len(), 2);
+        let mut added = start.clone();
+        let third = NewField::Radio { group: Some("ship".into()), export: "C".into() };
+        add_field(&mut added, 0, [300.0, 700.0, 315.0, 715.0], &third, None).unwrap();
+        let mut duplicated = start;
+        duplicate_field(&mut duplicated, "ship", &[1]).unwrap();
+
+        for (doc, last) in [(added, "C"), (duplicated, "Post")] {
+            let doc = reopen(&doc);
+            let all = fields(&doc);
+            let f = field(&all, "ship");
+            let widgets: Vec<ObjRef> = f.widgets.iter().map(|w| w.obj).collect();
+            assert_eq!(widgets.get(..2), Some(own.as_slice()), "{kids} {listed}: the group's own buttons come first");
+            assert_eq!((0..3).map(|i| f.export_of(i)).collect::<Vec<_>>(), [Some("Post"), Some("Pick-up"), Some(last)], "{kids} {listed}");
+            let object = doc.get(f.obj);
+            let in_file = object.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap();
+            assert_eq!(in_file.iter().filter_map(Object::as_ref).collect::<Vec<_>>(), widgets, "{kids} {listed}: all are in /Kids");
+        }
+    }
+}
+
+/// A radio group of one button can be one dictionary, field and widget at once, as a pasted button
+/// is. A button added to it joins the first one instead of taking its place.
+#[test]
+fn a_button_added_to_a_radio_group_of_one_joins_the_first() {
+    let mut doc = two_radio_groups("Choice1", "Choice1");
+    set_props(&mut doc, "Group1", &FieldProps { export_value: Some((0, "Oui".into())), ..FieldProps::default() }).unwrap();
+    let group = paste_field(&mut doc, "Group1", &[], 0, [0.0, -100.0]).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, &group).widgets[0].obj, field(&all, &group).obj, "field and widget in one dictionary");
+    set_value(&mut doc, &group, &FieldValue::Widget(0)).unwrap();
+
+    let second = NewField::Radio { group: Some(group.clone()), export: "Choice2".into() };
+    add_field(&mut doc, 0, [80.0, 500.0, 94.0, 514.0], &second, None).unwrap();
+    let mut doc = reopen(&doc);
+    let all = fields(&doc);
+    let f = field(&all, &group);
+    assert_eq!((f.export_of(0), f.export_of(1)), (Some("Oui"), Some("Choice2")));
+    assert!(f.widget_on(0) && !f.widget_on(1), "the first button stays selected");
+    set_value(&mut doc, &group, &FieldValue::Widget(1)).unwrap();
+    let all = fields(&doc);
+    assert!(!field(&all, &group).widget_on(0) && field(&all, &group).widget_on(1), "only one is on");
+}
+
+/// A tagged radio that is field and widget in one dictionary keeps its tag when it is split in two:
+/// the structure tree's object reference names the widget, which is the annotation, not the field.
+#[test]
+fn splitting_a_tagged_radio_moves_its_object_reference_to_the_widget() {
+    for (k, tag) in [("<< /Type /OBJR /Obj 4 0 R /Pg 3 0 R >>", 6), ("[9 0 R]", 9), ("9 0 R", 9)] {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> /StructTreeRoot 5 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 10 0 R] /Count 2 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /StructParents 0 >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 49152 /T (ship) /V /Off /AS /Off /Rect [10 10 25 25] /P 3 0 R /StructParent 0 /AP << /N << /A 8 0 R /Off 8 0 R >> >> >>".into(),
+            "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R >>".into(),
+            format!("<< /Type /StructElem /S /Form /P 5 0 R /Pg 3 0 R /K {k} >>"),
+            "<< /Nums [0 6 0 R] >>".into(),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+            "<< /Type /OBJR /Obj 4 0 R /Pg 3 0 R >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+        ];
+        let start = document(&objs);
+        let second = NewField::Radio { group: Some("ship".into()), export: "B".into() };
+        let mut added = start.clone();
+        add_field(&mut added, 0, [80.0, 10.0, 94.0, 24.0], &second, None).unwrap();
+        let mut duplicated = start;
+        duplicate_field(&mut duplicated, "ship", &[1]).unwrap();
+        for (doc, what) in [(added, "added"), (duplicated, "duplicated")] {
+            let doc = reopen(&doc);
+            let all = fields(&doc);
+            let f = field(&all, "ship");
+            let widget = f.widgets[0].obj;
+            assert_ne!(widget, f.obj, "{k} {what}: split in two");
+            let at = ObjRef::new(tag, 0);
+            let object = doc.get(at);
+            let holder = object.as_dict().unwrap();
+            let obj = if tag == 6 { holder.get(b"K").and_then(|k| k.as_dict()).and_then(|o| o.get(b"Obj")) } else { holder.get(b"Obj") };
+            assert_eq!(obj.and_then(Object::as_ref), Some(widget), "{k} {what}: the tag names the widget");
+        }
+    }
+}
+
 /// Fields with the same fully qualified name are one field (§12.7.3.1): a parent whose widgets are
 /// its kids, as Duplicate Across Pages writes it, and separate field dictionaries that repeat the
 /// same `/T`, as other writers do. Filling the name fills every one of them.
