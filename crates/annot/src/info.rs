@@ -142,28 +142,63 @@ pub fn is_group_subordinate(d: &Dict) -> bool {
     d.name(b"RT") == Some(b"Group") && d.reference(b"IRT").is_some()
 }
 
-/// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge.
+/// The viewer lists a shared annotation only at its first position, as in a full inspection.
+pub fn viewer_summaries(doc: &Document) -> Vec<Summary> {
+    collect_summaries(doc, true)
+}
+
+/// Every comment slot (see [`is_comment_subtype`]), ordered by page and then top edge.
+/// Repeated references keep their separate indexes. For the viewer use [`viewer_summaries`].
 pub fn summaries(doc: &Document) -> Vec<Summary> {
+    collect_summaries(doc, false)
+}
+
+/// As in the inspector, a null or dangling /Type is absent. Any other declared type
+/// must identify an annotation (ISO 32000-2 §12.5.2).
+fn comment_subtype(doc: &Document, d: &Dict) -> Option<String> {
+    if d.get(b"Type").is_some_and(|t| match &*doc.resolve(t) {
+        Object::Null | Object::Ref(_) => false,
+        t => t.as_name() != Some(b"Annot"),
+    }) {
+        return None;
+    }
+    let name = doc.resolve(d.get(b"Subtype")?);
+    let subtype = String::from_utf8_lossy(name.as_name()?);
+    is_comment_subtype(&subtype).then(|| subtype.into_owned())
+}
+
+fn collect_summaries(doc: &Document, first_only: bool) -> Vec<Summary> {
     let mut out = Vec::new();
     let Ok(pages) = page_refs(doc) else { return out };
-    let lists: Vec<Vec<Object>> = pages.iter().map(|p| annots(doc, *p)).collect();
+    let mut lists = Vec::new();
+    let mut arrays = std::collections::HashSet::new();
     // Where each annotation is first listed, so a reply's `/IRT` finds its parent by reference.
     let mut slots: std::collections::HashMap<ObjRef, (usize, usize)> = std::collections::HashMap::new();
-    for (page, list) in lists.iter().enumerate() {
+    for (page, p) in pages.into_iter().enumerate() {
+        // Inline dictionaries in a shared array also belong to its first page.
+        if first_only
+            && let Some(r) = doc.get(p).as_dict().and_then(|d| d.reference(b"Annots"))
+            && !arrays.insert(final_ref(doc, r))
+        {
+            continue;
+        }
+        let list = annots(doc, p);
         for (index, entry) in list.iter().enumerate() {
             if let Some(r) = entry.as_ref() {
                 slots.entry(final_ref(doc, r)).or_insert((page, index));
             }
         }
+        lists.push((page, list));
     }
-    for (page, list) in lists.iter().enumerate() {
+    for (page, list) in lists {
         for (index, entry) in list.iter().enumerate() {
-            let obj = entry.as_ref().map_or_else(|| doc.resolve(entry), |r| doc.get(final_ref(doc, r)));
-            let Some(d) = obj.as_dict() else { continue };
-            let Some(subtype) = d.name(b"Subtype").map(|s| String::from_utf8_lossy(s).into_owned()) else { continue };
-            if !is_comment_subtype(&subtype) {
+            let own = entry.as_ref().map(|r| final_ref(doc, r));
+            if first_only && own.is_some_and(|r| slots.get(&r) != Some(&(page, index))) {
                 continue;
             }
+            let obj = own.map_or_else(|| doc.resolve(entry), |r| doc.get(r));
+            let Some(d) = obj.as_dict() else { continue };
+            let Some(subtype) = comment_subtype(doc, d) else { continue };
             let nums = |k: &[u8]| -> Vec<f32> {
                 d.get(k)
                     .map(|o| doc.resolve(o))
@@ -250,7 +285,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 no_rotate: drawn_upright(doc, d),
                 points,
                 text_box,
-                popup: popup_info(doc, entry.as_ref().map(|r| final_ref(doc, r)), d),
+                popup: popup_info(doc, own, d),
             });
         }
     }

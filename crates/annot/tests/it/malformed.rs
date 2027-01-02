@@ -62,6 +62,28 @@ fn read_everything(doc: &Document) {
     let _ = listed;
 }
 
+#[test]
+fn comment_summaries_keep_the_first_slot_and_resolve_annotation_names() {
+    let mut doc = open(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 300] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 8 0 R 6 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots 10 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots 10 0 R >>",
+        b"<< /Subtype /Text /Contents (plain) >>",
+        b"<< /Type /Note /Subtype /Text /Contents (wrong type) >>",
+        b"<< /Type /Annot /Subtype 9 0 R /Contents (shared) >>",
+        b"/Text",
+        b"[11 0 R << /Type null /Subtype /Text /Contents (reply) /IRT 8 0 R >>]",
+        b"8 0 R",
+    ]);
+    pdfcraft_annot::set_contents(&mut doc, 0, 0, "edited", &Meta::default()).unwrap();
+    let comments = pdfcraft_annot::viewer_summaries(&doc);
+    let entries: Vec<_> = comments.iter().map(|c| (c.page, c.index, c.contents.as_deref())).collect();
+    assert_eq!(entries, [(0, 0, Some("edited")), (0, 2, Some("shared")), (1, 1, Some("reply"))]);
+    assert_eq!(comments[2].parent, Some((comments[1].page, comments[1].index)));
+}
+
 // ── wrong-shaped numbers ───────────────────────────────────────────────────────────────────────
 
 /// A `/Rect` that is not four numbers cannot place a comment. Today it reads as the empty rectangle
