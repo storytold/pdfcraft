@@ -119,6 +119,7 @@ impl TextFields<'_> {
             return kind;
         }
         match (self.texts.get(&a.page), info.pages.get(a.page)) {
+            (Some(text), Some(_)) if text.truncated => CopyText::Unreadable,
             (Some(text), Some(_)) if !text.mark_in_budget(&a.quads) => CopyText::TooLarge,
             (Some(text), Some(page)) if self.cover.covers(text, page, a) => CopyText::Ready,
             (Some(_), Some(_)) => CopyText::NoText,

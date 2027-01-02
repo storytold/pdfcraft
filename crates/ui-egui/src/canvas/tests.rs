@@ -1148,6 +1148,20 @@ fn a_background_read_of_a_page_cut_short_ends_in_its_reason() {
     }
 }
 
+/// The menu row of a mark on a cut-short page agrees with what the copy says: not ready, and the same reason.
+#[test]
+fn the_menu_row_of_a_mark_on_a_page_cut_short_says_it_could_not_be_read() {
+    use crate::app::CopyText;
+    let (mut app, _) = web_copy_app_of(fox_cut_pdf(&[FOX_MARK]));
+    app.views[0].want_text(&app.session, &[0], &[], true);
+    assert!(app.views[0].session.texts.get(&0).is_some_and(|t| t.truncated), "the fixture's page text is cut short");
+    let doc = app.session.get(app.views[0].id).unwrap();
+    let a = doc.info.annotations.iter().find(|a| a.subtype == "Highlight").unwrap();
+    let state = app.views[0].session.copy_text_state(&doc.info, a);
+    assert_eq!(state, CopyText::Unreadable);
+    assert_eq!(state.reason().as_deref(), Some("The page's text could not be read"));
+}
+
 /// The app with a clipboard that takes text but fails an image write when `image_fails`; what reached it as text.
 fn web_image_copy_app(image_fails: bool) -> (PdfCraftApp, Arc<std::sync::Mutex<Vec<String>>>) {
     use craft::platform::clipboard::{Clipboard, ClipboardError, EventClipboard, RGBA8, TEXT};
