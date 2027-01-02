@@ -217,6 +217,38 @@ fn coordinates_roundtrip_for_crop_rotation_and_user_unit() {
     }
 }
 
+/// #10804: the same picked points read the same X, Y and angle however the page is stored, and an
+/// angle or a radius, which has no direction, is left alone.
+#[test]
+fn a_saved_reading_follows_the_page_as_displayed() {
+    let picked = [
+        (Kind::Distance, vec![[40.0, 120.0], [140.0, 120.0]]),
+        (Kind::Distance, vec![[140.0, 120.0], [40.0, 120.0]]),
+        (Kind::Distance, vec![[40.0, 120.0], [40.0, 60.0]]),
+        (Kind::Perimeter, vec![[100.0, 200.0], [130.0, 200.0], [160.0, 120.0]]),
+        (Kind::Area, vec![[100.0, 200.0], [130.0, 200.0], [130.0, 300.0]]),
+        (Kind::Angle, vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0]]),
+        (Kind::Radius, vec![[130.0, 200.0], [100.0, 230.0], [70.0, 200.0]]),
+    ];
+    for (kind, points) in picked {
+        let read = |turn: i64| {
+            let mut d = fixture("", &format!("/Rotate {turn} /CropBox [10 20 410 520]"), &[]);
+            let points = points.iter().map(|p| view_to_user(&d, 0, *p).unwrap()).collect();
+            add(&mut d, &new(kind, points), &Meta::default()).unwrap();
+            let r = list(&d).measurements.remove(0).reading;
+            [r.value, r.delta_x, r.delta_y, r.angle]
+        };
+        let upright = read(0);
+        for turn in [90, 180, 270] {
+            let turned = read(turn);
+            assert!(
+                turned.iter().zip(upright).all(|(got, want)| (got - want).abs() < 1e-6),
+                "{kind:?} on a page turned {turn}: {turned:?}, not {upright:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn zero_decimal_scale_uses_standard_rounding_format() {
     let d = fixture("", "", &[]);
