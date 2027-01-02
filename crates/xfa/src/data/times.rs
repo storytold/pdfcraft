@@ -34,6 +34,15 @@ fn time_clause(picture: &str) -> Option<(Option<&str>, &str)> {
 /// `time{h:MM A}` (XFA 3.3, "Time Pictures", pp. 1173–1174), or `None` when it isn't one or has
 /// a symbol this doesn't read (`k`, `K`, `FFF`, zones, quoted text).
 pub(crate) fn time_letters(picture: &str) -> Option<String> {
+    translate_time(picture, false)
+}
+
+/// Display-only zone tokens are not supported by PDF time actions.
+pub(crate) fn display_time_letters(picture: &str) -> Option<String> {
+    translate_time(picture, true)
+}
+
+fn translate_time(picture: &str, display: bool) -> Option<String> {
     // Of several alternatives, the first: the one a field shows and keeps its value in.
     let (locale, inner) = time_clause(picture)?;
     // Numeric components use the separators written in the picture. The widget only
@@ -55,6 +64,7 @@ pub(crate) fn time_letters(picture: &str) -> Option<String> {
             ('H' | 'h' | 'M', 1 | 2) => out.extend(std::iter::repeat_n(c, run)),
             // XFA's seconds are `S`; Acrobat's are `s`.
             ('S', 1 | 2) => out.extend(std::iter::repeat_n('s', run)),
+            ('z', 1 | 2) if display && j == chars.len() => out.extend(std::iter::repeat_n('z', run)),
             ('A', 1) => out.push_str("tt"),
             (':' | '.' | ' ' | '-' | ',', _) => out.extend(std::iter::repeat_n(c, run)),
             _ => return None,
@@ -89,7 +99,7 @@ pub(crate) fn time_pattern(f: &Field) -> String {
 pub(crate) fn time_display_picture(f: &Field) -> String {
     [&f.display_picture, &f.picture]
         .into_iter()
-        .find_map(|p| p.as_deref().filter(|p| time_letters(p).is_some()))
+        .find_map(|p| p.as_deref().filter(|p| display_time_letters(p).is_some()))
         .map_or_else(|| "time{HH:MM:SS}".to_string(), str::to_string)
 }
 
@@ -145,6 +155,30 @@ fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
     let n = |i: usize| parts.get(i).map_or(Some(0), |p| p.parse::<u32>().ok());
     let (h, m, s) = (n(0)?, n(1)?, n(2)?);
     (h < 24 && m < 60 && s < 60).then_some((h, m, s))
+}
+
+/// XFA 3.3 pp. 1173–1174: z prints an ISO offset, zz separates minutes
+/// with a colon. A clock without a valid explicit zone stays as supplied.
+pub(crate) fn display_time(raw: &str, pattern: &str) -> String {
+    let Some(clock) = pattern.strip_suffix('z') else { return canonical_to_pattern(raw, pattern) };
+    let text = raw.trim();
+    if read_canonical(text).is_none() {
+        return raw.to_string();
+    }
+    let Some(zone) = text.find(['Z', '+', '-']).and_then(|i| text.get(i..)) else { return raw.to_string() };
+    let mut offset = zone.replace(':', "");
+    let clock = if let Some(clock) = clock.strip_suffix('z') {
+        // A validated signed offset with minutes is five ASCII bytes.
+        if offset.len() == 5 {
+            offset.insert(3, ':');
+        }
+        clock
+    } else {
+        clock
+    };
+    let mut shown = canonical_to_pattern(text, clock);
+    shown.push_str(&offset);
+    shown
 }
 
 /// The canonical time `canonical` shown in `pattern` (`14:30:00` in `h:MM tt` → `2:30 PM`). A
