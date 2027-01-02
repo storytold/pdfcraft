@@ -21,6 +21,7 @@ mod content;
 mod heading_levels;
 mod headings;
 mod layout_table;
+mod parent_tree;
 mod report;
 mod structure;
 mod tags;
