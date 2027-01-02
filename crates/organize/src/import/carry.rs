@@ -37,9 +37,9 @@ fn write_attachments(dst: &mut Document, entries: &mut [(Vec<u8>, Object)], uniq
         return Ok(());
     }
     // Names are compared and numbered as text, and a renamed key keeps the encoding it came in:
-    // " (2)" is appended as UTF-16 to a UTF-16 key (either byte order) and as bytes to a
+    // " (2)" is added as UTF-16 to a UTF-16 key (either byte order) and as bytes to a
     // PDFDocEncoding one, so a name with an accent or Chinese letters never gets ASCII bytes
-    // appended to it and the rest of the key stays byte for byte as the file wrote it.
+    // added to it and the rest of the key stays byte for byte as the file wrote it.
     if uniquify {
         let reserved: std::collections::HashSet<String> = entries.iter().map(|(k, _)| key_text(k)).collect();
         let mut seen = std::collections::HashSet::new();
@@ -49,15 +49,15 @@ fn write_attachments(dst: &mut Document, entries: &mut [(Vec<u8>, Object)], uniq
                 continue;
             }
             let mut n = 2;
-            let suffix = loop {
-                let suffix = format!(" ({n})");
+            let (number, ext) = loop {
+                let (stem, number, ext) = crate::attachments::numbered(&base, n);
                 n += 1;
-                let text = format!("{base}{suffix}");
+                let text = format!("{stem}{number}{ext}");
                 if !reserved.contains(&text) && seen.insert(text) {
-                    break suffix;
+                    break (number, ext);
                 }
             };
-            append_in_encoding(k, &suffix);
+            insert_in_encoding(k, &number, ext);
         }
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
@@ -269,23 +269,21 @@ fn key_text(key: &[u8]) -> String {
     }
 }
 
-/// Appends `suffix` (ASCII) to `key` in the key's own encoding.
-fn append_in_encoding(key: &mut Vec<u8>, suffix: &str) {
-    match key.get(..2) {
-        Some([0xfe, 0xff]) | Some([0xff, 0xfe]) => {
-            // A leftover last byte is not a unit (readers leave it out when decoding). Drop it
-            // so the suffix stays aligned, then append in the key's byte order.
-            if key.len() % 2 == 1 {
-                key.pop();
-            }
-            if key[0] == 0xfe {
-                key.extend(suffix.encode_utf16().flat_map(u16::to_be_bytes));
-            } else {
-                key.extend(suffix.encode_utf16().flat_map(u16::to_le_bytes));
-            }
-        }
-        _ => key.extend_from_slice(suffix.as_bytes()),
+/// Inserts `number` (ASCII) into `key` before its ending `ext` (ASCII, may be empty), in the key's
+/// own encoding.
+fn insert_in_encoding(key: &mut Vec<u8>, number: &str, ext: &str) {
+    let (number, ext_len): (Vec<u8>, usize) = match key.get(..2) {
+        Some([0xfe, 0xff]) => (number.encode_utf16().flat_map(u16::to_be_bytes).collect(), ext.len() * 2),
+        Some([0xff, 0xfe]) => (number.encode_utf16().flat_map(u16::to_le_bytes).collect(), ext.len() * 2),
+        _ => (number.as_bytes().to_vec(), ext.len()),
+    };
+    // A leftover last byte of a UTF-16 key is not a unit (readers leave it out when decoding).
+    // Drop it so the number stays aligned.
+    if matches!(key.get(..2), Some([0xfe, 0xff] | [0xff, 0xfe])) && key.len() % 2 == 1 {
+        key.pop();
     }
+    let at = key.len().saturating_sub(ext_len);
+    key.splice(at..at, number);
 }
 
 #[cfg(test)]
@@ -339,9 +337,36 @@ mod tests {
             "<< /Type /Page /Parent 2 0 R >>",
         ]);
         let entries =
-            vec![(b"report.pdf".to_vec(), Object::Null), (b"report.pdf".to_vec(), Object::Null), (b"report.pdf (2)".to_vec(), Object::Null)];
+            vec![(b"report.pdf".to_vec(), Object::Null), (b"report.pdf".to_vec(), Object::Null), (b"report (2).pdf".to_vec(), Object::Null)];
         set_attachments(&mut doc, entries).unwrap();
-        assert_eq!(attachment_keys(&doc), ["report.pdf", "report.pdf (2)", "report.pdf (3)"]);
+        assert_eq!(attachment_keys(&doc), ["report (2).pdf", "report (3).pdf", "report.pdf"]);
+    }
+
+    #[test]
+    fn a_numbered_pdf_key_keeps_its_extension_and_encoding() {
+        let bodies = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ];
+        let be = |s: &str| [0xfe, 0xff].into_iter().chain(s.encode_utf16().flat_map(u16::to_be_bytes)).collect::<Vec<u8>>();
+        let le = |s: &str| [0xff, 0xfe].into_iter().chain(s.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>();
+        // A leftover last byte is not part of the name.
+        let mut truncated = be("合规.PdF");
+        truncated.push(0);
+        for (key, numbered) in [
+            (b"r\xe9sum\xe9.PdF".to_vec(), b"r\xe9sum\xe9 (2).PdF".to_vec()),
+            (be("合规.PdF"), be("合规 (2).PdF")),
+            (le("合规.PdF"), le("合规 (2).PdF")),
+            (truncated, be("合规 (2).PdF")),
+            (b".pdf".to_vec(), b"(2).pdf".to_vec()),
+            (Vec::new(), b" (2)".to_vec()),
+        ] {
+            let mut doc = build(&bodies);
+            set_attachments(&mut doc, vec![(key.clone(), Object::Null), (key.clone(), Object::Null)]).unwrap();
+            let keys: Vec<Vec<u8>> = crate::attachments::entries(&doc).into_iter().map(|(k, _)| k).collect();
+            assert!(keys.contains(&key) && keys.contains(&numbered), "{key:?} gave {keys:?}");
+        }
     }
 
     #[test]

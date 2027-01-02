@@ -37,14 +37,8 @@ pub fn add_attachment(
     let mut key = name.clone();
     let mut n = 2;
     while taken.contains(&key) {
-        // The Attachments panel offers Open only when the displayed name ends in .pdf.
-        key = match name.rsplit_once('.') {
-            Some((stem, ext)) if ext.eq_ignore_ascii_case("pdf") => {
-                let space = if stem.is_empty() { "" } else { " " };
-                format!("{stem}{space}({n}).{ext}")
-            }
-            _ => format!("{name} ({n})"),
-        };
+        let (stem, number, ext) = numbered(&name, n);
+        key = format!("{stem}{number}{ext}");
         n += 1;
     }
 
@@ -77,6 +71,18 @@ pub fn add_attachment(
     all.push((PdfString::text(&key).bytes, Object::Ref(spec)));
     set_attachments(doc, all)?;
     Ok(key)
+}
+
+/// A taken attachment name in three parts: what goes before the number, the number, and what goes
+/// after it. The number goes before a `.pdf` extension, because the Attachments panel offers Open
+/// only when the displayed name ends in .pdf; any other name gets it at the end.
+pub(crate) fn numbered(name: &str, n: usize) -> (&str, String, &str) {
+    let (stem, ext) = match name.rfind('.').map(|dot| name.split_at(dot)) {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case(".pdf") => (stem, ext),
+        _ => (name, ""),
+    };
+    let space = if stem.is_empty() && !ext.is_empty() { "" } else { " " };
+    (stem, format!("{space}({n})"), ext)
 }
 
 /// Remove the document-level attachment whose name-tree key is `key`. The embedded stream is
