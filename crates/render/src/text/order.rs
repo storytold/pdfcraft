@@ -276,6 +276,9 @@ pub(super) struct Scratch {
     /// or the glyph itself. Placement sorts clusters, so a mark keeps its content-stream place after its base (#6517).
     /// A glyph past its end is its own anchor.
     pub(super) anchor: Vec<usize>,
+    /// For each glyph of the page, whether a blank drawn after it and right of its start, before the next glyph, was
+    /// dropped as a redraw.
+    pub(super) blank_after: Vec<bool>,
     /// The gap left of each glyph of `placed`, between clusters; `None` for the first glyph and for a riding mark.
     pub(super) cluster_gap: Vec<Option<f32>>,
 }
@@ -300,16 +303,21 @@ pub(super) fn measure_cluster_gaps(glyphs: &[&TextGlyph], sc: &mut Scratch) {
         };
         if anchor_of(&sc.anchor, c) != c {
             sc.cluster_gap.push(None);
-            let tolerance = MARK_ADVANCE_TOLERANCE * (g.rect[3] - g.rect[1]).max(0.1);
-            let pen_moved = c.checked_add(1).and_then(|n| glyphs.get(n)).is_some_and(|n| (n.rect[0] - g.rect[2]).abs() <= tolerance);
-            if pen_moved && g.rect[2] > right {
-                right = g.rect[2];
-            }
+            right = end_with_mark(glyphs, c, right);
         } else {
             sc.cluster_gap.push((w > 0).then_some(g.rect[0] - right));
             right = g.rect[2];
         }
     }
+}
+
+/// Where a cluster that ended at `right` ends with the riding mark `m`: at the mark's right edge when the mark moved the
+/// pen, and still at `right` when it did not ([`measure_cluster_gaps`]).
+fn end_with_mark(glyphs: &[&TextGlyph], m: usize, right: f32) -> f32 {
+    let Some(g) = glyphs.get(m) else { return right };
+    let tolerance = MARK_ADVANCE_TOLERANCE * (g.rect[3] - g.rect[1]).max(0.1);
+    let pen_moved = m.checked_add(1).and_then(|n| glyphs.get(n)).is_some_and(|n| (n.rect[0] - g.rect[2]).abs() <= tolerance);
+    if pen_moved && g.rect[2] > right { g.rect[2] } else { right }
 }
 
 /// The glyph that glyph `i`'s cluster starts at ([`Scratch::anchor`]).
@@ -414,7 +422,8 @@ pub(super) fn restarts_run(glyphs: &[&TextGlyph], start: usize, next: usize, pro
 /// and are placed by their left edge. Runs that only interleave along the line, such as symbols between letters, keep
 /// their glyph-by-glyph order, so the common case is one sort. A run of zero-width glyphs (a combining mark) has no
 /// extent of its own, so it goes next to the glyph it starts at. A space whose advance the next glyph takes back stays
-/// before that glyph ([`keep_taken_back_blanks`]).
+/// before that glyph ([`keep_taken_back_blanks`]), and one that a whole word was drawn back over stays before that word
+/// ([`keep_blanks_out_of_words`]).
 pub(super) fn place_glyphs(glyphs: &[&TextGlyph], height: &dyn Fn(usize) -> f32, s: &Seg, sc: &mut Scratch) {
     let x0 = |i: usize| glyphs[i].rect[0];
     let zero_width = |i: usize| glyphs[i].rect[2] - glyphs[i].rect[0] <= 0.05 * height(i);
@@ -457,6 +466,7 @@ pub(super) fn place_glyphs(glyphs: &[&TextGlyph], height: &dyn Fn(usize) -> f32,
     }
     // After the marks: their merge relies on `placed` being in x order, which this breaks on purpose.
     keep_taken_back_blanks(glyphs, &mut sc.placed);
+    keep_blanks_out_of_words(glyphs, sc);
 }
 
 /// How many glyphs [`keep_taken_back_blanks`] looks at past a blank: marks between it and its letter, in drawing order
@@ -572,6 +582,106 @@ fn keep_taken_back_blanks(glyphs: &[&TextGlyph], placed: &mut [usize]) {
             }
         }
     }
+}
+
+/// Puts blank glyphs (spaces) that x order left inside a word back before that word, on a line without right-to-left
+/// text. When a show moves the pen back over spaces it has already drawn (a `TJ` adjustment, ISO 32000-2 §9.4.3), the
+/// next word's letters land on those spaces, and sorting by x read "Age" as "A ge" (#10697). A blank has no ink, so
+/// drawing order is the only evidence of its place: before the word drawn after it.
+///
+/// Only a word that is whole without the blanks takes them out: its letters were drawn one right after another, all of
+/// them after the blanks, and each starts less than a word gap from the end of the one before. A blank drawn between
+/// two letters or after them, or one standing in a visible gap, is a word break and stays. So does a blank past the
+/// word's last letter.
+///
+/// The blanks move only once the whole word is known. A word runs on while each glyph starts less than a word gap from
+/// the end of the one before. A blank drawn right after a letter ends the word there, wherever x puts that blank and
+/// even when it was dropped as a redraw of an earlier one ([`Scratch::blank_after`]), and so does a blank that x puts
+/// after a letter and that was drawn after the word's leftmost letter. Within a word, one glyph not drawn right after the
+/// one before it makes the whole word drawn out of order: all of it, from its first glyph to its last, keeps the order x
+/// gave it, blanks included. A combining mark riding on the word's last letter is part of that letter and never ends the
+/// word, so a blank is never put between a letter and its mark.
+fn keep_blanks_out_of_words(glyphs: &[&TextGlyph], sc: &mut Scratch) {
+    let blank = |i: usize| glyphs.get(i).is_some_and(|g| is_blank(g));
+    // A blank right of a glyph drawn after it: without one, x order already agrees with drawing order.
+    let drawn_over = sc.placed.windows(2).any(|pair| matches!(pair, &[ink, space] if space < ink && blank(space) && !blank(ink)));
+    if !drawn_over || sc.placed.iter().any(|&i| glyphs.get(i).is_some_and(|g| g.text.chars().any(is_rtl))) {
+        return;
+    }
+    // Whether glyph `i` starts less than a word gap from the word that ends with glyph `last` at `right`. The height is
+    // that of the letter `last` rides on: a riding mark's box is no measure of the letter.
+    let anchor = &sc.anchor;
+    let near = |last: usize, i: usize, right: f32| {
+        let (Some(p), Some(g)) = (glyphs.get(anchor_of(anchor, last)), glyphs.get(i)) else { return false };
+        let h = (p.rect[3] - p.rect[1]).min(g.rect[3] - g.rect[1]).max(0.1);
+        g.rect[0] - right <= WORD_GAP * h
+    };
+    // Whether a blank was drawn right after glyph `i`, also one that is no longer in `glyphs`.
+    let blank_after = &sc.blank_after;
+    let ends_word = |i: usize| i.checked_add(1).is_some_and(blank) || blank_after.get(i) == Some(&true);
+    // The word being read (its glyphs, and with the blanks inside it, in x order), the blanks to move out of it, and the
+    // blanks met since its last glyph. Whether the word was drawn in order is known only when it ends.
+    let (mut word, mut span, mut moved, mut blanks): (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut out_of_order = false;
+    let mut right = f32::NEG_INFINITY;
+    sc.merged.clear();
+    for &i in &sc.placed {
+        if blank(i) {
+            blanks.push(i);
+            continue;
+        }
+        let at = anchor_of(&sc.anchor, i);
+        // A mark riding on the word's last letter stays with it, and the word then ends where the mark left the pen.
+        if at != i && blanks.is_empty() && word.last().is_some_and(|&last| anchor_of(&sc.anchor, last) == at) {
+            word.push(i);
+            span.push(i);
+            right = end_with_mark(glyphs, i, right);
+            continue;
+        }
+        let continues = word
+            .first()
+            .zip(word.last())
+            .is_some_and(|(&first, &last)| near(last, i, right) && !ends_word(last) && blanks.iter().all(|&b| b < first));
+        if continues {
+            out_of_order |= word.last().is_some_and(|&last| last.checked_add(1) != Some(i));
+            moved.extend_from_slice(&blanks);
+            span.append(&mut blanks);
+        } else {
+            end_word(&mut sc.merged, out_of_order, &mut word, &mut span, &mut moved);
+            out_of_order = false;
+            sc.merged.append(&mut blanks);
+        }
+        word.push(i);
+        span.push(i);
+        // A riding mark's box is no measure of where its letter ends ([`measure_cluster_gaps`]).
+        if at == i {
+            right = glyphs.get(i).map_or(right, |g| g.rect[2]);
+        }
+    }
+    end_word(&mut sc.merged, out_of_order, &mut word, &mut span, &mut moved);
+    sc.merged.append(&mut blanks);
+    std::mem::swap(&mut sc.placed, &mut sc.merged);
+}
+
+/// Whether `g` is a space or other whitespace.
+pub(super) fn is_blank(g: &TextGlyph) -> bool {
+    !g.text.is_empty() && g.text.chars().all(char::is_whitespace)
+}
+
+/// Writes out a word [`keep_blanks_out_of_words`] has read to its end, and empties the three lists for the next one:
+/// `span`, the word as x order has it, when it was drawn out of order; otherwise the blanks `moved` out of it, then its
+/// glyphs `word`.
+fn end_word(merged: &mut Vec<usize>, out_of_order: bool, word: &mut Vec<usize>, span: &mut Vec<usize>, moved: &mut Vec<usize>) {
+    if out_of_order {
+        merged.append(span);
+    } else {
+        merged.append(moved);
+        merged.append(word);
+    }
+    word.clear();
+    span.clear();
+    moved.clear();
 }
 
 /// Removes blank glyphs from `sc.placed` that are mostly covered by the ink of other glyphs on the line. A run of blanks
