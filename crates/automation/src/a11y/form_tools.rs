@@ -229,6 +229,7 @@ impl Automation {
     /// (a trigger id: mouse_enter, mouse_exit, mouse_down, mouse_up, on_focus, on_blur); returns
     /// whether the form changed and what the script showed or asked for.
     pub(crate) fn js_event(&mut self, a: &Args) -> Result<Value> {
+        let answers = answers(a)?;
         let event = a.str("event")?;
         let trigger = pdfcraft_engine::FieldTrigger::from_id(event).ok_or_else(|| {
             ToolError::InvalidArgs(format!("event must be mouse_enter, mouse_exit, mouse_down, mouse_up, on_focus or on_blur, not {event:?}"))
@@ -251,8 +252,10 @@ impl Automation {
         })?;
         let (id, object) = (doc.id, pdfcraft_engine::js::field_object_id(field.obj));
         // Only this event's output: what opening or an earlier tool left waiting stays.
-        let (changed, out) =
-            self.session.with_own_js_output(id, |s| s.field_trigger_target(id, name, Some(object), widget, trigger)).map_err(failed)?;
+        let (changed, out) = self
+            .session
+            .with_own_js_output(id, |s| s.field_trigger_target_answers(id, name, Some(object), widget, trigger, &answers))
+            .map_err(failed)?;
         let mut result = js_output_json(&out);
         result["changed"] = json!(changed);
         Ok(result)

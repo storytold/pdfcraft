@@ -554,27 +554,32 @@ impl ScriptSession {
     }
 
     /// Run a job with one total deadline, discarding its entire realm when the host times out.
-    pub fn run(&mut self, job: Job, answers: &[Option<String>]) -> Outcome {
-        self.run_with_limit(job, answers, std::time::Duration::from_secs(10))
+    pub fn run(&mut self, job: Job, mut answers: &[Option<String>]) -> Outcome {
+        self.run_consuming(job, &mut answers)
+    }
+
+    /// Keep the unused replies for the next action in the same widget event.
+    pub fn run_consuming(&mut self, job: Job, answers: &mut &[Option<String>]) -> Outcome {
+        self.run_timed(WorkerRequest::Script { job: Box::new(job), english_retry: false }, answers, std::time::Duration::from_secs(10))
     }
     /// Run a callback within the remaining time of a larger operation.
-    pub fn run_with_limit(&mut self, job: Job, answers: &[Option<String>], limit: std::time::Duration) -> Outcome {
-        self.run_timed(WorkerRequest::Script { job: Box::new(job), english_retry: false }, answers, limit)
+    pub fn run_with_limit(&mut self, job: Job, mut answers: &[Option<String>], limit: std::time::Duration) -> Outcome {
+        self.run_timed(WorkerRequest::Script { job: Box::new(job), english_retry: false }, &mut answers, limit)
     }
 
     /// Retry formatting in a fresh context on the document worker, within the caller's remaining time.
     pub fn run_english_retry(&mut self, job: Job, limit: std::time::Duration) -> Outcome {
-        self.run_timed(WorkerRequest::Script { job: Box::new(job), english_retry: true }, &[], limit)
+        self.run_timed(WorkerRequest::Script { job: Box::new(job), english_retry: true }, &mut [].as_slice(), limit)
     }
 
     /// Dispatch trusted host work to the document's already initialized realm.
     /// The callback stays on the document worker and must return cooperatively on its own.
     pub fn run_host_task(&mut self, limit: std::time::Duration, task: impl FnOnce(&mut crate::Context) -> Outcome + Send + 'static) -> Outcome {
-        self.run_timed(WorkerRequest::Host(Box::new(task)), &[], limit)
+        self.run_timed(WorkerRequest::Host(Box::new(task)), &mut [].as_slice(), limit)
     }
 
     /// Wait within one deadline for startup, prompt replies and completion. Detach a worker that exceeds the deadline.
-    fn run_timed(&mut self, request: WorkerRequest, answers: &[Option<String>], limit: std::time::Duration) -> Outcome {
+    fn run_timed(&mut self, request: WorkerRequest, answers: &mut &[Option<String>], limit: std::time::Duration) -> Outcome {
         if limit.is_zero() {
             return Outcome {
                 execution_refused: true,
@@ -604,11 +609,10 @@ impl ScriptSession {
     /// Prompt replies consume the original deadline instead of restarting it.
     fn receive(
         rx: &mpsc::Receiver<InteractiveEvent>,
-        answers: &[Option<String>],
+        answers: &mut &[Option<String>],
         started: std::time::Instant,
         limit: std::time::Duration,
     ) -> Option<Outcome> {
-        let mut answers = answers.iter();
         loop {
             let remaining = limit.saturating_sub(started.elapsed());
             if remaining.is_zero() {
@@ -617,7 +621,7 @@ impl ScriptSession {
             match rx.recv_timeout(remaining) {
                 Ok(InteractiveEvent::Complete(out)) => return Some(out),
                 Ok(InteractiveEvent::Prompt(_, reply)) => {
-                    let _ = reply.send(answers.next().cloned().flatten());
+                    let _ = reply.send(answers.split_off_first().cloned().flatten());
                 }
                 Err(_) => return None,
             }
@@ -656,6 +660,11 @@ impl ScriptSession {
     /// Drop state from callbacks belonging to a rejected PDF edit.
     pub fn reset_after_refusal(&mut self) {
         *self = Self::default();
+    }
+
+    /// The web-local realm has no prompt channel and consumes no replies.
+    pub fn run_consuming(&mut self, job: Job, answers: &mut &[Option<String>]) -> Outcome {
+        self.run(job, answers)
     }
 
     /// Run in the web-local realm; native prompt replies are unavailable on this host.
@@ -1036,7 +1045,7 @@ mod tests {
             }
             let _ = tx.send(InteractiveEvent::Complete(Outcome::default()));
         });
-        assert!(ScriptSession::receive(&rx, &[], Instant::now(), Duration::from_millis(80)).is_none());
+        assert!(ScriptSession::receive(&rx, &mut [].as_slice(), Instant::now(), Duration::from_millis(80)).is_none());
         drop(rx);
         producer.join().unwrap();
     }

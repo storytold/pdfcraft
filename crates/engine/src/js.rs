@@ -1010,6 +1010,23 @@ impl Session {
         widget: usize,
         trigger: pdfcraft_forms::Trigger,
     ) -> Result<bool, EditError> {
+        self.field_trigger_target_answers(id, name, target, widget, trigger, &[])
+    }
+
+    /// Run the selected widget's actions with ordered replies, including a
+    /// cancelled prompt as one reply. Each event starts with its own slice.
+    pub fn field_trigger_target_answers(
+        &mut self,
+        id: DocId,
+        name: &str,
+        target: Option<u64>,
+        widget: usize,
+        trigger: pdfcraft_forms::Trigger,
+        mut answers: &[Option<String>],
+    ) -> Result<bool, EditError> {
+        if cfg!(target_arch = "wasm32") && !answers.is_empty() {
+            return Err(EditError::Invalid("widget prompt replies are unavailable in the web build".into()));
+        }
         use pdfcraft_forms::Trigger;
         if self.js_off {
             return Ok(false);
@@ -1040,7 +1057,7 @@ impl Session {
         // Each action of a /Next chain runs on its own, as Acrobat runs them: one that fails
         // doesn't stop the next.
         for script in scripts {
-            let o = match self.run_javascript_job(id, &script, (Some(name), target_id), &[], Some(event), false) {
+            let o = match self.run_javascript_job(id, &script, (Some(name), target_id), &mut answers, Some(event), false) {
                 Ok(o) => o,
                 Err(e) => {
                     out.errors.push(e.to_string());
@@ -1123,13 +1140,13 @@ impl Session {
         script: &str,
         target: Option<&str>,
         target_id: Option<u64>,
-        answers: &[Option<String>],
+        mut answers: &[Option<String>],
     ) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (target, target_id), answers, None, false)
+        self.run_javascript_job(id, script, (target, target_id), &mut answers, None, false)
     }
 
     pub(crate) fn run_opening_javascript(&mut self, id: DocId) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, "", (None, None), &[], None, true)
+        self.run_javascript_job(id, "", (None, None), &mut [].as_slice(), None, true)
     }
 
     /// Opening document `id`: its document-level scripts run once, then the catalog
@@ -1180,7 +1197,8 @@ impl Session {
     fn run_actions(&mut self, id: DocId, event: DocumentScriptEvent, scripts: &[String]) -> JsOutput {
         let mut out = JsOutput::default();
         for script in scripts {
-            match self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), event == DocumentScriptEvent::CatalogOpen) {
+            match self.run_javascript_job(id, script, (None, None), &mut [].as_slice(), Some(event.name()), event == DocumentScriptEvent::CatalogOpen)
+            {
                 Ok(o) => out.absorb(&o),
                 Err(e) => out.errors.push(format!("{} script: {e}", event.name())),
             }
@@ -1191,7 +1209,7 @@ impl Session {
 
     /// Run an explicitly dispatched PDF document action in the document's retained runtime.
     pub fn run_document_script_event(&mut self, id: DocId, event: DocumentScriptEvent, script: &str) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), false)
+        self.run_javascript_job(id, script, (None, None), &mut [].as_slice(), Some(event.name()), false)
     }
 
     /// Route generated XFA clicks to the XFA engine, or run a synchronous AcroForm job and apply its outcome.
@@ -1200,7 +1218,7 @@ impl Session {
         id: DocId,
         script: &str,
         (target, target_id): (Option<&str>, Option<u64>),
-        answers: &[Option<String>],
+        answers: &mut &[Option<String>],
         event_name: Option<&'static str>,
         opening: bool,
     ) -> Result<Outcome, EditError> {
@@ -1235,7 +1253,7 @@ impl Session {
         };
         let calculations = calculation_scripts(&cos, &fields);
         let runtime = doc.js_runtime.clone();
-        let o = runtime.lock().map_err(|_| EditError::Invalid("document script runtime is unavailable".into()))?.run(
+        let o = runtime.lock().map_err(|_| EditError::Invalid("document script runtime is unavailable".into()))?.run_consuming(
             pdfcraft_js::session::Job {
                 script: script.into(),
                 event,

@@ -151,7 +151,13 @@ due on the way (at most 6,000 runs per call). Both return the scripts' output, t
 draw again, and when the next timer is due; `page_render` draws the fields as the scripts show
 them.
 
-The existing `js_run` accepts `answers`, an optional array of up to 32 strings or null values:
+Both `js_run` and `js_event` accept `answers`, an optional array of up to 32 strings or null values.
+For `js_event`, actions linked by `/Next` share the array. Each displayed prompt takes the
+next reply, even when the reply is null. An empty menu returns null without consuming a
+reply, so in `app.popUpMenuEx(); app.response('Name');` the first reply goes to the name
+prompt. Unused replies expire at the end of the call.
+
+For example, the following `js_run` call selects the manual option and supplies a time.
 
 ```json
 {

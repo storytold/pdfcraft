@@ -1596,6 +1596,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "doc": doc(),
                 "field": { "type": "string", "description": "Field name (from form_fields)." },
                 "event": { "type": "string", "enum": ["mouse_enter", "mouse_exit", "mouse_down", "mouse_up", "on_focus", "on_blur"] },
+                "answers": {"type":"array","maxItems":32,"items":{"type":["string","null"],"maxLength":4096},"description":"Replies in prompt order across all actions of this event. Each nonempty menu, response or alert takes one reply. An empty menu returns null without consuming a reply. Use 1 for OK, 2 for Cancel, 3 for No and 4 for Yes as strings. Each reply is limited to 4096 UTF-8 bytes. Null or missing replies cancel input or select the alert's safe default."},
                 "field_id": {"type":"integer","minimum":0,"maximum":281474976710655u64,"description":"Optional exact field identity from form_fields: of fields sharing the name, the one to run."},
                 "widget": { "type": "integer", "minimum": 1, "description": "Widget of the field (1-based, default 1): a radio button of the group, or a copy of the field." },
             }),
