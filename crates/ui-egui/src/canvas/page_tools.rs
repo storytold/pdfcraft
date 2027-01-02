@@ -428,7 +428,7 @@ pub(crate) fn page_tool<'a>(
             // The library no longer holds the stamp: no click places one, and a drag pans as the Hand tool's.
             None => Arm::Hand(hand(session, cx.navigation)),
         },
-        QuickTool::Link => Arm::Area(Box::new(LinkTool::new(session, cx.pages, cx.info, *press))),
+        QuickTool::Link => Arm::Area(Box::new(LinkTool::new(session, cx.pages, cx.info, *press, cx.geometry()))),
         QuickTool::SignArea { certify } => Arm::SignArea(SignAreaTool::new(certify, &mut session.box_drag, cx.pages, cx.rotation, cx.info)),
         QuickTool::Snapshot => Arm::Snapshot(SnapshotTool::new(&mut session.box_drag, cx.pages, cx.rotation, size)),
     };

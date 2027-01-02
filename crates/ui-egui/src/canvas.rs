@@ -1845,7 +1845,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         session.pending_edit = Some(e);
     }
     if cx.tool == QuickTool::Link {
-        crate::link_ui::link_outlines(ui, body, &session.links, cx.doc.links(), cx.info);
+        crate::link_ui::link_outlines(ui, body, &session.links, cx.doc.links(), cx.info, cx.geometry(body));
     }
     // The comment being dragged, drawn from its own layers where it goes, over the page that still shows it where it
     // was. A page whose picture is of this revision has the released move: its layer settles.
