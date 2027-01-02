@@ -12,6 +12,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use pdfcraft_engine::export::{ExportSource, Exporter};
+use pdfcraft_engine::print::report::{LimitKind, Lowered, Picture, PrintReport, Route, Step, snapped};
 
 /// The printer the web build lists: the browser's print dialog, which reaches the printers the
 /// operating system knows. An id, never shown; the dialog shows [`browser_printer_label`].
@@ -32,21 +33,60 @@ pub(crate) const MAX_SHEET_PIXELS: f64 = 64.0e6;
 pub(crate) const MAX_JOB_BYTES: u64 = 1 << 30;
 /// The lowest resolution a sheet is drawn at, whatever its size.
 const MIN_DPI: f64 = 72.0;
+/// The resolution a short job's sheets are drawn at.
+const FULL_DPI: f64 = 300.0;
+
+/// What a browser print that failed with `error` says once `file`, the print-ready PDF, has
+/// downloaded instead: with the notice of what that PDF holds (`pdf_report`). The browser's own
+/// pictures of its sheets are not in the download, so their reductions are left out.
+pub(crate) fn downloaded_instead(error: &str, file: &str, pdf_report: &PrintReport) -> String {
+    let told = crate::workflows::print_ui::notice::report_notice(pdf_report).unwrap_or_default();
+    crate::i18n::fmt(tl!("Couldn't print from the browser ({e}); downloaded {name} to print instead"), &[("e", error), ("name", file)]) + &told
+}
+
+/// The resolution every sheet of a job of `n` sheets starts from, `None` past [`MAX_SHEETS`].
+fn base_dpi(n: usize) -> Option<f64> {
+    match n {
+        0..=100 => Some(FULL_DPI),
+        101..=300 => Some(200.0),
+        n if n <= MAX_SHEETS => Some(150.0),
+        _ => None,
+    }
+}
+
+/// Why a sheet planned at `planned` dpi and drawn at `used` in a job starting from `base` is
+/// below [`FULL_DPI`]: the renderer drew it at less than planned, its pixels capped the plan, or
+/// the job's length did; `None` when it is drawn at full resolution.
+fn sheet_lowered(base: f64, planned: f64, used: f64) -> Option<Lowered> {
+    if used < planned - 0.5 {
+        Some(Lowered::Renderer)
+    } else if planned < base - 0.5 {
+        Some(Lowered::SheetPixels)
+    } else if base < FULL_DPI - 0.5 {
+        Some(Lowered::SheetCount)
+    } else {
+        None
+    }
+}
+
+/// A PNG's width in pixels, from its header.
+fn png_width(png: &[u8]) -> Option<u32> {
+    let bytes: [u8; 4] = png.get(16..20)?.try_into().ok()?;
+    Some(u32::from_be_bytes(bytes))
+}
 
 /// The resolution each sheet (`(width, height)` in points) is drawn at: 300 dpi for up to 100
 /// sheets, 200 up to 300 and 150 up to [`MAX_SHEETS`], lowered for a sheet that would exceed
 /// [`MAX_SHEET_PIXELS`]. Refused for no sheets, too many, or a sheet without a usable size.
 pub(crate) fn plan_dpi(sheets: &[(f64, f64)]) -> Result<Vec<f64>, String> {
-    let base: f64 = match sheets.len() {
-        0 => return Err("there are no sheets to print".into()),
-        1..=100 => 300.0,
-        101..=300 => 200.0,
-        n if n <= MAX_SHEETS => 150.0,
-        n => {
-            return Err(format!(
-                "{n} sheets are too many to print from the browser (at most {MAX_SHEETS}); save the print-ready PDF and print it from a PDF viewer"
-            ));
-        }
+    let n = sheets.len();
+    if n == 0 {
+        return Err("there are no sheets to print".into());
+    }
+    let Some(base) = base_dpi(n) else {
+        return Err(format!(
+            "{n} sheets are too many to print from the browser (at most {MAX_SHEETS}); save the print-ready PDF and print it from a PDF viewer"
+        ));
     };
     sheets
         .iter()
@@ -144,12 +184,21 @@ pub(crate) struct WebPrintJob {
     bytes: u64,
     /// [`MAX_JOB_BYTES`]; lower in tests.
     max_bytes: u64,
+    /// What the job did to the resolution, from the print-ready PDF on.
+    report: PrintReport,
+    /// What the print-ready PDF itself holds, without the browser's pictures of it: the notice a
+    /// download of [`WebPrintJob::pdf`] gives.
+    pdf_report: PrintReport,
 }
 
 impl WebPrintJob {
-    /// A job for `pdf`, whose pages are `sheets` (in points, from `print::layout`).
-    pub fn new(pdf: Vec<u8>, sheets: Vec<(f64, f64)>, name: String) -> Result<Self, String> {
+    /// A job for `pdf`, whose pages are `sheets` (in points, from `print::layout`); `report` is
+    /// what making the print-ready PDF recorded.
+    pub fn new(pdf: Vec<u8>, sheets: Vec<(f64, f64)>, name: String, mut report: PrintReport) -> Result<Self, String> {
         let dpi = plan_dpi(&sheets)?;
+        let pdf_report = report.clone();
+        report.route = Some(Route::Browser);
+        report.charge(LimitKind::BrowserSheets, sheets.len() as u64, MAX_SHEETS as u64);
         let pdf = std::sync::Arc::new(pdf);
         let source = ExportSource {
             bytes: pdf.clone(),
@@ -157,7 +206,18 @@ impl WebPrintJob {
             pages: sheets.len(),
             sizes: sheets.iter().map(|&(w, h)| (w as f32, h as f32)).collect(),
         };
-        Ok(Self { exporter: Exporter::from_source(source), pdf, name, sheets, dpi, urls: Vec::new(), bytes: 0, max_bytes: MAX_JOB_BYTES })
+        Ok(Self {
+            exporter: Exporter::from_source(source),
+            pdf,
+            name,
+            sheets,
+            dpi,
+            urls: Vec::new(),
+            bytes: 0,
+            max_bytes: MAX_JOB_BYTES,
+            report,
+            pdf_report,
+        })
     }
 
     pub fn total(&self) -> usize {
@@ -177,6 +237,7 @@ impl WebPrintJob {
         let i = self.urls.len();
         let Some(&dpi) = self.dpi.get(i) else { return Ok(()) };
         let png = self.exporter.png(i, dpi)?;
+        self.record(i, dpi, &png);
         self.bytes = self.bytes.saturating_add(png.len() as u64);
         if self.bytes > self.max_bytes {
             return Err(format!(
@@ -187,6 +248,29 @@ impl WebPrintJob {
         let url = sink(png)?;
         self.urls.push(url);
         Ok(())
+    }
+
+    /// Record sheet `i`, planned at `dpi` and drawn as `png`, and the bytes it adds to the job.
+    fn record(&mut self, i: usize, dpi: f64, png: &[u8]) {
+        let Some(width) = png_width(png) else { return };
+        // The renderer's own scale: the PNG's width is rounded to whole pixels, which can hide a
+        // lowering by less than a pixel across a narrow sheet.
+        let used = snapped(self.exporter.dpi_used(i, dpi), dpi);
+        let base = base_dpi(self.sheets.len()).unwrap_or(MIN_DPI);
+        let height = png.get(20..24).and_then(|b| <[u8; 4]>::try_from(b).ok()).map_or(0, u32::from_be_bytes);
+        let lowered = sheet_lowered(base, dpi, used);
+        self.report.pictures.push(Picture { step: Step::Browser, index: i, asked: Some(FULL_DPI), used, lowered, width, height });
+        self.report.charge(LimitKind::BrowserBytes, png.len() as u64, self.max_bytes);
+    }
+
+    /// What the job did to the resolution so far.
+    pub fn report(&self) -> &PrintReport {
+        &self.report
+    }
+
+    /// What the print-ready PDF holds, for a download of it instead of the browser print.
+    pub fn pdf_report(&self) -> &PrintReport {
+        &self.pdf_report
     }
 
     /// The page to print, once [`WebPrintJob::finished`].
@@ -392,9 +476,72 @@ mod tests {
     }
 
     #[test]
+    fn each_sheet_below_full_resolution_names_the_limit_that_set_it() {
+        // Drawn at less than planned: the renderer's limit, whatever the plan was.
+        assert_eq!(sheet_lowered(300.0, 300.0, 210.0), Some(Lowered::Renderer));
+        // Planned below the job's base: the sheet's own pixel cap.
+        assert_eq!(sheet_lowered(300.0, 240.0, 240.0), Some(Lowered::SheetPixels));
+        // A long job's base below full: the sheet count; a pixel cap below that still wins.
+        assert_eq!(sheet_lowered(200.0, 200.0, 200.0), Some(Lowered::SheetCount));
+        assert_eq!(sheet_lowered(150.0, 120.0, 120.0), Some(Lowered::SheetPixels));
+        assert_eq!(sheet_lowered(300.0, 300.0, 300.0), None);
+        assert_eq!((base_dpi(100), base_dpi(101), base_dpi(301), base_dpi(MAX_SHEETS + 1)), (Some(300.0), Some(200.0), Some(150.0), None));
+    }
+
+    #[test]
+    fn a_browser_job_reports_each_sheet_and_what_it_spent() {
+        // Letter; a 29-inch square, past the sheet pixel cap at 300 dpi; ARCH E (36 × 48 inches),
+        // whose planned resolution is still past the renderer's longest side.
+        let sheets = vec![LETTER, (29.0 * 72.0, 29.0 * 72.0), (36.0 * 72.0, 48.0 * 72.0)];
+        let mut job = WebPrintJob::new(blank_pdf(&sheets), sheets, "doc.pdf".into(), PrintReport::default()).unwrap();
+        let mut bytes = 0u64;
+        while !job.finished() {
+            job.step(&mut |png| {
+                bytes += png.len() as u64;
+                Ok(String::new())
+            })
+            .unwrap();
+        }
+        let report = job.report();
+        assert_eq!(report.route, Some(Route::Browser));
+        let [letter, square, arch_e] = report.pictures.as_slice() else { panic!("{:?}", report.pictures) };
+        // Letter prints at full resolution; the square is held to the sheet's pixel cap; ARCH E
+        // is drawn at less than even that plan, and each says which.
+        assert_eq!((letter.index, letter.used, letter.lowered), (0, FULL_DPI, None));
+        assert_eq!((square.index, square.lowered), (1, Some(Lowered::SheetPixels)));
+        assert!(square.used < letter.used && square.asked == Some(FULL_DPI), "{square:?}");
+        assert!(f64::from(square.width) * f64::from(square.height) <= MAX_SHEET_PIXELS * 1.0001);
+        assert_eq!((arch_e.index, arch_e.lowered), (2, Some(Lowered::Renderer)), "{arch_e:?}");
+        assert!(arch_e.used < plan_dpi(&[(36.0 * 72.0, 48.0 * 72.0)]).unwrap()[0] - 0.5);
+        let spent = |kind| report.limits.iter().find(|l| l.kind == kind).map(|l| (l.used, l.limit));
+        assert_eq!(spent(LimitKind::BrowserSheets), Some((3, MAX_SHEETS as u64)));
+        assert_eq!(spent(LimitKind::BrowserBytes), Some((bytes, MAX_JOB_BYTES)), "the bytes of every sheet, added up");
+    }
+
+    /// A narrow, very tall sheet the renderer draws a little under plan reports that lowering,
+    /// though its PNG is rounded to the planned width in whole pixels.
+    #[test]
+    fn a_sheet_lowered_by_less_than_a_pixel_across_still_reports_it() {
+        let sheets = vec![(72.0, 1970.4)];
+        let mut job = WebPrintJob::new(blank_pdf(&sheets), sheets, "doc.pdf".into(), PrintReport::default()).unwrap();
+        let mut width = 0;
+        while !job.finished() {
+            job.step(&mut |png| {
+                width = png_size(&png).0;
+                Ok(String::new())
+            })
+            .unwrap();
+        }
+        let [sheet] = job.report().pictures.as_slice() else { panic!("{:?}", job.report().pictures) };
+        assert_eq!(width, 300, "the PNG rounds to the planned width");
+        assert!(sheet.used < FULL_DPI - 0.5, "{sheet:?}");
+        assert_eq!(sheet.lowered, Some(Lowered::Renderer), "{sheet:?}");
+    }
+
+    #[test]
     fn a_job_draws_every_sheet_at_its_planned_resolution_then_builds_the_page() {
         let sheets = vec![LETTER, (792.0, 612.0), (297.64, 420.94)];
-        let mut job = WebPrintJob::new(blank_pdf(&sheets), sheets.clone(), "doc.pdf".into()).unwrap();
+        let mut job = WebPrintJob::new(blank_pdf(&sheets), sheets.clone(), "doc.pdf".into(), PrintReport::default()).unwrap();
         assert_eq!((job.done(), job.total(), job.finished()), (0, 3, false));
         let mut pngs = Vec::new();
         while !job.finished() {
@@ -419,21 +566,53 @@ mod tests {
 
     #[test]
     fn a_sink_error_or_a_page_that_isnt_there_stops_the_job() {
-        let mut job = WebPrintJob::new(blank_pdf(&[LETTER]), vec![LETTER], "doc.pdf".into()).unwrap();
+        let mut job = WebPrintJob::new(blank_pdf(&[LETTER]), vec![LETTER], "doc.pdf".into(), PrintReport::default()).unwrap();
         assert_eq!(job.step(&mut |_| Err("out of memory".into())).unwrap_err(), "out of memory");
         assert_eq!(job.done(), 0);
         // The layout promised two sheets but the PDF has one: an error, not a panic.
-        let mut short = WebPrintJob::new(blank_pdf(&[LETTER]), vec![LETTER, LETTER], "doc.pdf".into()).unwrap();
+        let mut short = WebPrintJob::new(blank_pdf(&[LETTER]), vec![LETTER, LETTER], "doc.pdf".into(), PrintReport::default()).unwrap();
         short.step(&mut |_| Ok("blob:1".into())).unwrap();
         assert!(short.step(&mut |_| Ok("blob:2".into())).is_err());
         // A job whose pictures outgrow the byte cap stops instead of filling the tab's memory.
-        let mut big = WebPrintJob::new(blank_pdf(&[LETTER, LETTER]), vec![LETTER, LETTER], "doc.pdf".into()).unwrap();
+        let mut big = WebPrintJob::new(blank_pdf(&[LETTER, LETTER]), vec![LETTER, LETTER], "doc.pdf".into(), PrintReport::default()).unwrap();
         big.max_bytes = 1;
         let e = big.step(&mut |_| Ok("blob:1".into())).unwrap_err();
         assert!(e.contains("save the print-ready PDF"), "{e}");
         assert_eq!(big.done(), 0);
         // Garbage bytes fail at the first sheet.
-        let mut garbage = WebPrintJob::new(b"not a pdf".to_vec(), vec![LETTER], "x.pdf".into()).unwrap();
+        let mut garbage = WebPrintJob::new(b"not a pdf".to_vec(), vec![LETTER], "x.pdf".into(), PrintReport::default()).unwrap();
         assert!(garbage.step(&mut |_| Ok("blob:1".into())).is_err());
+    }
+
+    /// A browser print that falls back to downloading its print-ready PDF tells what that PDF
+    /// holds, and only that: a sheet the browser drew at less is not in the download.
+    #[test]
+    fn a_fallback_download_tells_the_pdfs_own_lowering_but_not_the_browsers() {
+        let sheets = vec![LETTER, (29.0 * 72.0, 29.0 * 72.0)];
+        let run = |report: PrintReport| {
+            let mut job = WebPrintJob::new(blank_pdf(&sheets), sheets.clone(), "doc.pdf".into(), report).unwrap();
+            while !job.finished() {
+                job.step(&mut |_| Ok(String::new())).unwrap();
+            }
+            assert!(job.report().pictures.iter().any(|p| p.step == Step::Browser && p.lowered == Some(Lowered::SheetPixels)), "{:?}", job.report());
+            downloaded_instead("blocked", "doc (print).pdf", job.pdf_report())
+        };
+        let plain = "Couldn't print from the browser (blocked); downloaded doc (print).pdf to print instead";
+        // Only the browser's sheet was lowered: the download says nothing of it.
+        assert_eq!(run(PrintReport::default()), plain);
+        // The PDF's pages were drawn at the document's low-resolution limit: the download says so.
+        let mut low = PrintReport::default();
+        low.pictures.push(Picture {
+            step: Step::AsImage,
+            index: 0,
+            asked: Some(600.0),
+            used: 150.0,
+            lowered: Some(Lowered::Permission),
+            width: 1275,
+            height: 1650,
+        });
+        let told = run(low);
+        assert!(told.starts_with(plain) && told.contains("150 dpi") && told.contains("low-resolution"), "{told}");
+        assert!(!told.contains("sheet"), "no browser sheet in the download: {told}");
     }
 }

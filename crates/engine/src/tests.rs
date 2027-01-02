@@ -2140,6 +2140,74 @@ fn low_resolution_printing_prints_pictures_of_at_most_150_dpi() {
     assert!(page_texts(&s2, id2).iter().any(|t| !t.trim().is_empty()), "the owner prints the pages themselves");
 }
 
+/// The print report says why each picture of a low-resolution-only document is at 150 dpi:
+/// whether the pages would have gone as vectors or as pictures at a higher resolution.
+#[test]
+fn low_resolution_printing_is_reported_as_the_documents_limit() {
+    use pdfcraft_print::report::{Lowered, PrintReport};
+    let mut s = Session::new();
+    let low = s.open("low.pdf", None, protected("", "owner", -1 ^ (1 << 11)), None).unwrap();
+    for (raster, asked) in [(None, None), (Some(print::Raster { dpi: 600.0, grayscale: false, black_only: false, colour: None }), Some(600.0))] {
+        let mut report = PrintReport::default();
+        s.print_pdf_reported(low, &print::Settings { pages: vec![0], raster, ..Default::default() }, None, &mut report).unwrap();
+        assert!(report.worth_telling());
+        let [picture] = report.pictures.as_slice() else { panic!("{report:?}") };
+        assert_eq!((picture.asked, picture.lowered), (asked, Some(Lowered::Permission)));
+        assert!(picture.used <= crate::doc_state::LOW_RESOLUTION_PRINT_DPI, "{picture:?}");
+    }
+}
+
+/// Print as image draws a page too large for the renderer at the resolution asked at the most
+/// the renderer allows, and the report says so, for every page since they share one resolution.
+#[test]
+fn print_as_image_reports_a_page_lowered_by_the_renderer() {
+    use pdfcraft_print::report::{Lowered, PrintReport};
+    let content = "0 0 1 rg 0 0 2880 720 re f";
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 2880 720] /Contents 4 0 R >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    );
+    let mut s = Session::new();
+    let id = s.open("wide.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
+    let raster = print::Raster { dpi: 300.0, grayscale: false, black_only: false, colour: None };
+    let mut report = PrintReport::default();
+    s.print_pdf_reported(id, &print::Settings { pages: vec![0, 1], raster: Some(raster), ..Default::default() }, None, &mut report).unwrap();
+    let [wide, small] = report.pictures.as_slice() else { panic!("{report:?}") };
+    assert_eq!(wide.lowered, Some(Lowered::Renderer));
+    assert!(wide.used < 300.0 && f64::from(wide.width) <= f64::from(pdfcraft_render::MAX_SIDE), "{wide:?}");
+    // Every page is drawn at the one resolution the largest allows, so the small page is lowered too.
+    assert_eq!((small.lowered, small.index), (Some(Lowered::Renderer), 1));
+    assert!((small.used - wide.used).abs() < 0.5, "{small:?} {wide:?}");
+}
+
+/// A page the renderer caps just under the resolution asked is reported at that resolution, but
+/// placed at the one it was drawn at, so its picture keeps the page's size.
+#[test]
+fn print_as_image_keeps_the_size_of_a_page_capped_near_the_dpi_asked() {
+    let width = f64::from(pdfcraft_render::MAX_SIDE) * 72.0 / 299.8;
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} 100] >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF"
+    );
+    let mut s = Session::new();
+    let id = s.open("capped.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
+    let raster = print::Raster { dpi: 300.0, grayscale: false, black_only: false, colour: None };
+    let mut report = pdfcraft_print::report::PrintReport::default();
+    let doc = s.get(id).unwrap();
+    let out = crate::print_raster::rasterize_reported(doc, &[0], &raster, print::Content::Document, Some(300.0), &mut report).unwrap();
+    assert_eq!(report.pictures[0].used, 300.0, "{report:?}");
+    let printed = s.open("printed.pdf", None, Arc::new(out), None).unwrap();
+    let printed_width = f64::from(s.get(printed).unwrap().info.pages[0].width);
+    assert!((printed_width - width).abs() < 0.1, "{printed_width} for a {width} pt page");
+}
+
 /// A 100 × 400 pt page with one band per kind of thing that prints, top to bottom: page content
 /// (blue), a filled text field (green), a stamp (red) and a square comment (yellow).
 fn print_content_pdf() -> Vec<u8> {
