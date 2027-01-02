@@ -297,13 +297,26 @@ pub(super) fn sig_fields(doc: &Document) -> Vec<Field> {
 /// by reference is taken where the walk first reaches it; one written in place in an indirect
 /// array is queued once, however many fields list that array.
 pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
+    let (out, whole, _) = walk_fields(doc);
+    (out, whole)
+}
+
+/// [`walk_sig_fields`] plus the qualified name of every named field of any type the same walk
+/// read, so a new field's name can be checked against all of them: `None` when the names kept
+/// would pass [`MAX_NAME_BYTES`], so the set cannot vouch for a name being free.
+pub(super) fn walk_fields(doc: &Document) -> (Vec<Field>, bool, Option<HashSet<Rc<str>>>) {
     let mut out = Vec::new();
-    let Some(root) = doc.root() else { return (out, true) };
+    let Some(root) = doc.root() else { return (out, true, Some(HashSet::new())) };
     // A form that isn't there holds no fields; one that is there but isn't a dictionary may hold any.
-    let Some(form) = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else { return (out, true) };
-    let Some(af) = form.as_dict() else { return (out, matches!(*form, Object::Null)) };
-    let Some(top) = af.get(b"Fields") else { return (out, true) };
+    let Some(form) = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else {
+        return (out, true, Some(HashSet::new()));
+    };
+    let Some(af) = form.as_dict() else { return (out, matches!(*form, Object::Null), Some(HashSet::new())) };
+    let Some(top) = af.get(b"Fields") else { return (out, true, Some(HashSet::new())) };
     let (mut fields_left, mut entries_left, mut names_left, mut whole) = (MAX_FIELDS, MAX_ENTRIES, MAX_NAME_BYTES, true);
+    // The names of fields of every type, within a budget of their own.
+    let mut taken: Option<HashSet<Rc<str>>> = Some(HashSet::new());
+    let mut taken_left = MAX_NAME_BYTES;
     // Fields by reference, and by slot those written in place in an indirect array.
     let mut seen = HashSet::new();
     let mut copies: HashMap<(ObjRef, Option<usize>), Rc<Dict>> = HashMap::new();
@@ -316,7 +329,7 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
     let mut stack: Vec<Pending> = Vec::new();
     let fields = doc.resolve(top);
     if !matches!(*fields, Object::Null | Object::Array(_)) {
-        return (out, false);
+        return (out, false, Some(HashSet::new()));
     }
     for (i, f) in fields.as_array().into_iter().flatten().enumerate() {
         if !take(&mut entries_left) {
@@ -367,6 +380,18 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
         if name.len() > MAX_FIELD_NAME_BYTES {
             whole &= !hides;
             continue;
+        }
+        if part.is_some()
+            && let Some(set) = &mut taken
+            && !set.contains(&name)
+        {
+            match taken_left.checked_sub(name.len()) {
+                Some(left) => {
+                    taken_left = left;
+                    set.insert(name.clone());
+                }
+                None => taken = None,
+            }
         }
         let listed = sig && part.is_some();
         // Signed, but with no name to be listed under: the signature is there all the same.
@@ -446,7 +471,51 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
             out.push(Field { name: name.to_string(), r: o.as_ref(), dict: d, widgets: ws, read_only: (ff | widget_ff) & 1 != 0, kids_truncated });
         }
     }
-    (out, whole)
+    (out, whole, taken)
+}
+
+/// Every `/V` an AcroForm field holds, however deep: a standalone document timestamp must not be
+/// confused with a signature a field already carries. No qualified names are built here, so the
+/// caps that can stop [`walk_sig_fields`] on a name cannot hide a value from it; the entries it
+/// reads are bounded by [`MAX_ENTRIES`] all the same.
+pub(super) fn field_values(doc: &Document) -> HashSet<ObjRef> {
+    let mut out = HashSet::new();
+    let Some(root) = doc.root() else { return out };
+    let Some(fields) = doc
+        .get(root)
+        .as_dict()
+        .and_then(|c| c.get(b"AcroForm").map(|a| doc.resolve(a)))
+        .and_then(|a| a.as_dict().cloned())
+        .and_then(|a| a.get(b"Fields").map(|f| doc.resolve(f).as_array().cloned()).unwrap_or_default())
+    else {
+        return out;
+    };
+    let mut entries_left = MAX_ENTRIES;
+    let mut seen = HashSet::new();
+    let mut stack: Vec<Object> = Vec::new();
+    for f in fields.into_iter().rev() {
+        if take(&mut entries_left) {
+            stack.push(f);
+        }
+    }
+    while let Some(o) = stack.pop() {
+        if let Some(r) = o.as_ref()
+            && !seen.insert(r)
+        {
+            continue;
+        }
+        let Some(d) = doc.resolve(&o).as_dict().cloned() else { continue };
+        if let Some(v) = d.get(b"V").and_then(Object::as_ref) {
+            out.insert(v);
+        }
+        let kids: Vec<Object> = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
+        for k in kids.into_iter().rev() {
+            if take(&mut entries_left) {
+                stack.push(k);
+            }
+        }
+    }
+    out
 }
 
 /// The slot of an entry written in place in an indirect array, which tells it apart when several
@@ -511,7 +580,9 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
     // walking the page tree again for each such field made the listing quadratic.
     let (pages, page_numbers) = annot_pages(doc);
     let mut out: Vec<SignatureInfo> = Vec::new();
-    let mut field_values: HashSet<ObjRef> = HashSet::new();
+    // Every value a field holds, listed or not: a signature the walk did not reach still owns its
+    // `/V`, which is then not a standalone document timestamp.
+    let mut field_values = field_values(doc);
     // Fields that name one signature value are judged once: validation does not depend on the
     // field, and repeating it per field would repeat the digest, chain and evidence work.
     // The row of `out` that holds each value's verdict: a later field copies it, not a map of copies.

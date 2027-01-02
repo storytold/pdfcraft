@@ -275,4 +275,5 @@ pub const WORDINGS: &[&str] = &[
     "Signature is valid",
     "Signature validity is unknown",
     "Signature is invalid",
+    "The document has been modified since this signature was applied, and the fields of the revision it covers could not all be read, so the changes it permits are unknown.",
 ];

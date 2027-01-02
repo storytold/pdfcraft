@@ -1,4 +1,4 @@
-use super::listing::{DigestCache, mk_rotation, nums, sig_fields, text, walk_sig_fields};
+use super::listing::{DigestCache, mk_rotation, nums, sig_fields, text, walk_fields, walk_sig_fields};
 use super::{Certificate, Dict, DigestAlg, DigitalId, Document, HashSet, ObjRef, Object, PdfString, SaveOptions, SignError, SignedData, Stream};
 
 // ── signing ─────────────────────────────────────────────────────────────────────────────────
@@ -298,12 +298,20 @@ fn sign_inner(
     }
     // The field and its widget.
     let pages = pdfcraft_annot::page_refs(&doc).map_err(|e| SignError::Pdf(e.to_string()))?;
-    let all_fields = sig_fields(&doc);
+    // A field the walk could not reach might be the one named, or might already hold the name a
+    // new one would take, so a walk that did not read the whole form is not trusted for either.
+    let (all_fields, whole, taken) = walk_fields(&doc);
     // `turn`: how far the appearance is turned to read upright (`/MK /R`, counterclockwise).
     let widgets = match opts.field.as_deref() {
         Some(n) => {
             let mut matching = all_fields.iter().enumerate().filter(|(_, f)| f.name == n);
-            let (idx, f) = matching.next().ok_or_else(|| SignError::Pdf(format!("there is no signature field {n:?}")))?;
+            let (idx, f) = matching.next().ok_or_else(|| {
+                SignError::Pdf(if whole {
+                    format!("there is no signature field {n:?}")
+                } else {
+                    format!("the signature fields are too many or too deep to read, so {n:?} may be one of them")
+                })
+            })?;
             if matching.next().is_some() {
                 return Err(SignError::Pdf(format!("more than one signature field is named {n:?}")));
             }
@@ -355,11 +363,16 @@ fn sign_inner(
         }
         None => {
             let page = *pages.get(opts.page).ok_or_else(|| SignError::Pdf(format!("page {} does not exist", opts.page + 1)))?;
-            let taken: HashSet<&str> = all_fields.iter().map(|f| f.name.as_str()).collect();
-            let fname = opts
-                .new_field_name
-                .clone()
-                .unwrap_or_else(|| (1..).map(|i| format!("Signature{i}")).find(|n| !taken.contains(n.as_str())).unwrap_or_default());
+            // The names of every field of any type: a second field of one name would make a later
+            // lookup find the new, signed field and report the existing one as already signed.
+            let taken = taken.ok_or_else(|| SignError::Pdf("this form has too many field names for a new one to be checked against them".into()))?;
+            let fname = match opts.new_field_name.clone() {
+                Some(n) if taken.contains(n.as_str()) => {
+                    return Err(SignError::Pdf(format!("a field named {n:?} already exists")));
+                }
+                Some(n) => n,
+                None => (1..).map(|i| format!("Signature{i}")).find(|n| !taken.contains(n.as_str())).unwrap_or_default(),
+            };
             let rect = opts.rect.unwrap_or([0.0; 4]);
             let mut w = Dict::new();
             w.set(b"Type".to_vec(), Object::name("Annot"));

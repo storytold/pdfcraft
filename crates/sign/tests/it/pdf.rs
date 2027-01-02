@@ -3880,6 +3880,124 @@ fn signing_a_field_with_a_null_value_after_another_signature_keeps_the_first_val
     );
 }
 
+/// Signature fields are found through a field hierarchy of bounded depth: a chain of ordinary
+/// depth lists its leaf, one thousands deep does not build a name per level.
+#[test]
+fn signature_discovery_bounds_the_field_hierarchy_depth() {
+    let chain = |levels: usize| {
+        let mut objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_vec(),
+            b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+        ];
+        for i in 0..levels {
+            let num = 7 + i;
+            objs.push(
+                if i + 1 == levels {
+                    format!("<< /T (leaf) /FT /Sig /Parent {} 0 R >>", num - 1)
+                } else {
+                    format!("<< /T (g) /FT /Sig /Kids [{} 0 R] >>", num + 1)
+                }
+                .into_bytes(),
+            );
+        }
+        write_pdf(&objs.iter().map(Vec::as_slice).collect::<Vec<_>>())
+    };
+    let names = |bytes: &[u8]| signatures(&open(bytes), bytes, &TrustStore::default()).into_iter().map(|s| s.field).collect::<Vec<_>>();
+    assert!(names(&chain(4)).iter().any(|n| n == "g.g.g.leaf"), "{:?}", names(&chain(4)));
+    assert!(names(&chain(2_100)).iter().all(|n| !n.ends_with("leaf")));
+}
+
+/// `fixture()`'s page with a /Kids chain of `levels` signature fields as its /AcroForm, and
+/// an unsigned signature field `S` listed before the chain, so the listing reaches it.
+fn deep_field_chain(levels: usize) -> Vec<u8> {
+    let mut objs: Vec<Vec<u8>> = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{} 0 R 7 0 R] >> >>", 7 + levels).into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+    ];
+    for i in 0..levels {
+        let num = 7 + i;
+        objs.push(
+            if i + 1 == levels {
+                format!("<< /T (leaf) /FT /Sig /Parent {} 0 R >>", num - 1)
+            } else {
+                format!("<< /T (g) /FT /Sig /Kids [{} 0 R] >>", num + 1)
+            }
+            .into_bytes(),
+        );
+    }
+    objs.push(b"<< /T (S) /FT /Sig /Subtype /Widget /Rect [20 100 220 150] /P 3 0 R >>".to_vec());
+    write_pdf(&objs.iter().map(Vec::as_slice).collect::<Vec<_>>())
+}
+
+/// A field tree past the depth the walk follows leaves the signed permission unknown: no
+/// permission is claimed from the current revision, changes after it are not permitted as an
+/// approval signature's would be, and signing a field the cut walk could not reach says so
+/// instead of calling the field missing.
+#[test]
+fn a_cut_field_walk_leaves_the_signed_permission_unknown() {
+    let base = deep_field_chain(2_100);
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    // The leaf is past the cut, so it is not called missing.
+    let said = pdfcraft_sign::sign(&open(&base), &id, &SignOptions { field: Some("g.leaf".into()), ..opts() }).unwrap_err().to_string();
+    assert!(said.contains("too many or too deep"), "{said}");
+    // Signed under P 2 in the field the walk does reach.
+    let opts = SignOptions { certify: Some(2), field: Some("S".into()), ..opts() };
+    let signed = pdfcraft_sign::sign(&open(&base), &id, &opts).unwrap();
+    let bytes = edit_after(&signed, add_comment);
+    let s = signatures(&open(&bytes), &bytes, &trust).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.certify, None, "a cut walk claims no permission for the signed revision");
+    assert_eq!(s.status, Status::Unknown, "{:?} {:?}", s.modification, s.details);
+    assert!(s.details.iter().any(|d| d.message.contains("unknown")), "{:?}", s.details);
+}
+
+/// A form with a signature field the listing passes over for its name too long to read is refused
+/// a new field, rather than signed and then listed among fields that could not all be read.
+#[test]
+fn a_new_field_past_the_name_budget_is_refused() {
+    let big = "x".repeat(5_000);
+    let base = write_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>",
+        b"<< /Length 0 >>\nstream\n\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length 0 >>\nstream\n\nendstream",
+        format!("<< /T ({big}) /FT /Sig >>").as_bytes(),
+    ]);
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let opts = SignOptions { new_field_name: Some("S".into()), ..opts() };
+    let said = pdfcraft_sign::sign(&open(&base), &id, &opts).unwrap_err().to_string();
+    assert!(said.contains("too long"), "{said}");
+}
+
+/// A new signature field may not take the name of a field of another type: a lookup by name
+/// would find either.
+#[test]
+fn a_new_field_named_like_a_text_field_is_refused() {
+    let base = write_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>",
+        b"<< /Length 0 >>\nstream\n\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length 0 >>\nstream\n\nendstream",
+        b"<< /T (X) /FT /Tx >>",
+    ]);
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let opts = SignOptions { new_field_name: Some("X".into()), ..opts() };
+    let said = pdfcraft_sign::sign(&open(&base), &id, &opts).unwrap_err().to_string();
+    assert!(said.contains("already exists"), "{said}");
+}
+
 /// A field the form marks ReadOnly (its own `/Ff`, or inherited from a parent) is not signed
 /// through the shared signer, as ordinary form writes refuse it too.
 #[test]
