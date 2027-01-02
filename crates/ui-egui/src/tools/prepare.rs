@@ -15,11 +15,13 @@ use pdfcraft_render::DocInfo;
 
 use crate::canvas::{DocView, PageBoxDrag, PageSession, PageXform};
 
+mod clip;
 pub(crate) mod dialog;
 mod draft;
 mod properties;
 mod tabs;
 pub(crate) mod tool;
+pub(crate) use clip::{copy_selected, paste_copied, pastes_fields};
 pub use dialog::FieldPropsDialog;
 
 pub use draft::{ACTION_KINDS, ActionDraft, FieldDraft, FieldTab};
@@ -167,7 +169,18 @@ pub struct PrepareView {
     pub also: Vec<(String, usize)>,
     /// Select the field an Add field edit creates (the form's length before it).
     pub select_added: Option<usize>,
+    /// Select every field a Paste creates (the form's length before it).
+    select_pasted: Option<usize>,
+    /// The widgets Copy took, as they were selected: field name and widget object, so a paste
+    /// after the field's widgets change still finds the same one.
+    copied: Vec<(String, Option<pdfcraft_cos::ObjRef>)>,
+    /// The text Copy put on the clipboard.
+    clip: String,
+    /// Paste count per destination page: each paste there lands one step further.
+    pastes: std::collections::HashMap<usize, u32>,
     gesture: Gesture,
+    /// A plain press on a group member narrows it only if that press ends as a click.
+    narrow_on_release: Option<(String, usize)>,
     outcome: PrepareOutcome,
 }
 
@@ -186,6 +199,11 @@ impl PrepareView {
             }
         }
         names
+    }
+
+    /// Whether `key` is selected: the anchor or one of the fields selected with it.
+    pub(crate) fn contains(&self, key: &(String, usize)) -> bool {
+        self.selected.as_ref() == Some(key) || self.also.contains(key)
     }
 
     pub(crate) fn select(&mut self, key: (String, usize), extend: bool) {
@@ -418,9 +436,15 @@ pub(crate) fn select_all(view: &mut DocView, form: &[FormField]) {
     view.session.prepare.also = selected.collect();
 }
 
-/// After an Add field edit: select the new field (the form's last).
+/// After an Add field edit: select the new field (the form's last); after a Paste, every
+/// widget of the pasted fields.
 pub(crate) fn after_refresh(session: &mut PageSession, form: &[FormField]) {
     session.prepare.also.retain(|(name, wi)| form.iter().any(|f| &f.name == name && *wi < f.widgets.len()));
+    if let Some(added) = session.prepare.select_pasted.take().and_then(|n| form.get(n..)).filter(|a| !a.is_empty()) {
+        let mut keys = added.iter().flat_map(|f| (0..f.widgets.len()).map(|wi| (f.name.clone(), wi)));
+        session.prepare.selected = keys.next();
+        session.prepare.also = keys.collect();
+    }
     if let Some(n) = session.prepare.select_added.take() {
         if form.len() > n
             && let Some(f) = form.last()

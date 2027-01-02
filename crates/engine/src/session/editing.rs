@@ -4,8 +4,9 @@ use super::{
     Arc, DocId, Document, Edit, EditCtx, EditError, Label, MAX_UNDO, ObjectKind, OnceLock, RenderPool, SaveOptions, Scope, Session,
     XFA_REMOVED_PREFIX, XFA_SCRIPTS_OFF, carry_verdict_marks, check_permission, comment_list, display_bytes, display_config, editor_signatures,
     guard, info_fields, inspect, js, keys_after, note_warnings, render_threads, run_edit, scan_colours, scope_of, shown_under_redactions,
-    sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa, xfa_sync_datasets,
+    sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa,
 };
+use crate::edit::{comments_without_permission, keep_comments};
 use crate::{EditNotice, MarkKind, print_preview_layers};
 
 /// Add scan cover and ink to edits of invisible OCR text, returning no edit for an unchanged draft.
@@ -19,7 +20,8 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
             if style.cover.is_none()
                 && let Some(info) = info.pages.get(page)
                 && let Some(b) = editor.text_blocks(page).ok().and_then(|b| b.get(block).filter(|b| b.invisible).cloned())
-                && let Some((paper, ink)) = guard(|| scan_colours::sample(&editor.cos, info, page, &b)).ok().flatten()
+                && let Some((paper, ink)) =
+                    crate::doc_state::guard_logged("sampling the scan colours", || scan_colours::sample(&editor.cos, info, page, &b)).flatten()
             {
                 style.cover = Some(paper);
                 style.color = style.color.or(Some(ink));
@@ -36,6 +38,80 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
     })
 }
 
+/// Give the copies of each field in `written` that share a data node the value the edit gave
+/// it (with `tpl`, the form's template, if it is an XFA form), reporting what could not be
+/// shared. Returns the copies that refused the value, which the data write leaves out.
+fn share_bound_values(
+    next: &mut pdfcraft_cos::Document,
+    tpl: Option<&pdfcraft_xfa::model::Template>,
+    written: &[crate::xfa_form::WrittenField],
+    cx: &mut EditCtx,
+) -> Result<std::collections::HashSet<pdfcraft_cos::ObjRef>, EditError> {
+    let Some(tpl) = tpl.filter(|_| !written.is_empty()) else {
+        return Ok(std::collections::HashSet::new());
+    };
+    let datasets = &mut cx.xfa_datasets;
+    let shared = guard(|| crate::xfa_form::xfa_share_bound_values(next, tpl, written, datasets))
+        .unwrap_or_else(|m| Err(format!("sharing a value among the copies of an XFA field failed unexpectedly ({m})")))
+        .map_err(EditError::Write)
+        .inspect_err(|_| discard_edit_callbacks(cx))?;
+    cx.xfa_out.errors.extend(shared.warnings);
+    Ok(shared.skipped)
+}
+
+/// Whether `edit` changes which pages the document has, or their order, size or rotation, by
+/// the pages' places as shown ([`crate::document::Document::check_page_tree`]).
+fn edits_pages(edit: &Edit) -> bool {
+    match edit {
+        Edit::RotatePages { .. }
+        | Edit::DeletePages { .. }
+        | Edit::MovePages { .. }
+        | Edit::ReversePages { .. }
+        | Edit::InsertBlankPage { .. }
+        | Edit::DuplicatePages { .. }
+        | Edit::SpawnTemplate { .. }
+        | Edit::SetTemplateHidden { .. }
+        | Edit::ReplacePages { .. }
+        | Edit::SetPageBox { .. }
+        | Edit::ScalePages { .. }
+        | Edit::InsertPagesFrom { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(edits_pages),
+        _ => false,
+    }
+}
+
+/// How many pages `edit` leaves of the `shown` ones, for the page edits whose result needs no
+/// other document to tell: a rotation, scaling, page box, move or reversal keeps them all, and a deletion
+/// takes the distinct pages it names. A batch that edits pages is followed member by member in
+/// the order they run, its other members keeping the count; it has a count only when each of its
+/// page edits has one. `None` for any other edit.
+fn pages_after(edit: &Edit, shown: usize) -> Option<usize> {
+    match edit {
+        Edit::RotatePages { .. } | Edit::SetPageBox { .. } | Edit::ScalePages { .. } | Edit::MovePages { .. } | Edit::ReversePages { .. } => {
+            Some(shown)
+        }
+        Edit::DeletePages { pages } => shown.checked_sub(pages.iter().filter(|p| **p < shown).collect::<std::collections::HashSet<_>>().len()),
+        Edit::Batch { edits, .. } if edits_pages(edit) => {
+            edits.iter().try_fold(shown, |n, e| if edits_pages(e) { pages_after(e, n) } else { Some(n) })
+        }
+        _ => None,
+    }
+}
+
+/// The check on what a page edit's written result reads as: refused as a damaged page tree when
+/// it reads with another page count than the edit leaves, and as a result the viewer can't open
+/// ([`EditError::Reopen`], as the other checks of written bytes say) when it doesn't read at all.
+fn page_count_after(edit: &Edit, expected: usize, read: Result<usize, pdfcraft_render::OpenError>) -> Result<(), EditError> {
+    match read {
+        Ok(pages) if pages == expected => Ok(()),
+        Ok(_) => Err(EditError::Invalid(format!(
+            "{} isn't possible here: this document's page tree is damaged, and the change would leave it showing other than {expected} page(s) (nothing was changed)",
+            edit.label()
+        ))),
+        Err(e) => Err(EditError::Reopen(e.to_string())),
+    }
+}
+
 /// Whether the edit, or any edit inside a batch, deletes pages.
 fn deletes_pages(edit: &Edit) -> bool {
     match edit {
@@ -49,11 +125,22 @@ fn deletes_pages(edit: &Edit) -> bool {
 pub(crate) fn run_checked_edit(next: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     let result = guard(|| run_edit(next, edit, cx))
         .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))));
+    let result = result.and_then(|()| drop_stale_measurement_entries(next, cx));
     let refusal = cx.js.as_mut().and_then(|runner| runner.refused.take());
     if refusal.is_some() || result.is_err() {
         discard_edit_callbacks(cx);
     }
     refusal.map_or(result, |reason| Err(EditError::Invalid(reason)))
+}
+
+/// After an edit, drop the measurement-group entries of annotations the edit took off the pages
+/// (deleted, redacted, or on a deleted page): an entry's live reference would keep the
+/// annotation's text and geometry in a full save. Fails the edit, leaving the document as it was,
+/// when the record can't be rewritten without a date.
+fn drop_stale_measurement_entries(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
+    crate::measure::groups::prune(doc, || cx.meta())
+        .map(drop)
+        .map_err(|e| EditError::Invalid(format!("the measurement groups of a removed annotation couldn't be cleared: {e}")))
 }
 
 /// Discard callback effects if PDF commit fails after any code entered the retained realm.
@@ -122,6 +209,15 @@ fn sync_script_history(doc: &Document, previous: &pdfcraft_cos::Document, restor
     }
 }
 
+/// Whether `edit`, or an edit it batches, imports a data file.
+fn imports_data(edit: &Edit) -> bool {
+    match edit {
+        Edit::ImportData { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(imports_data),
+        _ => false,
+    }
+}
+
 /// An edit between [`Session::begin_edit`] and [`Session::finish_edit`]: the copy of the
 /// document it runs on (`next`) and its context. Send, so an XFA button click can run on a
 /// worker while the app goes on drawing and asks the click's questions.
@@ -134,6 +230,9 @@ pub(crate) struct BegunEdit {
     signed: bool,
     /// The document's generation it was made from: a changed document doesn't take it.
     generation: u64,
+    /// The comments the file's security does not let an edit take away, when `edit` imports data:
+    /// checked once the last layout is done, before the edit is kept.
+    comments_before: Option<std::collections::HashSet<pdfcraft_cos::ObjRef>>,
 }
 
 impl Session {
@@ -148,6 +247,22 @@ impl Session {
     pub fn prepare_text(&mut self, id: DocId, page: usize) -> Result<pdfcraft_edit::text::forms::Preparation, EditError> {
         self.apply_reporting(id, Edit::PrepareText { page })?
             .ok_or_else(|| EditError::Invalid("preparing grouped text gave no result; the document was not changed".into()))
+    }
+
+    /// Unembed fonts as one undoable [`Edit::UnembedFonts`], and say what it did to each font. The
+    /// plan is this edit's own, made in the one pass that changed the document, not a preview's.
+    pub fn unembed_fonts(
+        &mut self,
+        id: DocId,
+        fonts: Option<Vec<String>>,
+        keep_subset_tag: bool,
+    ) -> Result<pdfcraft_optimize::unembed::Plan, EditError> {
+        let nothing = || EditError::Invalid("unembedding fonts gave no result; the document was not changed".into());
+        let mut begun = self.begin_edit(id, Edit::UnembedFonts { fonts, keep_subset_tag })?.ok_or_else(nothing)?;
+        let checked = run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx);
+        let plan = begun.cx.unembedded.take();
+        self.finish_edit(id, begun, checked)?;
+        plan.ok_or_else(nothing)
     }
 
     /// [`Session::apply`], giving back what an [`Edit::PrepareText`] did (`None` for other edits).
@@ -195,9 +310,13 @@ impl Session {
         cx.today = today;
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let signed = doc.is_signed();
+        if edits_pages(&edit) {
+            doc.check_page_tree()?;
+        }
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
-        if let Some(p) = editor.cos.permissions() {
-            check_permission(&edit, &p)?;
+        cx.permissions = editor.cos.permissions();
+        if let Some(p) = &cx.permissions {
+            check_permission(&edit, p)?;
         }
         let Some(edit) = prepare_ocr_text_edit(editor, &doc.info, edit) else {
             return Ok(None);
@@ -206,6 +325,11 @@ impl Session {
         if matches!(&edit, Edit::FlattenFillSign) && !pdfcraft_annot::has_visible_fill_sign(&editor.cos) {
             return Ok(None);
         }
+        // Laying a form out again replaces its pages' annotations with the ones it generates, so
+        // an import of data can take a comment with it, in the edit itself or in the layout that
+        // follows it. Without the permission to comment (or change the document), the comments
+        // are taken now and checked once the last layout is done, before the edit is kept.
+        let comments_before = if imports_data(&edit) { comments_without_permission(cx.permissions.as_ref(), &editor.cos) } else { None };
         let next = editor.cos.clone();
         if !js_off && uses_scripts(&edit) {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
@@ -218,7 +342,7 @@ impl Session {
         cx.renamed_fields.clear();
         cx.redaction_overlays.clear();
         cx.redaction_marks.clear();
-        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation }))
+        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation, comments_before }))
     }
 
     /// The last part of [`Session::apply`]: keep the edit [`Session::begin_edit`] prepared once
@@ -230,7 +354,7 @@ impl Session {
         begun: BegunEdit,
         checked: Result<(), EditError>,
     ) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
-        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation } = begun;
+        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation, comments_before } = begun;
         let doc = self.doc_mut(id)?;
         if doc.generation != generation {
             discard_edit_callbacks(&cx);
@@ -262,7 +386,7 @@ impl Session {
                     "a batch that deletes a page with a redaction mark and adds pages can't be verified; the document was not changed".into(),
                 ));
             }
-            guard(|| shown_under_redactions(&next, &cx.redaction_marks, &cx.redaction_overlays, doc.password.as_deref()))
+            guard(|| shown_under_redactions(&editor.cos, &next, &cx.redaction_marks, &cx.redaction_overlays, doc.password.as_deref()))
                 .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))
                 .inspect_err(|_| discard_edit_callbacks(&cx))?;
         }
@@ -298,27 +422,63 @@ impl Session {
         // every calculation (and a reset recalculates). They read the data, so it is brought up
         // to date first. The fields whose exit scripts ran are noted once the edit is kept.
         let mut exited: Vec<String> = Vec::new();
+        /// The fields edit `e` (and the edits it batches) gives new values, and whether it
+        /// resets the form. `changed`: the fields typed into, whose scripts run. `written`: every
+        /// field given a value, typed or set by a script change, in the order the edit applies
+        /// them, for sharing among copies, each with the field object a script change named (a
+        /// form with duplicate field names); kept apart so script changes run no extra scripts.
+        fn collect(e: &Edit, changed: &mut Vec<String>, written: &mut Vec<crate::xfa_form::WrittenField>, reset: &mut bool) {
+            match e {
+                Edit::SetFieldValue { name, .. } => {
+                    changed.push(name.clone());
+                    written.push((name.clone(), None));
+                }
+                Edit::ApplyScriptChanges { changes } => {
+                    written.extend(changes.iter().filter(|c| c.value.is_some()).map(|c| (c.name.clone(), c.object)));
+                }
+                // A reset gives its fields their defaults, in batch order: a named one shares the
+                // default it gave; a whole-form one undoes every value the batch gave before it.
+                Edit::ResetForm { names } => {
+                    *reset = true;
+                    match names {
+                        Some(names) => written.extend(names.iter().map(|n| (n.clone(), None))),
+                        None => written.clear(),
+                    }
+                }
+                Edit::Batch { edits, .. } => edits.iter().for_each(|e| collect(e, changed, written, reset)),
+                _ => {}
+            }
+        }
+        let mut changed: Vec<String> = Vec::new();
+        let mut written: Vec<crate::xfa_form::WrittenField> = Vec::new();
+        let mut reset = false;
+        collect(&edit, &mut changed, &mut written, &mut reset);
+        // Copies of a field that share one data node (`match="global"`) take the value the edit
+        // gave one of them, before every field's value is written into the data (where an
+        // unchanged copy would put the old value back) and before scripts read it. Scripts on or
+        // off: the binding is the form's, not a script's, the binding template is kept even for forms without scripts.
+        let shared_tpl = if is_xfa && (!written.is_empty() || matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content)) {
+            cx.xfa_bindings.clone().filter(|tpl| pdfcraft_xfa::has_shared_bindings(tpl))
+        } else {
+            None
+        };
+        let mut xfa_skipped = share_bound_values(&mut next, shared_tpl.as_deref().filter(|_| is_xfa), &written, &mut cx)?;
+        let sync_skip = |cos: &pdfcraft_cos::Document, skipped: &std::collections::HashSet<pdfcraft_cos::ObjRef>| {
+            let mut all = skipped.clone();
+            if let Some(tpl) = shared_tpl.as_deref() {
+                all.extend(crate::xfa_form::unchanged_shared_copies(cos, tpl, &doc.form, &written));
+            }
+            all
+        };
         if let Some(tpl) = cx.xfa.clone() {
             if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
+                let skip = sync_skip(&next, &xfa_skipped);
                 let datasets = &mut cx.xfa_datasets;
-                let notes = guard(|| xfa_sync_datasets(&mut next, Some(&tpl), datasets))
+                let notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, Some(&tpl), datasets, &skip))
                     .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                     .map_err(EditError::Write)?;
                 cx.xfa_out.errors.extend(notes);
             }
-            /// The fields edit `e` (and the edits it batches) gives new values, and whether it
-            /// resets the form.
-            fn collect(e: &Edit, changed: &mut Vec<String>, reset: &mut bool) {
-                match e {
-                    Edit::SetFieldValue { name, .. } => changed.push(name.clone()),
-                    Edit::ResetForm { .. } => *reset = true,
-                    Edit::Batch { edits, .. } => edits.iter().for_each(|e| collect(e, changed, reset)),
-                    _ => {}
-                }
-            }
-            let mut changed: Vec<String> = Vec::new();
-            let mut reset = false;
-            collect(&edit, &mut changed, &mut reset);
             if !changed.is_empty() || reset {
                 let highlight = cx.highlight();
                 let mut run = xfa::XfaRun {
@@ -330,6 +490,7 @@ impl Session {
                     time_scale: cx.xfa_time_scale,
                     answers: Default::default(),
                     relaid: false,
+                    instances_removed: &mut cx.xfa_instances_removed,
                 };
                 // Every changed field's scripts, then the calculations once (after a reset,
                 // only those). The values before the edit tell a click from a value set again.
@@ -340,6 +501,12 @@ impl Session {
                 cx.xfa_datasets = run.datasets;
                 cx.xfa_ran_away |= run.ran_away;
                 cx.xfa_relaid |= run.relaid;
+                // A relayout here replaced field objects after sharing ran, so earlier object refs
+                // in `xfa_skipped` no longer apply; an earlier relayout in the batch (such as an
+                // import before sharing) must not clear exclusions recorded after it.
+                if run.relaid {
+                    xfa_skipped.clear();
+                }
                 // The next edit of a batch reads the highlight this one's scripts set.
                 // The next XFA run of a batch starts from the page count this one left.
                 cx.pages = run.page_count;
@@ -360,8 +527,9 @@ impl Session {
         // XFA forms keep their values in the datasets packet too, for Adobe's viewers.
         let mut xfa_notes = Vec::new();
         if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
+            let skip = sync_skip(&next, &xfa_skipped);
             let (tpl, datasets) = (cx.xfa_bindings.as_deref(), &mut cx.xfa_datasets);
-            xfa_notes = guard(|| xfa_sync_datasets(&mut next, tpl, datasets))
+            xfa_notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, tpl, datasets, &skip))
                 .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                 .map_err(EditError::Write)
                 .inspect_err(|_| discard_edit_callbacks(&cx))?;
@@ -380,6 +548,7 @@ impl Session {
                 }
             }
         }
+        keep_comments(comments_before, &next).inspect_err(|_| discard_edit_callbacks(&cx))?;
         // Signed documents are only ever saved incrementally: an edit that needs a full rewrite
         // (applying redactions, changing security, sanitizing) would invalidate the signatures.
         // So does any edit to a file rebuilt from object headers: it has no chain to append to.
@@ -392,6 +561,21 @@ impl Session {
         if signed && ((rewrites(&next) && !rewrites(&editor.cos)) || (next.is_modified() && next.revisions().is_empty())) {
             discard_edit_callbacks(&cx);
             return Err(EditError::SignedRewrite(edit.label().to_string()));
+        }
+        // A damaged page tree the editor walks like the viewer can still be written so that the
+        // viewer reads another number of pages from it (a page that loses its place in the tree):
+        // the page edit is refused before it is kept. Counted from the pages shown when the edit
+        // began (`doc.info`, refreshed only once the edit is kept), not from `cx.pages`, which an
+        // XFA run of the edit moves to the page count its layout left.
+        // The bytes written for the check are what the refresh below would write again, so a full
+        // refresh takes them over instead of writing the file a second time.
+        let mut checked_bytes = None;
+        if let Some(expected) = pages_after(&edit, doc.info.pages.len()) {
+            let written = write_incremental(&next, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()));
+            let written = Arc::new(written.inspect_err(|_| discard_edit_callbacks(&cx))?);
+            let read = pdfcraft_render::page_count(written.clone(), doc.password.as_deref());
+            page_count_after(&edit, expected, read).inspect_err(|_| discard_edit_callbacks(&cx))?;
+            checked_bytes = Some(written);
         }
         let mut notices = edit_notices(&edit, &editor.cos, &next);
         // Places applied redactions left that still hold the removed text, and what became of
@@ -407,22 +591,27 @@ impl Session {
         if doc.xfa_template.is_some() {
             doc.xfa_template = doc.xfa_bindings.clone();
         }
-        editor.undo.push((label, previous, previous_keys, scope, previous_bindings));
+        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone(), crate::HistoryStep::next(), previous_bindings));
         if editor.undo.len() > MAX_UNDO {
             editor.undo.remove(0);
         }
         editor.redo.clear();
         Self::adopt_keys(doc);
-        let refreshed = guard(|| if scope == Scope::Content { Self::refresh_content(doc, Some(&edit)) } else { Self::refresh_scoped(doc, scope) })
-            .unwrap_or_else(|m| Err(EditError::Reopen(m)));
+        let refreshed = guard(|| match checked_bytes {
+            Some(bytes) if scope == Scope::Full => Self::refresh_written(doc, bytes),
+            _ if scope == Scope::Content => Self::refresh_content(doc, Some(&edit)),
+            _ => Self::refresh_scoped(doc, scope),
+        })
+        .unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             discard_edit_callbacks(&cx);
             // Roll back: the edit produced something we cannot display.
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _, bindings)) = ed.undo.pop()
+                && let Some((_, prev, keys, _, lineage, _, bindings)) = ed.undo.pop()
             {
                 ed.cos = prev;
                 ed.keys = keys;
+                ed.redaction_lineage = lineage;
                 doc.xfa_bindings = bindings;
                 if doc.xfa_template.is_some() {
                     doc.xfa_template = doc.xfa_bindings.clone();
@@ -439,6 +628,12 @@ impl Session {
             runtime.sync_field_ids(doc.form.iter().map(|f| crate::js::field_object_id(f.obj)));
         }
         doc.generation += 1;
+        doc.content_generation += 1;
+        if crate::history::applies_redactions(&edit)
+            && let Some(editor) = doc.editor.as_mut()
+        {
+            Arc::make_mut(&mut editor.redaction_lineage).push(doc.generation);
+        }
         doc.edit_notices = notices;
         // Only this edit's exits are skipped on the next focus loss: one an earlier change ran is
         // no reason to skip a later one.
@@ -456,6 +651,7 @@ impl Session {
         if let Some(js) = cx.js {
             doc.js_output.append(js.output);
         }
+        doc.record_xfa_removals(cx.xfa_instances_removed);
         take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
         Ok(cx.prepared)
     }
@@ -464,27 +660,29 @@ impl Session {
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
-        let (label, prev, keys, scope, bindings) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        let (label, prev, keys, scope, lineage, step, bindings) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
         let current = std::mem::replace(&mut editor.cos, prev);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
+        let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
         let current_bindings = std::mem::replace(&mut doc.xfa_bindings, bindings);
         if doc.xfa_template.is_some() {
             doc.xfa_template = doc.xfa_bindings.clone();
         }
-        editor.redo.push((label.clone(), current, current_keys, scope, current_bindings));
+        editor.redo.push((label.clone(), current, current_keys, scope, current_lineage, step, current_bindings));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, bindings)) = ed.redo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step, bindings)) = ed.redo.pop()
             {
                 let prev = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
+                let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
                 let current_bindings = std::mem::replace(&mut doc.xfa_bindings, bindings);
                 if doc.xfa_template.is_some() {
                     doc.xfa_template = doc.xfa_bindings.clone();
                 }
-                ed.undo.push((label, prev, keys, scope, current_bindings));
+                ed.undo.push((label, prev, keys, scope, lineage, step, current_bindings));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -495,13 +693,14 @@ impl Session {
         doc.edit_notices.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
-            && let Some((_, previous, _, _, _)) = editor.redo.last()
+            && let Some((_, previous, ..)) = editor.redo.last()
         {
             sync_script_history(doc, previous, &editor.cos);
         }
         // The change whose exit ran is undone (or redone without its scripts): skip no exit.
         doc.xfa_exited.clear();
         doc.generation += 1;
+        doc.content_generation += 1;
         Ok(label)
     }
 
@@ -509,27 +708,29 @@ impl Session {
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
-        let (label, next, keys, scope, bindings) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        let (label, next, keys, scope, lineage, step, bindings) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
         let current = std::mem::replace(&mut editor.cos, next);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
+        let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
         let current_bindings = std::mem::replace(&mut doc.xfa_bindings, bindings);
         if doc.xfa_template.is_some() {
             doc.xfa_template = doc.xfa_bindings.clone();
         }
-        editor.undo.push((label.clone(), current, current_keys, scope, current_bindings));
+        editor.undo.push((label.clone(), current, current_keys, scope, current_lineage, step, current_bindings));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, bindings)) = ed.undo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step, bindings)) = ed.undo.pop()
             {
                 let next = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
+                let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
                 let current_bindings = std::mem::replace(&mut doc.xfa_bindings, bindings);
                 if doc.xfa_template.is_some() {
                     doc.xfa_template = doc.xfa_bindings.clone();
                 }
-                ed.redo.push((label, next, keys, scope, current_bindings));
+                ed.redo.push((label, next, keys, scope, lineage, step, current_bindings));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -540,13 +741,14 @@ impl Session {
         doc.edit_notices.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
-            && let Some((_, previous, _, _, _)) = editor.undo.last()
+            && let Some((_, previous, ..)) = editor.undo.last()
         {
             sync_script_history(doc, previous, &editor.cos);
         }
         // The change whose exit ran is undone (or redone without its scripts): skip no exit.
         doc.xfa_exited.clear();
         doc.generation += 1;
+        doc.content_generation += 1;
         Ok(label)
     }
 
@@ -588,6 +790,11 @@ impl Session {
         }
         if scope == Scope::Links {
             return Self::refresh_links(doc);
+        }
+        // 3D annotations' indexes are /Annots positions too. A comment edit (or its undo) that adds
+        // or removes a 3D annotation changes which models there are: inspect again.
+        if scope == Scope::Comments && doc.editor.as_ref().is_some_and(|e| !reindex_annots_3d(&mut doc.info.annots_3d, &e.cos)) {
+            return Self::refresh(doc);
         }
         // Metadata edits keep the renderer, which holds the working file anyway.
         if scope != Scope::Metadata {
@@ -635,6 +842,7 @@ impl Session {
                 doc.info.annotations = comment_list(&editor.cos);
                 // Link indexes are positions in /Annots, so comment insertion/deletion can move them.
                 doc.links = OnceLock::new();
+                // So are 3D annotations' (reindexed above).
             }
             Scope::Form => {
                 // PERF: keystroke path, index once. A linear find per field is O(F^2);
@@ -703,6 +911,7 @@ impl Session {
                     | Edit::AddBackground { .. }
                     | Edit::AddPrinterMarks { .. }
                     | Edit::RemoveMarks { .. }
+                    | Edit::RemoveBates
             )
         });
         (touches_added, touches_marks)
@@ -772,21 +981,34 @@ impl Session {
 
     /// Rebuild working bytes, inspection and renderer from the current edit state.
     pub(crate) fn refresh(doc: &mut Document) -> Result<(), EditError> {
-        Self::refresh_with_indexes(doc, true, true, false)
+        Self::refresh_with_indexes(doc, true, true, false, None)
+    }
+
+    /// [`Self::refresh`] for bytes already written from the editor's current state (what a page
+    /// edit's check wrote and read), which are not written again.
+    fn refresh_written(doc: &mut Document, written: Arc<Vec<u8>>) -> Result<(), EditError> {
+        Self::refresh_with_indexes(doc, true, true, false, Some(written))
     }
 
     /// [`Self::refresh`] after a full rewrite renumbered the objects: the user's layer choices
     /// follow their layers to the new numbers instead of being looked up by the old ones.
     pub(super) fn refresh_renumbered(doc: &mut Document) -> Result<(), EditError> {
-        Self::refresh_with_indexes(doc, true, true, true)
+        Self::refresh_with_indexes(doc, true, true, true, None)
     }
 
     /// Reinspect a link edit while preserving the page-content marker scan cache.
     fn refresh_links(doc: &mut Document) -> Result<(), EditError> {
-        Self::refresh_with_indexes(doc, false, true, false)
+        Self::refresh_with_indexes(doc, false, true, false, None)
     }
 
-    fn refresh_with_indexes(doc: &mut Document, invalidate_markers: bool, invalidate_links: bool, renumbered: bool) -> Result<(), EditError> {
+    /// `written` are the editor's current bytes when the caller has them already.
+    fn refresh_with_indexes(
+        doc: &mut Document,
+        invalidate_markers: bool,
+        invalidate_links: bool,
+        renumbered: bool,
+        written: Option<Arc<Vec<u8>>>,
+    ) -> Result<(), EditError> {
         #[cfg(test)]
         crate::record_full_refresh();
         // A full refresh may follow structural or annotation changes: cached appearances
@@ -797,7 +1019,9 @@ impl Session {
         Self::release_working(doc);
         sync_xfa_state(doc);
         let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
-        let bytes = if editor.cos.is_modified() {
+        let bytes = if let Some(written) = written {
+            written
+        } else if editor.cos.is_modified() {
             Arc::new(write_incremental(&editor.cos, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?)
         } else {
             editor.cos.bytes().clone()
@@ -828,7 +1052,7 @@ impl Session {
         }
         doc.info = info;
         doc.config.print_layers = print_preview_layers(Some(&editor.cos), &doc.info.layers);
-        doc.fonts_stale = false;
+        doc.fonts_stale = true;
         let mut form = pdfcraft_forms::fields(&editor.cos);
         xfa::mark_script_buttons(&editor.cos, &mut form);
         doc.form = Arc::new(form);
@@ -845,6 +1069,23 @@ impl Session {
         doc.bytes = bytes;
         Ok(())
     }
+}
+
+/// Moves each listed 3D annotation to its current `/Annots` position, after comments were added
+/// or removed around it. `false`, leaving `list` as it was, when the pages no longer show the
+/// same 3D annotations on the same pages (one was added, deleted, moved, or another put in its
+/// place, which its `/Rect` tells): the caller then inspects the file again. A model without a
+/// usable `/Rect` can't be told apart, so it too is inspected again.
+fn reindex_annots_3d(list: &mut [pdfcraft_render::Annot3d], cos: &pdfcraft_cos::Document) -> bool {
+    let Ok(now) = pdfcraft_annot::shown_model_3d_positions(cos) else { return false };
+    let same = |a: &pdfcraft_render::Annot3d, n: &pdfcraft_annot::Shown3d| a.page == n.page && n.rect.is_some_and(|r| r.map(|v| v as f32) == a.rect);
+    if now.len() != list.len() || !list.iter().zip(&now).all(|(a, n)| same(a, n)) {
+        return false;
+    }
+    for (a, n) in list.iter_mut().zip(&now) {
+        a.index = n.index;
+    }
+    true
 }
 
 /// After a new layout: the form's `layout:ready` scripts run again, reading its page count, as
@@ -866,6 +1107,7 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
         time_scale: cx.xfa_time_scale,
         answers: Default::default(),
         relaid: false,
+        instances_removed: &mut cx.xfa_instances_removed,
     };
     let ran = guard(|| xfa::on_layout(next, &tpl, &mut run)).unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
     cx.xfa_datasets = run.datasets;
@@ -924,16 +1166,131 @@ fn take_xfa_output(doc: &mut Document, out: js::JsOutput, ran_away: bool) {
 fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<EditNotice> {
     // What it drew with `?` (a value or comment text its font can't draw, stored as typed).
     let mut notices: Vec<EditNotice> = if matches!(scope_of(edit), Scope::Form | Scope::Comments | Scope::Full) {
-        guard(|| undrawn_notices(prev, next)).unwrap_or_default().into_iter().map(EditNotice::Undrawn).collect()
+        crate::doc_state::guard_logged("listing undrawn text", || undrawn_notices(prev, next))
+            .unwrap_or_default()
+            .into_iter()
+            .map(EditNotice::Undrawn)
+            .collect()
     } else {
         Vec::new()
     };
     // Pages whose own white backdrop Remove background couldn't turn back on.
     if matches!(edit, Edit::RemoveMarks { kind: MarkKind::Background }) {
-        let pages = guard(|| pdfcraft_edit::backdrops_left_off(next)).unwrap_or_default();
+        let pages = crate::doc_state::guard_logged("listing the backdrops left on", || pdfcraft_edit::backdrops_left_off(next)).unwrap_or_default();
         if !pages.is_empty() {
             notices.push(EditNotice::BackdropsLeftOff { pages });
         }
     }
     notices
+}
+
+#[cfg(test)]
+mod page_count_tests {
+    use super::{Edit, page_count_after, pages_after};
+    use crate::EditError;
+
+    /// The page edits whose page count is checked after the edit, and what they leave: rotating,
+    /// boxes, moving and reversing keep every page; deleting takes the distinct pages that exist.
+    #[test]
+    fn page_edits_say_how_many_pages_they_leave() {
+        let rotate = Edit::RotatePages { pages: vec![0, 1], degrees: 90 };
+        assert_eq!(pages_after(&rotate, 13), Some(13));
+        assert_eq!(pages_after(&Edit::MovePages { pages: vec![2], to: 0 }, 13), Some(13));
+        assert_eq!(pages_after(&Edit::ReversePages { pages: vec![0, 1, 2] }, 13), Some(13));
+        assert_eq!(pages_after(&Edit::DeletePages { pages: vec![12, 12, 3, 40] }, 13), Some(11), "twice and past the end count once and not at all");
+        assert_eq!(pages_after(&Edit::SetInfo { key: "Title".into(), value: "t".into() }, 13), None);
+    }
+
+    /// A batch is checked like the page edits in it, in the order they run: one rotation alone in
+    /// a batch keeps every page, a deletion after another counts from what the first one left, and
+    /// the members that don't edit pages keep the count. A batch with no page edit, or with one
+    /// whose result needs another document to tell, has no count to check.
+    #[test]
+    fn a_batch_of_page_edits_says_how_many_pages_it_leaves() {
+        let batch = |edits: Vec<Edit>| Edit::Batch { label: "b".into(), edits };
+        let info = || Edit::SetInfo { key: "Title".into(), value: "t".into() };
+        assert_eq!(pages_after(&batch(vec![Edit::RotatePages { pages: vec![0], degrees: 90 }]), 13), Some(13));
+        let deletes = batch(vec![info(), Edit::DeletePages { pages: vec![12] }, Edit::DeletePages { pages: vec![11, 12] }]);
+        assert_eq!(pages_after(&deletes, 13), Some(11), "the second deletion sees 12 pages, so page 12 is past the end");
+        assert_eq!(pages_after(&batch(vec![batch(vec![Edit::DeletePages { pages: vec![0] }])]), 13), Some(12), "nested");
+        assert_eq!(pages_after(&batch(vec![info()]), 13), None);
+        let insert = Edit::InsertBlankPage { at: 0, width: 100.0, height: 100.0 };
+        assert_eq!(pages_after(&batch(vec![insert, Edit::RotatePages { pages: vec![0], degrees: 90 }]), 13), None);
+    }
+
+    /// Only a written result that reads with another page count is called a damaged page tree;
+    /// one that doesn't read at all (a parser crash, an unreadable tree, unsupported encryption)
+    /// is refused as a result that can't be opened, with the reader's own reason.
+    #[test]
+    fn only_another_page_count_is_called_a_damaged_page_tree() {
+        let rotate = Edit::RotatePages { pages: vec![0], degrees: 90 };
+        assert!(page_count_after(&rotate, 13, Ok(13)).is_ok());
+        match page_count_after(&rotate, 13, Ok(12)) {
+            Err(EditError::Invalid(m)) => assert!(m.contains("page tree is damaged") && m.contains("other than 13 page(s)"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        let unread = [
+            pdfcraft_render::OpenError::Invalid("the parser crashed: boom".into()),
+            pdfcraft_render::OpenError::Invalid("no readable page tree or cross-reference data was found".into()),
+            pdfcraft_render::OpenError::Unsupported("encryption not supported: x".into()),
+        ];
+        for e in unread {
+            let said = e.to_string();
+            match page_count_after(&rotate, 13, Err(e)) {
+                Err(EditError::Reopen(m)) => assert!(m == said && !m.contains("page(s)"), "{m}"),
+                other => panic!("{said}: {other:?}"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod reindex_tests {
+    use std::sync::Arc;
+
+    use pdfcraft_render::{Annot3d, Format3d};
+
+    use super::reindex_annots_3d;
+
+    /// A one-page document whose page has `annots` as its `/Annots`.
+    fn cos(annots: &str) -> pdfcraft_cos::Document {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 400] >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /Annots {annots} >>"),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        pdfcraft_cos::Document::open(Arc::new(out)).expect("opens")
+    }
+
+    fn listed(rect: [f32; 4]) -> Annot3d {
+        Annot3d { page: 0, index: 1, rect, format: Format3d::Prc, view: None }
+    }
+
+    #[test]
+    fn a_model_is_moved_only_when_its_rect_shows_it_is_the_same_one() {
+        let doc = cos("[<< /Type /Annot /Subtype /3D /Rect [350 350 50 50] >>]");
+        // The same model, now first: moved, its /Rect compared normalized.
+        let mut same = [listed([50.0, 50.0, 350.0, 350.0])];
+        assert!(reindex_annots_3d(&mut same, &doc));
+        assert_eq!(same[0].index, 0);
+        // Another model in its place: the list is left as it was, for a fresh inspection.
+        let mut other = [listed([10.0, 10.0, 20.0, 20.0])];
+        assert!(!reindex_annots_3d(&mut other, &doc));
+        assert_eq!(other[0].index, 1);
+        // A model without four numbers in its /Rect can't be told apart, so it is inspected again.
+        let mut unsure = [listed([0.0; 4])];
+        assert!(!reindex_annots_3d(&mut unsure, &cos("[<< /Type /Annot /Subtype /3D /Rect [0 0 1] >>]")));
+    }
 }

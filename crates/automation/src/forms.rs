@@ -547,12 +547,31 @@ impl Automation {
             table.column_gap = a.opt_num("column_gap")?.unwrap_or(0.0);
             table.first_row = a.opt_int("first_row")?.map_or(1, |n| usize::try_from(n).unwrap_or(usize::MAX));
             let info = doc.info.pages.get(page).ok_or_else(|| bad(format!("page {} does not exist", page + 1)))?;
-            let edit = field_table::edit(&table, page, info, &doc.form).map_err(|e| bad(e.to_string()))?;
+            let edit = if let Some(source) = a.opt_str("source_field")? {
+                let widget = a.opt_int("source_widget")?.unwrap_or(1);
+                let widget = usize::try_from(widget).ok().and_then(|n| n.checked_sub(1)).ok_or_else(|| bad("source_widget must be at least 1"))?;
+                let field = doc.form.iter().find(|f| f.name == source).ok_or_else(|| bad(format!("field {source:?} does not exist")))?;
+                if field.widgets.get(widget).is_none() {
+                    return Err(bad("source_widget does not exist"));
+                }
+                // `copy_edit` refuses, with the reason, a field `field_table::copyable` says no to.
+                field_table::copy_edit(&table, page, info, &doc.form, source, widget).map_err(|e| bad(e.to_string()))?
+            } else {
+                if a.get("source_widget").is_some() {
+                    return Err(bad("source_widget requires source_field"));
+                }
+                field_table::edit(&table, page, info, &doc.form).map_err(|e| bad(e.to_string()))?
+            };
             // The names the batch adds, in the order it adds them.
             let fields: Vec<String> = match &edit {
-                Edit::Batch { edits, .. } => {
-                    edits.iter().filter_map(|e| if let Edit::AddField { name, .. } = e { name.clone() } else { None }).collect()
-                }
+                Edit::Batch { edits, .. } => edits
+                    .iter()
+                    .filter_map(|e| match e {
+                        Edit::AddField { name, .. } => name.clone(),
+                        Edit::CopyField { name, .. } => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect(),
                 _ => Vec::new(),
             };
             (edit, fields)
@@ -859,6 +878,24 @@ impl Automation {
             })
             .collect();
         Ok(json!(names))
+    }
+
+    pub(crate) fn form_copy_field(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let doc = self.doc(a)?;
+        let name = a.str("field")?.to_owned();
+        if !doc.form.iter().any(|f| f.name == name) {
+            return Err(failed(format!("there is no field named {name:?} (see form_fields)")));
+        }
+        let (dx, dy) = (a.opt_num("dx")?.unwrap_or(0.0), a.opt_num("dy")?.unwrap_or(0.0));
+        // Points right and down on the displayed page → a move in user space.
+        let p = doc.info.pages.get(page).ok_or_else(|| failed(format!("page {} does not exist", page + 1)))?;
+        let (o, m) = (p.view_to_user_f64(0.0, 0.0), p.view_to_user_f64(dx, dy));
+        let offset = [m[0] - o[0], m[1] - o[1]];
+        let before: Vec<String> = doc.form.iter().map(|f| f.name.clone()).collect();
+        let mut out = self.apply(a, Edit::PasteField { name, widgets: Vec::new(), page, offset })?;
+        out["field"] = json!(self.doc(a)?.form.iter().map(|f| &f.name).find(|n| !before.contains(n)));
+        Ok(out)
     }
 
     pub(crate) fn form_delete_field(&mut self, a: &Args) -> Result<Value> {

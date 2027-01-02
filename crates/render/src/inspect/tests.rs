@@ -456,6 +456,7 @@ fn no_rotate_comments_are_shown_upright_from_their_corner_and_back() {
         author: None,
         contents: None,
         modified: None,
+        modified_pdf: None,
         name: None,
         in_reply_to: None,
         parent: None,
@@ -789,6 +790,167 @@ fn page_label_limits_keep_other_ranges_when_one_is_too_long() {
     assert_eq!(info.pages.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["ok-1", "2", "3"]);
     assert_eq!(info.warnings.len(), 1, "{:?}", info.warnings);
     assert!(info.warnings[0].contains("physical page numbers"), "{:?}", info.warnings);
+}
+
+/// Page 1: a PRC model (as SOLIDWORKS writes it) after a comment, and a 3D annotation without
+/// data. Page 2: a 3D reference to a shared U3D stream, with a flipped `/Rect`; the same reference
+/// with no `/3DV`, so the shared stream's `/DV`; a U3D stream that is not a reference though it
+/// says `/Type /3DRef`; and a reference to a dictionary, not a stream.
+const MODELS_3D: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Annots [5 0 R 6 0 R 7 0 R] >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Annots [8 0 R 13 0 R 14 0 R 15 0 R] >> endobj
+5 0 obj << /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (note) >> endobj
+6 0 obj << /Type /Annot /Subtype /3D /Rect [50 50 750 550] /3DD 9 0 R /3DV /D >> endobj
+7 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DV (Front) >> endobj
+8 0 obj << /Type /Annot /Subtype /3D /Rect [300 400 100 200] /3DD << /Type /3DRef /3D 10 0 R >> /3DV 11 0 R >> endobj
+9 0 obj << /Type /3D /Subtype /PRC /VA [11 0 R 12 0 R] /DV 1 /Length 3 >> stream
+PRC
+endstream endobj
+10 0 obj << /Type /3D /Subtype /U3D /VA [11 0 R 12 0 R] /DV 1 /Length 3 >> stream
+U3D
+endstream endobj
+11 0 obj << /Type /3DView /XN (Front) /MS /M /C2W [1 0 0 0 0 -1 0 1 0 0 -10 0] /CO 10 /P << /Subtype /P /FOV 30 /PS /Min >> >> endobj
+12 0 obj << /Type /3DView /XN (Default) /C2W [-0.5 0 0.5 0 1 0 -0.5 0 -0.5 4 5 6] /CO 7.5 /P << /Subtype /O /OS 0.25 /OB /Min >> /BG << /C [0.5 0.5 1] >> >> endobj
+13 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD << /Type /3DRef /3D 10 0 R >> >> endobj
+14 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 16 0 R >> endobj
+15 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD << /Type /3DRef /3D << /Subtype /PRC >> >> >> endobj
+16 0 obj << /Type /3DRef /Subtype /U3D /3D 9 0 R /Length 3 >> stream
+U3D
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+#[test]
+fn models_3d_are_listed_with_their_format_and_view_and_not_as_comments() {
+    let info = inspect(Arc::new(MODELS_3D.to_vec()), None).expect("opens");
+    let default = View3d {
+        camera_to_world: [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, -0.5, 0.0, -0.5, 4.0, 5.0, 6.0],
+        center_of_orbit: 7.5,
+        projection: Projection3d::Orthographic { scale: 0.25, scaled: Dimension3d::Min },
+        background: Some([0.5, 0.5, 1.0]),
+    };
+    let front = View3d {
+        camera_to_world: [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, -10.0, 0.0],
+        center_of_orbit: 10.0,
+        projection: Projection3d::Perspective { fov: 30.0, scaled: Dimension3d::Min },
+        background: None,
+    };
+    assert_eq!(
+        info.annots_3d,
+        [
+            // `/3DV /D`: the stream's `/DV`, its second view.
+            Annot3d { page: 0, index: 1, rect: [50.0, 50.0, 750.0, 550.0], format: Format3d::Prc, view: Some(default) },
+            // No data, so no views to name.
+            Annot3d { page: 0, index: 2, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::Unknown, view: None },
+            Annot3d { page: 1, index: 0, rect: [100.0, 200.0, 300.0, 400.0], format: Format3d::U3d, view: Some(front) },
+            // No `/3DV`: the shared stream's `/DV`, its second view.
+            Annot3d { page: 1, index: 1, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::U3d, view: Some(default) },
+            // A stream is the model itself, so its `/3D` is not followed to the PRC stream.
+            Annot3d { page: 1, index: 2, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::U3d, view: None },
+            // A reference to a dictionary names no model.
+            Annot3d { page: 1, index: 3, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::Unknown, view: None },
+        ]
+    );
+    assert_eq!(info.annotations.iter().map(|a| a.subtype.as_str()).collect::<Vec<_>>(), ["Text"]);
+}
+
+/// Listing a 3D annotation reads its stream's dictionary only: the lazy reader does not copy the model's data and
+/// keep it, and lists what the eager reader lists.
+#[test]
+fn listing_a_model_does_not_keep_its_data() {
+    let page = || PageInfo { width: 792.0, height: 612.0, crop: [0.0, 0.0, 792.0, 612.0], rotation: 0, label: String::new() };
+    // The fixture has no cross-reference table: saved, the lazy reader opens it without repair.
+    let mut saved = Vec::new();
+    Document::load_mem(MODELS_3D).expect("loads").save_to(&mut saved).expect("saves");
+    let eager = Document::load_mem(&saved).expect("loads");
+    let lazy = LazyStructure::new(Arc::new(saved), None).expect("opens");
+    let mut listed = Vec::new();
+    for reader in [&eager as &dyn Structure, &lazy] {
+        let mut info = DocInfo { pages: vec![page(), page()], ..Default::default() };
+        Inspector::new(reader).fill(&mut info);
+        assert_eq!(info.annots_3d.len(), 6, "{:?}", info.annots_3d);
+        listed.push(info.annots_3d);
+    }
+    assert_eq!(listed[0], listed[1]);
+    for stream in [9, 10, 16] {
+        assert!(!lazy.holds((stream, 0)), "the data of stream {stream} is not copied to read its dictionary");
+    }
+}
+
+/// A null `/3DV`, a name matching `/IN` (not `/XN`) though written in UTF-16BE, a hidden and a no-view annotation, and a
+/// view whose y and z axes are parallel, a name matching the `/XN` of a view whose `/IN` is null (its
+/// `/Rect` of indirect numbers), and the first annotation listed again.
+const MODEL_VIEW_EDGES: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 13 0 R 4 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /3DV null >> endobj
+5 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /3DV <FEFF0076006900650077002D0031> >> endobj
+6 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /F 2 >> endobj
+7 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /F 32 >> endobj
+8 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /3DV (Flat) >> endobj
+9 0 obj << /Type /3D /Subtype /PRC /VA [10 0 R 11 0 R 12 0 R] /DV 0 /Length 3 >> stream
+PRC
+endstream endobj
+10 0 obj << /Type /3DView /IN (view-1) /XN (Front) /C2W [1 0 0 0 0 -1 0 1 0 0 -10 0] /CO 10 >> endobj
+11 0 obj << /Type /3DView /XN (Flat) /C2W [1 0 0 0 1 0 0 2 0 0 0 0] /CO 10 >> endobj
+12 0 obj << /Type /3DView /IN null /XN (Side) /C2W [1 0 0 0 0 -1 0 1 0 0 -10 0] /CO 10 >> endobj
+13 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 14 0 R 15 0 R] /3DD 9 0 R /3DV (Side) >> endobj
+14 0 obj 20 endobj
+15 0 obj 30 endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+#[test]
+fn model_views_follow_null_selectors_and_internal_names_and_skip_hidden_models_and_flat_cameras() {
+    let info = inspect(Arc::new(MODEL_VIEW_EDGES.to_vec()), None).expect("opens");
+    let front = View3d {
+        camera_to_world: [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, -10.0, 0.0],
+        center_of_orbit: 10.0,
+        projection: Projection3d::Perspective { fov: 90.0, scaled: Dimension3d::Width },
+        background: None,
+    };
+    let listed: Vec<_> = info.annots_3d.iter().map(|a| (a.index, a.view)).collect();
+    // Index 0: null `/3DV` uses `/DV`. Index 1: `view-1`, in UTF-16BE, is the first view's `/IN`. 2 and 3 are
+    // hidden. Index 4: the named view has no usable camera. Index 5: a null `/IN` is absent, so
+    // `(Side)` matches the third view's `/XN`.
+    assert_eq!(listed, [(0, Some(front)), (1, Some(front)), (4, None), (5, Some(front))]);
+    // Index 6 lists the first annotation again, so it is counted once. A /Rect's numbers may be indirect.
+    assert_eq!(info.annots_3d[3].rect, [0.0, 0.0, 20.0, 30.0]);
+}
+
+#[test]
+fn any_3d_annotation_is_read_with_its_view_hidden_repeated_or_not() {
+    let bytes = Arc::new(MODEL_VIEW_EDGES.to_vec());
+    let at = |index| super::annot_3d(bytes.clone(), None, 0, index);
+    // Hidden (2) and NoView (3) models, left out of `annots_3d`, still have the stream's `/DV`.
+    for index in [2, 3] {
+        let a = at(index).expect("a 3D annotation");
+        assert_eq!((a.page, a.index, a.view.map(|v| v.center_of_orbit)), (0, index, Some(10.0)));
+    }
+    // The first annotation's second listing reads as the first does.
+    assert_eq!(at(6).map(|a| (a.index, a.view)), at(0).map(|a| (6, a.view)));
+    assert_eq!(at(5).map(|a| a.rect), Some([0.0, 0.0, 20.0, 30.0]));
+    // Past the list, and on no page, there is none.
+    assert!(at(7).is_none());
+    assert!(super::annot_3d(bytes.clone(), None, 1, 0).is_none());
+}
+
+#[test]
+fn a_saved_view_reference_to_a_missing_object_is_absent() {
+    let file = String::from_utf8(MODEL_VIEW_EDGES.to_vec()).expect("text");
+    // A reference to an object the file doesn't have is null (§7.3.10), so `/3DV` falls back to the
+    // stream's `/DV`, and without one to its first view, as a null or missing `/3DV` does.
+    for (from, to) in [("/DV 0 ", "/DV 0 "), ("/DV 0 ", "")] {
+        let file = file.replace("/3DV null", "/3DV 99 0 R").replace(from, to);
+        assert!(file.contains("/3DV 99 0 R"));
+        let bytes = Arc::new(file.into_bytes());
+        let view = super::annot_3d(bytes.clone(), None, 0, 0).expect("a 3D annotation").view;
+        assert_eq!(view.map(|v| v.center_of_orbit), Some(10.0), "{to:?}");
+        assert_eq!(inspect(bytes, None).expect("opens").annots_3d[0].view, view);
+    }
 }
 
 const ATTACHMENTS: &[u8] = b"%PDF-1.7
@@ -1230,6 +1392,70 @@ fn an_annotation_reached_through_a_reference_chain_is_listed_once() {
     }
 }
 
+/// The font list reads the form XObjects pages draw, and the forms inside them: a form's own font
+/// was missing, and a page whose text is all in a form was said to use no font. The forms here name
+/// each other, the nested one gives its `/Subtype` by reference, and the second page inherits the
+/// resources that name its form.
+#[test]
+fn fonts_used_only_inside_form_xobjects_are_listed() {
+    let form = |subtype: &str, resources: &str| {
+        format!("<< /Subtype {subtype} /BBox [0 0 9 9] /Resources << {resources} >> /Length 0 >>\nstream\n\nendstream")
+    };
+    let font = |name: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 7 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm 5 0 R /Im 11 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        form("/Form", "/Font << /F 8 0 R >> /XObject << /In 6 0 R >>"),
+        form("12 0 R", "/Font << /F 9 0 R >> /XObject << /Out 5 0 R >>"),
+        form("/Form", "/Font << /F 10 0 R >>"),
+        font("OuterSans"),
+        font("NestedSans"),
+        font("InheritedSans"),
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\nx\nendstream".into(),
+        "/Form".into(),
+    ]);
+    let eager = Document::load_mem(&bytes).expect("loads");
+    let lazy = LazyStructure::new(Arc::new(bytes), None).expect("opens");
+    for reader in [&eager as &dyn Structure, &lazy] {
+        let mut fonts = Vec::new();
+        let inspector = Inspector::new(reader);
+        inspector.fonts(&mut fonts);
+        assert!(fonts.is_empty(), "opening a file does not look for forms: {fonts:?}");
+        inspector.form_fonts(&mut fonts);
+        assert_eq!(fonts.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["InheritedSans", "NestedSans", "OuterSans"]);
+        assert!(fonts.iter().all(|f| !f.embedded));
+    }
+    assert!(!lazy.holds((11, 0)), "the image's data is not copied to find out that it is no form");
+}
+
+/// A form can name the resources its page inherits. The page's own `/F` hides theirs on the page,
+/// not in the form, so both fonts are listed. The form's font gives its name by reference.
+#[test]
+fn a_form_that_shares_the_inherited_resources_has_its_font_listed() {
+    let font = |name: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] /Resources 4 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 6 0 R >> /XObject << /Fm 5 0 R >> >> >>".into(),
+        "<< /Font << /F 7 0 R >> >>".into(),
+        "<< /Subtype /Form /BBox [0 0 9 9] /Resources 4 0 R /Length 0 >>\nstream\n\nendstream".into(),
+        font("PageSans"),
+        "<< /Type /Font /Subtype /TrueType /BaseFont 8 0 R >>".into(),
+        "/FormSans".into(),
+    ]);
+    let eager = Document::load_mem(&bytes).expect("loads");
+    let lazy = LazyStructure::new(Arc::new(bytes), None).expect("opens");
+    for reader in [&eager as &dyn Structure, &lazy] {
+        let mut fonts = Vec::new();
+        let inspector = Inspector::new(reader);
+        inspector.fonts(&mut fonts);
+        inspector.form_fonts(&mut fonts);
+        assert_eq!(fonts.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["FormSans", "PageSans"]);
+    }
+}
+
 /// Comments list their `/C` as pdfcraft-annot draws and lists it: four entries with a null are
 /// CMYK with the null as 0, one entry is grey, a reference among four entries is unreadable,
 /// three numbers (some by reference) are RGB, and a text box keeps its three-number `/C`.
@@ -1363,6 +1589,7 @@ fn link_hit_test_rejects_points_outside_the_rect_before_scanning_quads() {
         rect: [0.0, 0.0, 10.0, 10.0],
         quads: vec![[0.0, 0.0, 50.0, 0.0, 50.0, 10.0, 0.0, 10.0]],
         target: LinkTarget::Other("URI".into()),
+        next: Vec::new(),
     };
     assert!(link.contains(5.0, 5.0), "inside the rect and the quadrilateral");
     assert!(link.contains(10.005, 5.0), "within the slack `link_quads` accepts");
@@ -1379,6 +1606,7 @@ fn a_link_whose_quads_have_no_area_is_active_over_its_rect() {
         rect,
         quads: crate::link_quads(&values.iter().map(|v| Some(*v)).collect::<Vec<_>>(), rect),
         target: LinkTarget::Other("URI".into()),
+        next: Vec::new(),
     };
     let flat = [10.0, 20.0, 60.0, 20.0, 60.0, 20.0, 10.0, 20.0];
     assert!(link(&flat).contains(100.0, 25.0), "no usable quad: the whole /Rect");
@@ -1424,6 +1652,22 @@ fn relative_uri_actions_resolve_against_the_catalog_base() {
     for base in ["/URI << /Base (file:///C:/docs/) >>", "/URI << /Base /NotAString >>", "/URI 7", "/URI << /Base (javascript:x//) >>"] {
         assert_eq!(uris(&links_of(base, annots)).first().map(String::as_str), Some("page.html"), "{base}");
     }
+}
+
+/// The `/Next` chain's URI actions are resolved against the catalog's `/URI /Base` as the first
+/// action is, and so is a chained one that becomes the link's own when the first is unusable.
+#[test]
+fn chained_uri_actions_resolve_against_the_catalog_base() {
+    let annots = "<< /Subtype /Link /Rect [0 0 10 10] /A << /S /Named /N /NextPage /Next << /S /URI /URI (next.html) >> >> >>                   << /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI 7 /Next [<< /S /URI /URI (then.html) >>] >> >>";
+    let info = links_of("/URI << /Base (https://example.com/base/) >>", annots);
+    let chained: Vec<(&LinkTarget, &[LinkTarget])> = info.links.iter().map(|l| (&l.target, l.next.as_slice())).collect();
+    assert_eq!(
+        chained,
+        [
+            (&LinkTarget::Named("NextPage".into()), &[LinkTarget::Uri("https://example.com/base/next.html".into())][..]),
+            (&LinkTarget::Uri("https://example.com/base/then.html".into()), &[][..]),
+        ]
+    );
 }
 
 /// ISO 32000-2 §12.5.6.5, Table 176: a link is active in its `/QuadPoints`, or over its
@@ -1796,6 +2040,387 @@ fn launch_actions_that_name_a_pdf_open_it_like_a_remote_link() {
             launch("c.pdf", None),
         ]
     );
+}
+
+/// Named (§12.6.4.12), hide (§12.6.4.11) and reset-form (§12.7.6.3) link actions are read
+/// with their operands, not as actions PdfCraft doesn't run.
+#[test]
+fn links_read_named_hide_and_reset_form_actions() {
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [30 0 R 31 0 R 32 0 R 33 0 R 34 0 R 35 0 R 36 0 R 37 0 R 38 0 R 39 0 R] >> endobj\n\
+         10 0 obj << /T (person) >> endobj\n\
+         11 0 obj << /Parent 10 0 R /T (name) /Kids [12 0 R] >> endobj\n\
+         12 0 obj << /Type /Annot /Subtype /Widget /Parent 11 0 R /Rect [0 0 1 1] >> endobj\n\
+         13 0 obj << /Type /Annot /Subtype /Square /Rect [0 0 1 1] >> endobj\n\
+         14 0 obj << /T (f2) /FT /Tx >> endobj\n\
+         30 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /Named /N /NextPage >> >> endobj\n\
+         31 0 obj << /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /Named /N /Bogus >> >> endobj\n\
+         32 0 obj << /Type /Annot /Subtype /Link /Rect [0 40 10 50] /A << /S /Named >> >> endobj\n\
+         33 0 obj << /Type /Annot /Subtype /Link /Rect [0 60 10 70] /A << /S /Hide /T (secret) >> >> endobj\n\
+         34 0 obj << /Type /Annot /Subtype /Link /Rect [0 80 10 90] /A << /S /Hide /T [12 0 R (other) 13 0 R] /H false >> >> endobj\n\
+         35 0 obj << /Type /Annot /Subtype /Link /Rect [0 100 10 110] /A << /S /Hide /T 13 0 R >> >> endobj\n\
+         36 0 obj << /Type /Annot /Subtype /Link /Rect [0 120 10 130] /A << /S /ResetForm /Fields [(f1) 14 0 R] /Flags 1 >> >> endobj\n\
+         37 0 obj << /Type /Annot /Subtype /Link /Rect [0 140 10 150] /A << /S /ResetForm >> >> endobj\n\
+         38 0 obj << /Type /Annot /Subtype /Link /Rect [0 160 10 170] /A << /S /ResetForm /Fields [(f1) 13 0 R] >> >> endobj\n\
+         39 0 obj << /Type /Annot /Subtype /Link /Rect [0 180 10 190] /A << /S /ResetForm /Fields [(f1)] /Flags 0 >> >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF";
+    let info = inspect(Arc::new(pdf.as_bytes().to_vec()), None).expect("opens");
+    let targets: Vec<_> = info.links.iter().map(|l| l.target.clone()).collect();
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        targets,
+        [
+            LinkTarget::Named("NextPage".into()),
+            LinkTarget::Named("Bogus".into()),
+            // No /N: a name PdfCraft doesn't recognise, so no action.
+            LinkTarget::Named(String::new()),
+            LinkTarget::Hide { fields: names(&["secret"]), hide: true },
+            // A widget names its field by the fully qualified name; an annotation of no field
+            // is skipped.
+            LinkTarget::Hide { fields: names(&["person.name", "other"]), hide: false },
+            LinkTarget::Other("Hide".into()),
+            LinkTarget::ResetForm { fields: names(&["f1", "f2"]), exclude: true },
+            LinkTarget::ResetForm { fields: Vec::new(), exclude: false },
+            // An entry that names no field: not run, rather than reset fields it didn't name.
+            LinkTarget::Other("ResetForm".into()),
+            LinkTarget::ResetForm { fields: names(&["f1"]), exclude: false },
+        ]
+    );
+    assert!(info.links.iter().all(|l| l.next.is_empty()));
+}
+
+/// A hide action naming more fields than one action reads is not run, as an oversized
+/// reset-form one isn't, rather than hiding only the first of them.
+#[test]
+fn links_refuse_hide_actions_naming_too_many_fields() {
+    let names = |n: usize| (0..n).map(|k| format!("(f{k})")).collect::<Vec<_>>().join(" ");
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [30 0 R 31 0 R] >> endobj\n\
+         30 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /Hide /T [{}] >> >> endobj\n\
+         31 0 obj << /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /Hide /T [{}] /H false >> >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        names(1024),
+        names(1025)
+    );
+    let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+    let targets: Vec<_> = info.links.iter().map(|l| l.target.clone()).collect();
+    assert_eq!(targets.len(), 2);
+    assert!(matches!(&targets[0], LinkTarget::Hide { fields, hide: true } if fields.len() == 1024), "{:?}", targets[0]);
+    assert_eq!(targets[1], LinkTarget::Other("Hide".into()), "one field past the cap: not run");
+}
+
+/// A reset-form `/Fields` reference names its field by the fully qualified name (§12.7.4.2),
+/// and a `/Fields` that is present but not an array (Table 241) is not run: read as "the
+/// whole form", it would reset every field.
+#[test]
+fn links_reset_form_reads_qualified_names_and_rejects_non_array_fields() {
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [30 0 R 31 0 R 32 0 R 33 0 R 34 0 R 35 0 R] >> endobj\n\
+         10 0 obj << /T (person) >> endobj\n\
+         11 0 obj << /Parent 10 0 R /T (name) /Kids [12 0 R] /FT /Tx >> endobj\n\
+         12 0 obj << /Type /Annot /Subtype /Widget /Parent 11 0 R /Rect [0 0 1 1] >> endobj\n\
+         30 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /ResetForm /Fields [11 0 R 12 0 R] /Flags 1 >> >> endobj\n\
+         31 0 obj << /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /ResetForm /Fields (person) >> >> endobj\n\
+         32 0 obj << /Type /Annot /Subtype /Link /Rect [0 40 10 50] /A << /S /ResetForm /Fields << /T (person) >> >> >> endobj\n\
+         33 0 obj << /Type /Annot /Subtype /Link /Rect [0 60 10 70] /A << /S /ResetForm /Fields 99 0 R /Flags 1 >> >> endobj\n\
+         34 0 obj << /Type /Annot /Subtype /Link /Rect [0 80 10 90] /A << /S /ResetForm /Fields 7 >> >> endobj\n\
+         35 0 obj << /Type /Annot /Subtype /Link /Rect [0 100 10 110] /A << /S /ResetForm /Fields null >> >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF";
+    let info = inspect(Arc::new(pdf.as_bytes().to_vec()), None).expect("opens");
+    let targets: Vec<_> = info.links.iter().map(|l| l.target.clone()).collect();
+    let other = || LinkTarget::Other("ResetForm".into());
+    assert_eq!(
+        targets,
+        [
+            LinkTarget::ResetForm { fields: vec!["person.name".into(), "person.name".into()], exclude: true },
+            // A string, a dictionary, a dangling reference and a number: none is an array.
+            other(),
+            other(),
+            other(),
+            other(),
+            LinkTarget::ResetForm { fields: Vec::new(), exclude: false },
+        ]
+    );
+}
+
+/// Review on #4525: a hide or reset-form entry names a field or nothing. A reference to an
+/// annotation that isn't a widget isn't a field whatever its `/T` (a markup annotation's is its
+/// author), a reference to an indirect string is read as the string (as push buttons read it), a
+/// field nested past 64 levels is unreadable rather than named by the part of its name within
+/// reach, and an empty `/Fields` with the Include flag names nothing to reset, where an omitted
+/// one or an empty one with the Exclude flag is the whole form.
+#[test]
+fn field_references_name_a_whole_field_or_nothing() {
+    let mut pdf = String::from(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [30 0 R 31 0 R 32 0 R 33 0 R 34 0 R 35 0 R 36 0 R] >> endobj\n\
+         10 0 obj << /T (person) >> endobj\n\
+         11 0 obj << /Parent 10 0 R /T (name) /Kids [12 0 R] >> endobj\n\
+         12 0 obj << /Type /Annot /Subtype /Widget /Parent 11 0 R /Rect [0 0 1 1] >> endobj\n\
+         13 0 obj << /Type /Annot /Subtype /Text /Rect [0 0 1 1] /T (Alice) >> endobj\n\
+         14 0 obj (indirect) endobj\n\
+         30 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /Hide /T [13 0 R] >> >> endobj\n\
+         31 0 obj << /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /Hide /T 14 0 R >> >> endobj\n\
+         32 0 obj << /Type /Annot /Subtype /Link /Rect [0 40 10 50] /A << /S /ResetForm /Fields [14 0 R 12 0 R] >> >> endobj\n\
+         33 0 obj << /Type /Annot /Subtype /Link /Rect [0 60 10 70] /A << /S /ResetForm /Fields [] >> >> endobj\n\
+         34 0 obj << /Type /Annot /Subtype /Link /Rect [0 80 10 90] /A << /S /ResetForm /Fields [] /Flags 1 >> >> endobj\n\
+         35 0 obj << /Type /Annot /Subtype /Link /Rect [0 100 10 110] /A << /S /Hide /T 200 0 R >> >> endobj\n\
+         36 0 obj << /Type /Annot /Subtype /Link /Rect [0 120 10 130] /A << /S /ResetForm /Fields [12 0 R 13 0 R] >> >> endobj\n",
+    );
+    // A field 70 levels down: its name would lose its first parts, and match other fields.
+    for k in 0..70 {
+        let parent = if k < 69 { format!("/Parent {} 0 R ", 201 + k) } else { String::new() };
+        pdf.push_str(&format!("{} 0 obj << {parent}/T (p{k}) >> endobj\n", 200 + k));
+    }
+    pdf.push_str("trailer << /Root 1 0 R >>\n%%EOF");
+    let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+    let targets: Vec<_> = info.links.iter().map(|l| l.target.clone()).collect();
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        targets,
+        [
+            LinkTarget::Other("Hide".into()),
+            LinkTarget::Hide { fields: names(&["indirect"]), hide: true },
+            LinkTarget::ResetForm { fields: names(&["indirect", "person.name"]), exclude: false },
+            LinkTarget::Other("ResetForm".into()),
+            LinkTarget::ResetForm { fields: Vec::new(), exclude: true },
+            LinkTarget::Other("Hide".into()),
+            LinkTarget::Other("ResetForm".into()),
+        ]
+    );
+}
+
+/// Review on #4525: a field name that doesn't fit what is left of the text budget is unreadable,
+/// not shortened to the parts that did fit: `name` would hide or reset another field, and
+/// `person` a whole group, by prefix.
+#[test]
+fn a_field_name_that_does_not_fit_the_text_budget_is_unreadable() {
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n\
+         10 0 obj << /T (person) >> endobj\n\
+         11 0 obj << /Parent 10 0 R /T (name) >> endobj\n\
+         30 0 obj << /S /Hide /T 11 0 R >> endobj\n\
+         31 0 obj << /S /ResetForm /Fields [11 0 R] >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF";
+    let doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let inspector = Inspector::new(&doc);
+    let action = |n| doc.get_dictionary((n, 0)).expect("action");
+    // "name" (the last part spent, being the field's own) fits; "person" doesn't fit after it.
+    for (n, whole) in [
+        (30, LinkTarget::Hide { fields: vec!["person.name".into()], hide: true }),
+        (31, LinkTarget::ResetForm { fields: vec!["person.name".into()], exclude: false }),
+    ] {
+        let mut budget = 100;
+        assert_eq!(inspector.action_target(action(n), &mut budget), Some(whole.clone()));
+        // Exactly what the name keeps: its parts, the dot and its place in the list.
+        let kept = "person.name".len() + std::mem::size_of::<String>();
+        let mut budget = kept;
+        assert_eq!(inspector.action_target(action(n), &mut budget), Some(whole));
+        assert_eq!(budget, 0);
+        let mut budget = kept - 1;
+        let unrun = if n == 30 { "Hide" } else { "ResetForm" };
+        assert_eq!(inspector.action_target(action(n), &mut budget), Some(LinkTarget::Other(unrun.into())), "{n}");
+        let mut budget = "name".len() + 1;
+        assert_eq!(inspector.action_target(action(n), &mut budget), Some(LinkTarget::Other(unrun.into())), "{n}");
+    }
+}
+
+/// Review on #4525: the work of reading link actions is bounded for the document, not only for
+/// each link. Links sharing one chain walk it again, and a chain of actions with no names spends
+/// none of the text budget: the document's allowance of chained actions ends the chains, with a
+/// warning. Field references share an allowance of dictionaries visited the same way.
+#[test]
+fn link_actions_read_within_the_documents_work_allowance() {
+    let links = "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A 40 0 R >> ".repeat(4);
+    let hides = "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A << /S /Hide /T [12 0 R 12 0 R] >> >> ";
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [{links} {hides}] >> endobj\n\
+         10 0 obj << /T (person) >> endobj\n\
+         11 0 obj << /Parent 10 0 R /T (name) >> endobj\n\
+         12 0 obj << /Type /Annot /Subtype /Widget /Parent 11 0 R /Rect [0 0 1 1] >> endobj\n\
+         40 0 obj << /S /Named /N /A /Next 41 0 R >> endobj\n\
+         41 0 obj << /S /Named /N /B /Next 42 0 R >> endobj\n\
+         42 0 obj << /S /Named /N /C /Next 43 0 R >> endobj\n\
+         43 0 obj << /S /Named /N /D /Next 44 0 R >> endobj\n\
+         44 0 obj << /S /Named /N /E >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF"
+    );
+    let doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let blank = PageInfo { width: 300.0, height: 400.0, crop: [0.0, 0.0, 300.0, 400.0], rotation: 0, label: String::new() };
+    let mut info = DocInfo { pages: vec![blank], ..Default::default() };
+    let inspector = Inspector::new(&doc);
+    // Four chained actions a link: ten in all, then no more.
+    inspector.chain_budget.set(10);
+    // A walk of three dictionaries a reference: one reference in all.
+    inspector.field_walk_budget.set(3);
+    inspector.fill(&mut info);
+    let chained: Vec<usize> = info.links.iter().take(4).map(|l| l.next.len()).collect();
+    assert_eq!(chained, [4, 4, 2, 0]);
+    assert_eq!(info.links[4].target, LinkTarget::Hide { fields: vec!["person.name".into()], hide: true });
+    assert_eq!(info.warnings.iter().filter(|w| w.starts_with("Link actions reached")).count(), 1, "{:?}", info.warnings);
+}
+
+/// `/Next` chains (§12.6.2, Table 196): a dictionary or an array, run depth first ("each
+/// followed in turn by any actions specified in its Next entry"), each action object once so
+/// a cycle ends, and at most `MAX_LINK_ACTIONS` actions in all.
+#[test]
+fn links_read_next_action_chains_in_order_and_bounded() {
+    let mut pdf = String::from(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [30 0 R 31 0 R 32 0 R 33 0 R 34 0 R] >> endobj\n\
+         4 0 obj << /Type /Page /Parent 2 0 R >> endobj\n\
+         34 0 obj << /Type /Annot /Subtype /Link /Rect [0 80 10 90] /Dest [4 0 R /Fit] >> endobj\n\
+         30 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /Named /N /NextPage /Next << /S /GoTo /D [4 0 R /Fit] >> >> >> endobj\n\
+         31 0 obj << /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A 40 0 R >> endobj\n\
+         40 0 obj << /S /Named /N /A /Next [41 0 R 43 0 R 44 0 R] >> endobj\n\
+         41 0 obj << /S /Named /N /B /Next 42 0 R >> endobj\n\
+         42 0 obj << /S /Named /N /C /Next 40 0 R >> endobj\n\
+         43 0 obj << /S /Named /N /D /Next [41 0 R 7] >> endobj\n\
+         44 0 obj << /S /Hide /T (x) /H false >> endobj\n\
+         32 0 obj << /Type /Annot /Subtype /Link /Rect [0 40 10 50] /A 50 0 R >> endobj\n\
+         33 0 obj << /Type /Annot /Subtype /Link /Rect [0 60 10 70] /A << /S /Named /N /LastPage /Next [",
+    );
+    // A chain of 300 actions, each object chaining the next: only the first 256 run.
+    for k in 0..300 {
+        pdf.push_str(&format!("{} 0 R ", 100 + k));
+    }
+    pdf.push_str("] >> >> endobj\n");
+    for k in 0..300 {
+        pdf.push_str(&format!("{} 0 obj << /S /Named /N /N{k} >> endobj\n", 100 + k));
+    }
+    // A deep chain through direct and indirect objects.
+    pdf.push_str("50 0 obj << /S /Named /N /First /Next 51 0 R >> endobj\n51 0 obj << /S /Named /N /Second /Next 50 0 R >> endobj\n");
+    pdf.push_str("trailer << /Root 1 0 R >>\n%%EOF");
+    let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+    let named = |n: &str| LinkTarget::Named(n.into());
+    let link = |k: usize| info.links.get(k).expect("listed");
+    assert_eq!(link(0).target, named("NextPage"));
+    assert_eq!(link(0).next, [LinkTarget::Page(1, DestView::Fit)]);
+    // A, then B (its own chain: C, whose /Next goes back to A: already run), then D (B again:
+    // already run; 7 is not an action), then the hide action.
+    assert_eq!(link(1).target, named("A"));
+    assert_eq!(link(1).next, [named("B"), named("C"), named("D"), LinkTarget::Hide { fields: vec!["x".into()], hide: false }]);
+    assert_eq!(link(2).next, [named("Second")]);
+    assert_eq!(link(3).target, named("LastPage"));
+    assert_eq!(link(3).next.len(), MAX_LINK_ACTIONS - 1);
+    assert_eq!(link(3).next.last(), Some(&named(&format!("N{}", MAX_LINK_ACTIONS - 2))));
+    // A /Dest link stays listed on its own page and chains nothing.
+    assert_eq!((link(4).page, &link(4).target, link(4).next.len()), (0, &LinkTarget::Page(1, DestView::Fit), 0));
+    assert!(info.links.iter().all(|l| l.page == 0));
+}
+
+/// Review on #4525: an action whose operands are unusable (a Go-To to no page) runs nothing, but
+/// the actions chained after it still run ("shall be performed after", ISO 32000-2 §12.6.2, Table
+/// 196); when it is the link's own action, the first of them takes its place. An entry with no
+/// `/S` is no action: it is skipped with its chain, and a link whose `/A` has none is no link.
+#[test]
+fn an_unusable_action_still_runs_the_actions_chained_after_it() {
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [30 0 R 31 0 R 32 0 R 33 0 R 34 0 R] >> endobj\n\
+         30 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /GoTo /D [99 0 R /Fit] /Next << /S /Named /N /First /Next << /S /Named /N /Second >> >> >> >> endobj\n\
+         31 0 obj << /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /Named /N /Top /Next [<< /S /GoTo /D [99 0 R /Fit] /Next << /S /Named /N /After >> >> << /S /Named /N /Last >>] >> >> endobj\n\
+         32 0 obj << /Type /Annot /Subtype /Link /Rect [0 40 10 50] /A << /S /Named /N /Top /Next [<< /N /NoType /Next << /S /Named /N /Hidden >> >> << /S /Named /N /Last >>] >> >> endobj\n\
+         33 0 obj << /Type /Annot /Subtype /Link /Rect [0 60 10 70] /A << /S /GoTo /D [99 0 R /Fit] >> >> endobj\n\
+         34 0 obj << /Type /Annot /Subtype /Link /Rect [0 80 10 90] /A << /N /NoType /Next << /S /Named /N /Y >> >> >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF";
+    let info = inspect(Arc::new(pdf.as_bytes().to_vec()), None).expect("opens");
+    let named = |n: &str| LinkTarget::Named(n.into());
+    let listed: Vec<(&LinkTarget, &[LinkTarget])> = info.links.iter().map(|l| (&l.target, l.next.as_slice())).collect();
+    assert_eq!(
+        listed,
+        [(&named("First"), &[named("Second")][..]), (&named("Top"), &[named("After"), named("Last")][..]), (&named("Top"), &[named("Last")][..]),],
+        "a Go-To to no page alone, and an /A with no /S, list no link"
+    );
+}
+
+/// Review on #4525: every link that reaches a shared `/Next` chain keeps that chain's text again,
+/// so each action spends what it keeps from the link text budget: a hundred links sharing a chain
+/// of 255 named actions with 1,000-byte names keep no more than the budget in all. Before, each
+/// kept the whole chain, 25.5 MB.
+#[test]
+fn links_sharing_a_long_chain_keep_no_more_text_than_the_budget() {
+    const LINKS: usize = 100;
+    let links = "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A 40 0 R >> ".repeat(LINKS);
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [{links}] >> endobj\n\
+         40 0 obj << /S /Named /N /Start /Next 100 0 R >> endobj\n"
+    );
+    let long = "n".repeat(997);
+    for k in 0..MAX_LINK_ACTIONS {
+        pdf.push_str(&format!("{} 0 obj << /S /Named /N /{k:03}{long} /Next {} 0 R >> endobj\n", 100 + k, 101 + k));
+    }
+    pdf.push_str("trailer << /Root 1 0 R >>\n%%EOF");
+    let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+    assert_eq!(info.links.len(), LINKS);
+    let name_bytes = |t: &LinkTarget| if let LinkTarget::Named(n) = t { n.len() } else { 0 };
+    let kept: usize = info.links.iter().flat_map(|l| std::iter::once(&l.target).chain(&l.next)).map(name_bytes).sum();
+    assert!(kept <= MAX_LINK_ATTACHMENT_TEXT_BYTES, "{kept} bytes kept");
+    // The first links still list the whole chain, names and all.
+    let first = &info.links[0];
+    assert_eq!(first.next.len(), MAX_LINK_ACTIONS - 1);
+    assert!(first.next.iter().all(|t| name_bytes(t) == 1000), "{:?}", first.next.first());
+}
+
+/// Review on #4525: links sharing one chain each keep their own copy of its lists, so the lists
+/// are spent from the link text budget, not only the text in them: the changes of set-layer
+/// actions, the names (and their place in the list) of hide and reset-form ones, and the named
+/// destination of an embedded Go-To. Before, these 24 links kept over 90 MB.
+#[test]
+fn links_sharing_a_chain_keep_no_more_lists_than_the_budget() {
+    const LINKS: usize = 24;
+    let links = "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A 40 0 R >> ".repeat(LINKS);
+    // The most entries each action reads.
+    let state = "5 0 R ".repeat(1023);
+    let names = "(f) ".repeat(1024);
+    let destination = "d".repeat(1024);
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [{links}] >> endobj\n\
+         8 0 obj [/ON {state}] endobj\n\
+         9 0 obj [{names}] endobj\n\
+         40 0 obj << /S /SetOCGState /State 8 0 R /Next 100 0 R >> endobj\n"
+    );
+    for k in 0..MAX_LINK_ACTIONS {
+        let action = match k % 4 {
+            0 => "/S /SetOCGState /State 8 0 R".to_owned(),
+            1 => "/S /Hide /T 9 0 R".to_owned(),
+            2 => "/S /ResetForm /Fields 9 0 R".to_owned(),
+            _ => format!("/S /GoToE /T << /R /C /N (a) >> /D ({destination})"),
+        };
+        pdf.push_str(&format!("{} 0 obj << {action} /Next {} 0 R >> endobj\n", 100 + k, 101 + k));
+    }
+    pdf.push_str("trailer << /Root 1 0 R >>\n%%EOF");
+    let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+    assert_eq!(info.links.len(), LINKS);
+    let names_bytes = |fields: &Vec<String>| fields.capacity() * std::mem::size_of::<String>() + fields.iter().map(String::len).sum::<usize>();
+    let bytes = |t: &LinkTarget| match t {
+        LinkTarget::SetLayers { changes, .. } => changes.capacity() * std::mem::size_of::<(LayerOp, (u32, u16))>(),
+        LinkTarget::Hide { fields, .. } | LinkTarget::ResetForm { fields, .. } => names_bytes(fields),
+        LinkTarget::EmbeddedGoTo { destination: RemoteDestination::Named(name), .. } => name.len(),
+        _ => 0,
+    };
+    let kept: usize = info.links.iter().flat_map(|l| std::iter::once(&l.target).chain(&l.next)).map(bytes).sum();
+    assert!(kept > 0 && kept <= MAX_LINK_ATTACHMENT_TEXT_BYTES, "{kept} bytes kept");
+    // A set-layer list is whole or not run.
+    for target in info.links.iter().flat_map(|l| std::iter::once(&l.target).chain(&l.next)) {
+        if let LinkTarget::SetLayers { changes, .. } = target {
+            assert_eq!(changes.len(), 1023);
+        }
+    }
+    assert!(info.links.iter().flat_map(|l| &l.next).any(|t| *t == LinkTarget::Other("SetOCGState".into())));
 }
 
 /// Embedded Go-To actions (§12.6.4.4, Tables 204–205) to a child of this document are read
@@ -2325,6 +2950,87 @@ fn pdf_of(bodies: &[String]) -> Vec<u8> {
     out
 }
 
+/// #10481: compare the two structural readers directly. Calling inspect alone would
+/// silently exercise the same fallback twice. Each panel has known content so two
+/// empty results cannot pass as agreement.
+#[test]
+fn compare_repaired_cos_with_the_inspection_fallback() {
+    fn read(doc: &dyn Structure) -> (Vec<ObjectId>, DocInfo) {
+        let reader = Inspector::new(doc);
+        let mut info = DocInfo {
+            pages: (1..=2)
+                .map(|n| PageInfo { width: 200.0, height: 300.0, crop: [0.0, 0.0, 200.0, 300.0], rotation: 0, label: n.to_string() })
+                .collect(),
+            ..Default::default()
+        };
+        reader.fill(&mut info);
+        (reader.page_ids, info)
+    }
+
+    fn check((pages, info): (Vec<ObjectId>, DocInfo), case: &str) {
+        assert_eq!(pages, [(3, 0), (4, 0)], "{case}");
+        assert_eq!(info.outline.len(), 1, "{case}");
+        let bookmark = &info.outline[0];
+        assert_eq!((bookmark.title.as_str(), bookmark.page), ("End", Some(1)), "{case}");
+        assert_eq!(info.links.len(), 1, "{case}");
+        assert_eq!(info.links[0].page, 0, "{case}");
+        assert_eq!(info.links[0].target, LinkTarget::Page(1, DestView::Fit), "{case}");
+        assert_eq!(info.attachments.len(), 1, "{case}");
+        let file = &info.attachments[0];
+        assert_eq!((file.name.as_str(), file.size), ("note.txt", Some(3)), "{case}");
+    }
+
+    let pdf = String::from_utf8(pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /Names << /EmbeddedFiles << /Names [(note.txt) 8 0 R] >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>".into(),
+        "<< /Title (End) /Parent 5 0 R /Dest [4 0 R /Fit] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 20 40 40] /Dest [4 0 R /Fit] >>".into(),
+        "<< /Type /Filespec /F (note.txt) /EF << /F 9 0 R >> >>".into(),
+        "<< /Type /EmbeddedFile /Length 3 >>\nstream\nabc\nendstream".into(),
+    ]))
+    .unwrap();
+    let (body, table) = pdf.split_once("xref\n").unwrap();
+    let (_, trailer) = table.split_once("trailer\n").unwrap();
+    let (before_offset, _) = pdf.split_once("startxref\n").unwrap();
+    for (case, damaged, expect_both) in [
+        ("bad startxref", format!("{before_offset}startxref\n999999\n%%EOF\n"), true),
+        ("missing table", format!("{body}trailer\n{trailer}"), true),
+        ("missing startxref", format!("{before_offset}%%EOF\n"), true),
+        ("truncated table", format!("{body}xref\n0 10\n0000000000 65535 f \ntrailer\n{trailer}"), false),
+        ("broken previous revision", pdf.replace("/Size 10", "/Size 10 /Prev 999999"), true),
+        ("missing trailer", body.to_string(), false),
+    ] {
+        let bytes = Arc::new(damaged.into_bytes());
+        let repaired = LazyStructure::repaired_for_test(bytes.clone());
+        check(read(&repaired), case);
+        assert!(!repaired.failed(), "{case}");
+        // Report the fallback's gaps without requiring future readers to keep them.
+        let fallback = Document::load_mem_with_options(&bytes, super::core::load_options(None));
+        match fallback {
+            Ok(doc) => {
+                let (pages, info) = read(&doc);
+                eprintln!(
+                    "{case}: lopdf found {} pages, {} bookmarks, {} links, {} attachments",
+                    pages.len(),
+                    info.outline.len(),
+                    info.links.len(),
+                    info.attachments.len()
+                );
+                if expect_both || !pages.is_empty() {
+                    check((pages, info), case);
+                }
+            }
+            Err(err) => {
+                eprintln!("{case}: lopdf could not open the file: {err}");
+                assert!(!expect_both, "{case}: {err}");
+            }
+        }
+    }
+}
+
 /// A one-page file whose outline is `items` (objects 5, 6, … in order).
 fn outline_file(items: &[String]) -> Vec<u8> {
     let mut bodies = vec![
@@ -2393,8 +3099,9 @@ fn outline_items_carry_their_colour_and_style() {
 /// A bookmark's action (`/A`, ISO 32000-2 §12.3.3 Table 151) is read as a link's is. Only a
 /// go-to's `/D` is a page of this document: a remote go-to's names a page or destination of the
 /// other file (§12.6.4.3), so `[0 /FitH 200]` there is not this file's first page. A web address,
-/// another PDF, a PDF attached to this one (GoToE, §12.6.4.4) and actions PdfCraft doesn't run
-/// are kept for the bookmark to run or report. An action without a type is still read as the go-to its `/D` suggests.
+/// another PDF, a PDF attached to this one (GoToE, §12.6.4.4), a named action and actions PdfCraft
+/// doesn't run are kept for the bookmark to run or report. An action without a type is still read
+/// as the go-to its `/D` suggests, unless it names a usable file (`/F`): then it is a remote go-to.
 #[test]
 fn bookmark_actions_are_read_as_links_read_them() {
     use DestView::*;
@@ -2408,6 +3115,8 @@ fn bookmark_actions_are_read_as_links_read_them() {
         ("Menu item", "/A << /S /Named /N /NextPage >>"),
         ("Script", "/A << /S /JavaScript /JS (app.alert\\(1\\)) >>"),
         ("No type", "/A << /D [3 0 R /Fit] >>"),
+        ("No type, other file", "/A << /F (other.pdf) /D [0 /FitH 500] >>"),
+        ("No type, no usable file", "/A << /F () /D [3 0 R /Fit] >>"),
     ];
     let n = actions.len();
     let items: Vec<String> = actions
@@ -2445,9 +3154,11 @@ fn bookmark_actions_are_read_as_links_read_them() {
                     new_window: None
                 })
             ),
-            ("Menu item", None, Top, Some(LinkTarget::Other("Named".into()))),
+            ("Menu item", None, Top, Some(LinkTarget::Named("NextPage".into()))),
             ("Script", None, Top, Some(LinkTarget::Other("JavaScript".into()))),
             ("No type", Some(0), Fit, None),
+            ("No type, other file", None, Top, remote(RemoteDestination::Page { page: 0, view: FitH { top: Some(500.0) } }, None)),
+            ("No type, no usable file", Some(0), Fit, None),
         ]
     );
 }
@@ -2668,6 +3379,7 @@ fn carriage_returns_in_comment_text_become_line_breaks() {
         "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
         // Acrobat ends lines in /Contents with CR; the interface only breaks lines at LF.
         "Contents" => Object::string_literal("one\r\rtwo\r\nthree"),
+        "M" => Object::string_literal("D:20261201080217+08'00'"),
     });
     let page_id = doc.add_object(dictionary! {
         "Type" => "Page",
@@ -2683,6 +3395,7 @@ fn carriage_returns_in_comment_text_become_line_breaks() {
 
     let info = inspect(Arc::new(bytes), None).expect("opens");
     assert_eq!(info.annotations[0].contents.as_deref(), Some("one\n\ntwo\nthree"));
+    assert_eq!(info.annotations[0].modified_pdf.as_deref(), Some("D:20261201080217+08'00'"));
 }
 
 /// A comment's pop-up (`/Popup`) is read with its place and state; one without reads none.
@@ -2751,6 +3464,7 @@ mod group_tests {
             author: None,
             contents: None,
             modified: None,
+            modified_pdf: None,
             name: Some(index.to_string()),
             in_reply_to: parent.map(|p| p.to_string()),
             parent: parent.map(|p| (0, p)),
@@ -3233,6 +3947,38 @@ fn efopen_filters_named_by_the_file_open_and_older_handlers_do_not() {
     assert!(matches!(check_pages(legacy, None, 1), Err(OpenError::NeedsPassword)));
 }
 
+/// A `/Perms` whose byte 8 disagrees with `/EncryptMetadata` (Algorithm 13, ISO 32000-2
+/// §7.6.4.4.12, a "should") is noted in the document model's repair log, but nothing it reads
+/// changes: the lazy structure reader still takes the file, as it takes any file read as it is.
+#[test]
+fn a_perms_note_leaves_the_lazy_structure_reader_in_use() {
+    use pdfcraft_cos::{Algorithm, NewEncryption, SaveOptions, write_full};
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n\
+             trailer << /Root 1 0 R >>\n%%EOF";
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(pdf.as_bytes().to_vec())).unwrap();
+    let params = NewEncryption {
+        algorithm: Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1,
+        encrypt_metadata: false,
+        seed: [5; 32],
+    };
+    doc.set_encryption(&params).unwrap();
+    let saved = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    // `/Perms` says F; the dictionary now says true, in as many bytes.
+    let at = saved.windows(21).position(|w| w == b"/EncryptMetadata fals").expect("/EncryptMetadata false");
+    let mut edited = saved.clone();
+    edited.splice(at..at + 22, b"/EncryptMetadata true ".iter().copied());
+    for (bytes, notes) in [(saved, 0), (edited, 1)] {
+        let model = pdfcraft_cos::Document::open(Arc::new(bytes.clone())).unwrap();
+        assert_eq!(model.repair_log().len(), notes, "{:?}", model.repair_log());
+        assert!(LazyStructure::new(Arc::new(bytes), None).is_ok(), "{notes}");
+    }
+}
+
 #[cfg(test)]
 mod javascript_links_tests {
     use super::*;
@@ -3340,4 +4086,34 @@ mod javascript_links_tests {
             assert_eq!(script, source);
         }
     }
+}
+
+/// A link, a comment and a form widget, their `/Rect`s as `{link}`, `{comment}` and `{widget}`.
+#[test]
+fn links_comments_and_widgets_read_a_rect_of_indirect_numbers_as_a_direct_one() {
+    let read = |link: &str, comment: &str, widget: &str| {
+        let pdf = format!(
+            "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 5 0 R 6 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Link /Rect {link} /A << /S /URI /URI (https://example.com/) >> >> endobj
+5 0 obj << /Type /Annot /Subtype /Square /Rect {comment} >> endobj
+6 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect {widget} /P 3 0 R >> endobj
+10 0 obj 10 endobj
+11 0 obj 20.5 endobj
+12 0 obj 110 endobj
+13 0 obj 220 endobj
+14 0 obj [10 0 R 11 0 R 12 0 R 13 0 R] endobj
+trailer << /Root 1 0 R >>
+%%EOF"
+        );
+        let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+        (info.links[0].rect, info.annotations[0].rect, info.fields[0].rect)
+    };
+    let want = [10.0, 20.5, 110.0, 220.0];
+    let direct = read("[10 20.5 110 220]", "[10 20.5 110 220]", "[10 20.5 110 220]");
+    assert_eq!(direct, (want, want, Some(want)));
+    // Each number indirect, given in the other order of corners, and the array itself indirect.
+    assert_eq!(read("[10 0 R 11 0 R 12 0 R 13 0 R]", "[12 0 R 13 0 R 10 0 R 11 0 R]", "14 0 R"), direct);
 }

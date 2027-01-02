@@ -1,4 +1,4 @@
-//! `pdfcraft-cli mcp --compact`: the flag reaches the server, `--root` is still honoured, and plain `mcp` still lists every tool.
+//! `pdfcraft-cli mcp --headless --compact`: the flag reaches the standalone server, `--root` is still honoured, and omitting `--compact` still lists every document tool.
 #![cfg(feature = "mcp")]
 
 use std::io::Write as _;
@@ -6,11 +6,13 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-/// Run `pdfcraft-cli mcp <flags>` over an initialize request plus `requests` and return the replies to `requests`.
+/// Run `pdfcraft-cli mcp --headless <flags>` over an initialize request plus `requests` and return the replies to `requests`.
 fn session(flags: &[&str], requests: &[Value]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_pdfcraft-cli"))
-        .arg("mcp")
+        .args(["mcp", "--headless"])
         .args(flags)
+        // Explicit standalone mode, independent of this computer's window consent settings.
+        .env("CRAFT_FLAGS", "-AI-MCP")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

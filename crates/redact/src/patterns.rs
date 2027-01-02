@@ -1,5 +1,6 @@
-//! Search & Redact patterns (Acrobat's Find Text ▸ Patterns): phone numbers, email addresses,
-//! credit card numbers, US Social Security numbers, dates and IBANs. Each matcher works on a page's
+//! Search & Redact patterns (Acrobat's Find Text ▸ Patterns, plus PdfCraft's IP address
+//! patterns): phone numbers, email addresses, credit card numbers, US Social Security
+//! numbers, dates and IBANs, and IP addresses. Each matcher works on a page's
 //! text as characters and returns character ranges; callers map them to glyphs and areas.
 
 use std::ops::Range;
@@ -12,9 +13,12 @@ pub enum Pattern {
     Ssn,
     Date,
     Iban,
+    Ipv4,
+    Ipv6,
 }
 
-pub const PATTERNS: [Pattern; 6] = [Pattern::Phone, Pattern::Email, Pattern::CreditCard, Pattern::Ssn, Pattern::Date, Pattern::Iban];
+pub const PATTERNS: [Pattern; 8] =
+    [Pattern::Phone, Pattern::Email, Pattern::CreditCard, Pattern::Ssn, Pattern::Date, Pattern::Iban, Pattern::Ipv4, Pattern::Ipv6];
 
 impl Pattern {
     pub fn label(self) -> &'static str {
@@ -25,6 +29,8 @@ impl Pattern {
             Pattern::Ssn => "Social Security Numbers",
             Pattern::Date => "Dates",
             Pattern::Iban => "IBAN Numbers",
+            Pattern::Ipv4 => "IPv4 Addresses",
+            Pattern::Ipv6 => "IPv6 Addresses",
         }
     }
 
@@ -36,6 +42,8 @@ impl Pattern {
             Pattern::Ssn => "ssn",
             Pattern::Date => "date",
             Pattern::Iban => "iban",
+            Pattern::Ipv4 => "ipv4",
+            Pattern::Ipv6 => "ipv6",
         }
     }
 
@@ -571,16 +579,242 @@ fn iban_length(country: &str) -> Option<usize> {
     IBAN_LENGTHS.iter().find(|(code, _)| *code == country).map(|&(_, len)| len)
 }
 
-/// Character ranges of `text` matching `pattern`.
-pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
-    let f: fn(&[char], usize) -> Option<usize> = match pattern {
-        Pattern::Phone => phone,
-        Pattern::Email => email,
-        Pattern::CreditCard => credit_card,
-        Pattern::Ssn => ssn,
-        Pattern::Date => date,
-        Pattern::Iban => iban,
-    };
+/// `c` as the matchers of numbers read it: a dash or hyphen variant as `-` (word processors put
+/// an en dash or a non-breaking hyphen between digit groups), and a compatibility digit
+/// (full-width, mathematical, segmented) as its ASCII digit (#7893). Native-script digits
+/// (Arabic-Indic, Devanagari, …) are digits of their own and stay as they are.
+fn fold_number_char(c: char) -> char {
+    let ascii_digit = |zero: u32| char::from_digit((u32::from(c) - zero) % 10, 10).unwrap_or(c);
+    match c {
+        // Hyphen, non-breaking hyphen, figure dash, en dash, em dash, horizontal bar, minus sign,
+        // small em dash, small hyphen-minus, full-width hyphen-minus.
+        '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}' => '-',
+        '\u{FF10}'..='\u{FF19}' => ascii_digit(0xFF10),
+        // Five styles of ten mathematical digits each.
+        '\u{1D7CE}'..='\u{1D7FF}' => ascii_digit(0x1D7CE),
+        '\u{1FBF0}'..='\u{1FBF9}' => ascii_digit(0x1FBF0),
+        _ => c,
+    }
+}
+
+/// `text` as the matchers of numbers read it, one character for one: compatibility digits as
+/// ASCII digits, and a dash variant as `-` where a hyphen could join two groups of one number,
+/// straight after a digit or a bracket and straight before a digit or `(` ("800–851–3420",
+/// "+7(903)‑123‑45‑67"). Those are the places [`digit_run`] takes a hyphen.
+///
+/// A dash variant anywhere else stays as it is. One set off by spaces ("0761 8852 – 0") stands
+/// between two things, and no matcher takes a hyphen there; read as `-` it would only make the
+/// number before it the head of a longer run and the number after it the tail of one, which
+/// the matchers refuse, and hide numbers that are found without it.
+fn fold_numbers(text: &[char]) -> Vec<char> {
+    let mut folded: Vec<char> = text.iter().copied().map(fold_number_char).collect();
+    for i in 0..folded.len() {
+        if folded[i] != '-' || text[i] == '-' {
+            continue;
+        }
+        let after = i.checked_sub(1).and_then(|p| folded.get(p)).is_some_and(|c| c.is_ascii_digit() || matches!(c, '(' | ')'));
+        let before = folded.get(i + 1).is_some_and(|c| c.is_ascii_digit() || *c == '(');
+        if !(after && before) {
+            folded[i] = text[i];
+        }
+    }
+    folded
+}
+
+/// `text` with only the compatibility digits folded: a dash variant stays as it is, so no matcher
+/// takes it as a hyphen, as before #7893.
+fn fold_digits(text: &[char]) -> Vec<char> {
+    text.iter().copied().map(|c| if fold_number_char(c) == '-' { c } else { fold_number_char(c) }).collect()
+}
+
+/// Whether `found`, a phone match of the reading with dash variants left as they are, is a whole
+/// number of its own: a `+` country code, or the North American grouping (3-3-4, with a leading
+/// country digit, or ten digits in one group). A run of digits that only has the length of a phone
+/// number ("43 (1995) 1987") is the head of something else.
+fn whole_phone(found: &[char]) -> bool {
+    if found.first() == Some(&'+') {
+        return true;
+    }
+    let groups: Vec<usize> = found.split(|c| !c.is_ascii_digit()).map(<[char]>::len).filter(|&n| n > 0).collect();
+    matches!(groups.as_slice(), [3, 3, 4] | [1, 3, 3, 4] | [10])
+}
+
+fn ipv4(s: &[char], i: usize) -> Option<usize> {
+    if !digit(s.get(i))
+        || token(i.checked_sub(1).and_then(|p| s.get(p)))
+        || s.get(i.wrapping_sub(1)) == Some(&'.') && digit(i.checked_sub(2).and_then(|p| s.get(p)))
+    {
+        return None;
+    }
+    let mut j = i;
+    for octet in 0..4 {
+        let start = j;
+        let mut value: u32 = 0;
+        while j < s.len() && digit(s.get(j)) && j - start < 3 {
+            value = value * 10 + (s[j] as u32 - '0' as u32);
+            j += 1;
+        }
+        if j == start || value > 255 || digit(s.get(j)) || j - start > 1 && s[start] == '0' {
+            return None;
+        }
+        if octet < 3 {
+            if s.get(j) != Some(&'.') {
+                return None;
+            }
+            j += 1;
+        }
+    }
+    if digit(s.get(j)) || token(s.get(j)) || s.get(j) == Some(&'.') && digit(s.get(j + 1)) || ipv6_dotted_tail(s, i, j) {
+        return None;
+    }
+    Some(j - i)
+}
+
+fn hex_group(s: &[char], mut j: usize) -> Option<usize> {
+    let start = j;
+    while j < s.len() && s[j].is_ascii_hexdigit() && j - start < 4 {
+        j += 1;
+    }
+    if j == start || s.get(j).is_some_and(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(j)
+}
+
+/// A character that belongs to an identifier-like token: a letter, a digit or `_`.
+fn token(c: Option<&char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || *c == '_')
+}
+
+fn hex_tail(s: &[char], j: usize) -> bool {
+    token(s.get(j)) || s.get(j) == Some(&':')
+}
+
+/// Whether the single `:` at `colon` ends a label ("IPv6:", "Address:"): the token before it is
+/// not made of hex digits alone, so what follows the colon is a fresh address and not the
+/// continuation of one. A token that itself follows a colon ("12g4" in "2001:db8:12g4:5678::9") is
+/// a malformed group inside a colon-separated run, not a label.
+fn label_colon(s: &[char], colon: usize) -> bool {
+    let mut k = colon;
+    let mut non_hex = false;
+    while k > 0 && token(s.get(k - 1)) {
+        k -= 1;
+        non_hex |= !s[k].is_ascii_hexdigit();
+    }
+    k < colon && non_hex && (k == 0 || s[k - 1] != ':')
+}
+
+/// The longest text of an IPv6 address, in characters.
+const IPV6_MAX_LEN: usize = 45;
+
+/// Whether the IPv4 address at `i..end` is the dotted tail of an IPv6 address ("2001:db8::1:192.0.2.1"),
+/// which the IPv6 scanner reads as one address with it.
+fn ipv6_dotted_tail(s: &[char], i: usize, end: usize) -> bool {
+    if i == 0 || s[i - 1] != ':' {
+        return false;
+    }
+    let mut k = i;
+    while k > 0 && i - k < IPV6_MAX_LEN && (s[k - 1].is_ascii_hexdigit() || s[k - 1] == ':') {
+        k -= 1;
+    }
+    (k..i).any(|c| ipv6(s, c).is_some_and(|n| c + n >= end))
+}
+
+/// The dotted IPv4 tail starting at `start`, whose first octet is the hex group just read:
+/// four decimal octets of at most three digits and at most 255, as in `ipv4`.
+fn ipv4_tail(s: &[char], start: usize) -> Option<usize> {
+    let mut j = start;
+    for octet in 0..4 {
+        let octet_start = j;
+        let mut value: u32 = 0;
+        while j < s.len() && digit(s.get(j)) && j - octet_start < 3 {
+            value = value * 10 + (s[j] as u32 - '0' as u32);
+            j += 1;
+        }
+        if j == octet_start || value > 255 || digit(s.get(j)) || j - octet_start > 1 && s[octet_start] == '0' {
+            return None;
+        }
+        if octet < 3 {
+            if s.get(j) != Some(&'.') {
+                return None;
+            }
+            j += 1;
+        }
+    }
+    Some(j)
+}
+
+fn ipv6(s: &[char], i: usize) -> Option<usize> {
+    if i > 0 {
+        let prev = s[i - 1];
+        if token(Some(&prev)) || prev == '.' && digit(i.checked_sub(2).and_then(|p| s.get(p))) {
+            return None;
+        }
+        // A ':' before the start is part of a longer colon run or address, unless it ends a label.
+        if prev == ':' && !label_colon(s, i - 1) {
+            return None;
+        }
+    }
+    let mut j = i;
+    let mut groups = 0usize;
+    let mut compressed = false;
+    let mut trailing_colon = false;
+    if s.get(j) == Some(&':') {
+        if s.get(j + 1) != Some(&':') {
+            return None;
+        }
+        compressed = true;
+        j += 2;
+        if !s.get(j).is_some_and(|c| c.is_ascii_hexdigit()) {
+            return (!hex_tail(s, j) && !(s.get(j) == Some(&'.') && digit(s.get(j + 1)))).then_some(j - i);
+        }
+    }
+    loop {
+        let start = j;
+        let end = hex_group(s, j)?;
+        if s.get(end) == Some(&'.') && digit(s.get(end + 1)) {
+            j = ipv4_tail(s, start)?;
+            groups += 2;
+            break;
+        }
+        groups += 1;
+        j = end;
+        if s.get(j) != Some(&':') {
+            break;
+        }
+        if s.get(j + 1) == Some(&':') {
+            if compressed {
+                return None;
+            }
+            compressed = true;
+            j += 2;
+            if !s.get(j).is_some_and(|c| c.is_ascii_hexdigit()) {
+                break;
+            }
+        } else if s.get(j + 1).is_some_and(|c| c.is_ascii_hexdigit()) {
+            j += 1;
+        } else if token(s.get(j + 1)) {
+            return None;
+        } else {
+            // A colon after the address ("2001:db8::1: failed") is punctuation, not part of it.
+            trailing_colon = true;
+            break;
+        }
+    }
+    if compressed {
+        if groups >= 8 {
+            return None;
+        }
+    } else if groups != 8 {
+        return None;
+    }
+    if (!trailing_colon && hex_tail(s, j)) || (s.get(j) == Some(&'.') && digit(s.get(j + 1))) {
+        return None;
+    }
+    Some(j - i)
+}
+
+fn scan(f: fn(&[char], usize) -> Option<usize>, text: &[char]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < text.len() {
@@ -591,6 +825,42 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
             }
             _ => i += 1,
         }
+    }
+    out
+}
+
+/// Character ranges of `text` matching `pattern`.
+pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
+    let f: fn(&[char], usize) -> Option<usize> = match pattern {
+        Pattern::Phone => phone,
+        Pattern::Email => email,
+        Pattern::CreditCard => credit_card,
+        Pattern::Ssn => ssn,
+        Pattern::Date => date,
+        Pattern::Iban => iban,
+        Pattern::Ipv4 => ipv4,
+        Pattern::Ipv6 => ipv6,
+    };
+    if !matches!(pattern, Pattern::Phone | Pattern::CreditCard | Pattern::Ssn) {
+        return scan(f, text);
+    }
+    // The numeric patterns read a copy with dash and digit variants folded, one character for
+    // one, so the ranges they return still index `text` (and so the same glyphs).
+    let folded = fold_numbers(text);
+    let mut out = scan(f, &folded);
+    // A dash variant straight after or before a whole number ("555-123-4567—24 hours") is
+    // punctuation or a range sign, and read as a hyphen it joins the number to the digits beside
+    // it, a run too long for any matcher. So a whole number found with the variants left as they
+    // are is kept where the folded reading found nothing covering it.
+    let raw = fold_digits(text);
+    if raw != folded {
+        let overlaps = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
+        let extra: Vec<Range<usize>> = scan(f, &raw)
+            .into_iter()
+            .filter(|r| (pattern != Pattern::Phone || whole_phone(&raw[r.clone()])) && !out.iter().any(|o| overlaps(o, r)))
+            .collect();
+        out.extend(extra);
+        out.sort_by_key(|r| r.start);
     }
     out
 }
@@ -778,6 +1048,118 @@ mod tests {
         assert_eq!(found(Pattern::Email, "メールはtaro@example.jpまで、联系support@example.cn谢谢"), ["taro@example.jp", "support@example.cn"]);
         // Still no address without a dot in the domain or with a one-letter or numeric TLD.
         assert_eq!(found(Pattern::Email, "ayşe@örnek, ş@ğ.ü, kişi@alan.123, a@b.c"), Vec::<String>::new());
+    }
+
+    /// `s` with each ASCII hyphen replaced by `dash`, and each ASCII digit by its full-width form
+    /// when `wide`.
+    fn typeset(s: &str, dash: char, wide: bool) -> String {
+        s.chars()
+            .map(|c| match c {
+                '-' => dash,
+                '0'..='9' if wide => char::from_u32(u32::from(c) - u32::from('0') + 0xFF10).unwrap(),
+                _ => c,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn numbers_typeset_with_dash_variants_or_full_width_digits_are_found() {
+        let cases = [
+            (Pattern::Ssn, "SSN 321-54-9876 on file"),
+            (Pattern::Phone, "Call (555) 123-4567 today"),
+            (Pattern::Phone, "Tel. +49 2151-123456"),
+            (Pattern::CreditCard, "Card 3782-822463-10005 used"),
+        ];
+        // En dash, em dash, non-breaking hyphen, minus sign, full-width hyphen-minus, and ASCII
+        // hyphens between full-width digits.
+        let variants = [('\u{2013}', false), ('\u{2014}', false), ('\u{2011}', false), ('\u{2212}', false), ('\u{FF0D}', true), ('-', true)];
+        for (pattern, text) in cases {
+            let ascii = found(pattern, text);
+            assert_eq!(ascii.len(), 1, "{text}");
+            for (dash, wide) in variants {
+                // The match covers the same characters in the original text, variants and all.
+                assert_eq!(found(pattern, &typeset(text, dash, wide)), [typeset(&ascii[0], dash, wide)], "{pattern:?} {dash:?} wide {wide}");
+            }
+        }
+        // Mathematical and segmented digits are digits too.
+        assert_eq!(found(Pattern::Ssn, "SSN \u{1D7F9}21-54-9876 and 3\u{1FBF2}1-54-9876"), ["\u{1D7F9}21-54-9876", "3\u{1FBF2}1-54-9876"]);
+        // Folding keeps the rules: a full-width digit glued to either end of an SSN makes it part of
+        // a longer number.
+        assert_eq!(found(Pattern::Ssn, "\u{FF11}321-54-9876 and 321-54-9876\u{FF11}"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_dash_variant_that_joins_no_groups_is_left_as_it_is() {
+        // Set off by spaces, a dash stands between two things. Read as a hyphen it would make
+        // the number before it the head of a longer run, and the number would go unfound.
+        for dash in ['\u{2013}', '\u{2014}', '\u{2212}', '\u{FF0D}'] {
+            for text in [format!("Tel.: 0761 8852 {dash} 0"), format!("Fax: 0761 8852 {dash}666"), format!("Tel.: 0761 8852{dash} 0")] {
+                assert_eq!(found(Pattern::Phone, &text), ["0761 8852"], "{text}");
+            }
+            let card = format!("Card 4111 1111 1111 1111 {dash} 12");
+            assert_eq!(found(Pattern::CreditCard, &card), ["4111 1111 1111 1111"], "{card}");
+        }
+        // The same holds after a full stop, and for a dash that is doubled.
+        assert_eq!(found(Pattern::Phone, "Tel. 0761 8852.\u{2013}0 and 0761 8852\u{2013}\u{2013}0"), ["0761 8852", "0761 8852"]);
+        // Straight between two groups it is a hyphen: the number is found whole, and a longer run
+        // of digit groups is still no phone number.
+        assert_eq!(found(Pattern::Phone, "Tel.: 0761 8852\u{2013}0"), ["0761 8852\u{2013}0"]);
+        assert_eq!(
+            found(Pattern::Phone, "(202) 690\u{2013}7890 and +7(903)\u{2011}123\u{2011}45\u{2011}67"),
+            ["(202) 690\u{2013}7890", "+7(903)\u{2011}123\u{2011}45\u{2011}67"]
+        );
+        assert_eq!(found(Pattern::Phone, "Vol. 43 (1995) 1987\u{2013}1999"), Vec::<String>::new());
+        // Both in one line: the number's own dashes join its groups, the spaced one ends it.
+        assert_eq!(found(Pattern::Phone, "Call 800\u{2013}851\u{2013}3420 \u{2013} 5"), ["800\u{2013}851\u{2013}3420"]);
+        // A hyphen joins a group to a bracketed one on either side.
+        assert_eq!(found(Pattern::Phone, "Call 1\u{2011}(800)\u{2011}555\u{2011}1234"), ["1\u{2011}(800)\u{2011}555\u{2011}1234"]);
+    }
+
+    #[test]
+    fn a_whole_number_beside_a_dash_variant_is_still_found() {
+        for dash in ['\u{2013}', '\u{2014}'] {
+            for (text, want) in [
+                ("Call 555-123-4567{}24 hours a day", vec!["555-123-4567"]),
+                ("(555) 123-4567{}24 hours", vec!["(555) 123-4567"]),
+                ("1-800-555-0199{}7 days", vec!["1-800-555-0199"]),
+                ("555-123-4567{}555-987-6543", vec!["555-123-4567", "555-987-6543"]),
+                ("(555) 123-4567{}(555) 987-6543", vec!["(555) 123-4567", "(555) 987-6543"]),
+                ("555-123-4567{}4570", vec!["555-123-4567"]),
+                ("+44 20 7946 0018{}0020", vec!["+44 20 7946 0018"]),
+                ("2024{}555-123-4567", vec!["555-123-4567"]),
+                ("Call 800\u{2013}851\u{2013}3420 and 800{}851{}3420", vec!["800\u{2013}851\u{2013}3420", "800{}851{}3420"]),
+            ] {
+                let text = text.replace("{}", &dash.to_string());
+                let want: Vec<String> = want.iter().map(|w| w.replace("{}", &dash.to_string())).collect();
+                assert_eq!(found(Pattern::Phone, &text), want, "{text}");
+            }
+            let cards = format!("4111 1111 1111 1111{dash}5500 0000 0000 0004");
+            assert_eq!(found(Pattern::CreditCard, &cards), ["4111 1111 1111 1111", "5500 0000 0000 0004"]);
+            // A reference with the length of a phone number is still not marked.
+            assert_eq!(found(Pattern::Phone, &format!("Vol. 43 (1995) 1987{dash}1999")), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn number_chars_fold_to_ascii() {
+        for c in ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{FE58}', '\u{FE63}', '\u{FF0D}'] {
+            assert_eq!(fold_number_char(c), '-', "{c:?}");
+        }
+        assert_eq!(fold_number_char('\u{FF10}'), '0');
+        assert_eq!(fold_number_char('\u{FF19}'), '9');
+        assert_eq!(fold_number_char('\u{1D7CE}'), '0');
+        assert_eq!(fold_number_char('\u{1D7FF}'), '9');
+        assert_eq!(fold_number_char('\u{1FBF9}'), '9');
+        // Other characters, native-script digits among them, are left alone.
+        for c in ['-', '7', 'a', '\u{0663}', '\u{00B2}', '\u{2460}', '\u{FF21}'] {
+            assert_eq!(fold_number_char(c), c, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn email_does_not_fold_dashes() {
+        // Only the numeric patterns fold: an en dash is no hyphen in a domain name.
+        assert_eq!(found(Pattern::Email, "Mail info@foo\u{2013}bar.com"), Vec::<String>::new());
     }
 
     #[test]
@@ -1030,5 +1412,111 @@ mod tests {
             let changed = format!("{}{}{}", &example[..at], (digit + 1) % 10, &example[at + 1..]);
             assert_eq!(found(Pattern::Iban, &changed), Vec::<String>::new(), "{changed}");
         }
+    }
+
+    #[test]
+    fn ipv4_and_ipv6_patterns_match_valid_addresses() {
+        assert_eq!(Pattern::from_id("ipv4").map(Pattern::id), Some("ipv4"));
+        assert_eq!(Pattern::from_id("ipv6").map(Pattern::id), Some("ipv6"));
+
+        if let Some(ipv4) = Pattern::from_id("ipv4") {
+            assert_eq!(found(ipv4, "Host 192.168.0.1, backup 8.8.8.8 and loopback 127.0.0.1 today"), ["192.168.0.1", "8.8.8.8", "127.0.0.1"]);
+            // An octet above 255, or too few or too many octets, is not an IPv4 address.
+            assert_eq!(found(ipv4, "not 256.0.0.1, 300.10.20.30, 192.168.0 or 192.168.0.1.5"), Vec::<String>::new());
+        }
+
+        if let Some(ipv6) = Pattern::from_id("ipv6") {
+            assert_eq!(
+                found(ipv6, "Host 2001:db8::1, loopback ::1 and link fe80::1ff:fe23:4567:890a today"),
+                ["2001:db8::1", "::1", "fe80::1ff:fe23:4567:890a"]
+            );
+            assert_eq!(found(ipv6, "full 2001:0db8:85a3:0000:0000:8a2e:0370:7334"), ["2001:0db8:85a3:0000:0000:8a2e:0370:7334"]);
+            // A group that is too long, a non-hex digit or a second "::" is not an IPv6 address.
+            assert_eq!(found(ipv6, "not 12345::1, 2001:db8::g1 or 2001:db8::1::2"), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn ipv6_does_not_start_inside_dotted_numeric_token() {
+        // A hex group after a digit and a dot is inside a dotted numeric token, not a fresh IPv6 start.
+        assert_eq!(found(Pattern::Ipv6, "192.168.0.1::"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Ipv6, "Host 192.168.0.1::1 today"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Ipv6, "(1::)"), ["1::"]);
+        assert_eq!(found(Pattern::Ipv6, "::ffff:192.168.0.1"), ["::ffff:192.168.0.1"]);
+    }
+
+    #[test]
+    fn ipv6_leading_double_colon_rejects_dot_digit_suffix() {
+        // "::.1" is a dotted numeric token, not bare "::" followed by punctuation.
+        assert_eq!(found(Pattern::Ipv6, "::.1"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Ipv6, "Host ::.1 today"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Ipv6, "::"), ["::"]);
+    }
+
+    #[test]
+    fn ipv6_ends_before_a_colon_and_starts_after_a_label() {
+        // A colon after the address is punctuation.
+        assert_eq!(found(Pattern::Ipv6, "host 2001:db8::1: failed"), ["2001:db8::1"]);
+        assert_eq!(found(Pattern::Ipv6, "Listen ::1: connection refused"), ["::1"]);
+        assert_eq!(found(Pattern::Ipv6, "1:2:3:4:5:6:7:8: z"), ["1:2:3:4:5:6:7:8"]);
+        // An address straight after a label is found, but not inside a longer run of groups.
+        assert_eq!(found(Pattern::Ipv6, "IPv6:2001:db8::1"), ["2001:db8::1"]);
+        assert_eq!(found(Pattern::Ipv6, "Address:fe80::1"), ["fe80::1"]);
+        assert_eq!(found(Pattern::Ipv6, "1:2:3:4:5:6:7:8::"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Ipv6, "std::vector"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn ipv6_malformed_middle_group_does_not_leave_a_suffix_match() {
+        // "12g4" is a malformed group inside the run, not a label, so "5678::9" is no address.
+        for s in ["2001:db8:12g4:5678::9", "Host 2001:db8:12g4:5678::9 today", "2001:db8:xyz:5678::9"] {
+            assert_eq!(found(Pattern::Ipv6, s), Vec::<String>::new(), "{s}");
+        }
+        // A label at the start of a token still ends in a fresh address.
+        assert_eq!(found(Pattern::Ipv6, "addr IPv6:2001:db8::1"), ["2001:db8::1"]);
+        assert_eq!(found(Pattern::Ipv6, "IPv6:2001:db8::1"), ["2001:db8::1"]);
+    }
+
+    #[test]
+    fn ipv4_is_not_the_dotted_tail_of_an_ipv6_address() {
+        for s in ["2001:db8:1:2:3:4:192.0.2.1", "Host ::ffff:192.0.2.1 today", "64:ff9b::192.0.2.1"] {
+            assert_eq!(found(Pattern::Ipv4, s), Vec::<String>::new(), "{s}");
+            assert_eq!(found(Pattern::Ipv6, s).len(), 1, "{s}");
+        }
+        assert_eq!(found(Pattern::Ipv6, "2001:db8:1:2:3:4:192.0.2.1"), ["2001:db8:1:2:3:4:192.0.2.1"]);
+        // A standalone address after a label or before a port stays.
+        assert_eq!(found(Pattern::Ipv4, "IPv4:192.0.2.1"), ["192.0.2.1"]);
+        assert_eq!(found(Pattern::Ipv4, "host:192.0.2.1:8080"), ["192.0.2.1"]);
+        assert_eq!(found(Pattern::Ipv4, "Bad:192.0.2.1"), ["192.0.2.1"]);
+        assert_eq!(found(Pattern::Ipv4, "192.0.2.1:8080"), ["192.0.2.1"]);
+        assert_eq!(found(Pattern::Ipv4, "1:2:3:192.0.2.1"), ["192.0.2.1"]);
+    }
+
+    #[test]
+    fn ip_addresses_are_not_found_inside_identifiers_with_underscores() {
+        for s in ["foo_1.2.3.4", "1.2.3.4_", "foo_1.2.3.4_bar"] {
+            assert_eq!(found(Pattern::Ipv4, s), Vec::<String>::new(), "{s}");
+        }
+        for s in ["x_::1", "::1_", "x_fe80::1"] {
+            assert_eq!(found(Pattern::Ipv6, s), Vec::<String>::new(), "{s}");
+        }
+        assert_eq!(found(Pattern::Ipv4, "(1.2.3.4)"), ["1.2.3.4"]);
+    }
+
+    #[test]
+    fn ipv4_octets_reject_leading_zeros() {
+        // A multi-digit octet starting with 0 is not a valid IPv4 octet, in any position.
+        for s in ["01.2.3.4", "1.02.3.4", "1.2.03.4", "1.2.3.04", "00.0.0.0", "001.2.3.4", "192.168.001.1"] {
+            assert_eq!(found(Pattern::Ipv4, s), Vec::<String>::new(), "{s}");
+        }
+        // The dotted tail of an IPv6 address rejects them too.
+        for s in ["::ffff:01.2.3.4", "::ffff:1.02.3.4", "::ffff:1.2.03.4", "::ffff:1.2.3.04", "::ffff:192.168.001.1"] {
+            assert_eq!(found(Pattern::Ipv6, s), Vec::<String>::new(), "{s}");
+        }
+        // A single zero octet stays valid, in both parsers.
+        assert_eq!(found(Pattern::Ipv4, "0.0.0.0"), ["0.0.0.0"]);
+        assert_eq!(found(Pattern::Ipv4, "192.168.0.1"), ["192.168.0.1"]);
+        assert_eq!(found(Pattern::Ipv6, "::ffff:0.0.0.0"), ["::ffff:0.0.0.0"]);
+        assert_eq!(found(Pattern::Ipv6, "::ffff:192.168.0.1"), ["::ffff:192.168.0.1"]);
     }
 }
