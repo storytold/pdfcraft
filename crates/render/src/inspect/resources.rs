@@ -13,6 +13,11 @@ const MAX_XFA_CONFIG_BYTES: usize = 16 << 20;
 /// bombs.
 const MAX_ATTACHMENT_BYTES: usize = 1 << 30;
 
+/// The `/DecodeParms` keys that `lopdf`'s Flate/LZW decoders actually read. Resolving only these
+/// keys keeps per-filter work O(1) even if a crafted PDF supplies a huge `/DecodeParms` dictionary
+/// repeated across many filters.
+const DECODE_PARMS_KEYS: [&[u8]; 5] = [b"Predictor", b"Colors", b"Columns", b"BitsPerComponent", b"EarlyChange"];
+
 /// At most this many layers are read from all of `/RBGroups` together.
 const MAX_LAYER_GROUP_ENTRIES: usize = 4096;
 
@@ -475,7 +480,7 @@ impl<'a> Inspector<'a> {
         let raw_parms = stream.dict.get(b"DecodeParms").ok();
         let parms_is_direct = match raw_parms {
             Some(Object::Reference(_) | Object::Array(_)) => false,
-            Some(Object::Dictionary(d)) => !d.iter().any(|(_, v)| matches!(v, Object::Reference(_))),
+            Some(Object::Dictionary(d)) => !DECODE_PARMS_KEYS.iter().any(|k| matches!(d.get(k), Ok(Object::Reference(_)))),
             _ => true,
         };
         if filter_is_direct && parms_is_direct {
@@ -528,8 +533,9 @@ impl<'a> Inspector<'a> {
         if name.len() <= 64 { Object::Name(name.to_vec()) } else { Object::Name(b"Unsupported".to_vec()) }
     }
 
-    /// Resolves the `/DecodeParms` dictionary for filter `index` (supporting both single-dict and
-    /// per-filter array forms, with indirect dictionary and numeric entries).
+    /// Resolves only the `/DecodeParms` keys that `lopdf`'s stream decoders read for filter
+    /// `index` (supporting both single-dict and per-filter array forms, with indirect dictionary
+    /// and numeric entries), keeping per-filter work O(1) regardless of extra dictionary entries.
     fn decode_parms_at(&self, resolved_parms: &Object, index: usize) -> Option<Dictionary> {
         let dict = match resolved_parms {
             Object::Dictionary(d) => d,
@@ -537,9 +543,9 @@ impl<'a> Inspector<'a> {
             _ => return None,
         };
         let mut resolved = Dictionary::new();
-        for (k, v) in dict.iter() {
-            if let Ok(n) = self.resolve(v).as_i64() {
-                resolved.set(k.clone(), Object::Integer(n));
+        for key in DECODE_PARMS_KEYS {
+            if let Ok(n) = dict.get(key).and_then(|v| self.resolve(v).as_i64()) {
+                resolved.set(key.to_vec(), Object::Integer(n));
             }
         }
         Some(resolved)
