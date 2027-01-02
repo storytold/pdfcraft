@@ -665,11 +665,16 @@ impl PdfCraftApp {
     /// Returns `true` once every file is handed over.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn download_files(&mut self, named: &[(String, Arc<Vec<u8>>)]) -> bool {
+        self.download_files_with_intent(named, WriteIntent::SaveAs)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn download_files_with_intent(&mut self, named: &[(String, Arc<Vec<u8>>)], intent: WriteIntent) -> bool {
         if !self.plain_file_names(named) {
             return false;
         }
         for (name, bytes) in named {
-            if let Err(e) = self.host.files().write(std::path::Path::new(name), bytes, WriteIntent::SaveAs) {
+            if let Err(e) = self.host.files().write(std::path::Path::new(name), bytes, intent) {
                 self.notify_fmt("Couldn't download {name}: {e}", &[("name", name), ("e", &e.to_string())]);
                 return false;
             }

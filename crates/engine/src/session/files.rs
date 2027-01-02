@@ -21,6 +21,29 @@ impl Session {
         Ok(pdfcraft_organize::page_count(&open_source(name, bytes)?)?)
     }
 
+    /// Save as PDF/X-4 works on the current edits without touching the open document.
+    /// Check the final bytes with the renderer as well as the PDF/X structural checks.
+    pub fn pdfx4_bytes(&self, id: DocId, profile: Option<(&[u8], &str)>) -> Result<Arc<Vec<u8>>, EditError> {
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        if doc.is_signed() {
+            return Err(EditError::Signed);
+        }
+        if !doc.allows_modification() {
+            return Err(EditError::NotPermitted("changes to the document"));
+        }
+        doc.check_copying()?;
+        let source = self.cos(id)?;
+        if pdfcraft_sign::has_signatures(source) {
+            return Err(EditError::Signed);
+        }
+        let cos = writable(source)?;
+        let now = self.now().ok_or_else(|| EditError::Invalid("A creation date is required for PDF/X-4".into()))?;
+        let bytes =
+            guard(|| pdfcraft_preflight::pdfx::convert_x4(&cos, profile, &doc.name, now)).map_err(EditError::Write)?.map_err(EditError::Invalid)?;
+        check_reopens(&bytes, None, None, Some(doc.info.pages.len()))?;
+        Ok(bytes)
+    }
+
     /// A new blank document (Create ▸ Blank page).
     pub fn create_blank(&self, width: f64, height: f64, pages: usize) -> Result<Arc<Vec<u8>>, EditError> {
         self.write_new(&pdfcraft_create::blank(width, height, pages)?)

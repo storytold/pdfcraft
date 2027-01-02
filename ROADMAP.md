@@ -5,6 +5,8 @@
 - 2026-11-04 (M6, PR #5699 reset estimate): Charge expanded-name scans and field-name copy/comparison bytes; add three negative regressions and byte-exact refusal checks.
 # PdfCraft roadmap
 
+> **Last updated:** 2026-12-30 | **Change:** minor (M11, gap 9). Save a separate PDF/X-4 copy with a selected or embedded printer profile. The saved bytes must reopen and pass the structural checks from #9340. Colour conversion and other PDF/X levels remain open. Adapted from Guillem Hermida’s #2777 and #3028.
+
 > **Last reviewed:** 2026-11-20 | **Last updated:** 2026-11-20 | **Change:** patch (M2 #7867: headless text extraction reads the displayed copy, including generated field and comment appearances and signature status layers when shown; estimates unchanged)
 
 > **Last reviewed:** 2026-11-25 | **Last updated:** 2026-11-25 | **Change:** patch (M7 #7190: Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker; estimates unchanged)
@@ -17,6 +19,7 @@
 
 > **Last reviewed:** 2026-11-20 | **Last updated:** 2026-11-20 | **Change:** patch (M3 #7951: pinned folders update while Home is idle at the existing rescan interval, with scans on a worker thread; estimates unchanged)
 
+> **Last reviewed:** 2026-12-04 | **Last updated:** 2026-12-04 | **Change:** minor (M11, gap 9: Verify PDF/X (`optimize.pdfx-validate`) is partial for PDF/X-1a:2001/2003, PDF/X-3:2002/2003 and PDF/X-4 structural rules, verification only, through the engine, the `pdfx_verify` tool and Standards ▸ PDF/X; Save as PDF/X remains planned; estimates unchanged)
 > **Last reviewed:** 2026-11-16 | **Last updated:** 2026-11-16 | **Change:** patch (M5 #3741: Ctrl+M opens Comments on Windows/Linux without toggling it closed; macOS leaves Command+M for Minimize; platform-specific shortcut surfaces and regressions retained; estimates unchanged)
 
 > **Last reviewed:** 2026-11-15 | **Last updated:** 2026-11-15 | **Change:** minor (craft-libs cutover for codecs, XFA XML, crypt/filters/COS/export/XFDF, PRC and ZIP; print colour management for pictures; M7 line replacement keeps source fonts; auto-tag headings by size and weight; arrow-key comment moves; stream-filter JPEG export; form, signature, optimize, redaction, measurement, PRC-normal and CMYK fixes; v0.21.1 Flatpak fix; estimates unchanged)

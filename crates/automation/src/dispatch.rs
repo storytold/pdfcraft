@@ -920,6 +920,8 @@ impl Automation {
             "doc_compare" => self.doc_compare(&a)?,
             "action_list" => self.action_list()?,
             "pdfa_verify" => self.pdfa_verify(&a)?,
+            "pdfx_convert" => self.pdfx_convert(&a)?,
+            "pdfx_verify" => self.pdfx_verify(&a)?,
             "print_readiness" => self.print_readiness(&a)?,
             "print_inks" => self.print_inks(&a)?,
             "doc_export_office" => self.doc_export_office(&a)?,

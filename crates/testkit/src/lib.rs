@@ -27,6 +27,23 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+/// A synthetic grayscale printer ICC with one kTRC entry pointing at a gamma curve.
+/// Only for testing file selection and embedding, never a printing condition for real jobs.
+pub fn gray_printer_profile() -> Vec<u8> {
+    let mut profile = vec![0u8; 160];
+    profile[..4].copy_from_slice(&160u32.to_be_bytes());
+    profile[8] = 2;
+    profile[12..24].copy_from_slice(b"prtrGRAYXYZ ");
+    profile[36..40].copy_from_slice(b"acsp");
+    profile[128..132].copy_from_slice(&1u32.to_be_bytes());
+    profile[132..136].copy_from_slice(b"kTRC");
+    profile[136..140].copy_from_slice(&144u32.to_be_bytes());
+    profile[140..144].copy_from_slice(&14u32.to_be_bytes());
+    profile[144..148].copy_from_slice(b"curv");
+    profile[155..158].copy_from_slice(&[1, 2, 51]);
+    profile
+}
+
 /// A small PDF with a classic cross-reference table, built one object at a time.
 ///
 /// Objects are numbered from 1 in the order they are added, all at generation 0, so the first

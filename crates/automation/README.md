@@ -397,3 +397,19 @@ updates the same one-word-per-UTF-8-line format OCR Verify uses. Omit add/remove
 The explicit path honors `--root`, including symlink confinement; choose the appropriate
 per-language file used by the UI. Entries are case-insensitive and duplicate-free. Invalid
 or oversized inputs fail before writing (65,536 words, 4 MiB, at most 1,024 bytes per word).
+
+## Export a PDF/X-4 copy
+
+Run `pdfx_convert` with an open document and an unused output path. For example,
+`{"doc":1,"path":"proof.pdf","profile":"press.icc","condition":"Coated stock"}`
+uses a v2 or v4 printer ICC file (up to 16 MiB). Without a condition name the file stem is used.
+Omit both profile and condition to keep an embedded PDF/X printing condition.
+Only level `x4` is supported. Both file paths obey the automation roots.
+
+The copy has a PDF 1.6 header, updated identification and a trim box derived from
+the crop or media box on pages with neither trim nor art. The original stays open
+and unchanged. Live transparency and colour values are preserved. An incompatible
+colour space, missing font program or other failed structural check stops export
+before the file is written. Protected files, forms, layers, other declared PDF/A
+or PDF/UA standards and PDF 2.0 inputs are outside this first conversion.
+Use an independent prepress validator on the saved copy before going to press.

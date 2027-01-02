@@ -1625,6 +1625,20 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("standards.pdfa")
             .with(schema(json!({ "doc": doc(), "level": { "type": "string", "enum": ["2b", "3b"], "description": "Default 2b." } }), &["doc"])),
+        t("pdfx_convert", "Save as PDF/X-4", "Export a new PDF/X-4 copy to an unused path. Choose a v2 or v4 printer ICC file (profile, up to 16 MiB) and optional printing condition name, or keep the existing PDF/X output intent. Preserves live transparency and colours. An absent TrimBox and ArtBox use the crop as trim. Refuses unsupported files or failed structural checks. Run an independent prepress validator before printing.")
+            .cmd("standards.pdfx-save")
+            .with(schema(
+                json!({ "doc": doc(), "path": { "type": "string" }, "level": { "type": "string", "enum": ["x4"] },
+                    "profile": path_arg(), "condition": { "type": "string" } }),
+                &["doc", "path"],
+            )),
+        t("pdfx_verify", "Verify PDF/X", "Standards ▸ Verify PDF/X compliance: the PDF/X-1a:2001, PDF/X-1a:2003, PDF/X-3:2002, PDF/X-3:2003 or PDF/X-4 (ISO 15930) rules the document breaks: rule id, where the rule is described, message, page and object, plus what the document declares. Without level, the level the document declares when it is one of these, otherwise PDF/X-4 (a declared PDF/X-4p, -5 or other level is checked as PDF/X-4). compliant means these checks found no problem; it is not a validator result (the result's note says so). Verification only; nothing is changed or fixed.")
+            .ro()
+            .cmd("standards.pdfx")
+            .with(schema(
+                json!({ "doc": doc(), "level": { "type": "string", "enum": ["x1a:2001", "x1a:2003", "x3:2002", "x3:2003", "x4"], "description": "Default: the declared level if it is one of these, otherwise x4." } }),
+                &["doc"],
+            )),
         t("print_readiness", "Print readiness", "Verification only. Reports effective image resolution where each image is drawn (not against the page size), page boxes and bleed past the trim, output intents, fonts that are not embedded, the PDF/A-2b structural result, and the first page whose drawing turns overprint on (or that this isn't proven when the bounded walk stopped short). Does not modify the document, embed fonts, invent a press profile, or check PDF/X. Fails, rather than reporting a clean result, on a document whose objects could not be read.")
             .ro()
             .with(schema(json!({ "doc": doc() }), &["doc"])),

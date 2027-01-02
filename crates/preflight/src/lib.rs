@@ -22,6 +22,8 @@
 //! returns what remains. It identifies the file as PDF/A in its XMP only when nothing remains;
 //! otherwise the catalog keeps the metadata it had. Fonts that aren't embedded can't be fixed
 //! here.
+//!
+//! [`pdfx::verify`] checks a document against PDF/X-1a, PDF/X-3 and PDF/X-4 (ISO 15930).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -31,6 +33,7 @@ pub mod icc;
 mod inks;
 mod intents;
 mod limits;
+pub mod pdfx;
 mod spot;
 mod trailer;
 mod transparency;
@@ -240,12 +243,14 @@ pub struct Declared {
     /// `pdfaid:part` and `pdfaid:conformance`, e.g. (2, "B").
     pub pdfa: Option<(u8, String)>,
     pub pdfua: Option<u8>,
+    /// The PDF/X version, e.g. "PDF/X-4": `GTS_PDFXVersion` from the document information or the
+    /// XMP metadata, and for PDF/X-1:2001 its conformance level ("PDF/X-1a:2001").
+    pub pdfx: Option<String>,
     /// Output intents' condition identifiers: every intent the document lists (each object
     /// once), each identifier cut to [`MAX_IDENTIFIER_BYTES`].
     pub output_intents: Vec<String>,
-    /// Whether the document declares PDF/X: an output intent of type `GTS_PDFX`, or a
-    /// `GTS_PDFXVersion` in its Info dictionary.
-    pub pdfx: bool,
+    /// Whether a PDF/X output intent is present, even without a version declaration.
+    pub pdfx_intent: bool,
 }
 
 const FORBIDDEN_ACTIONS: &[&[u8]] = &[
@@ -290,6 +295,7 @@ pub fn declared(doc: &Document) -> Declared {
         d.pdfa = part.map(|p| (p, conf.to_uppercase()));
         d.pdfua = xmp::identifier(&x, xmp::PDFUA_ID, "part").and_then(|p| p.parse().ok());
     }
+    d.pdfx = pdfx::declared_version(doc);
     let cat = catalog(doc);
     let list = cat.get(b"OutputIntents").map(|o| doc.resolve(o));
     if let Some(list) = list.as_deref().and_then(Object::as_array) {
@@ -299,7 +305,8 @@ pub fn declared(doc: &Document) -> Declared {
         let mut seen = std::collections::HashSet::new();
         for oi in list.iter().filter(|oi| oi.as_ref().is_none_or(|r| seen.insert(r))) {
             if let Some(od) = doc.resolve(oi).as_dict() {
-                d.pdfx |= od.name(b"S") == Some(&b"GTS_PDFX"[..]);
+                // The subtype may be held by reference, as the verifier reads it.
+                d.pdfx_intent |= od.get(b"S").is_some_and(|s| doc.resolve(s).as_name() == Some(b"GTS_PDFX"));
                 let id = od
                     .get(b"OutputConditionIdentifier")
                     .and_then(|v| {
@@ -317,7 +324,6 @@ pub fn declared(doc: &Document) -> Declared {
             }
         }
     }
-    d.pdfx |= info(doc, "GTS_PDFXVersion").is_some_and(|v| !v.trim().is_empty());
     d
 }
 
@@ -1270,7 +1276,12 @@ fn check_font(doc: &Document, d: &Dict, issue: &mut impl FnMut(&'static str, &'s
     let embedded = descriptor
         .map(|fd| doc.resolve(&fd))
         .and_then(|fd| fd.as_dict().cloned())
-        .is_some_and(|fd| fd.get(b"FontFile").is_some() || fd.get(b"FontFile2").is_some() || fd.get(b"FontFile3").is_some());
+        // The font program itself, a stream: a key that points at anything else embeds nothing.
+        .is_some_and(|fd| {
+            [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
+                .iter()
+                .any(|k| fd.get(k).is_some_and(|v| matches!(&*doc.resolve(v), Object::Stream(_))))
+        });
     if !embedded {
         // A font the document doesn't name gets a sentence of its own, rather than the word for
         // "a font" put where a name goes, which read badly even in English.
@@ -1310,12 +1321,17 @@ const MAX_ACTION_CHAIN: usize = 1024;
 /// `/Next` (ISO 32000-2 12.6.2: a dictionary or an array of them, which may be an object of its
 /// own). An action `/Next` refers to is an object of its own, checked and removed as one.
 fn chain_forbidden(doc: &Document, a: &Dict) -> Option<String> {
+    check_chain(doc, a, action_forbidden)
+}
+
+// PDF/A and PDF/X disagree on the actions they permit but share the same traversal limits.
+fn check_chain(doc: &Document, a: &Dict, check: fn(&Document, &Dict) -> Option<String>) -> Option<String> {
     let mut read = 0;
     let mut seen = std::collections::HashSet::new();
     // Objects `/Next` refers to (an action, or an array of them), each read once and borrowed:
     // one array shared by many chains is not copied per chain.
     let mut held: Vec<std::sync::Arc<Object>> = Vec::new();
-    if let Some(s) = walk_chain(doc, a, &mut read, &mut seen, &mut held) {
+    if let Some(s) = walk_chain(doc, a, check, &mut read, &mut seen, &mut held) {
         return Some(s);
     }
     while let Some(o) = held.pop() {
@@ -1335,7 +1351,7 @@ fn chain_forbidden(doc: &Document, a: &Dict) -> Option<String> {
             _ => continue,
         };
         for d in dicts {
-            if let Some(s) = walk_chain(doc, d, &mut read, &mut seen, &mut held) {
+            if let Some(s) = walk_chain(doc, d, check, &mut read, &mut seen, &mut held) {
                 return Some(s);
             }
         }
@@ -1358,6 +1374,7 @@ fn hold_referenced(doc: &Document, list: &[Object], seen: &mut std::collections:
 fn walk_chain(
     doc: &Document,
     a: &Dict,
+    check: fn(&Document, &Dict) -> Option<String>,
     read: &mut usize,
     seen: &mut std::collections::HashSet<ObjRef>,
     held: &mut Vec<std::sync::Arc<Object>>,
@@ -1368,7 +1385,7 @@ fn walk_chain(
         if *read > MAX_ACTION_CHAIN {
             return Some("too deeply chained".into());
         }
-        if let Some(s) = action_forbidden(doc, d) {
+        if let Some(s) = check(doc, d) {
             return Some(s);
         }
         match d.get(b"Next") {

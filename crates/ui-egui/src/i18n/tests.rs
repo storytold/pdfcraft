@@ -455,9 +455,10 @@ fn language_persists_and_invalid_input_keeps_current_language() {
 fn spanish_keeps_the_holes_in_what_the_engine_says() {
     needs_catalogs!();
     let es = Lang::from_code("es").expect("es registered");
-    let lists: [&[&str]; 5] = [
+    let lists: [&[&str]; 6] = [
         pdfcraft_engine::a11y::WORDINGS,
         pdfcraft_engine::pdfa::WORDINGS,
+        pdfcraft_engine::pdfx::WORDINGS,
         pdfcraft_engine::sign::pdf::WORDINGS,
         pdfcraft_engine::print::WORDINGS,
         pdfcraft_engine::field_table::WORDINGS,
@@ -659,10 +660,11 @@ fn english_keys() -> std::collections::BTreeSet<(String, String)> {
         }
     }
     pdfcraft_engine::catalog::TOOL_CATEGORIES.iter().for_each(|category| add(category.label));
-    let engine: [&[&str]; 9] = [
+    let engine: [&[&str]; 10] = [
         pdfcraft_engine::a11y::WORDINGS,
         pdfcraft_engine::a11y::REPORT_WORDS,
         pdfcraft_engine::pdfa::WORDINGS,
+        pdfcraft_engine::pdfx::WORDINGS,
         pdfcraft_engine::sign::pdf::WORDINGS,
         pdfcraft_engine::sign::pdf::kind::ALL,
         pdfcraft_engine::print::WORDINGS,
