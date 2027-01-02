@@ -692,7 +692,10 @@ fn apply_marks(doc: &mut Document, chosen: &[&Mark], keep: Option<[f64; 4]>, ima
     let mut remaining = overlay::MAX_BYTES;
     let overlays = groups
         .iter()
-        .map(|&(pi, page_marks)| overlay::content(page_marks, &mut remaining).map(|content| (pi, content)))
+        .map(|&(pi, page_marks)| {
+            let rotation = source_pages.get(pi).map_or(0, |page| page.rotation(doc));
+            overlay::content(page_marks, rotation, &mut remaining).map(|content| (pi, content))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     report.pages = by_page.len();
     localize_resources(doc, &by_page)?;
