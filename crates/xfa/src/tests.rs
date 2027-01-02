@@ -2508,6 +2508,53 @@ fn nested_width_less_subforms_lay_out_in_polynomial_time() {
     }
 }
 
+#[test]
+fn static_time_uses_the_template_without_losing_hidden_seconds() {
+    // Use the fixture's text widget as a departure time without any PDF actions.
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+      <subform name="form1"><subform name="page1"><field name="name">
+        <ui><dateTimeEdit/><picture>time{HH:MM}</picture></ui>
+        <format><picture>time{h:MM A}</picture></format><value><time/></value>
+      </field></subform></subform></template>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    let mut doc = Document::open(Arc::new(static_shell("<form1><page1><name>14:05:29Z</name></page1></form1>"))).unwrap();
+    let mut fields = static_fields("2:05 PM", false);
+    fields.truncate(1);
+    let read = |doc: &Document, fields: &[FieldDatum]| crate::data::read_values_with(doc, Some(&tpl), fields);
+    assert_eq!(read(&doc, &fields), [(fields[0].name.clone(), fields[0].data.clone())]);
+    assert!(!crate::data::write_datasets_with(&mut doc, Some(&tpl), &fields, None).unwrap().written);
+    fields[0].data = FieldData::Text("09:15".into());
+    assert!(crate::data::write_datasets_with(&mut doc, Some(&tpl), &fields, None).unwrap().written);
+    assert!(read_packets(&doc).unwrap().unwrap().xdp.contains("<name>09:15:00</name>"));
+    assert_eq!(read(&doc, &fields), [(fields[0].name.clone(), FieldData::Text("9:15 AM".into()))]);
+
+    let mut raw = Document::open(Arc::new(static_shell("<form1><page1><name>2:05 PM</name></page1></form1>"))).unwrap();
+    let raw_fields = static_fields("2:05 PM", false);
+    assert!(!crate::data::write_datasets_with(&mut raw, Some(&tpl), &raw_fields[..1], None).unwrap().written);
+
+    // Check an action on the sole child widget as well as a terminal action.
+    let mut aa = Dict::new();
+    aa.set(b"F", Object::Dict(Dict::new()));
+    let mut widget = Dict::new();
+    widget.set(b"Subtype", Object::name("Widget"));
+    widget.set(b"AA", Object::Dict(aa));
+    let child = doc.add(Object::Dict(widget));
+    doc.update_dict(fields[0].obj, |d| d.set(b"Kids", Object::Array(vec![Object::Ref(child)]))).unwrap();
+    assert_eq!(read(&doc, &fields), [(fields[0].name.clone(), FieldData::Text("09:15:00".into()))]);
+    doc.update_dict(fields[0].obj, |d| {
+        d.remove(b"Kids");
+    })
+    .unwrap();
+    // A widget's own format action takes precedence, even if its script isn't one we know.
+    doc.update_dict(fields[0].obj, |d| {
+        let mut aa = Dict::new();
+        aa.set(b"F", Object::Dict(Dict::new()));
+        d.set(b"AA", Object::Dict(aa));
+    })
+    .unwrap();
+    assert_eq!(read(&doc, &fields), [(fields[0].name.clone(), FieldData::Text("09:15:00".into()))]);
+}
+
 /// The static fixture's two fields, holding `name` and `agree`.
 fn static_fields(name: &str, agree: bool) -> Vec<FieldDatum> {
     vec![
