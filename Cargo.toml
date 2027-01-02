@@ -51,6 +51,8 @@ craft-rtf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0"
 craft-mime = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-csv = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-xml = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+# DXF tags and entities for the page-to-CAD export (pdfcraft-export).
+craft-dxf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-image-codecs = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-tiff = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-jpeg = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }

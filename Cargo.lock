@@ -1755,6 +1755,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-dxf"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=6dc4623c5cd93888bba2a22743e715eee46ae3df#6dc4623c5cd93888bba2a22743e715eee46ae3df"
+dependencies = [
+ "craft-codepage",
+ "encoding_rs",
+ "kurbo 0.13.1",
+ "log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-flags"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=6dc4623c5cd93888bba2a22743e715eee46ae3df#6dc4623c5cd93888bba2a22743e715eee46ae3df"
@@ -6884,6 +6896,7 @@ name = "pdfcraft-export"
 version = "0.24.0"
 dependencies = [
  "craft-docx",
+ "craft-dxf",
  "craft-html",
  "craft-markdown",
  "craft-mime",
@@ -6894,6 +6907,10 @@ dependencies = [
  "craft-zip",
  "flate2",
  "image",
+ "pdfcraft-content",
+ "pdfcraft-cos",
+ "pdfcraft-model",
+ "pdfcraft-testkit",
 ]
 
 [[package]]
