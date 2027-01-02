@@ -304,6 +304,7 @@ impl Edit {
             Edit::FixHairlines { .. } => Label::of("Fix hairlines"),
             Edit::RenameInk { .. } => Label::of("Rename ink"),
             Edit::AddAttachment { name, .. } => Label::with("Attach {name}", name.as_str()),
+            Edit::RemoveNamedIcons { .. } => Label::of("Remove named icons"),
             Edit::DeleteAttachment { key } => Label::with("Delete attachment {key}", key.as_str()),
             Edit::ConvertColours { .. } => Label::of("Convert colours"),
             Edit::ConvertSpotsToProcess { .. } => Label::of("Convert spots to process"),

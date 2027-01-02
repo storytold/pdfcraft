@@ -170,6 +170,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::FixHairlines { .. }
         | Edit::RenameInk { .. }
         | Edit::AddAttachment { .. }
+        | Edit::RemoveNamedIcons { .. }
         | Edit::DeleteAttachment { .. }
         | Edit::ConvertColours { .. }
         | Edit::ConvertSpotsToProcess { .. }
@@ -293,6 +294,52 @@ fn note_actions_dropped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf
         if count == 1 { "" } else { "s" },
         shown.join("; ")
     ));
+}
+
+/// Copy the flat AP tree so that other users of an indirect dictionary, array
+/// or appearance keep their original objects. Validate every key before writing.
+fn remove_named_icons(doc: &mut pdfcraft_cos::Document, keys: &std::collections::BTreeSet<String>) -> Result<(), EditError> {
+    use pdfcraft_cos::Object;
+    let invalid = || EditError::Invalid("removeIcon needs an unambiguous flat AP name tree".into());
+    let root = doc.root().ok_or_else(invalid)?;
+    let mut catalog = doc.get(root).as_dict().cloned().ok_or_else(invalid)?;
+    let mut names = doc.dict(catalog.get(b"Names").ok_or_else(invalid)?).ok_or_else(invalid)?;
+    let mut tree = doc.dict(names.get(b"AP").ok_or_else(invalid)?).ok_or_else(invalid)?;
+    if tree.contains(b"Kids") || keys.is_empty() {
+        return Err(invalid());
+    }
+    let array = doc.resolve(tree.get(b"Names").ok_or_else(invalid)?);
+    let pairs = array.as_array().ok_or_else(invalid)?;
+    let mut kept = Vec::new();
+    let mut missing = keys.clone();
+    // Bound repeated work even when many keys alias the same indirect string.
+    let mut budget = 1_048_576usize;
+    for pair in pairs.chunks(2) {
+        let [key, _] = pair else { return Err(invalid()) };
+        let resolved = doc.resolve(key);
+        let Object::String(s) = &*resolved else { return Err(invalid()) };
+        budget = budget.checked_sub(s.bytes.len() + 1).ok_or_else(invalid)?;
+        let name = s.to_text();
+        if !keys.contains(&name) {
+            kept.extend_from_slice(pair);
+        } else if !missing.remove(&name) {
+            return Err(invalid());
+        }
+    }
+    if !missing.is_empty() {
+        return Err(EditError::Invalid("removeIcon could not find every named icon".into()));
+    }
+    if kept.is_empty() {
+        names.remove(b"AP");
+    } else {
+        // A root node carries no Limits. Old endpoints may have been removed.
+        tree.remove(b"Limits");
+        tree.set(b"Names".to_vec(), Object::Array(kept));
+        names.set(b"AP".to_vec(), Object::Dict(tree));
+    }
+    catalog.set(b"Names".to_vec(), Object::Dict(names));
+    doc.set(root, Object::Dict(catalog));
+    Ok(())
 }
 
 /// Up to the first five of `names`, quoted and joined, then how many more there are.
@@ -875,6 +922,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::AddAttachment { name, bytes, description, mime } => {
             pdfcraft_organize::add_attachment(doc, name, bytes, description.as_deref(), mime.as_deref(), cx.date.as_deref())?;
         }
+        Edit::RemoveNamedIcons { keys } => remove_named_icons(doc, keys)?,
         Edit::DeleteAttachment { key } => pdfcraft_organize::delete_attachment(doc, key)?,
         Edit::ConvertColours { pages, settings } => {
             let mut recolour = |doc: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, t: pdfcraft_edit::ColourTarget| {

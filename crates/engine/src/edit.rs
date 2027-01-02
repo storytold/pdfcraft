@@ -439,6 +439,10 @@ pub enum Edit {
         description: Option<String>,
         mime: Option<String>,
     },
+    /// Unregister named appearances without removing the artwork used by buttons.
+    RemoveNamedIcons {
+        keys: std::collections::BTreeSet<String>,
+    },
     /// Remove the document-level attachment whose name-tree key is `key`.
     DeleteAttachment {
         key: String,

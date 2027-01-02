@@ -436,6 +436,8 @@ pub struct Outcome {
     /// The messages the script showed, in order.
     pub alerts: Vec<Message>,
     pub console: Vec<String>,
+    /// Document icon keys requested for removal, before host permission checks.
+    pub removed_icons: std::collections::BTreeSet<String>,
     pub requests: Vec<Request>,
     /// The script's error (syntax error, exception, or a limit reached), if it failed.
     pub error: Option<String>,
