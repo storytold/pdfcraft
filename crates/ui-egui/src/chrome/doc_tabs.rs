@@ -76,6 +76,10 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
                 }
                 drag.keys.iter().all(|k| matches!(k, StripTab::View(_)))
             });
+        #[cfg(not(target_arch = "wasm32"))]
+        if place == Place::Main && app.views.len() > 1 {
+            strip = strip.tear_off();
+        }
         if let Some(selected) = selected.clone() {
             strip = strip.shown(selected);
         }
@@ -104,6 +108,21 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let Ok(output) = shown else { return };
     let group_rects = paint_group_overlays(app, ui, &output.tab_rects);
     let response = output.response.response.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    if place == Place::Main
+        && app.views.len() > 1
+        && let Some(torn) = &output.torn_off
+        && torn.pointer.x >= response.rect.left()
+        && (torn.pointer.y < response.rect.top() - 15.0 || torn.pointer.y > response.rect.bottom() + 15.0)
+    {
+        for key in &torn.keys {
+            if let StripTab::View(view_key) = *key
+                && let Some(doc_id) = app.tab_with_key(view_key).and_then(|idx| app.views.get(idx)).map(|v| v.id)
+            {
+                app.detach_tab(doc_id);
+            }
+        }
+    }
     handle_strip_output(app, ui, place, &entries, output);
     show_group_editor(app, ui, place, &seen_groups, &group_rects);
     show_tab_context_menu(app, ui, place, &response);
@@ -115,6 +134,9 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
 
     for index in app.tabs_in(place) {
         let Some(view) = app.views.get(index) else { continue };
+        if view.detached {
+            continue;
+        }
         if let Some(gid) = view.group {
             if seen_groups.insert(gid)
                 && let Some(g) = app.group(gid)
@@ -556,6 +578,18 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
         }
         if MenuItem::new(tl!("Split down").to_string()).show(ui).ran {
             chosen = Some(Action::Split { tab, down: true });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(id) = doc {
+            let can_detach = app.views.len() > 1;
+            let mut item = MenuItem::new(tl!("Move to New Window").to_string()).enabled(can_detach);
+            if !can_detach {
+                let why = tl!("Cannot detach the only open document");
+                item = item.tooltip(craft::ui::contract::TooltipSpec::new(why).disabled_text(why));
+            }
+            if item.show(ui).ran {
+                chosen = Some(Action::Detach(id));
+            }
         }
         Divider::horizontal().show(ui);
         if MenuItem::new(reveal_label.clone()).enabled(CAN_REVEAL && path.is_some()).show(ui).ran

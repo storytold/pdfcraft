@@ -236,6 +236,11 @@ impl PdfCraftApp {
         self.try_apply_edit(ctx, edit).is_ok()
     }
 
+    /// Apply an edit to a specific document view. Returns `true` on success; failures are shown.
+    pub fn apply_edit_to(&mut self, ctx: &egui::Context, i: usize, edit: Edit) -> bool {
+        self.try_apply_edit_at(ctx, i, edit).is_ok()
+    }
+
     /// [`Self::apply_edit`], returning why it failed (already shown to the user).
     fn try_apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
         let Some((i, _)) = self.active_ids() else { return Err(pdfcraft_engine::EditError::NoDocument) };
@@ -243,7 +248,7 @@ impl PdfCraftApp {
     }
 
     /// Apply an edit to the document of tab `i`, which need not be the active one (the old half
-    /// of a side-by-side comparison), returning why it failed (already shown to the user).
+    /// of a side-by-side comparison, or a detached window), returning why it failed (already shown to the user).
     fn try_apply_edit_at(&mut self, ctx: &egui::Context, i: usize, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
         let Some(id) = self.views.get(i).map(|v| v.id) else { return Err(pdfcraft_engine::EditError::NoDocument) };
         // Taken whatever happens to this edit, so it never carries over to another.
@@ -440,24 +445,37 @@ impl PdfCraftApp {
         }
     }
 
-    /// Undo the last change: to the Combine files list while its tab shows, else the document.
-    pub fn undo(&mut self, ctx: &egui::Context) {
+    /// Undo the last change to the document shown in tab `view_index`.
+    pub fn undo_in(&mut self, ctx: &egui::Context, view_index: usize) {
         // While a polygon, cloud or run of connected lines is being drawn, Undo takes back its
         // last point instead of the last finished edit.
-        if let Some((i, _)) = self.active_ids()
-            && self.views[i].session.comments.tool.undo_point()
-        {
+        if self.views.get_mut(view_index).is_some_and(|v| v.session.comments.tool.undo_point()) {
             return;
         }
+        if !self.undo_in_page_box_for(view_index) {
+            if self.views.get(view_index).is_some_and(|v| v.session.comments.panel.editing.as_ref().is_some_and(|e| e.1 > 0)) {
+                self.views[view_index].session.comments.panel.editing = None;
+            }
+            self.history_step_for(ctx, view_index, true);
+        }
+    }
+
+    /// Redo the last undone change to the document shown in tab `view_index`.
+    pub fn redo_in(&mut self, ctx: &egui::Context, view_index: usize) {
+        if !self.redo_in_page_box_for(view_index) {
+            if self.views.get(view_index).is_some_and(|v| v.session.comments.panel.editing.as_ref().is_some_and(|e| e.1 > 0)) {
+                self.views[view_index].session.comments.panel.editing = None;
+            }
+            self.history_step_for(ctx, view_index, false);
+        }
+    }
+
+    /// Undo the last change: to the Combine files list while its tab shows, else the document.
+    pub fn undo(&mut self, ctx: &egui::Context) {
         if self.combine_showing() {
             self.combine_history_step(ctx, true);
-        } else if !self.undo_in_page_box() {
-            if let Some((i, _)) = self.active_ids()
-                && self.views[i].session.comments.panel.editing.as_ref().is_some_and(|e| e.1 > 0)
-            {
-                self.views[i].session.comments.panel.editing = None;
-            }
-            self.history_step(ctx, true);
+        } else if let Some(i) = self.active {
+            self.undo_in(ctx, i);
         }
     }
 
@@ -465,8 +483,8 @@ impl PdfCraftApp {
     /// yet: the box takes the step, as it does for the key, one step of its typing at a time.
     /// Applying the typing first was a new edit, which dropped the document's Redo, and then the
     /// typing was taken back all at once. True when the box took the step.
-    fn undo_in_page_box(&mut self) -> bool {
-        let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
+    fn undo_in_page_box_for(&mut self, view_index: usize) -> bool {
+        let Some(view) = self.views.get_mut(view_index) else { return false };
         if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.has_unsaved_text()) {
             let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Undo);
             if stepped {
@@ -483,13 +501,8 @@ impl PdfCraftApp {
     pub fn redo(&mut self, ctx: &egui::Context) {
         if self.combine_showing() {
             self.combine_history_step(ctx, false);
-        } else if !self.redo_in_page_box() {
-            if let Some((i, _)) = self.active_ids()
-                && self.views[i].session.comments.panel.editing.as_ref().is_some_and(|e| e.1 > 0)
-            {
-                self.views[i].session.comments.panel.editing = None;
-            }
-            self.history_step(ctx, false);
+        } else if let Some(i) = self.active {
+            self.redo_in(ctx, i);
         }
     }
 
@@ -497,8 +510,8 @@ impl PdfCraftApp {
     /// the box's, as the key's is. What Undo took back in the box comes back; typing the page
     /// doesn't have yet stays as it is, since applying it first is a new edit, which drops the
     /// document's Redo. True when the box took the step.
-    fn redo_in_page_box(&mut self) -> bool {
-        let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
+    fn redo_in_page_box_for(&mut self, view_index: usize) -> bool {
+        let Some(view) = self.views.get_mut(view_index) else { return false };
         if let Some(ed) = view.session.line_editor.as_mut() {
             let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Redo);
             if stepped {
@@ -512,8 +525,8 @@ impl PdfCraftApp {
         false
     }
 
-    fn history_step(&mut self, ctx: &egui::Context, undo: bool) {
-        let Some((i, id)) = self.active_ids() else { return };
+    fn history_step_for(&mut self, ctx: &egui::Context, i: usize, undo: bool) {
+        let Some(id) = self.views.get(i).map(|v| v.id) else { return };
         if !self.close_text_editors(ctx, i, id) {
             return;
         }
@@ -630,6 +643,29 @@ impl PdfCraftApp {
         })
     }
 
+    /// Apply any edit view `i` queued this frame (used by detached windows).
+    /// Returns false when a field, added-text draft or Fill & Sign placement refused queued typing.
+    pub fn process_pending_edits_for(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
+        let (own, landed, scroll_refused) = self.apply_queued_edit(ctx, i);
+        let applied = own && !scroll_refused;
+        if let Some(v) = self.views.get_mut(i) {
+            v.session.forms.settle_quietly = false;
+        }
+        if queued
+            && !landed
+            && let Some(view) = self.views.get_mut(i)
+        {
+            view.session.forms.triggers.retain(|(_, t)| *t != pdfcraft_engine::FieldTrigger::MouseUp);
+        }
+        self.run_focus_scripts(ctx, i);
+        self.run_field_triggers(ctx, i);
+        if let Some((at, files)) = self.views.get_mut(i).and_then(|v| v.dropped_files.take()) {
+            self.insert_dropped(ctx, files, at);
+        }
+        applied
+    }
+
     /// Apply any edit a view queued this frame (organize toolbar, keys).
     /// Returns false when a field, added-text draft or Fill & Sign placement refused queued typing (see
     /// [`Self::apply_queued_edit`]).
@@ -710,7 +746,7 @@ impl PdfCraftApp {
             Some(crate::canvas::ViewAction::CameraRotate { clockwise }) => {
                 if let Some(done) = self.views.get(i).and_then(|v| v.session.camera_done) {
                     let degrees = if clockwise { 90 } else { -90 };
-                    if self.apply_edit(ctx, Edit::RotatePages { pages: vec![done.page], degrees })
+                    if self.apply_edit_to(ctx, i, Edit::RotatePages { pages: vec![done.page], degrees })
                         && let Some(d) = self.views.get_mut(i).and_then(|v| v.session.camera_done.as_mut())
                     {
                         d.turns += degrees;
@@ -1020,7 +1056,7 @@ impl PdfCraftApp {
         }
     }
 
-    /// Make the active document say what its form shows (#166): apply an edit still queued on
+    /// Make tab `view_index` say what its form shows (#166): apply an edit still queued on
     /// its tab, then commit the text in a field's open editor, which otherwise commits only on
     /// Enter, Tab or clicking away (the editor closes, as clicking away would), then run the
     /// XFA enter and exit scripts of a focus move whose scripts haven't run yet (closing the
@@ -1032,8 +1068,8 @@ impl PdfCraftApp {
     /// must stop: nothing is saved, printed or exported behind the refusal. A value the field's
     /// format refuses stays in the open editor, to be fixed; one its validate action rejects is
     /// dropped and the field keeps its value (see [`Self::apply_queued_edit`]).
-    pub(crate) fn commit_form_typing(&mut self, ctx: &egui::Context) -> bool {
-        let Some((i, id)) = self.active_ids() else { return true };
+    pub fn commit_form_typing_in(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let Some(id) = self.views.get(i).map(|v| v.id) else { return true };
         let (applied, _, scroll_refused) = self.apply_queued_edit(ctx, i);
         if !applied || scroll_refused {
             return false;
@@ -1050,7 +1086,7 @@ impl PdfCraftApp {
         if let Some(view) = self.views.get_mut(i) {
             view.session.forms.focus = None;
         }
-        match self.try_apply_edit(ctx, edit) {
+        match self.try_apply_edit_at(ctx, i, edit) {
             Ok(()) => {
                 // The editor closed: the field's exit runs now, unless its change just ran it.
                 self.run_focus_scripts(ctx, i);
@@ -1068,6 +1104,11 @@ impl PdfCraftApp {
             view.session.forms.focus = Some(draft);
         }
         false
+    }
+
+    /// Make the active document say what its form shows (#166).
+    pub(crate) fn commit_form_typing(&mut self, ctx: &egui::Context) -> bool {
+        self.active.is_none_or(|i| self.commit_form_typing_in(ctx, i))
     }
 
     /// XFA enter and exit scripts for where the focus went on tab `i` since it was last looked at,
@@ -1728,7 +1769,7 @@ impl PdfCraftApp {
     ///
     /// Each tab of the document holds typing of its own (split view). The tab in use stays active
     /// when the others have been committed.
-    pub(crate) fn commit_typing_in(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId) -> bool {
+    pub fn commit_typing_in(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId) -> bool {
         let keep = self.active_ids().filter(|(_, active)| *active == id).and_then(|(i, _)| self.views.get(i)).map(|v| v.pane.key);
         // A prior tab can run scripts that reorder the list before this tab's pick is applied.
         let tabs: Vec<_> = self
@@ -1780,7 +1821,9 @@ impl PdfCraftApp {
             Some(c)
         });
         if let Some(c) = blocked {
-            self.active = Some(i);
+            if !self.views.get(i).is_some_and(|v| v.detached) {
+                self.active = Some(i);
+            }
             self.notify(crate::content_ui::undrawable_message(c));
             return false;
         }
@@ -1796,18 +1839,23 @@ impl PdfCraftApp {
             if !typing {
                 return true;
             }
-            self.active = Some(i);
+            if !self.views.get(i).is_some_and(|v| v.detached) {
+                self.active = Some(i);
+            }
         }
         let Some(key) = self.views.get(i).map(|v| v.pane.key) else { return true };
-        if !self.commit_form_typing(ctx) {
+        let detached = self.views.get(i).is_some_and(|v| v.detached);
+        let form_ok = if detached { self.commit_form_typing_in(ctx, i) } else { self.commit_form_typing(ctx) };
+        if !form_ok {
             return false;
         }
         // The form's scripts can bring another document forward (a check box's click opening an
         // attached PDF): the open text boxes still belong to this tab.
         let Some(i) = self.tab_with_key(key) else { return false };
+        let detached = self.views.get(i).is_some_and(|v| v.detached);
         let committed = self.commit_open_fill_text(ctx, i, id) && self.commit_open_text_edits(ctx, i, id);
-        if !committed && !self.is_active_document(id) {
-            // `apply_typed_text` refused: show the box that still holds the text.
+        if !committed && !detached && !self.is_active_document(id) {
+            // `apply_typed_text_in` refused: show the box that still holds the text.
             self.active = Some(i);
             self.notify_tr("The form's scripts switched to another document, so your text was not added. It is still in its box: try again.");
         }
@@ -1818,10 +1866,15 @@ impl PdfCraftApp {
         self.active_ids().is_some_and(|(_, active)| active == id)
     }
 
-    /// [`Self::apply_edit`] for text typed in document `id`: refused when another document is
-    /// active, which would get the text instead (#10970). The caller keeps the text in its box.
-    fn apply_typed_text(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId, edit: Edit) -> bool {
-        self.is_active_document(id) && self.apply_edit(ctx, edit)
+    /// [`Self::apply_edit`] for text typed in tab `i` of document `id`: for a docked tab,
+    /// refused when another document is active, which would get the text instead (#10970).
+    /// A detached tab applies directly to its own view without changing the main window's active tab.
+    fn apply_typed_text_in(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId, edit: Edit) -> bool {
+        if self.views.get(i).is_some_and(|v| v.detached) {
+            self.apply_edit_to(ctx, i, edit)
+        } else {
+            self.is_active_document(id) && self.apply_edit(ctx, edit)
+        }
     }
 
     /// The Edit a PDF ▸ Text boxes (new text, and a paragraph open for editing) commit on
@@ -1835,8 +1888,8 @@ impl PdfCraftApp {
         let (draft, select_added, editor) = (view.session.content.draft.clone(), view.session.content.select_added, view.session.line_editor.clone());
         let added = view.session.content.finish_draft(doc.added());
         let paragraph = view.session.line_editor.take_if(|ed| ed.has_changes()).and_then(crate::edit_text_ui::finished_edit);
-        let added_ok = added.is_none_or(|edit| self.apply_typed_text(ctx, id, edit));
-        let paragraph_ok = paragraph.is_none_or(|edit| self.apply_typed_text(ctx, id, edit));
+        let added_ok = added.is_none_or(|edit| self.apply_typed_text_in(ctx, i, id, edit));
+        let paragraph_ok = paragraph.is_none_or(|edit| self.apply_typed_text_in(ctx, i, id, edit));
         if let Some(view) = self.views.get_mut(i) {
             if !added_ok {
                 (view.session.content.draft, view.session.content.select_added) = (draft, select_added);
@@ -1862,7 +1915,7 @@ impl PdfCraftApp {
         let rotation = self.session.get(id).map_or(0, |doc| crate::comments::page_rotation(&doc.info, tb.page));
         let look = crate::fill_sign::TypedLook { color: tb.color, border: tb.border };
         let edit = crate::fill_sign::typed_with(tb.page, tb.at, &tb.text, tb.size, rotation, &author, look);
-        if self.apply_typed_text(ctx, id, edit) {
+        if self.apply_typed_text_in(ctx, i, id, edit) {
             if let Some(view) = self.views.get_mut(i) {
                 view.session.fill_text = None;
             }

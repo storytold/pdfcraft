@@ -212,6 +212,8 @@ pub struct DocView {
     pub close_requested: bool,
     /// A historical snapshot of another document (see [`Snapshot`]): `None` for real documents.
     pub snapshot: Option<Snapshot>,
+    /// Whether this document tab has been detached into its own window (view.multiple-windows).
+    pub detached: bool,
     /// Baseline bytes of an imported image document used to detect user edits independently of undo history (#4942).
     pub(crate) imported_image_baseline: Option<std::sync::Arc<Vec<u8>>>,
     /// Cached dirty state for an imported image baseline: `(generation, dirty)`.
@@ -682,6 +684,7 @@ impl DocView {
             disk_changed: false,
             close_requested: false,
             snapshot: None,
+            detached: false,
             imported_image_baseline: None,
             imported_image_dirty: std::cell::Cell::new(None),
             back: Vec::new(),
@@ -773,6 +776,7 @@ impl DocView {
         fresh.warn_notice_dismissed = std::mem::take(&mut self.warn_notice_dismissed);
         fresh.snapshot = self.snapshot.clone();
         fresh.close_requested = self.close_requested;
+        fresh.detached = self.detached;
         // What the document asked to hide, and what is hidden now (F8), belong to the tab.
         fresh.interface = self.interface;
         // Still presenting, with the display to go back to on leaving.
