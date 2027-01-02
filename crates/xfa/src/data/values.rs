@@ -324,7 +324,10 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         let value = match &f.data {
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
             FieldData::Text(_) if let Some(choice) = static_choice(doc, f, tpl, &som) => {
-                let shown = choice.item_values.iter().position(|code| code == text).and_then(|i| choice.items.get(i));
+                // The exact text first (two codes may differ only by outer spaces), then the text
+                // without the indentation other tools put around a value.
+                let by_code = |wanted: &str| choice.item_values.iter().position(|code| code == wanted);
+                let shown = by_code(text).or_else(|| by_code(text.trim())).and_then(|i| choice.items.get(i));
                 FieldData::Text(shown.map_or(text, String::as_str).to_owned())
             }
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {

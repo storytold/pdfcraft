@@ -2501,6 +2501,10 @@ fn static_choice_uses_template_codes_only_for_a_matching_label_list() {
     }
     saved.update_dict(obj, |d| d.set(b"Ff".to_vec(), Object::Int(0))).unwrap();
     assert_eq!(value(&saved), FieldData::Text("Japan".into()));
+    // Data another tool indented still names its option.
+    write_data_value(&mut saved, &som_to_path("form1[0].page1[0].name[0]"), "\n  JP\n  ").unwrap();
+    assert_eq!(value(&saved), FieldData::Text("Japan".into()));
+    write_data_value(&mut saved, &som_to_path("form1[0].page1[0].name[0]"), "JP").unwrap();
     saved
         .update_dict(parent, |d| {
             d.remove(b"Ff");
