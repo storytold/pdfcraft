@@ -265,14 +265,12 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     // embedded fields share one text budget as they did paragraph by paragraph.
     let mut embed_left = MAX_EMBEDDED;
     let paragraphs: Vec<Vec<Word>> = rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left)).collect();
-    // A negative textIndent is a hanging indent: the first line starts left of the others. It
-    // never starts left of the box, so the others move in to make room, as other viewers lay
-    // such labels out; never so far that a line after the first has no room for the widest
-    // glyph, however wide the hang.
+    // Keep room for the widest glyph on continuation lines, even for an oversized hang.
     let widest = paragraphs.iter().flatten().map(widest_glyph).fold(1.0, f64::max);
-    let hang = (-para.text_indent).min((rect.w - para.margin_right - widest).max(0.0));
-    let (margin_left, first_indent) = indents(para, hang);
-    let avail = (rect.w - margin_left - para.margin_right).max(1.0);
+    let end = if para.rtl { para.margin_left } else { para.margin_right };
+    let hang = (-para.text_indent).min((rect.w - end - widest).max(0.0));
+    let (left, right, first_indent) = indents(para, hang);
+    let avail = (rect.w - left - right).max(1.0);
     let mut lines: Vec<(Line, Option<HAlign>)> = Vec::new();
     let mut total = 0.0;
     for (pi, (p, ws)) in rich.paragraphs.iter().zip(paragraphs).enumerate() {
@@ -353,7 +351,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             }
         }
         let used = (line.width - trailing).max(0.0);
-        let mut x = rect.x + margin_left + indent;
+        let mut x = rect.x + left + if para.rtl { 0.0 } else { indent };
         x += match align.unwrap_or(para.h_align) {
             HAlign::Left | HAlign::Justify => 0.0,
             HAlign::Center => ((avail - indent - used) / 2.0).max(0.0),
@@ -388,11 +386,11 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
 pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&str, usize) -> String) -> f64 {
     // Unwrapped, every line is a paragraph's first line; the hang is as wide as asked, since the
     // box will be as wide as this.
-    let (margin_left, first_indent) = indents(para, -para.text_indent);
+    let (left, right, first_indent) = indents(para, -para.text_indent);
     let mut embed_left = MAX_EMBEDDED;
     let widest =
         rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left).iter().map(|w| w.width).sum::<f64>()).fold(0.0, f64::max);
-    (margin_left + first_indent + widest + para.margin_right).max(0.0)
+    (left + first_indent + widest + right).max(0.0)
 }
 
 /// The width of the widest glyph `w` draws (spaces draw nothing).
@@ -420,17 +418,17 @@ fn char_clusters(s: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The left margin of a paragraph's lines and where its first line starts from them, for a
-/// hanging indent of `hang` (the negative textIndent, as far as the box allows): the first line
-/// never starts left of the box, so the other lines move in to make room.
-/// Without a negative textIndent the margins are as given (a negative marginLeft still moves
-/// every line left) and the first line's indent is the textIndent, at least 0.
-fn indents(para: &Para, hang: f64) -> (f64, f64) {
-    if para.text_indent >= 0.0 || para.text_indent.is_nan() {
-        return (para.margin_left, para.text_indent.max(0.0));
+/// Physical margins and first-line indent. For a hanging indent, move the start margin
+/// in only as far as needed to keep the first line inside the box.
+fn indents(para: &Para, hang: f64) -> (f64, f64, f64) {
+    let (mut left, mut right) = (para.margin_left, para.margin_right);
+    let mut indent = para.text_indent.max(0.0);
+    if para.text_indent < 0.0 {
+        let start = if para.rtl { &mut right } else { &mut left };
+        *start = start.max(hang);
+        indent = para.text_indent.max(-*start);
     }
-    let margin_left = para.margin_left.max(hang);
-    (margin_left, para.text_indent.max(-margin_left))
+    (left, right, indent)
 }
 
 /// Height `rich` needs at `width` (for boxes without an explicit height).

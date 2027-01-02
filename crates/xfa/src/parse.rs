@@ -219,9 +219,24 @@ fn parse_font(n: Option<XmlNode>) -> FontSpec {
     }
 }
 
-fn parse_para(n: Option<XmlNode>) -> ParaSpec {
-    let Some(n) = n else { return ParaSpec::default() };
+/// Only the paragraph start edge is inferred here. Glyph order and shaping are separate.
+fn locale_rtl(locale: &str) -> Option<bool> {
+    let mut parts = locale.trim().split(['-', '_']);
+    let language = parts.next()?;
+    if !matches!(language.len(), 2 | 3) || !language.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    if let Some(script) = parts.next().filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic())) {
+        return Some(matches!(script.to_ascii_lowercase().as_str(), "arab" | "hebr" | "thaa" | "syrc" | "nkoo" | "adlm"));
+    }
+    Some(matches!(language.to_ascii_lowercase().as_str(), "ar" | "he" | "iw" | "fa" | "ur" | "ps" | "dv" | "yi"))
+}
+
+fn parse_para(container: XmlNode) -> ParaSpec {
+    let rtl = container.attribute("locale").and_then(locale_rtl);
+    let Some(n) = child(container, "para") else { return ParaSpec { rtl, ..ParaSpec::default() } };
     ParaSpec {
+        rtl,
         h_align: HAlign::parse(n.attribute("hAlign")),
         v_align: VAlign::parse(n.attribute("vAlign")),
         line_height: attr_measure(n, "lineHeight").filter(|v| *v > 0.0),
@@ -285,7 +300,7 @@ fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
         margin: parse_margin(child(n, "margin")),
         border: parse_border(child(n, "border")),
         font: parse_font(child(n, "font")),
-        para: parse_para(child(n, "para")),
+        para: parse_para(n),
         col_span: n.attribute("colSpan").and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64),
         traversal: parse_traversal(child(n, "traversal")),
     }
@@ -774,8 +789,12 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
     Value::Empty
 }
 
-fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Caption> {
-    let n = n?;
+fn parse_caption(field: XmlNode, warnings: &mut Vec<String>) -> Option<Caption> {
+    let n = child(field, "caption")?;
+    // The label inherits the surrounding paragraph, but the field's own
+    // locale also sets its start edge unless the label overrides it.
+    let mut para = parse_para(n);
+    para.rtl = para.rtl.or_else(|| field.attribute("locale").and_then(locale_rtl));
     Some(Caption {
         placement: match n.attribute("placement") {
             Some("right") => Placement::Right,
@@ -790,7 +809,7 @@ fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Capti
         presence: Presence::parse(n.attribute("presence")),
         value: parse_value(child(n, "value"), warnings),
         font: parse_caption_font(child(n, "font")),
-        para: parse_para(child(n, "para")),
+        para,
     })
 }
 
@@ -900,7 +919,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
         multiline,
         no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),
-        caption: parse_caption(child(n, "caption"), warnings),
+        caption: parse_caption(n, warnings),
         value: parse_value(value_el, warnings),
         items,
         item_values,

@@ -796,6 +796,65 @@ fn line_starts(text: &str, w: f64, para: &str) -> Vec<f64> {
     lines.into_iter().map(|(_, x)| x - 36.0).collect()
 }
 
+#[test]
+fn a_caption_follows_the_fields_locale_without_taking_its_paragraph() {
+    let start = |parent: &str, local: &str, caption: &str| {
+        let body = format!(
+            r#"<field name="code" w="2in" h="0.4in" {local}>
+            <ui><textEdit/></ui><para hAlign="center"/>
+            <caption reserve="1in">{caption}<value><text>Code</text></value></caption></field>"#
+        );
+        let form = layout_xml(&one_area_form(parent, &body)).unwrap();
+        form.pages[0]
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text(s) if s.text == "Code" => Some(s.x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let hebrew = r#"locale="he-IL""#;
+    let left = start("", "", "");
+    let right = start(hebrew, "", "");
+    assert!(right > left);
+    assert_eq!(start("", hebrew, ""), right);
+    assert_eq!(start(hebrew, r#"locale="en_US""#, ""), left);
+    assert_eq!(start("", hebrew, r#"<para hAlign="left"/>"#), left);
+}
+
+#[test]
+fn locale_sets_the_paragraph_start_unless_alignment_is_explicit() {
+    // Equal-width words on separate lines make their start and end edges comparable.
+    let starts = |parent: &str, local: &str, para: &str| {
+        let body = format!(r#"<draw w="36pt" h="1in" {local}><font size="10pt"/><para {para}/><value><text>ABC ABC</text></value></draw>"#);
+        let form = layout_xml(&one_area_form(parent, &body)).unwrap();
+        let xs: Vec<_> = form.pages[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Text(s) => Some(s.x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(xs.len(), 2);
+        (xs[0], xs[1])
+    };
+    let arabic = r#"locale="ar_SA""#;
+    let left = starts("", "", "");
+    let right = starts(arabic, "", "");
+    assert!(right.0 > left.0);
+    assert_eq!(starts("", r#"locale="he-IL""#, ""), right);
+    assert_eq!(starts(arabic, r#"locale="en_US""#, ""), left);
+    assert_eq!(starts(arabic, "", r#"hAlign="left""#), left);
+    assert_eq!(starts(arabic, r#"locale="ar-Latn""#, ""), left);
+    assert_eq!(starts("", r#"locale="az-Arab""#, ""), right);
+    let first = starts(arabic, "", r#"textIndent="8pt""#);
+    assert!(first.0 < first.1 && first.1 == right.1);
+    let hanging = starts(arabic, "", r#"textIndent="-8pt""#);
+    assert!(hanging.0 > hanging.1 && hanging.0 == right.0);
+}
+
 /// A negative textIndent hangs the first line: it starts left of the others, never left of the
 /// box, and the other lines move in by the hang. A positive indent still moves only the first line.
 #[test]

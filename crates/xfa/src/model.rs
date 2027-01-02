@@ -296,6 +296,8 @@ impl Anchor {
 /// Paragraph properties as written on an element; `None` inherits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParaSpec {
+    /// Inline start edge from the container locale, inherited when absent.
+    pub rtl: Option<bool>,
     pub h_align: Option<HAlign>,
     pub v_align: Option<VAlign>,
     pub line_height: Option<f64>,
@@ -308,6 +310,9 @@ pub struct ParaSpec {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Para {
+    pub rtl: bool,
+    /// An inherited hAlign still takes precedence when a descendant changes locale.
+    pub explicit_align: bool,
     pub h_align: HAlign,
     pub v_align: VAlign,
     /// `None`: 1.15 × the font size.
@@ -321,8 +326,18 @@ pub struct Para {
 
 impl Para {
     pub fn apply(&self, spec: &ParaSpec) -> Para {
+        let rtl = spec.rtl.unwrap_or(self.rtl);
+        let default_align = if self.explicit_align {
+            self.h_align
+        } else if rtl {
+            HAlign::Right
+        } else {
+            HAlign::Left
+        };
         Para {
-            h_align: spec.h_align.unwrap_or(self.h_align),
+            rtl,
+            explicit_align: self.explicit_align || spec.h_align.is_some(),
+            h_align: spec.h_align.unwrap_or(default_align),
             v_align: spec.v_align.unwrap_or(self.v_align),
             line_height: spec.line_height.or(self.line_height),
             margin_left: spec.margin_left.unwrap_or(self.margin_left),
