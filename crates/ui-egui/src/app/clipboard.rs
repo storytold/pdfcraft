@@ -1,6 +1,6 @@
 use craft::host::queue::Priority;
 // PLAN: needs the `platform-clipboard` feature on the `craft` dependency in crates/ui-egui/Cargo.toml (owner: pdf-hub-w1); `craft::platform::clipboard` exists only with it
-use craft::platform::clipboard::{CLIPBOARD_FAILED, ClipboardImage, Flavor, HTML, RGBA8, TEXT};
+use craft::platform::clipboard::{CLIPBOARD_FAILED, ClipboardImage, Flavor, HTML, RGBA8, TEXT, Written};
 
 #[cfg(target_os = "linux")]
 mod wayland;
@@ -145,6 +145,20 @@ impl PdfCraftApp {
                 self.notify(why);
                 false
             }
+        }
+    }
+
+    /// Writes `image` to the clipboard. A write that lands supersedes a whole-document text copy
+    /// still being read; one that fails, or is fenced off from the user's clipboard, leaves it.
+    pub(crate) fn put_image(&mut self, image: &ClipboardImage) -> Result<(), String> {
+        let written = self.clipboard.write_image(image);
+        match self.wrote_to_clipboard(written) {
+            Ok(Written::Written) => {
+                self.cancel_text_copies();
+                Ok(())
+            }
+            Ok(Written::Fenced) => Ok(()),
+            Err(e) => Err(e.to_string()),
         }
     }
 

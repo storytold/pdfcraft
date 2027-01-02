@@ -801,19 +801,35 @@ fn fox_pdf(annots: &[&str]) -> Vec<u8> {
 
 /// [`fox_pdf`] with `body` as the first two pages' content.
 fn fox_pdf_of(body: &str, annots: &[&str]) -> Vec<u8> {
+    fox_pdf_with(body, annots, false)
+}
+
+/// [`fox_pdf`] whose first page has a second content stream that ends before its data does, so its text layer comes
+/// back cut short.
+fn fox_cut_pdf(annots: &[&str]) -> Vec<u8> {
+    fox_pdf_with("BT /F1 14 Tf 20 150 Td (fox) Tj ET", annots, true)
+}
+
+fn fox_pdf_with(body: &str, annots: &[&str], cut: bool) -> Vec<u8> {
     let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
     let page = |contents: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] {contents}/Resources << /Font << /F1 7 0 R >> >> >>");
     let refs: String = (0..annots.len()).map(|k| format!("{} 0 R ", 8 + k)).collect();
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_string(),
-        page(&if annots.is_empty() { "/Contents 6 0 R ".to_string() } else { format!("/Contents 6 0 R /Annots [{refs}] ") }),
+        page(&{
+            let contents = if cut { format!("/Contents [6 0 R {} 0 R] ", 8 + annots.len()) } else { "/Contents 6 0 R ".to_string() };
+            if annots.is_empty() { contents } else { format!("{contents}/Annots [{refs}] ") }
+        }),
         page("/Contents 6 0 R "),
         page(""),
         content,
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
     ];
     objects.extend(annots.iter().map(|a| format!("<< /Type /Annot /F 4 /C [1 1 0] {a} >>")));
+    if cut {
+        objects.push("<< /Length 4 /Filter /FlateDecode >>\nstream\nabcd\nendstream".to_string());
+    }
     let mut bytes = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
@@ -1090,6 +1106,104 @@ fn a_background_read_that_is_refused_ends_in_its_reason() {
     assert_eq!(run(DocumentCopyJob::of_mark(view, doc, mark(a.quads.clone())).without_file()), Err(CopyText::Unreadable));
     let many = pdfcraft_render::MAX_MARK_WORK / 3 + 1;
     assert_eq!(run(DocumentCopyJob::of_mark(view, doc, mark(vec![a.quads[0]; many]))), Err(CopyText::TooLarge));
+}
+
+/// A mark on a page whose text was cut short copies nothing and says the page could not be read, whether the page's
+/// text was read already or is read in the background: the words it did read are only part of what the mark covers.
+#[test]
+fn marked_text_on_a_page_cut_short_is_not_copied() {
+    for read_first in [true, false] {
+        let (mut app, copied) = web_copy_app_of(fox_cut_pdf(&[FOX_MARK]));
+        app.put_text("before");
+        if read_first {
+            app.views[0].want_text(&app.session, &[0], &[], true);
+            assert!(app.views[0].session.texts.get(&0).is_some_and(|t| t.truncated), "the fixture's page text is cut short");
+        }
+        app.posted_notices.clear();
+        app.copy_comment_text(0, 0, 0);
+        drain_passes(&mut app);
+        assert_eq!(copied.lock().unwrap().as_slice(), ["before"], "read first: {read_first}");
+        assert!(app.posted_notices.contains(&notice("The page's text could not be read")), "read first {read_first}: {:?}", app.posted_notices);
+    }
+}
+
+/// The job itself ends in the reason for a cut-short page, whether it reads the page or is handed its text layer.
+#[test]
+fn a_background_read_of_a_page_cut_short_ends_in_its_reason() {
+    use crate::app::CopyText;
+    use crate::state::{CopyStep, DocumentCopyJob};
+    let (mut app, _) = web_copy_app_of(fox_cut_pdf(&[FOX_MARK]));
+    for read_first in [false, true] {
+        if read_first {
+            app.views[0].want_text(&app.session, &[0], &[], true);
+        }
+        let (view, doc) = (&app.views[0], app.session.get(app.views[0].id).unwrap());
+        let a = doc.info.annotations.iter().find(|a| a.subtype == "Highlight").unwrap();
+        let mark = crate::app::Mark { page: 0, info: doc.info.pages[0].clone(), quads: a.quads.clone() };
+        let job = DocumentCopyJob::of_mark(view, doc, mark);
+        let Some(CopyStep::Marked(read)) = job.run(&craft::host::queue::Cancel::new(), usize::MAX) else {
+            panic!("a mark's copy ends in its text or reason")
+        };
+        assert_eq!(read, Err(CopyText::Unreadable), "read first: {read_first}");
+    }
+}
+
+/// The app with a clipboard that takes text but fails an image write when `image_fails`; what reached it as text.
+fn web_image_copy_app(image_fails: bool) -> (PdfCraftApp, Arc<std::sync::Mutex<Vec<String>>>) {
+    use craft::platform::clipboard::{Clipboard, ClipboardError, EventClipboard, RGBA8, TEXT};
+
+    let (mut app, _) = web_copy_app_of(fox_pdf(&[FOX_MARK]));
+    let copied: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let record = copied.clone();
+    app.clipboard = Clipboard::new(EventClipboard::new(
+        || 0,
+        move |flavors| {
+            if image_fails && flavors.iter().any(|f| f.mime == RGBA8) {
+                return Err(ClipboardError::Unavailable);
+            }
+            let text = flavors.iter().find(|f| f.mime == TEXT).map(|f| String::from_utf8_lossy(&f.data).into_owned());
+            record.lock().unwrap().extend(text);
+            Ok(0)
+        },
+    ));
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([100, 150, 200])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    app.add_image(&egui::Context::default(), "test.png".into(), png);
+    (app, copied)
+}
+
+type ImageCopy = fn(&mut PdfCraftApp) -> bool;
+
+/// Copies that put an image on the clipboard themselves, and the marked-text copy they are tried over.
+fn image_copies() -> [(&'static str, ImageCopy); 2] {
+    [
+        ("Copy Image", |app| app.copy_page_image(0, 0)),
+        ("area snapshot", |app| app.snapshot(&egui::Context::default(), 0, 0, [0.0, 0.0, 100.0, 100.0]).is_ok()),
+    ]
+}
+
+/// An image copied while a mark's text is still being read is the newer copy: the text never lands over it.
+#[test]
+fn a_copied_image_replaces_marked_text_still_being_read() {
+    for (name, copy) in image_copies() {
+        let (mut app, copied) = web_image_copy_app(false);
+        app.copy_comment_text(0, 0, 0);
+        assert!(copy(&mut app), "{name} copies");
+        drain_passes(&mut app);
+        assert!(copied.lock().unwrap().is_empty(), "{name}: {:?}", copied.lock().unwrap());
+    }
+}
+
+/// An image copy that fails is no newer copy: the text still being read goes to the clipboard.
+#[test]
+fn a_failed_image_copy_leaves_marked_text_still_being_read() {
+    for (name, copy) in image_copies() {
+        let (mut app, copied) = web_image_copy_app(true);
+        app.copy_comment_text(0, 0, 0);
+        assert!(!copy(&mut app), "{name} fails");
+        drain_passes(&mut app);
+        assert_eq!(copied.lock().unwrap().as_slice(), ["fox"], "{name}");
+    }
 }
 
 /// The refusals put a notice up and nothing on the clipboard.

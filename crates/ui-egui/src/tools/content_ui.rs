@@ -1325,8 +1325,6 @@ impl crate::PdfCraftApp {
 
     /// Copy Image: image `index` on `page`, at its own resolution, to the clipboard.
     pub fn copy_page_image(&mut self, page: usize, index: usize) -> bool {
-        // PLAN: a newer copy wins over a whole-document copy still reading its pages; `text_copies` has no
-        // cancel, so its drain (pdf-shell-w17, pdf-hub-w1) drops a finished copy older than this write.
         let Some((_, id)) = self.active_ids() else { return false };
         if !self.may_copy(id) {
             return false;
@@ -1334,8 +1332,7 @@ impl crate::PdfCraftApp {
         let Some(pixels) = self.session.get(id).map(|d| d.page_image_rgba(page, index)) else { return false };
         let copied = pixels.and_then(|(w, h, rgba)| {
             let image = ClipboardImage { width: w, height: h, rgba: rgba.clone() };
-            let written = self.clipboard.write_image(&image);
-            self.wrote_to_clipboard(written).map(|_| ()).map_err(|e| e.to_string())?;
+            self.put_image(&image)?;
             self.last_copied_file = None;
             self.last_copied_image = Some((w, h, rgba));
             Ok((w, h))
