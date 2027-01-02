@@ -9,6 +9,7 @@ use super::{HashMap, PageText, TextGlyph};
 pub(super) struct Flow {
     /// The top of the flow's topmost glyph in view space.
     pub(super) top: f32,
+    pub(super) cut: bool,
     /// The quarter turn whose frame the flow was laid out in.
     pub(super) quarter: Option<u8>,
     pub(super) ids: Vec<usize>,
@@ -20,9 +21,9 @@ pub(super) struct Flow {
 pub(super) fn arrange_flow(glyphs: &[Drawn], ids: Vec<usize>, rects: Vec<[f32; 4]>, quarter: Option<u8>) -> Flow {
     let top = ids.iter().filter_map(|&i| glyphs.get(i)).map(|g| g.2.rect[1]).fold(f32::INFINITY, f32::min);
     let framed: Vec<TextGlyph> = ids.iter().zip(rects).filter_map(|(&i, rect)| glyphs.get(i).map(|g| TextGlyph { rect, ..g.2.clone() })).collect();
-    let (order, line_of, space_before) = arrange(&framed);
+    let (order, line_of, space_before, cut) = arrange(&framed);
     let ids = order.into_iter().filter_map(|k| ids.get(k).copied()).collect();
-    Flow { top, quarter, ids, line_of, space_before }
+    Flow { top, cut, quarter, ids, line_of, space_before }
 }
 
 /// Boxes for a run of glyphs set along a curve: each glyph's box along its own direction, placed
@@ -202,11 +203,11 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    several lines does so only after a one-line block narrower than [`SAME_LINE_GAP`] heights (a
 ///    label): beside a wider one, or the last line of a column, it is the next column.
 pub fn layout(glyphs: Vec<TextGlyph>) -> PageText {
-    let (order, line_of, space_before) = arrange(&glyphs);
+    let (order, line_of, space_before, truncated) = arrange(&glyphs);
     let mut slots: Vec<Option<TextGlyph>> = glyphs.into_iter().map(Some).collect();
     // Each glyph is emitted exactly once.
     let glyphs = order.iter().filter_map(|i| slots.get_mut(*i).and_then(Option::take)).collect();
-    PageText { glyphs, line_of, space_before, truncated: false }
+    PageText { glyphs, line_of, space_before, truncated }
 }
 
 /// The word-gap threshold between neighbouring glyphs `p` and `c` on a line whose threshold is `threshold`: it follows
@@ -328,7 +329,12 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph]) -> Vec<bool> {
 }
 
 /// [`layout`] as the reading order of indices into `glyphs`, with each one's line and word gap.
-fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
+/// Comparisons the merging of segments may make in all before it stops and leaves the rest as they are.
+const MAX_MERGE_WORK: usize = 50_000_000;
+
+/// The glyph order, each glyph's line, whether a space precedes it, and whether the merging of
+/// segments stopped at [`MAX_MERGE_WORK`] (the text is then read in less merged pieces).
+fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>, bool) {
     let keep = glyphs_without_redraws(glyphs);
     let kept: Vec<usize> = (0..glyphs.len()).filter(|i| keep[*i]).collect();
     let glyphs: Vec<&TextGlyph> = kept.iter().map(|i| &glyphs[*i]).collect();
@@ -431,12 +437,18 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach any remaining superscript or
     // subscript segments to the closest host line segment they sit on.
     let mut merged = true;
-    while merged {
+    let (mut work, mut cut) = (0usize, false);
+    'merging: while merged {
         merged = false;
         'outer: for a in 0..segs.len() {
             for b in 0..segs.len() {
                 if a == b {
                     continue;
+                }
+                work += 1;
+                if work > MAX_MERGE_WORK {
+                    cut = true;
+                    break 'merging;
                 }
                 let (sa, sb) = (&segs[a], &segs[b]);
                 let h = sa.h.min(sb.h);
@@ -454,6 +466,12 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
         if !merged {
             let mut b = 0;
             while b < segs.len() {
+                // The host search always inspects every other segment.
+                work = work.saturating_add(segs.len() - 1);
+                if work > MAX_MERGE_WORK {
+                    cut = true;
+                    break 'merging;
+                }
                 let sb = &segs[b];
                 let best_host = (0..segs.len())
                     .filter(|&a| {
@@ -687,7 +705,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
             last = Some((si, has_rtl, blocks[b].0.len() == 1));
         }
     }
-    (order.into_iter().map(|i| kept[i]).collect(), line_of, space_before)
+    (order.into_iter().map(|i| kept[i]).collect(), line_of, space_before, cut)
 }
 
 /// Puts the reading-order glyphs `glyphs` of segment `seg` on their line: `line`, or the line

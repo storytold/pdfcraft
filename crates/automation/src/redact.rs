@@ -125,6 +125,9 @@ impl Automation {
             let texts = self.page_texts(id, &pages)?;
             let info = self.doc(a)?.info.clone();
             for (&p, text) in pages.iter().zip(&texts) {
+                if text.truncated {
+                    return Err(failed(format!("text on page {} is incomplete; no redaction marks were added", p + 1)));
+                }
                 let hits: Vec<(Option<usize>, _)> = match (&user_re, pattern) {
                     (Some(re), _) => {
                         // A page with too many matches fails the call: marking only the first ones
@@ -296,4 +299,24 @@ impl Automation {
         out["removed"] = json!(before.saturating_sub(after));
         Ok(out)
     }
+}
+
+#[test]
+fn incomplete_text_refuses_search_marks() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+
+    let blank = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources <<>> >>")
+        .build();
+    let mut a = Automation::new();
+    let id = a.session.open("blank.pdf", None, Arc::new(blank), None)?;
+    let doc = a.session.get(id).ok_or("missing test document")?;
+    let text = pdfcraft_render::PageText { truncated: true, ..Default::default() };
+    a.texts.insert(id, 0, crate::text_cache::TextSource::Stored, &doc.bytes, Arc::new(text));
+    let result = a.redact_mark(&Args(&json!({ "doc": id.0, "find": "note" })));
+    assert!(matches!(result, Err(e) if e.to_string().contains("text on page 1 is incomplete")));
+    assert_eq!(a.session.get(id).ok_or("missing test document")?.redaction_marks(), 0);
+    Ok(())
 }
