@@ -14,6 +14,8 @@ use pdfcraft_content::{Matrix, Op};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use pdfcraft_fonts::pdf::Metrics;
 
+use crate::autotag_lists::{self, Marker};
+
 /// A line this much larger than body text reads as a heading.
 pub(crate) const HEADING_SIZE_RATIO: f64 = 1.15;
 /// Bold text this much of the body size or more can be a heading by weight.
@@ -28,6 +30,12 @@ const MAX_FONTS: usize = 256;
 /// Characters of an object's text kept for finding running headers and footers; longer text is
 /// body text.
 pub(crate) const MAX_KEPT_CHARS: usize = 256;
+/// Characters of an object's text kept to find a list marker: enough for `(viii)` and the space
+/// after it, and to tell a marker alone from one followed by text.
+const MAX_PREFIX: usize = 16;
+/// A `TJ` adjustment at least this far right, in thousandths of the text size, reads as a space
+/// between words (`[(1.)-250(Apples)] TJ`).
+const WORD_GAP: f64 = 150.0;
 
 /// What one text object shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -47,6 +55,24 @@ pub(crate) struct Evidence {
     /// glyphs whose widths the font does not declare ([`Metrics::width_declared`]) or that have no
     /// Unicode mapping, or in a font that writes vertically.
     pub extent: Option<[f64; 4]>,
+    /// The list marker the text starts with ([`crate::autotag_lists`]).
+    pub marker: Option<Marker>,
+    /// The operator that shows only the object's list marker, when more text follows in later
+    /// show operators of the same object: that part can be tagged apart as the item's label.
+    pub label_op: Option<usize>,
+    /// Where the first shown glyph starts, in default user space.
+    pub x: f64,
+    pub y: f64,
+    /// Where the object's last line ends, and the furthest any of its lines ends, in default user
+    /// space: whether a line is full, so the text after it is its wrapped continuation.
+    pub end: f64,
+    pub right: f64,
+    /// How wide the first word of the object's text is, in default user space, or 0 when unknown:
+    /// whether it would have fitted at the end of the line before, which then did not wrap.
+    pub word: f64,
+    /// The baseline of the object's last line, in default user space: the next line is measured
+    /// from there.
+    pub last_y: f64,
 }
 
 /// The structure type for each text object, in document order: `H1`–`H6` or `P`.
@@ -163,10 +189,39 @@ struct Shown {
     /// Text shown whose run is not known: in glyphs without a declared width or a Unicode mapping,
     /// in a vertical font, or out of range.
     unbounded: bool,
+    /// The start of the text, without leading white space, up to [`MAX_PREFIX`] characters.
+    prefix: String,
+    /// Text past [`MAX_PREFIX`] was left out of `prefix`, so a marker there is not alone.
+    prefix_cut: bool,
+    /// The start of the current line after the first, kept the same way, and where that line
+    /// starts.
+    line: Option<(String, f64)>,
+    /// A line after the first starts at the same indent with the marker that would follow the
+    /// first line's: the object holds a list of its own.
+    later_marker: bool,
+    /// The next text shown is a separate word: since the last text, the text was moved, a space
+    /// was shown, or `TJ` adjustments added up to [`WORD_GAP`]. Shows that follow each other
+    /// directly join (`(1) Tj (.) Tj` is `1.`).
+    gap: bool,
+    start: Option<(f64, f64)>,
+    /// Where the current line's text ends so far, and the furthest any line ended.
+    end: f64,
+    right: f64,
+    /// The first operator that shows something, the start of what it shows, and whether text past
+    /// that start was left out.
+    first_show: Option<(usize, String, bool)>,
+    /// A later operator shows something too.
+    shown_after: bool,
+    /// Where the first word of the first line ends, once it has started, and whether it has ended.
+    word_end: Option<f64>,
+    word_done: bool,
+    /// The baseline of the last line shown so far.
+    last_y: f64,
 }
 
 impl Shown {
-    fn show(&mut self, state: &State, bytes: &[u8]) {
+    /// `bytes` shown by operator `at`.
+    fn show(&mut self, state: &State, at: usize, bytes: &[u8]) {
         // A vertical font's glyphs advance down the page, invisible or not, so the text after
         // them is placed where the extents do not follow.
         self.unbounded |= state.vertical;
@@ -180,9 +235,54 @@ impl Shown {
         let text = metrics.decode(bytes);
         let chars = text.chars().filter(|c| !c.is_whitespace()).count();
         if chars == 0 {
+            // A shown space still separates words (`[(1.)( )(Apples)] TJ`).
+            self.gap |= !text.is_empty();
             return;
         }
         self.letters |= text.chars().any(char::is_alphabetic);
+        let run = advance(state, metrics, bytes);
+        // Where the first glyph other than a space is drawn.
+        let lead: f64 = metrics
+            .codes(bytes)
+            .into_iter()
+            .take_while(|&(code, len)| blank(metrics, code, len))
+            .map(|(code, len)| glyph_advance(state, metrics, code, len))
+            .sum();
+        let [.., x, y] = Matrix::translate(lead, 0.0).then(&state.tm).then(&state.ctm).0;
+        if self.start.is_none() {
+            self.start = Some((x, y));
+            (self.end, self.right) = (x, x);
+        }
+        self.last_y = y;
+        if self.shown && self.moved {
+            self.close_line();
+            self.line = Some((String::new(), x));
+            self.end = x;
+        }
+        // A line move sets `gap` too.
+        self.word_done |= self.word_end.is_some() && self.gap;
+        if !self.word_done {
+            self.first_word(state, metrics, bytes);
+        }
+        let ends = Matrix::translate(run.width, 0.0).then(&state.tm).then(&state.ctm).0[4];
+        if ends.is_finite() {
+            self.end = self.end.max(ends);
+            self.right = self.right.max(self.end);
+        }
+        let gap = std::mem::take(&mut self.gap);
+        self.prefix_cut |= keep_start(&mut self.prefix, &text, gap);
+        if let Some((line, _)) = self.line.as_mut() {
+            keep_start(line, &text, gap);
+        }
+        match &mut self.first_show {
+            None => {
+                let mut start = String::new();
+                let cut = keep_start(&mut start, &text, false);
+                self.first_show = Some((at, start, cut));
+            }
+            Some((first, start, cut)) if *first == at => *cut |= keep_start(start, &text, false),
+            Some(_) => self.shown_after = true,
+        }
         if !self.shown {
             (self.shown, self.lines) = (true, 1);
         } else if self.moved {
@@ -196,7 +296,6 @@ impl Shown {
             return;
         }
         self.keep(&text);
-        let run = advance(state, metrics, bytes);
         self.unbounded |= !run.declared;
         let (low, high) = (state.rise, state.rise + state.size);
         for along in run.span {
@@ -230,13 +329,46 @@ impl Shown {
     /// A line move counts once text is shown after it, so blank lines and trailing moves do not.
     fn new_line(&mut self) {
         self.moved = self.shown;
+        self.gap = true;
     }
 
-    fn finish(self) -> Evidence {
+    /// Follow the first word of the first line through `bytes`, shown at the text position.
+    fn first_word(&mut self, state: &State, metrics: &Metrics, bytes: &[u8]) {
+        let mut at = 0.0;
+        for (code, len) in metrics.codes(bytes) {
+            if blank(metrics, code, len) {
+                self.word_done |= self.word_end.is_some();
+            } else if !self.word_done {
+                let ends = Matrix::translate(at + glyph_advance(state, metrics, code, len), 0.0).then(&state.tm).then(&state.ctm).0[4];
+                self.word_end = Some(ends).filter(|e| e.is_finite()).or(self.word_end);
+            }
+            if self.word_done {
+                return;
+            }
+            at += glyph_advance(state, metrics, code, len);
+        }
+    }
+
+    /// A wrapped line that only looks like a marker (`A. Smith` after `1. Written by`, or text at
+    /// a hanging indent) does not count.
+    fn close_line(&mut self) {
+        let Some((line, x)) = self.line.take() else { return };
+        let (Some(first), Some(next), Some((start, _))) = (autotag_lists::marker(&self.prefix), autotag_lists::marker(&line), self.start) else {
+            return;
+        };
+        if first.followed_by(&next) && (x - start).abs() <= autotag_lists::INDENT_TOLERANCE {
+            self.later_marker = true;
+        }
+    }
+
+    fn finish(mut self) -> Evidence {
+        self.close_line();
         let chars = self.by_size.values().fold(0usize, |n, v| n.saturating_add(v.0));
         let Some((size, (count, bold))) = self.by_size.into_iter().max_by_key(|&(s, (n, _))| (n, s)) else {
             return Evidence::default();
         };
+        let (x, y) = self.start.unwrap_or_default();
+        let (end, right) = (self.end, self.right.max(self.end));
         Evidence {
             size: size as f64 / 2.0,
             bold: bold.saturating_mul(2) > count,
@@ -245,8 +377,51 @@ impl Shown {
             letters: self.letters,
             text: self.text,
             extent: self.extent.filter(|_| !self.unbounded),
+            // An object of several marked lines is a list drawn as one object, which stays a paragraph.
+            marker: autotag_lists::marker(&self.prefix).filter(|_| !self.later_marker).map(|m| Marker { alone: m.alone && !self.prefix_cut, ..m }),
+            label_op: self
+                .first_show
+                .filter(|(_, text, cut)| self.shown_after && !cut && autotag_lists::marker(text).is_some_and(|m| m.alone))
+                .map(|(at, ..)| at),
+            x,
+            y,
+            end,
+            right,
+            word: self.word_end.map_or(0.0, |w| (w - x).max(0.0)),
+            last_y: self.last_y,
         }
     }
+}
+
+/// Whether `code` shows white space: by its text, or, without one, a single-byte space. Word spacing
+/// still follows the byte (§9.3.3), but a font whose code 32 draws a glyph shows no space there, and
+/// a two-byte font's space is not code 32.
+fn blank(metrics: &Metrics, code: u32, len: usize) -> bool {
+    match metrics.text_of(code) {
+        Some(text) if !text.is_empty() => text.chars().all(char::is_whitespace),
+        _ => metrics.is_space(code, len),
+    }
+}
+
+/// How far one glyph moves the text position, in text space.
+fn glyph_advance(state: &State, metrics: &Metrics, code: u32, len: usize) -> f64 {
+    let [char_spacing, word_spacing, scale] = state.spacing;
+    let spacing = char_spacing + if metrics.is_space(code, len) { word_spacing } else { 0.0 };
+    (metrics.width(code) * state.size + spacing) * scale
+}
+
+/// Add `text` to `kept`, up to [`MAX_PREFIX`] characters: without leading white space when `kept`
+/// is empty, and after a space when `gap` separates it from what `kept` holds. Whether text other
+/// than white space was left out.
+fn keep_start(kept: &mut String, text: &str, gap: bool) -> bool {
+    let text = if kept.is_empty() { text.trim_start() } else { text };
+    let count = kept.chars().count();
+    if count < MAX_PREFIX && gap && !kept.is_empty() && !kept.ends_with(char::is_whitespace) && !text.starts_with(char::is_whitespace) {
+        kept.push(' ');
+    }
+    let room = MAX_PREFIX.saturating_sub(kept.chars().count());
+    kept.extend(text.chars().take(room));
+    text.chars().skip(room).any(|c| !c.is_whitespace())
 }
 
 /// How far a string's glyphs move and reach along the text line, in unscaled text space (§9.4.4).
@@ -292,16 +467,16 @@ fn vertical(doc: &Document, font: &Object) -> bool {
 }
 
 /// Shows `bytes` in `object`, if any, then moves the text matrix past them.
-fn show(state: &mut State, object: Option<&mut Shown>, bytes: &[u8]) {
+fn show(state: &mut State, object: Option<&mut Shown>, at: usize, bytes: &[u8]) {
     if let Some(o) = object {
-        o.show(state, bytes);
+        o.show(state, at, bytes);
     }
     let moved = state.metrics.as_ref().map_or(0.0, |m| advance(state, m, bytes).width);
     state.tm = Matrix::translate(moved, 0.0).then(&state.tm);
 }
 
 /// The text state and text-showing operators other than `Tf`.
-fn text_op(state: &mut State, object: Option<&mut Shown>, op: &Op) {
+fn text_op(state: &mut State, object: Option<&mut Shown>, at: usize, op: &Op) {
     match op.op.as_slice() {
         b"TL" => state.leading = op.num(0).unwrap_or(state.leading),
         b"Ts" => state.rise = op.num(0).unwrap_or(state.rise),
@@ -316,10 +491,11 @@ fn text_op(state: &mut State, object: Option<&mut Shown>, op: &Op) {
                 }
                 state.tlm = Matrix::translate(x, y).then(&state.tlm);
                 state.tm = state.tlm;
-                if y != 0.0
-                    && let Some(o) = object
-                {
-                    o.new_line();
+                if let Some(o) = object {
+                    o.gap = true;
+                    if y != 0.0 {
+                        o.new_line();
+                    }
                 }
             }
         }
@@ -327,8 +503,11 @@ fn text_op(state: &mut State, object: Option<&mut Shown>, op: &Op) {
             if let Some(m) = op.nums::<6>() {
                 let moved = m[5] != state.tlm.0[5];
                 (state.tm, state.tlm) = (Matrix(m), Matrix(m));
-                if moved && let Some(o) = object {
-                    o.new_line();
+                if let Some(o) = object {
+                    o.gap = true;
+                    if moved {
+                        o.new_line();
+                    }
                 }
             }
         }
@@ -347,26 +526,43 @@ fn text_op(state: &mut State, object: Option<&mut Shown>, op: &Op) {
             if op.op != b"T*"
                 && let Some(Object::String(s)) = op.operands.last()
             {
-                show(state, object, &s.bytes);
+                show(state, object, at, &s.bytes);
             }
         }
         b"Tj" => {
             if let Some(Object::String(s)) = op.operands.first() {
-                show(state, object, &s.bytes);
+                show(state, object, at, &s.bytes);
             }
         }
         b"TJ" => {
             if let Some(Object::Array(items)) = op.operands.first() {
                 let mut object = object;
+                // The adjustments between two strings add up: `-250 250` leaves no gap.
+                let mut adjusted = 0.0;
                 for item in items {
                     match item {
-                        Object::String(s) => show(state, object.as_deref_mut(), &s.bytes),
+                        // An empty string shows nothing, so the adjustments around it add up.
+                        Object::String(s) if s.bytes.is_empty() => {}
+                        Object::String(s) => {
+                            if let Some(o) = object.as_deref_mut() {
+                                o.gap |= adjusted <= -WORD_GAP;
+                            }
+                            adjusted = 0.0;
+                            show(state, object.as_deref_mut(), at, &s.bytes);
+                        }
                         other => {
                             let n = other.as_f64().unwrap_or(0.0);
+                            if n.is_finite() {
+                                adjusted += n;
+                            }
                             let moved = -n / 1000.0 * state.size * state.spacing[2];
                             state.tm = Matrix::translate(moved, 0.0).then(&state.tm);
                         }
                     }
+                }
+                // A gap after the last string separates it from the next show (`[(1.) -300] TJ`).
+                if let Some(o) = object {
+                    o.gap |= adjusted <= -WORD_GAP;
                 }
             }
         }
@@ -424,7 +620,7 @@ pub(crate) fn evidence(doc: &Document, fonts: &mut Fonts, resources: &Dict, ops:
                         .clone()
                 });
             }
-            _ => text_op(&mut state, object, op),
+            _ => text_op(&mut state, object, at, op),
         }
         if current.as_ref().is_some_and(|c| c.0 == at)
             && let Some((_, o)) = current.take()
@@ -531,6 +727,9 @@ mod tests {
         );
         assert_eq!(found[0], Evidence { size: 18.0, bold: true, lines: 1, chars: 5, letters: true, ..found[0].clone() });
         assert_eq!(found[1], Evidence { size: 12.0, bold: true, lines: 3, chars: 11, letters: true, ..found[1].clone() });
+        let style = |e: &Evidence| (e.marker, e.label_op, e.x, e.y);
+        assert_eq!(style(&found[0]), (None, None, 20.0, 20.0));
+        assert_eq!(style(&found[1]), (None, None, 10.0, 50.0));
         assert_eq!(found[0].text, "Title");
         // "Title" is 2.056 em wide in Helvetica-Bold, at 18 units from x 20.
         assert_eq!(rounded(found[0].extent), Some([20.0, 20.0, 57.008, 38.0]), "the run and one font size above it, through Tm and cm");
@@ -654,5 +853,114 @@ mod tests {
         let found = walk_type0(format!("BT /V 12 Tf 72 760 Td {glyphs} Tj ET BT /H 12 Tf 72 760 Td {glyphs} Tj ET").as_bytes());
         assert_eq!((found[0].chars, found[0].extent), (30, None));
         assert_eq!(rounded(found[1].extent), Some([72.0, 760.0, 432.0, 772.0]));
+    }
+
+    #[test]
+    fn a_list_marker_is_read_across_kerning_split_shows_and_leading_space_and_its_own_show_is_found() {
+        let found = walk(
+            b"BT /F1 12 Tf [(1)-15(.)-250(Apples)] TJ ET \
+              BT /F1 12 Tf (                    2. Pears) Tj ET \
+              BT /F1 12 Tf (3.) Tj 14 0 Td (Plums) Tj ET \
+              BT /F1 12 Tf [(4.)-250(Figs)] TJ ET \
+              BT /F1 12 Tf [(5.)( )(Kiwis)] TJ ET \
+              BT /F1 12 Tf (6) Tj (.) Tj ( Limes) Tj ET \
+              BT /F1 12 Tf (7. A long item) Tj 0 -14 Td (that wraps) Tj ET \
+              BT /F1 12 Tf (8. One) Tj 0 -14 Td (9. Two) Tj ET \
+              BT /F1 12 Tf (10.              Pears) Tj ET \
+              BT /F1 12 Tf [(11.) -250 250 (Ugli)] TJ ET \
+              BT /F1 12 Tf [(12.) -300] TJ (Dates) Tj ET \
+              BT /F1 12 Tf [(13.) -100 () -100 (Yuzu)] TJ ET \
+              BT /F1 12 Tf (14.              Apples) Tj (more) Tj ET",
+        );
+        let markers: Vec<Option<u32>> = found.iter().map(|e| e.marker.filter(|m| !m.alone).map(|m| m.value)).collect();
+        // `8.` holds two marked lines, a list of its own: it is not one item. `10.` and `14.` have
+        // their text past the kept start. `11.` is drawn against `Ugli`: the adjustments cancel.
+        // `12.` is followed by a gap at the end of its `TJ`; `13.` by one split by an empty string.
+        let expected = [Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), None, Some(10), None, Some(12), Some(13), Some(14)];
+        assert_eq!(markers, expected);
+        // Only the marker shown by an operator of its own can be tagged apart: the `(3.) Tj`.
+        let labels: Vec<bool> = found.iter().map(|e| e.label_op.is_some()).collect();
+        // `12.` is its own show too. `14.` is not: text past its kept start was left out.
+        let shown_apart: Vec<usize> = labels.iter().enumerate().filter(|(_, l)| **l).map(|(i, _)| i).collect();
+        assert_eq!(shown_apart, [2, 10]);
+    }
+
+    #[test]
+    fn a_wrapped_line_that_only_looks_like_a_marker_keeps_the_item() {
+        let found = walk(
+            b"BT /F1 12 Tf 20 100 Td (1. Written by John) Tj 12 -14 Td (A. Smith and others) Tj ET \
+              BT /F1 12 Tf 20 70 Td (2. Decided in Roe) Tj 12 -14 Td (v. Wade, 1973) Tj ET \
+              BT /F1 12 Tf 20 40 Td (3. Built) Tj 0 -14 Td (c. 1900 by) Tj ET \
+              BT /F1 12 Tf 20 10 Td (4. One) Tj 0 -14 Td (5. Two) Tj ET \
+              BT /F1 12 Tf 20 -20 Td (6. One) Tj 0 -14 Td [-1000 (7. example)] TJ ET",
+        );
+        let markers: Vec<Option<u32>> = found.iter().map(|e| e.marker.map(|m| m.value)).collect();
+        // Only `4.` continues its first line's marker at the same indent. `7.` is moved 12 pt
+        // right by its `TJ` adjustment, so it is a wrapped line, not a second item.
+        assert_eq!(markers, [Some(1), Some(2), Some(3), None, Some(6)]);
+    }
+
+    #[test]
+    fn a_line_ends_where_its_glyphs_end() {
+        let found = walk(
+            b"BT /F1 12 Tf 20 100 Td (Apples) Tj ET \
+              BT /F1 12 Tf 20 80 Td (Apples) Tj (Pears) Tj ET \
+              BT /F1 12 Tf 20 60 Td (Apples) Tj 0 -14 Td (Pears) Tj ET",
+        );
+        assert!(found[0].end > found[0].x, "{found:?}");
+        // A second show continues after the first.
+        assert!(found[1].end > found[0].end, "{found:?}");
+        // The last line ends where its own text does; the furthest line end is kept apart.
+        assert!(found[2].end < found[2].right && found[2].right == found[0].end, "{found:?}");
+        // The last line's baseline is kept apart from the first's.
+        assert!(found[2].last_y < found[2].y && found[1].last_y == found[1].y, "{found:?}");
+        // Left of the page origin, a line still ends right of where it starts.
+        let left = walk(b"BT /F1 12 Tf -200 100 Td (Apples) Tj ET");
+        assert!(left[0].right > left[0].x && left[0].right < 0.0, "{left:?}");
+    }
+
+    #[test]
+    fn the_first_word_is_measured_across_shows_up_to_a_space_or_a_move() {
+        let found = walk(
+            b"BT /F1 12 Tf 20 100 Td (Apples and pears) Tj ET \
+              BT /F1 12 Tf 20 80 Td (  App) Tj (les) Tj ( and) Tj ET \
+              BT /F1 12 Tf 20 60 Td (Apples) Tj 0 -14 Td (and pears) Tj ET \
+              BT /F1 12 Tf 20 40 Td [(Apples) -300 (and)] TJ ET \
+              BT /F1 12 Tf 20 20 Td (Apples) Tj ET",
+        );
+        let whole = found[4].end - found[4].x;
+        // The word ends at the space, joins shows that follow each other, and ends at a line move
+        // or a word gap.
+        for e in &found[..4] {
+            assert!((e.word - whole).abs() < 1e-6, "{found:?}");
+        }
+        assert!(whole > 0.0);
+    }
+
+    #[test]
+    fn spacing_scales_where_text_starts_and_ends_and_a_tm_on_the_line_parts_a_marker_from_its_text() {
+        let found = walk(
+            b"BT /F1 12 Tf 20 80 Td (  Apples and) Tj ET \
+              BT /F1 12 Tf 2 Tc 5 Tw 50 Tz 20 60 Td (  Apples and) Tj ET \
+              BT /F1 12 Tf 1 0 0 1 20 40 Tm (3.) Tj 1 0 0 1 40 40 Tm (Plums) Tj ET",
+        );
+        // Tc adds 2 after each glyph and Tw 5 more after each space, and Tz halves the whole
+        // advance (9.4.4): two leading spaces, six glyphs of the first word, twelve glyphs and
+        // three spaces in all.
+        let (plain, spaced) = (&found[0], &found[1]);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert!(near(spaced.x - 20.0, (plain.x - 20.0 + 14.0) / 2.0), "{found:?}");
+        assert!(near(spaced.word, (plain.word + 12.0) / 2.0), "{found:?}");
+        assert!(near(spaced.end - 20.0, (plain.end - 20.0 + 39.0) / 2.0), "{found:?}");
+        assert!(plain.x > 20.0 && plain.word > 0.0);
+        // A `Tm` that stays on the baseline still parts `3.` from `Plums`.
+        assert_eq!(found[2].marker.map(|m| (m.value, m.alone)), Some((3, false)));
+    }
+
+    #[test]
+    fn a_tj_adjustment_before_the_first_glyph_moves_where_the_text_starts() {
+        let found = walk(b"BT /F1 12 Tf 20 100 Td [0 (1. Apples)] TJ ET BT /F1 12 Tf 20 85 Td [-1000 (2. Pears)] TJ ET");
+        assert!(found[1].x > found[0].x, "{found:?}");
+        assert_eq!(found[0].x, 20.0);
     }
 }
