@@ -503,8 +503,7 @@ pub(crate) fn page_after_text(cx: &PageCx<'_>, tool: QuickTool, finished: bool, 
             && page == cx.page
         {
             session.clear_selection();
-            let last = quads.last().copied().unwrap_or_default();
-            let at = [last[2].max(last[6]), last[1].max(last[3])];
+            let at = bridge::text_anchor(cx.info, page, &quads);
             session.comments.replace = Some(quads);
             session.comments.composer = Some(Composer { page, at, kind: ComposerKind::Replace, text: String::new(), focus: true });
         }

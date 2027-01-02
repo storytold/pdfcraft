@@ -1,4 +1,4 @@
-use pdfcraft_render::{PageText, TextGlyph, text::fold_case};
+use pdfcraft_render::{PageInfo, PageText, TextGlyph, text::fold_case};
 use std::ops::Range;
 
 fn page(parts: &[&str]) -> PageText {
@@ -683,6 +683,112 @@ fn a_chinese_or_japanese_word_divided_in_turned_text_is_found_on_both_lines() {
         assert_eq!(text.find("検知機構"), vec![3..7], "{direction:?}");
         assert!(text.find("検知 機構").is_empty(), "{direction:?}");
     }
+}
+
+/// A markup's quad follows its text: from the first corner to the second it runs as the text
+/// reads, and from the first to the third towards the next line, so an underline lies under
+/// turned text and a strikeout runs through it. It covers the same area whatever the turn.
+#[test]
+fn markup_quads_turn_with_their_text() {
+    for direction in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+        let text = turned(&["first line", "second"], 10.0, 15.0, direction);
+        for rotation in [0, 90, 180, 270] {
+            let page = PageInfo { width: 400.0, height: 400.0, label: "1".into(), crop: [0.0, 0.0, 400.0, 400.0], rotation };
+            let rects = text.line_rects(0..text.glyphs.len());
+            let quads = text.markup_quads(&page, rects.iter().copied());
+            assert_eq!(quads.len(), 2);
+            for (quad, rect) in quads.iter().zip(rects) {
+                // The quad's corners back in view space.
+                let corner = |i: usize| page.user_to_view(quad[2 * i] as f32, quad[2 * i + 1] as f32);
+                // How far corner `to` lies from the first one, along the text and towards the next line.
+                let off = |to: usize| {
+                    let ([ax, ay], [bx, by], [dx, dy]) = (corner(0), corner(to), direction);
+                    let (x, y) = (bx - ax, by - ay);
+                    (x * dx + y * dy, y * dx - x * dy)
+                };
+                let (length, height) = ((rect[2] - rect[0]).max(rect[3] - rect[1]), (rect[2] - rect[0]).min(rect[3] - rect[1]));
+                for (to, want) in [(1, (length, 0.0)), (2, (0.0, height)), (3, (length, height))] {
+                    let got = off(to);
+                    assert!(
+                        (got.0 - want.0).abs() < 0.01 && (got.1 - want.1).abs() < 0.01,
+                        "{direction:?}, page at {rotation}, corner {to}: {got:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Letters sheared so far that their sides lean more along the line than across it are still marked
+/// along their line, on the side of the next one.
+#[test]
+fn markup_quads_of_sheared_text_run_along_its_line() {
+    let page = PageInfo { width: 400.0, height: 400.0, label: "1".into(), crop: [0.0, 0.0, 400.0, 400.0], rotation: 0 };
+    for [dx, dy] in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+        let mut text = turned(&["sheared"], 10.0, 15.0, [dx, dy]);
+        for g in &mut text.glyphs {
+            for corner in g.quad.iter_mut().take(2) {
+                *corner = [corner[0] + 20.0 * dx, corner[1] + 20.0 * dy];
+            }
+            let (xs, ys) = (g.quad.map(|p| p[0]), g.quad.map(|p| p[1]));
+            let least = |v: [f32; 4]| v.into_iter().fold(f32::MAX, f32::min);
+            let most = |v: [f32; 4]| v.into_iter().fold(f32::MIN, f32::max);
+            g.rect = [least(xs), least(ys), most(xs), most(ys)];
+        }
+        let q = text.markup_quads(&page, text.line_rects(0..7))[0].map(|v| v as f32);
+        // In user space, whose y runs up: the bottom edge, and from the top corner to it.
+        let (along, below) = ([q[6] - q[4], q[5] - q[7]], [q[4] - q[0], q[1] - q[5]]);
+        assert!(along[0] * dx + along[1] * dy > 80.0 && (along[1] * dx - along[0] * dy).abs() < 0.01, "[{dx}, {dy}]: {q:?}");
+        assert!(below[1] * dx - below[0] * dy > 5.0 && (below[0] * dx + below[1] * dy).abs() < 0.01, "[{dx}, {dy}]: {q:?}");
+    }
+}
+
+/// Small upright text inside the box of a large turned word doesn't turn the word's mark: the word
+/// keeps the quad it has without it, and the small text its own.
+#[test]
+fn markup_quads_of_a_large_turned_word_ignore_small_text_in_its_box() {
+    let page = PageInfo { width: 400.0, height: 400.0, label: "1".into(), crop: [0.0, 0.0, 400.0, 400.0], rotation: 0 };
+    let mut text = turned(&["TALL"], 60.0, 90.0, [0.0, 1.0]);
+    let rect = text.line_rects(0..4)[0];
+    let alone = text.markup_quads(&page, [rect]);
+    // Five lines of ten letters: together they are taller than the word's letters are wide.
+    let mut small = turned(&["ten little"; 5], 5.0, 8.0, [1.0, 0.0]);
+    let at = small.line_rects(0..10)[0];
+    let (dx, dy) = (rect[0] + 5.0 - at[0], rect[1] + 5.0 - at[1]);
+    for g in &mut small.glyphs {
+        g.rect = [g.rect[0] + dx, g.rect[1] + dy, g.rect[2] + dx, g.rect[3] + dy];
+        g.quad = g.quad.map(|[x, y]| [x + dx, y + dy]);
+    }
+    text.glyphs.extend(small.glyphs);
+    text.line_of.extend(small.line_of.iter().map(|l| l + 1));
+    text.space_before.extend(small.space_before);
+    let labels = text.line_rects(4..54);
+    for label in &labels {
+        assert!(label[0] >= rect[0] && label[1] >= rect[1] && label[2] <= rect[2] && label[3] <= rect[3], "{label:?} lies in {rect:?}");
+        assert_eq!(text.markup_quads(&page, [*label]), vec![page.view_rect_to_quad(*label)]);
+    }
+    assert_eq!(labels.len(), 5);
+    assert_eq!(text.markup_quads(&page, [rect]), alone);
+}
+
+/// Upright text keeps its order beside turned text, and right-to-left letters are not taken for
+/// upside-down ones: what counts is where the next line is.
+#[test]
+fn markup_quads_of_upright_text_keep_their_order() {
+    let page = PageInfo { width: 400.0, height: 400.0, label: "1".into(), crop: [0.0, 0.0, 400.0, 400.0], rotation: 0 };
+    let mut text = turned(&["upright"], 10.0, 15.0, [1.0, 0.0]);
+    let rect = text.line_rects(0..7)[0];
+    let side = turned(&["side"], 10.0, 15.0, [0.0, -1.0]);
+    text.glyphs.extend(side.glyphs);
+    text.line_of.extend([1; 4]);
+    text.space_before.extend([false; 4]);
+    for g in text.glyphs.iter_mut().take(7) {
+        // Written from the right: the same box, its start and end the other way round.
+        g.direction = [-1.0, 0.0];
+        g.quad.swap(0, 1);
+        g.quad.swap(2, 3);
+    }
+    assert_eq!(text.markup_quads(&page, [rect]), vec![page.view_rect_to_quad(rect)]);
 }
 
 /// The line end after a soft hyphen is found past other invisible characters that follow it, in

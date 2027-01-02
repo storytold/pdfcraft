@@ -252,7 +252,7 @@ impl PageSession {
             .filter_map(|p| {
                 let page = info.pages.get(p)?;
                 let app = texts.app(p)?;
-                let quads: Vec<[f64; 8]> = s.rects_on(p, app).into_iter().map(|r| page.view_rect_to_quad(app.view_rect(r))).collect();
+                let quads = app.text.markup_quads(page, s.rects_on(p, app).into_iter().map(|r| app.view_rect(r)));
                 (!quads.is_empty()).then_some((p, quads))
             })
             .collect()
@@ -612,8 +612,7 @@ pub(super) fn selection_bar(
         SelectionAction::Note | SelectionAction::Replace => {
             // Disabled across pages (above).
             let Ok([(page, quads)]) = <[_; 1]>::try_from(marks) else { return false };
-            let last = quads.last().copied().unwrap_or_default();
-            let at = [last[2].max(last[6]), last[1].max(last[3])];
+            let at = comments::text_anchor(info, page, &quads);
             session.clear_selection();
             let kind = if matches!(action, SelectionAction::Replace) {
                 session.comments.replace = Some(quads);
