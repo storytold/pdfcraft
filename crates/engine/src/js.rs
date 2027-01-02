@@ -1409,6 +1409,22 @@ impl Session {
         if !changes.is_empty() {
             edits.push(Edit::ApplyScriptChanges { changes });
         }
+        if !o.page_turns.is_empty() {
+            if !button || opening {
+                o.console.push("setPageRotations requires a button click or the JavaScript console".into());
+            } else if !pages.is_empty() {
+                return Err(EditError::Invalid("A script cannot rotate pages and change the page list in the same run".into()));
+            } else {
+                // At most three page-tree walks, even with overlapping script ranges.
+                for degrees in [90, 180, 270] {
+                    let turned: Vec<_> = o.page_turns.iter().filter_map(|&(page, delta)| (delta == degrees).then_some(page)).collect();
+                    if !turned.is_empty() {
+                        edits.push(Edit::RotatePages { pages: turned, degrees });
+                    }
+                }
+            }
+            o.page_turns.clear();
+        }
         edits.extend(pages);
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Run JavaScript".into(), edits })?;

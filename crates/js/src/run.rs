@@ -231,6 +231,15 @@ fn bind_event(ctx: &mut Context, event: &Event) -> JsResult<(JsObject, JsObject)
     let (object, store) = event_object(ctx, event)?;
     let mut h = host(ctx)?.borrow_mut();
     h.event_name.clone_from(&event.name);
+    // Check the host event, never the editable JavaScript event object.
+    let console = event.kind == "Doc" && event.name == "Console";
+    let button = event.kind == "Field"
+        && event.name == "Mouse Up"
+        && h.fields
+            .iter()
+            .find(|f| Some(&f.name) == event.target.as_ref() && event.target_id.is_none_or(|id| f.object_id == Some(id)))
+            .is_some_and(|f| f.kind == super::model::FieldType::Button);
+    h.rotation_budget = (console || button).then_some(16_384);
     h.current_event = object.clone().into();
     Ok((object, store))
 }
@@ -268,6 +277,7 @@ pub(crate) fn run_in_context(
     objects.retain(|key, _| field_keys.contains(key));
     ctx.insert_data(RefCell::new(Host {
         event_name: String::new(),
+        rotation_budget: None,
         fields,
         icons,
         objects,
@@ -352,6 +362,18 @@ pub(crate) fn run_in_context(
         out.alerts = std::mem::take(&mut h.alerts);
         out.console = std::mem::take(&mut h.console);
         out.requests = std::mem::take(&mut h.requests);
+        if h.rotation_budget.is_some() && !out.execution_refused {
+            out.page_turns = doc
+                .page_rotations
+                .iter()
+                .zip(&h.doc.page_rotations)
+                .enumerate()
+                .filter_map(|(page, (&before, &after))| {
+                    let delta = (after.rem_euclid(360) - before.rem_euclid(360)).rem_euclid(360);
+                    (delta != 0).then_some((page, delta))
+                })
+                .collect();
+        }
         let layers = std::mem::take(&mut h.layers_changed);
         out.layers = layers.into_iter().filter_map(|i| h.doc.layers.get(i).map(|l| (i, l.on))).collect();
         if h.dropped > 0 {

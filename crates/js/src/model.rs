@@ -437,6 +437,8 @@ pub struct Outcome {
     pub alerts: Vec<Message>,
     pub console: Vec<String>,
     pub requests: Vec<Request>,
+    /// Net clockwise changes to page orientation, by zero-based page index.
+    pub page_turns: Vec<(usize, i64)>,
     /// The script's error (syntax error, exception, or a limit reached), if it failed.
     pub error: Option<String>,
     /// Errors in the document-level scripts that ran first. Each is a script of its own: one
