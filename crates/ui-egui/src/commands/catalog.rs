@@ -158,7 +158,10 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
     // fields, at once, as `run_fired` sends them.
     let organize = app.active.and_then(|i| app.views.get(i)).is_some_and(|v| v.organize);
     let reads_clipboard = !organize && !app.is_preparing();
-    let mut input = CommandInput::new().gate(CommandGate::new(gated, |gated, _| !*gated)).paste_reads_clipboard(reads_clipboard);
+    let mut input = CommandInput::new()
+        .gate(CommandGate::new(gated, |gated, _| !*gated))
+        .paste_reads_clipboard(reads_clipboard)
+        .overrides(app.hotkeys.overrides());
     if let Some(catalog) = shared_catalog(super::mac_shortcuts(ctx), super::windows_shortcuts(ctx)) {
         input = input.catalog(catalog);
     }
@@ -229,7 +232,8 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
     let edit_objects = app.quick_tool == QuickTool::EditText && !organize;
     let doc = app.active_ids().and_then(|(_, id)| app.session.get(id));
     text || match command.id.as_str() {
-        QUIT => true,
+        QUIT | menus::SNAPSHOT_HOTKEY => true,
+        menus::ADD_FILES => app.claude.open,
         NO_RECENT => false,
         "file.open_recent" => index.is_none_or(|i| i < app.recent.len()),
         "file.clear_recent" => !app.recent.is_empty(),

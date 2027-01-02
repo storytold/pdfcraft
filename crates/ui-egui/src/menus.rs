@@ -34,6 +34,11 @@ pub(crate) const PANEL: &str = "view.panel";
 const ACTUAL_SIZE: &str = "view.zoom.actual_size";
 const PAGE_LEVEL: &str = "view.zoom.page_level";
 const FIT_WIDTH: &str = "view.zoom.fit_width";
+/// Records the hotkey of Take a snapshot.
+pub(crate) const SNAPSHOT_HOTKEY: &str = "edit.snapshot_hotkey";
+/// Adds files to the question in the Claude panel, while the panel is open.
+pub(crate) const ADD_FILES: &str = "claude.add_files";
+pub(crate) const ADD_FILES_KEY: Shortcut = Shortcut::cmd("U");
 const FIT_HEIGHT: &str = "view.zoom.fit_height";
 const ZOOM_IN: &str = "view.zoom.in";
 const ZOOM_OUT: &str = "view.zoom.out";
@@ -50,6 +55,8 @@ pub(crate) const EXTRA: &[(&str, &str, Option<Shortcut>)] = &[
     (SELECT_ALL, "Select all", Some(crate::commands::SELECT_ALL)),
     (NO_RECENT, "No recent files", None),
     (FIT_HEIGHT, "Fit to height", None),
+    (SNAPSHOT_HOTKEY, "Add snapshot hotkey…", None),
+    (ADD_FILES, "Add files to Claude", Some(ADD_FILES_KEY)),
 ];
 
 /// View ▸ Side panels: the panel, its id in [`PANEL`] commands and its English label.
@@ -116,6 +123,7 @@ const FILE: &[&str] = &[
     SEP,
     "file.properties",
     "file.word_count",
+    "file.ask_claude",
     SEP,
     "print.dialog",
     QUIT,
@@ -145,6 +153,7 @@ const EDIT: &[&str] = &[
     SEP,
     "edit.column_select",
     "edit.snapshot",
+    SNAPSHOT_HOTKEY,
     SEP,
     "edit.attach",
     "form.clear",
@@ -451,12 +460,14 @@ impl PdfCraftApp {
                 (crate::i18n::menu_label(id, &current), spec.shortcut_for(mac).or((id == "edit.copy").then_some(crate::commands::COPY)))
             }
             None => match extra(id) {
+                Some(_) if id == SNAPSHOT_HOTKEY && self.hotkeys.snapshot().is_some() => (tl!("Change snapshot hotkey…").to_owned(), None),
                 Some((_, label, shortcut)) => (tl!(label).to_owned(), extra_shortcut(id, *shortcut, windows)),
                 None => (id.to_owned(), None),
             },
         };
         let mut item = Item::new(id, label.map_or(english, str::to_owned));
-        if let Some(c) = shortcut.and_then(chord) {
+        let recorded = (id == crate::hotkey::SNAPSHOT).then(|| self.hotkeys.snapshot()).flatten();
+        if let Some(c) = recorded.or(shortcut.and_then(chord)) {
             item = item.shortcut(c);
         }
         if matches!(id, "view.layout.single" | "view.layout.two_up") || THEMES.contains(&id) {
@@ -566,7 +577,7 @@ pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
     if app.native_menu.is_none() {
         return;
     }
-    let gate = Gate::default().modal(gated(app)).text_editing(text_editing(ctx));
+    let gate = Gate::default().modal(gated(app)).text_editing(text_editing(ctx)).recording_shortcut(app.hotkeys.is_open());
     let clicks = app.native_menu.as_mut().map(|native| {
         // The menu events since the last frame, before the gate as craft-menu asks: clicks wait
         // for `take_clicks`, key equivalents become the key presses they were.
@@ -711,7 +722,7 @@ mod tests {
                 vec!["optimize.reduce", "optimize.advanced", ">Export"],
                 vec![">Protect"],
                 vec!["file.revert", "file.close", "file.close_all"],
-                vec!["file.properties", "file.word_count"],
+                vec!["file.properties", "file.word_count", "file.ask_claude"],
                 vec!["print.dialog", QUIT],
             ]
         );
@@ -733,7 +744,7 @@ mod tests {
                 vec!["edit.undo", "edit.redo"],
                 vec![CUT, "edit.copy", PASTE, DELETE, SELECT_ALL, ">Pages"],
                 vec!["comment.copy", "comment.paste"],
-                vec!["edit.column_select", "edit.snapshot"],
+                vec!["edit.column_select", "edit.snapshot", SNAPSHOT_HOTKEY],
                 vec!["edit.attach", "form.clear"],
                 vec!["edit.find", "edit.replace", "edit.advanced_search"],
                 vec!["app.preferences"],

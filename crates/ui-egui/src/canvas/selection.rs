@@ -498,6 +498,7 @@ enum SelectionAction {
     Markup(comments::CommentTool),
     Replace,
     Copy,
+    AskClaude,
 }
 
 /// Edits that each add a page's part of something marked on a text selection, as one undo step:
@@ -597,6 +598,9 @@ pub(super) fn selection_bar(
         if IconButton::new(IconId::new("copy")).label(tl!("Copy")).enabled(can_copy).show(ui).clicked() {
             chosen = Some(SelectionAction::Copy);
         }
+        if IconButton::new(IconId::new("message-square-text")).label(tl!("Ask Claude")).enabled(!across_pages && can_copy).show(ui).clicked() {
+            chosen = Some(SelectionAction::AskClaude);
+        }
     });
     let Some(action) = chosen else { return false };
     if let SelectionAction::Copy = action {
@@ -637,6 +641,13 @@ pub(super) fn selection_bar(
                 })
             });
             session.pending_edit = session.selection_marks_edit(edits.collect(), head_page_of(&selection));
+        }
+        SelectionAction::AskClaude => {
+            // Disabled across pages (above).
+            let Ok([(page, quads)]) = <[_; 1]>::try_from(marks) else { return false };
+            let text = selection.text(&session.doc_texts(rotation, &sizes)).unwrap_or_default();
+            session.clear_selection();
+            session.ask_claude = Some((page, text, quads));
         }
         // Copy is dispatched through the app after the view borrow ends.
         SelectionAction::Copy => {}

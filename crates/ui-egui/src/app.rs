@@ -537,6 +537,8 @@ impl PdfCraftApp {
             control_epoch: 0,
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
+            hotkeys: Default::default(),
+            claude: crate::claude::ClaudeState::new(crate::settings::resolution().dir.clone().unwrap_or_default(), crate::claude::run::cli_runner()),
             agent_guard: None,
             #[cfg(not(target_arch = "wasm32"))]
             agent_folders: None,
@@ -708,6 +710,7 @@ impl PdfCraftApp {
             || self.pending_remote_link.is_some()
             || self.preferences.is_some()
             || self.shortcuts.is_some()
+            || self.hotkeys.is_open()
             || self.redact_props.is_some()
             || self.redact_search_open
             || self.hidden_draft.is_some()
@@ -997,6 +1000,7 @@ impl PdfCraftApp {
         chrome::shell(self, ui);
         // The keys the app reads itself, once the shell's pass has fired the commands and the tool host has taken
         // its tools' keys; leaving full screen is followed in this same pass.
+        self.claude_escape(&ctx);
         self.shortcuts(&ctx);
         self.follow_screen_mode();
         if !self.full_screen_document() && !self.ocr_verify.open {
