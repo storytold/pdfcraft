@@ -16,6 +16,9 @@ pdfcraft-cos = { workspace = true }
 pdfcraft-render = { workspace = true }
 pdfcraft-organize = { workspace = true }
 pdfcraft-platform = { workspace = true }
+# `tsa:` and `ltv:` on sign_document: the RFC 3161 transport and LTV evidence for opt-in
+# timestamps (owner decision, #3375: a request only when the user names an authority).
+pdfcraft-tsa = { workspace = true }
 craft-prc = { workspace = true }
 pdfcraft-prc-render = { workspace = true }
 serde_json = { workspace = true }

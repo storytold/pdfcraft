@@ -167,6 +167,8 @@ pub struct Signature {
     pub digital_ids: Option<Vec<crate::DigitalIdEntry>>,
     /// PEM text of each trusted certificate.
     pub trusted: Option<Vec<String>>,
+    /// The timestamp authority URL last named in the signing dialog (opt-in, #3375).
+    pub tsa_url: Option<String>,
     /// JSON text: the custom stamps.
     pub custom_stamps: Option<String>,
     /// JSON text: the custom actions.
@@ -745,6 +747,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             sign_graphic,
             digital_ids: r.list("digital_ids"),
             trusted: r.list("trusted"),
+            tsa_url: r.string("tsa_url"),
             custom_stamps: r.text("custom_stamps"),
             actions: r.text("actions"),
             javascript: r.bool("javascript"),

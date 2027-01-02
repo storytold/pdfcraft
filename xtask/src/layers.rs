@@ -77,6 +77,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("viewport", Class::Layer(5)),
     ("region", Class::Layer(5)),
     ("tools", Class::Layer(5)),
+    // The RFC 3161 timestamp authority and LTV evidence transport over `sign` (#3375).
+    ("tsa", Class::Layer(5)),
     // L6 façade
     ("engine", Class::Layer(6)),
     // L7 platform + frontends

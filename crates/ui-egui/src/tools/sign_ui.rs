@@ -148,6 +148,10 @@ pub struct SignDraft {
     pub image: Option<SignatureImage>,
     pub new_id: NewIdDraft,
     pub error: Option<String>,
+    /// Sign with an RFC 3161 timestamp from the authority at `tsa_url` (PAdES B-T, then LTV),
+    /// only where the user names one: no URL, no request (#3375).
+    pub tsa: bool,
+    pub tsa_url: String,
     /// Sign with a Digital ID ▸ Remove was clicked for this list entry: asking to confirm.
     pub confirm_remove: Option<usize>,
 }
@@ -171,6 +175,8 @@ impl SignDraft {
             image: None,
             new_id: NewIdDraft::default(),
             error: None,
+            tsa: false,
+            tsa_url: String::new(),
             confirm_remove: None,
         }
     }
@@ -318,6 +324,7 @@ impl PdfCraftApp {
         }
         self.refresh_os_key_store_ids();
         let mut draft = SignDraft::new(page, rect, field.clone(), certify, &self.digital_ids);
+        draft.tsa_url = self.tsa_url.clone();
         draft.graphic = match &self.sign_graphic {
             SignGraphic::FillSign if self.signature.is_none() => SignGraphic::Name,
             g => g.clone(),
@@ -554,6 +561,17 @@ impl PdfCraftApp {
         let name = self.session.get(doc_id).map(|d| d.name.clone()).unwrap_or_default();
         let folder = self.session.get(doc_id).and_then(|d| d.path.clone());
         let stem = name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
+        // The timestamp authority the user named for this signature, if any: the one place this
+        // flow opens a socket (owner decision on #3375). Built here so the dialog's borrow ends.
+        #[cfg(not(target_arch = "wasm32"))]
+        let tsa = match (d.tsa, d.tsa_url.trim()) {
+            (true, url) if !url.is_empty() => Some(pdfcraft_tsa::HttpTsa::for_url(url).map_err(|e| e.to_string())?),
+            (true, _) => return Err("Enter the timestamp authority's URL.".to_string()),
+            (false, _) => None,
+        };
+        #[cfg(target_arch = "wasm32")]
+        let tsa: Option<()> = None;
+        let tsa_url = d.tsa_url.trim().to_string();
         let sign_and_save = move |app: &mut Self, ctx: &egui::Context, path: PathBuf| -> Result<(), String> {
             // Sign what was typed while the save panel was open, too (#166); a refused value
             // has said why already.
@@ -564,7 +582,14 @@ impl PdfCraftApp {
             // the step stays pending, and is taken back if signing ends without a signature.
             let field = opts.field.clone();
             let pending = app.presign.take();
-            let signed = match app.session.sign(doc_id, &id, opts) {
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = match &tsa {
+                Some(t) => app.session.sign_with_timestamp(doc_id, &id, opts, t),
+                None => app.session.sign(doc_id, &id, opts),
+            };
+            #[cfg(target_arch = "wasm32")]
+            let result = app.session.sign(doc_id, &id, opts);
+            let signed = match result {
                 Ok(s) => s,
                 Err(e) => {
                     app.presign = pending;
@@ -582,6 +607,25 @@ impl PdfCraftApp {
             let old_path = app.session.get(doc_id).and_then(|d| d.path.clone());
             let new_path = path.to_string_lossy().into_owned();
             app.session.mark_signed(doc_id, signed, Some(new_path.clone())).map_err(|e| e.to_string())?;
+            // With a timestamp, the long-term validation evidence goes in and is covered by a
+            // document timestamp (sign -> DSS -> timestamp, PAdES B-LTA). A failure or a gap here
+            // comes after the signature is saved: signing still completes and the partial result
+            // is said, never hidden.
+            #[cfg(not(target_arch = "wasm32"))]
+            let ltv_note = match &tsa {
+                Some(t) => match app.embed_ltv_evidence(doc_id, t, &path) {
+                    Ok(missing) if missing.is_empty() => None,
+                    Ok(missing) => Some(format!(
+                        "Signed and saved, but long-term validation is incomplete: no revocation evidence was found for {}.",
+                        missing.join(", ")
+                    )),
+                    Err(e) => Some(format!("Signed and saved, but the long-term validation evidence could not be added: {e}")),
+                },
+                None => None,
+            };
+            #[cfg(target_arch = "wasm32")]
+            let ltv_note: Option<String> = None;
+            app.tsa_url = tsa_url.clone();
             app.move_export_folder(old_path.as_deref().map(std::path::Path::new), PathBuf::from(new_path));
             // The signed file holds the applied redactions: the next Save writes in place.
             app.clear_redaction_counts(doc_id);
@@ -604,6 +648,9 @@ impl PdfCraftApp {
             if let Some(e) = after {
                 app.notify_fmt("Signed and saved, but the form's postSign script couldn't finish: {e}", &[("e", &e.to_string())]);
             }
+            if let Some(note) = ltv_note {
+                app.notify(note);
+            }
             Ok(())
         };
         // The signature's page, rectangle and field refer to the document as it is now:
@@ -622,6 +669,60 @@ impl PdfCraftApp {
             }
         });
         Ok(())
+    }
+
+    /// Gather long-term validation evidence for the newest signature and its timestamp authority
+    /// (the chain and OCSP responses, a CRL only where the responder is silent), embed it in the
+    /// document's security store and cover it with a document timestamp (PAdES B-LT/B-LTA),
+    /// writing the file after each step.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn embed_ltv_evidence(
+        &mut self,
+        doc_id: pdfcraft_engine::DocId,
+        tsa: &pdfcraft_tsa::HttpTsa,
+        path: &std::path::Path,
+    ) -> Result<Vec<String>, String> {
+        let Some(sig) =
+            self.session.get(doc_id).and_then(|d| d.signatures.iter().filter(|s| s.signed && !s.doc_timestamp).max_by_key(|s| s.revision).cloned())
+        else {
+            return Ok(Vec::new());
+        };
+        // `SignatureInfo.chain` is signer-first when the validator built one; only an empty
+        // chain falls back to the signer alone (prepending it to a full chain would invent a
+        // signer-issued-by-itself link with no revocation evidence behind it).
+        let chain = if sig.chain.is_empty() {
+            let Some(leaf) = sig.certificate.clone() else { return Ok(Vec::new()) };
+            vec![leaf]
+        } else {
+            sig.chain.clone()
+        };
+        let at = sig.timestamp_time.or(sig.signing_time).unwrap_or_else(|| sign::Time::from_unix(0));
+        let mut gathered = pdfcraft_tsa::ltv::evidence(&chain, at).map_err(|e| e.to_string())?;
+        // The authority's own chain belongs in the store too: a validator judging the file
+        // offline needs the TSA's certificates as well. Its signer is the one the token names,
+        // not the first certificate the token happens to carry.
+        let token_certs = tsa.last_token_certs();
+        if let Some(tsa_leaf) = tsa.last_token_signer().or_else(|| token_certs.first().cloned()) {
+            let mut pool: Vec<Certificate> = token_certs;
+            pool.extend(self.session.trusted_certificates().iter().cloned());
+            pool.extend(chain.iter().cloned());
+            let tsa_chain = pdfcraft_tsa::ltv::chain_from(&tsa_leaf, &pool);
+            pdfcraft_tsa::ltv::merge(&mut gathered, pdfcraft_tsa::ltv::evidence(&tsa_chain, at).map_err(|e| e.to_string())?);
+        }
+        let path_text = path.to_string_lossy().into_owned();
+        let save = |app: &mut Self, bytes: std::sync::Arc<Vec<u8>>, signed: bool| -> Result<(), String> {
+            craft::atomic::atomic_write(path, bytes.as_slice()).map_err(|e| format!("Could not save: {e}"))?;
+            if signed {
+                app.session.mark_signed(doc_id, bytes, Some(path_text.clone())).map_err(|e| e.to_string())
+            } else {
+                app.session.mark_saved(doc_id, bytes, Some(path_text.clone())).map_err(|e| e.to_string())
+            }
+        };
+        let with_dss = self.session.embed_ltv(doc_id, &gathered.evidence).map_err(|e| e.to_string())?;
+        save(self, with_dss, false)?;
+        let stamped = self.session.timestamp_document(doc_id, tsa, String::new()).map_err(|e| e.to_string())?;
+        save(self, stamped, true)?;
+        Ok(gathered.missing)
     }
 
     /// The saved signature or image `g` stands for (`None`: the name).

@@ -1076,6 +1076,33 @@ fn a_malformed_timestamp_response_fails_signing_without_a_file() {
 }
 
 #[test]
+fn a_timestamp_request_carries_a_fresh_nonce() {
+    struct Watching {
+        inner: TestTsa,
+        nonces: std::cell::RefCell<Vec<Option<u64>>>,
+    }
+    impl TimestampAuthority for Watching {
+        fn timestamp(&self, request: &[u8]) -> Result<Vec<u8>, SignError> {
+            let q = pdfcraft_sign::timestamp::parse_request(request)?;
+            self.nonces.borrow_mut().push(q.nonce);
+            self.inner.timestamp(request)
+        }
+    }
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let tsa = Watching {
+        inner: TestTsa { id: tsa_id(), time: Time { year: 2026, month: 10, day: 6, hour: 12, minute: 0, second: 0 } },
+        nonces: Default::default(),
+    };
+    let _ = pdfcraft_sign::sign_with_timestamp(&open(&fixture()), &id, &opts(), &tsa).unwrap();
+    let _ = pdfcraft_sign::timestamp_document(&open(&fixture()), &tsa, "D:20261006120000Z").unwrap();
+    let nonces = tsa.nonces.borrow();
+    assert_eq!(nonces.len(), 2);
+    let first = nonces[0].expect("a nonce is sent");
+    assert_ne!(first, 0);
+    assert_ne!(first, nonces[1].expect("a fresh nonce for every request"));
+}
+
+#[test]
 fn a_document_timestamp_covers_the_file_and_validates() {
     let tsa = TestTsa { id: tsa_id(), time: Time { year: 2026, month: 10, day: 6, hour: 12, minute: 0, second: 0 } };
     let stamped = pdfcraft_sign::timestamp_document(&open(&fixture()), &tsa, "D:20261006120000Z").unwrap();

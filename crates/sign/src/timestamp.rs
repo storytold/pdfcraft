@@ -51,6 +51,15 @@ impl TimestampQuery {
         Ok(Self { digest, imprint, policy: None, nonce: None, certificate_request: true })
     }
 
+    /// A fresh online-request nonce (RFC 3161 §2.4.1). The authority echoes it in its token and
+    /// [`parse_response`] refuses a token that carries another, so a replayed answer does not
+    /// pass as the answer to this request.
+    pub fn fresh_nonce() -> Result<u64, SignError> {
+        let mut bytes = [0u8; 8];
+        getrandom::fill(&mut bytes).map_err(|e| SignError::Crypto(format!("no randomness: {e}")))?;
+        Ok(u64::from_be_bytes(bytes))
+    }
+
     /// Encode a DER `TimeStampReq` (RFC 3161 §2.4.1).
     pub fn encode(&self) -> Result<Vec<u8>, SignError> {
         let alg = self.digest.algorithm();

@@ -1,0 +1,19 @@
+[package]
+name = "pdfcraft-tsa"
+description = "RFC 3161 timestamp authority client: the network transport behind PAdES B-T signing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pdfcraft-sign = { workspace = true }
+base64 = "0.23"
+# HTTPS through the OS trust store (rustls-platform-verifier), never a bundled root list
+# (AGENTS.md 1.2: webpki-roots and webpki-root-certs are not on the licence allowlist).
+# Same features craft-update uses, so the dependency tree is unchanged.
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }

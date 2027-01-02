@@ -257,6 +257,15 @@ impl Automation {
             Some(v) => labels_arg(v)?,
         };
         let out = self.resolve(a.str("out")?, true)?;
+        // The timestamp authority the caller names for this signature — the only thing that
+        // opens a socket: no name, no request (owner decision on #3375).
+        let tsa = a.opt_str("tsa")?.map(pdfcraft_tsa::HttpTsa::for_url).transpose().map_err(|e| bad(e.to_string()))?;
+        let ltv = a.opt_bool("ltv")?;
+        // Long-term validation evidence is gathered around a timestamped signature; asking for
+        // it without an authority would silently produce a plain B-B signature.
+        if ltv == Some(true) && tsa.is_none() {
+            return Err(bad("ltv: true needs a timestamp authority: pass tsa with the authority's URL"));
+        }
         // A dynamic form's signing scripts run only when asked: what preSign changes is signed,
         // and the caller hasn't seen it. What they changed is listed.
         let run_scripts = a.opt_bool("run_form_scripts")?.unwrap_or(false);
@@ -292,7 +301,14 @@ impl Automation {
         };
         let opts =
             SignOptions { field, page, rect, reason, location, contact, certify, appearance, appearance_labels, graphic, ..SignOptions::default() };
-        let signed = self.session.sign(doc_id, &id, opts).map_err(|e| match e {
+        // With `tsa`, the signature carries an RFC 3161 timestamp (PAdES B-T): the authority
+        // is asked once, over the network, and a refusal fails the signing before any file
+        // is written.
+        let signed = match &tsa {
+            Some(t) => self.session.sign_with_timestamp(doc_id, &id, opts, t),
+            None => self.session.sign(doc_id, &id, opts),
+        }
+        .map_err(|e| match e {
             // A graphic the signer refuses is the caller's to fix.
             pdfcraft_engine::EditError::Sign(m) if m.starts_with("the signature graphic") => bad(m),
             e => failed(e),
@@ -318,6 +334,31 @@ impl Automation {
         }
         let path = out.to_string_lossy().into_owned();
         self.session.mark_signed(doc_id, signed.clone(), Some(path.clone())).map_err(failed)?;
+        // `ltv` (default: whenever a TSA was named) embeds the long-term validation evidence
+        // and covers it with a document timestamp: sign -> DSS -> timestamp is PAdES B-LTA.
+        let mut bytes = signed.len();
+        let mut ltv_error: Option<String> = None;
+        let mut ltv_missing: Vec<String> = Vec::new();
+        let mut ltv_ran = false;
+        if ltv.unwrap_or(tsa.is_some())
+            && let Some(tsa) = &tsa
+        {
+            // The signature is already saved. A failure or a gap here keeps going with the
+            // postSign steps and is reported beside the saved signature, never as plain success.
+            ltv_ran = true;
+            match self.embed_ltv(doc_id, tsa, &out, &path) {
+                Ok((written, missing)) => {
+                    bytes = written;
+                    ltv_missing = missing;
+                }
+                Err(e) => {
+                    // The DSS revision may already be on disk even though the document timestamp
+                    // failed: report the size of the file, not the pre-LTV one.
+                    bytes = std::fs::metadata(&out).map(|m| m.len() as usize).unwrap_or(bytes);
+                    ltv_error = Some(e.to_string());
+                }
+            }
+        }
         // Then its postSign scripts; what they change is a change after signing, not saved yet.
         // The file is signed and saved by now: a postSign step that fails is reported, not an error.
         let (after, after_error) = match &signing {
@@ -330,8 +371,17 @@ impl Automation {
         let mut scripts = self.session.take_js_output(doc_id);
         scripts.errors.extend(after_error);
         let doc = self.doc(a)?;
-        let newest = doc.signatures.iter().filter(|s| s.signed).max_by_key(|s| s.revision).cloned();
-        let mut result = json!({ "path": path, "bytes": signed.len(), "signature": newest.map(|s| self.sig_json(a, &s)).transpose()? });
+        // The user's signature, not the document timestamp that LTV adds after it.
+        let newest = doc.signatures.iter().filter(|s| s.signed && !s.doc_timestamp).max_by_key(|s| s.revision).cloned();
+        let mut result = json!({ "path": path, "bytes": bytes, "signature": newest.map(|s| self.sig_json(a, &s)).transpose()? });
+        if let Some(e) = &ltv_error {
+            result["ltv_error"] = json!(format!("the document was signed and saved, but the long-term validation evidence could not be added: {e}"));
+        } else if ltv_ran && !ltv_missing.is_empty() {
+            result["ltv_incomplete"] = json!({
+                "warning": "the document was signed and saved, but long-term validation is incomplete: no revocation evidence was found for these links",
+                "missing_revocation_evidence": ltv_missing,
+            });
+        }
         if before || after {
             result["form_scripts"] = json!({
                 "before_signing": before,
@@ -345,6 +395,55 @@ impl Automation {
             result["form_scripts"] = json!({ "skipped": true, "why": "the field has signing scripts; pass run_form_scripts: true to run them" });
         }
         Ok(result)
+    }
+
+    /// Embed the long-term validation evidence for the newest signature and its timestamp
+    /// authority into the document's security store, then cover it with a document timestamp
+    /// (PAdES B-LTA), writing the file after each step. Returns the final size in bytes.
+    fn embed_ltv(
+        &mut self,
+        doc_id: pdfcraft_engine::DocId,
+        tsa: &pdfcraft_tsa::HttpTsa,
+        out: &std::path::Path,
+        path: &str,
+    ) -> Result<(usize, Vec<String>)> {
+        let size = || std::fs::metadata(out).map(|m| m.len() as usize).unwrap_or(0);
+        let Some(sig) =
+            self.session.get(doc_id).and_then(|d| d.signatures.iter().filter(|s| s.signed && !s.doc_timestamp).max_by_key(|s| s.revision).cloned())
+        else {
+            return Ok((size(), Vec::new()));
+        };
+        // `SignatureInfo.chain` is signer-first when the validator built one; only an empty
+        // chain falls back to the signer alone (prepending it to a full chain would invent a
+        // signer-issued-by-itself link with no revocation evidence behind it).
+        let chain = if sig.chain.is_empty() {
+            let Some(leaf) = sig.certificate.clone() else {
+                return Ok((size(), Vec::new()));
+            };
+            vec![leaf]
+        } else {
+            sig.chain.clone()
+        };
+        let at = sig.timestamp_time.or(sig.signing_time).unwrap_or_else(|| sign::Time::from_unix(0));
+        let mut gathered = pdfcraft_tsa::ltv::evidence(&chain, at).map_err(failed)?;
+        // The authority's own chain belongs in the store too: a validator judging the file
+        // offline needs the TSA's certificates as well. Its signer is the one the token names,
+        // not the first certificate the token happens to carry.
+        let token_certs = tsa.last_token_certs();
+        if let Some(tsa_leaf) = tsa.last_token_signer().or_else(|| token_certs.first().cloned()) {
+            let mut pool: Vec<Certificate> = token_certs;
+            pool.extend(self.session.trusted_certificates().iter().cloned());
+            pool.extend(chain.iter().cloned());
+            let tsa_chain = pdfcraft_tsa::ltv::chain_from(&tsa_leaf, &pool);
+            pdfcraft_tsa::ltv::merge(&mut gathered, pdfcraft_tsa::ltv::evidence(&tsa_chain, at).map_err(failed)?);
+        }
+        let with_dss = self.session.embed_ltv(doc_id, &gathered.evidence).map_err(failed)?;
+        write_atomic(out, &with_dss)?;
+        self.session.mark_saved(doc_id, with_dss.clone(), Some(path.to_string())).map_err(failed)?;
+        let stamped = self.session.timestamp_document(doc_id, tsa, String::new()).map_err(failed)?;
+        write_atomic(out, &stamped)?;
+        self.session.mark_signed(doc_id, stamped.clone(), Some(path.to_string())).map_err(failed)?;
+        Ok((stamped.len(), gathered.missing))
     }
 
     /// `{"image": path}` (PNG or JPEG), `{"text": name}` (typed in the script font) or
