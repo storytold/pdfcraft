@@ -4615,6 +4615,18 @@ evidence = ["crates/automation/tests/it/automation.rs::measurement_snap_tool_cov
 notes = "Paths, endpoints, midpoints and intersections of painted vector geometry, including transformed Form XObjects. On the page, a marker names the snap target for every point, the first included (#6116). Cubics flattened to 0.2 user units. Bounded extraction and dense-intersection limits are reported. Raster/text outlines, clipping and optional-content visibility are not interpreted."
 
 [[feature]]
+id = "comment.measure-snap-tangent"
+title = "Snap a measurement to a circular arc's tangent"
+area = "E"
+tier = "P2"
+milestone = "M12"
+status = "partial"
+commands = ["measure.snap"]
+tools = ["measure_snap"]
+evidence = ["crates/automation/tests/it/automation.rs::measurement_snap_to_a_tangent_uses_display_coordinates_for_both_points", "crates/measure/src/tests.rs::tangent_contacts_stay_on_the_painted_circular_span"]
+notes = "Opt in with Tangents to circular arcs or tangent_from. Uses the last vertex on the same page and the first 20,000 recognised painted arcs. Supports standard circular cubic segments up to a quarter turn, including circles built from them. Other curve approximations and polylines are outside this mode."
+
+[[feature]]
 id = "comment.measure-info-panel"
 title = "Measurement info panel"
 area = "E"

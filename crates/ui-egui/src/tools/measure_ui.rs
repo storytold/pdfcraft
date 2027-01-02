@@ -70,6 +70,7 @@ pub struct MeasureView {
     pub error: Option<String>,
     pub snaps: measure::snap::SnapOptions,
     pub snap_enabled: bool,
+    pub tangents: bool,
     pub sensitivity: f64,
     /// The page side of the drawing scale, in its page unit ([`page_unit_of`]).
     pub drawing_points: f64,
@@ -115,6 +116,7 @@ impl Default for MeasureView {
             error: None,
             snaps: Default::default(),
             snap_enabled: true,
+            tangents: false,
             sensitivity: 6.0,
             drawing_points: 1.0,
             real_distance: 1.0,
@@ -232,13 +234,24 @@ pub(crate) fn set_ratio(state: &mut MeasureView, n: f64) -> bool {
     true
 }
 impl MeasureView {
+    fn clear_tangent_notice(&mut self) {
+        if self.error.as_deref() == Some(tangent_limit_text()) {
+            self.error = None;
+        }
+    }
+
     pub fn cancel(&mut self) {
+        self.clear_tangent_notice();
         self.points.clear();
         self.page = None;
         self.reading = None;
         self.scale = None;
     }
 }
+fn tangent_limit_text() -> &'static str {
+    tl!("This drawing has too many circular arcs. Tangent snapping is limited.")
+}
+
 /// Snaps `point` to the page's drawn geometry (endpoints, midpoints, intersections, paths),
 /// recording in `state` why it couldn't when the content is too complex or unreadable.
 fn snap_to_content(
@@ -249,6 +262,7 @@ fn snap_to_content(
     pixels_per_unit: f32,
     point: Point,
 ) -> Option<(Point, measure::snap::SnapKind)> {
+    state.clear_tangent_notice();
     let reading = tl!("Reading the drawing for snapping…");
     if !load_paths(state, doc, page) {
         state.error = Some(reading.into());
@@ -273,7 +287,11 @@ fn snap_to_content(
         if state.snaps.intersections && paths.intersection_limited(point, tolerance) {
             state.error = Some(tl!("This area has too many overlapping paths; intersection snapping is limited.").into());
         }
-        if let Ok(Some(hit)) = paths.snap(point, tolerance, state.snaps) {
+        let from = if state.tangents && state.page == Some(page) { state.points.last().copied() } else { None };
+        if from.is_some() && paths.tangents_limited {
+            state.error = Some(tangent_limit_text().into());
+        }
+        if let Ok(Some(hit)) = paths.snap_from(point, tolerance, state.snaps, from) {
             return Some((hit.point, hit.kind));
         }
     }
@@ -587,6 +605,7 @@ impl CanvasTool for MeasureTool<'_> {
                 measure::snap::SnapKind::Endpoint => "Endpoint",
                 measure::snap::SnapKind::Midpoint => "Midpoint",
                 measure::snap::SnapKind::Intersection => "Intersection",
+                measure::snap::SnapKind::Tangent => "Tangent",
                 measure::snap::SnapKind::Path => "Path",
             });
             label(name.to_string(), at + egui::vec2(cx.slop, -cx.slop * 3.0), good);
@@ -734,8 +753,12 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         Checkbox::new(Bind::bound(&mut state.snaps.endpoints)).label(tl!("Endpoints")).show(ui);
         Checkbox::new(Bind::bound(&mut state.snaps.midpoints)).label(tl!("Midpoints")).show(ui);
         Checkbox::new(Bind::bound(&mut state.snaps.intersections)).label(tl!("Intersections")).show(ui);
+        Checkbox::new(Bind::bound(&mut state.tangents)).label(tl!("Tangents to circular arcs")).show(ui);
         Checkbox::new(Bind::bound(&mut state.snaps.paths)).label(tl!("Paths")).show(ui);
         SliderField::new(tl!("Sensitivity"), Bind::bound(&mut state.sensitivity), 1.0..=20.0).show(ui);
+    }
+    if !state.snap_enabled || !state.tangents || state.points.is_empty() {
+        state.clear_tangent_notice();
     }
     // "1:N" fills the fields below and applies at once, as does picking a common scale.
     let mut chosen = None;

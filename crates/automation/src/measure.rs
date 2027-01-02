@@ -188,6 +188,7 @@ impl Automation {
             return Err(ToolError::InvalidArgs("tolerance must be finite, 0 or more, and no more than 10000 points".into()));
         }
         let [x, y] = self.doc(a)?.measurement_to_user(page, at).map_err(failed)?;
+        let tangent_from = a.nums::<2>("tangent_from")?.map(|p| self.doc(a)?.measurement_to_user(page, p).map_err(failed)).transpose()?;
         let geometry = self.doc(a)?.measurement_paths(page).map_err(failed)?;
         let options = measure::snap::SnapOptions {
             endpoints: a.opt_bool("endpoints")?.unwrap_or(true),
@@ -198,14 +199,16 @@ impl Automation {
         let adjacent = self.doc(a)?.measurement_to_user(page, [at[0] + tolerance, at[1]]).map_err(failed)?;
         let tolerance = measure::distance([x, y], adjacent);
         let intersection_limited = options.intersections && geometry.intersection_limited([x, y], tolerance);
-        let hit = geometry.snap([x, y], tolerance, options).map_err(failed)?;
+        let hit = geometry.snap_from([x, y], tolerance, options, tangent_from).map_err(failed)?;
         let snap = hit
             .map(|s| -> Result<Value> {
                 let point = self.doc(a)?.measurement_to_view(page, s.point).map_err(failed)?;
                 Ok(json!({"point":point,"kind":s.kind,"distance":measure::distance(at,point)}))
             })
             .transpose()?;
-        Ok(json!({"snap":snap,"truncated":geometry.truncated,"intersection_limited":intersection_limited,"segments":geometry.segment_count()}))
+        Ok(
+            json!({"snap":snap,"truncated":geometry.truncated,"intersection_limited":intersection_limited,"tangents_limited":tangent_from.is_some() && geometry.tangents_limited,"segments":geometry.segment_count()}),
+        )
     }
     pub(crate) fn measurement_export(&self, a: &Args) -> Result<Value> {
         let all = self.doc(a)?.measurements().map_err(failed)?;

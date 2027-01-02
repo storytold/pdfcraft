@@ -43,6 +43,9 @@ pub struct Geometry {
     segs: Vec<[f32; 4]>,
     /// Snap targets: a straight edge's or curve's two ends, then its midpoint.
     tgts: Vec<[f32; 6]>,
+    arcs: Vec<CircularArc>,
+    /// More painted circular arcs than a pointer move can search.
+    pub tangents_limited: bool,
     /// A limit stopped extraction early (segments, targets, bytes, streams, nesting).
     pub truncated: bool,
     /// Content streams that couldn't be decoded and were skipped.
@@ -56,6 +59,7 @@ pub enum SnapKind {
     Endpoint,
     Midpoint,
     Intersection,
+    Tangent,
     Path,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -96,6 +100,76 @@ pub fn intersection(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     let u = cross(sub(c, a), r) / denominator;
     if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) { Some([a[0] + t * r[0], a[1] + t * r[1]]) } else { None }
 }
+// The contact points depend on the previous vertex, so they cannot go in
+// the static target grid. Bound both the extra storage and the work per move.
+const MAX_ARCS: usize = 20_000;
+
+#[derive(Clone, Debug)]
+struct CircularArc {
+    center: Point,
+    radius: f64,
+    start: Point,
+    end: Point,
+}
+
+impl CircularArc {
+    // Recognise the standard cubic approximation of a circular arc up to a
+    // quarter turn. Work after the page transform so a stretched circle fails.
+    fn from_cubic([a, b, c, d]: [Point; 4]) -> Option<Self> {
+        let u = sub(b, a);
+        let v = sub(d, c);
+        let turn = cross(u, v);
+        // The handles of a quarter turn are perpendicular before the PDF
+        // rounds the coordinates. Use the same relative tolerance as below.
+        if turn == 0.0 || dot(u, v) < -0.001 * turn.abs() {
+            return None;
+        }
+        // The normals to the two handles must meet at the circle centre.
+        let k = dot(sub(d, a), v) / turn;
+        let center = [a[0] - k * u[1], a[1] + k * u[0]];
+        let radius = distance(a, center);
+        if radius <= 1e-9 || center.iter().any(|x| x.abs() + radius > crate::MAX_COORD) {
+            return None;
+        }
+        let angle = turn.abs().atan2(dot(u, v));
+        let handle = 4.0 / 3.0 * radius * (angle / 4.0).tan();
+        // Allow PDF decimal rounding but reject ellipses and unrelated cubics.
+        let close = |x: f64, y: f64| (x - y).abs() <= 0.001 * y;
+        let end = sub(d, center);
+        if k * turn <= 0.0
+            || cross(end, v) * turn <= 0.0
+            || !close(distance(d, center), radius)
+            || !close(distance(a, b), handle)
+            || !close(distance(c, d), handle)
+        {
+            return None;
+        }
+        Some(Self { center, radius, start: sub(a, center), end })
+    }
+
+    fn tangents(&self, from: Point, mut visit: impl FnMut(Point)) {
+        let offset = sub(from, self.center);
+        let squared = dot(offset, offset);
+        if squared <= self.radius * self.radius {
+            return;
+        }
+        // The radius to each point of contact is perpendicular to the
+        // measuring line. Resolve it along the offset and its normal.
+        let along = self.radius * self.radius / squared;
+        let across = (along * (1.0 - along)).sqrt();
+        let direction = cross(self.start, self.end).signum();
+        // These cross products scale with radius squared. Keep contacts
+        // that round just past an endpoint of either winding.
+        let slack = 64.0 * f64::EPSILON * self.radius * self.radius;
+        for side in [-across, across] {
+            let r = [along * offset[0] - side * offset[1], along * offset[1] + side * offset[0]];
+            if cross(self.start, r) * direction >= -slack && cross(r, self.end) * direction >= -slack {
+                visit([self.center[0] + r[0], self.center[1] + r[1]]);
+            }
+        }
+    }
+}
+
 fn nearest(p: Point, a: Point, b: Point) -> Point {
     let v = sub(b, a);
     let length = dot(v, v);
@@ -160,6 +234,10 @@ impl Geometry {
             > 256
     }
     pub fn snap(&self, at: Point, tolerance: f64, options: SnapOptions) -> Result<Option<Snap>> {
+        self.snap_from(at, tolerance, options, None)
+    }
+    /// Also consider tangents to painted circular arcs from the supplied vertex.
+    pub fn snap_from(&self, at: Point, tolerance: f64, options: SnapOptions, tangent_from: Option<Point>) -> Result<Option<Snap>> {
         check_points(&[at])?;
         if !tolerance.is_finite() || !(0.0..=10_000.0).contains(&tolerance) {
             return Err(invalid("snap tolerance must be between 0 and 10000 user units"));
@@ -200,6 +278,12 @@ impl Geometry {
                 }
             }
         }
+        if let Some(from) = tangent_from {
+            check_points(&[from])?;
+            for arc in &self.arcs {
+                arc.tangents(from, |point| consider(&mut best, point, SnapKind::Tangent));
+            }
+        }
         if options.paths && best.is_none() {
             for [a, b] in &near {
                 consider(&mut best, nearest(at, *a, *b), SnapKind::Path);
@@ -236,6 +320,22 @@ impl Geometry {
         if self.segment(a, b) {
             self.target([a, b], [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
         }
+    }
+    fn remember_arc(&mut self, curve: [Point; 4]) {
+        if let Some(arc) = CircularArc::from_cubic(curve) {
+            if self.arcs.len() < MAX_ARCS {
+                self.arcs.push(arc);
+            } else {
+                self.tangents_limited = true;
+            }
+        }
+    }
+    fn append_arcs(&mut self, path: &mut Self) {
+        let room = MAX_ARCS - self.arcs.len();
+        self.tangents_limited |= path.tangents_limited || path.arcs.len() > room;
+        path.tangents_limited = false;
+        path.arcs.truncate(room);
+        self.arcs.append(&mut path.arcs);
     }
     fn curve(&mut self, points: [Point; 4], depth: usize) {
         let [a, b, c, d] = points;
@@ -397,6 +497,7 @@ impl Walker<'_> {
                             let before = path.segs.len();
                             path.curve([a, b, c, d], 0);
                             if path.segs.len() > before {
+                                path.remember_arc([a, b, c, d]);
                                 path.target([a, d], [(a[0] + 3.0 * b[0] + 3.0 * c[0] + d[0]) / 8.0, (a[1] + 3.0 * b[1] + 3.0 * c[1] + d[1]) / 8.0]);
                             }
                             current = Some(d);
@@ -451,6 +552,7 @@ impl Walker<'_> {
                     }
                     self.geometry.segs.append(&mut path.segs);
                     self.geometry.tgts.append(&mut path.tgts);
+                    self.geometry.append_arcs(&mut path);
                     self.geometry.truncated |= path.truncated;
                     closures.clear();
                     current = None;
