@@ -103,7 +103,8 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     }
     let root = 0usize;
     let mut cur: Vec<usize> = vec![from];
-    let mut rest = expr;
+    // Only at the root: the same spelling after a step can be a child name.
+    let mut rest = if expr.starts_with("$xfa.") { expr.trim_start_matches('$') } else { expr };
     let starts =
         [("$form", root), ("xfa.form", root), ("$record", root), ("xfa.datasets.data", root), ("xfa.record", root), ("$", from), ("this", from)];
     for (prefix, at) in starts {
