@@ -545,6 +545,29 @@ fn the_pages_menu_comes_from_the_registry() {
     assert_eq!(app.session.get(app.views[0].id).unwrap().info.pages.len(), 2);
 }
 
+/// A fresh palette offers the reading tools even though they have no menu rows (#9252).
+#[test]
+fn the_palette_starts_with_select_and_hand_and_can_switch_tools_by_keyboard() {
+    use egui_kittest::kittest::NodeT;
+    use pdfcraft_ui_egui::QuickTool;
+    let mut h = harness();
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(3);
+    let first: Vec<_> = h
+        .query_all_by_role(egui::accesskit::Role::ListBoxOption)
+        .take(2)
+        .map(|row| row.accesskit_node().label().unwrap_or_default().to_owned())
+        .collect();
+    assert!(matches!(first.as_slice(), [select, hand] if select.starts_with("Select") && hand.starts_with("Hand")), "{first:?}");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(!palette_open(&h));
+    assert_eq!(h.state().quick_tool, QuickTool::Hand);
+}
+
 /// The palette runs what is picked in it, by Enter or by a click: a command's row is enabled as the window under the
 /// palette has it, since the palette closes before the command runs, and a tool's row opens that tool.
 #[test]
