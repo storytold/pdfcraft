@@ -189,7 +189,9 @@ pub(crate) struct DocumentCopyJob {
     span: Option<crate::canvas::TextSpan>,
     bottoms: Vec<f32>,
     bytes: std::sync::Arc<Vec<u8>>,
-    password: Option<std::sync::Arc<str>>,
+    /// The view's live render settings (password, layers, hidden comments, live field values),
+    /// so a page read for the copy matches what is on screen rather than a default render.
+    config: pdfcraft_render::RenderConfig,
     /// Where a job run a few pages at a time ([`Self::run`]) goes on: the next page to take, the
     /// text taken so far, and the renderer the pages so far were read with.
     next: usize,
@@ -204,7 +206,7 @@ pub(crate) enum CopyStep {
 }
 
 impl DocumentCopyJob {
-    pub(crate) fn of(v: &DocView, doc: &pdfcraft_engine::Document) -> DocumentCopyJob {
+    pub(crate) fn of(v: &DocView, doc: &pdfcraft_engine::Document, config: pdfcraft_render::RenderConfig) -> DocumentCopyJob {
         let pages = (0..v.page_count())
             .map(|p| match v.session.texts.get(&p) {
                 Some(t) => CopyPage::Read(t.clone()),
@@ -213,22 +215,18 @@ impl DocumentCopyJob {
             })
             .collect();
         let bottoms = doc.info.pages.iter().map(|p| crate::canvas::selection_bottom(p.height, v.session.selection_footer_percent)).collect();
-        DocumentCopyJob {
-            pages,
-            span: None,
-            bottoms,
-            bytes: doc.bytes.clone(),
-            password: doc.password.as_deref().map(std::sync::Arc::from),
-            next: 0,
-            out: String::new(),
-            renderer: None,
-        }
+        DocumentCopyJob { pages, span: None, bottoms, bytes: doc.display.clone(), config, next: 0, out: String::new(), renderer: None }
     }
 
     /// A copy of the reading-order text `span` covers: its pages as [`Self::of`] takes them, every
     /// other page skipped.
-    pub(crate) fn of_selection(v: &DocView, doc: &pdfcraft_engine::Document, span: crate::canvas::TextSpan) -> DocumentCopyJob {
-        let mut job = DocumentCopyJob::of(v, doc);
+    pub(crate) fn of_selection(
+        v: &DocView,
+        doc: &pdfcraft_engine::Document,
+        span: crate::canvas::TextSpan,
+        config: pdfcraft_render::RenderConfig,
+    ) -> DocumentCopyJob {
+        let mut job = DocumentCopyJob::of(v, doc, config);
         for (page, p) in job.pages.iter_mut().enumerate() {
             if page < span.start.0 || page > span.end.0 {
                 *p = CopyPage::Skip;
@@ -258,11 +256,7 @@ impl DocumentCopyJob {
                 CopyPage::Read(t) => self.part(page, &t),
                 CopyPage::ToRead => {
                     read += 1;
-                    let (bytes, password) = (&self.bytes, &self.password);
-                    let r = self.renderer.get_or_insert_with(|| {
-                        let config = pdfcraft_render::RenderConfig { password: password.clone(), ..Default::default() };
-                        pdfcraft_render::PageRenderer::new(bytes.clone(), config)
-                    });
+                    let r = self.renderer.get_or_insert_with(|| pdfcraft_render::PageRenderer::new(self.bytes.clone(), self.config.clone()));
                     let req = pdfcraft_render::RenderRequest {
                         page,
                         kind: pdfcraft_render::RequestKind::Text,
