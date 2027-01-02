@@ -111,7 +111,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
         }
         row
     });
-    let selected = held.items.first().copied().filter(|i| *i < info.attachments.len());
+    let selected = held.items.first().and_then(|i| info.attachments.get(*i)).map(|a| a.source.clone());
     *cx.memory.shown::<Selection<usize>>(selection_slot) = held;
     app.attachments_keys = Some(AttachmentsKeys { list: out.response.id, selected, doc: id, pass: ui.ctx().cumulative_pass_nr() });
     // A double click opens a PDF in a new tab, as Acrobat opens an attachment; any other file is saved,
@@ -178,8 +178,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
                     describe = Some((doc.edit_generation(), key, a.name.clone(), a.description.clone().unwrap_or_default(), a.has_description));
                 }
             }
-            Some(MENU_COPY) => result.attachment_clip = Some(AttachmentClipAction::Copy(ai)),
-            Some(MENU_CUT) => result.attachment_clip = Some(AttachmentClipAction::Cut(ai)),
+            Some(MENU_COPY) => result.attachment_clip = Some(AttachmentClipAction::Copy(a.source.clone())),
+            Some(MENU_CUT) => result.attachment_clip = Some(AttachmentClipAction::Cut(a.source.clone())),
             Some(MENU_PASTE) => result.attachment_clip = Some(AttachmentClipAction::Paste),
             Some(MENU_DELETE) => {
                 if let Some(key) = key {

@@ -237,7 +237,7 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
         // macOS ⌘W closes the window when no document is open (#869).
         "file.close" if !has_doc && super::mac_shortcuts(ctx) && !cfg!(target_arch = "wasm32") => true,
         "edit.copy" | CUT | PASTE if app.attachment_command(ctx, &command.id).is_some() => {
-            app.attachment_command(ctx, &command.id).is_some_and(|a| app.attachment_action_enabled(a))
+            app.attachment_command(ctx, &command.id).is_some_and(|a| app.attachment_action_enabled(&a))
         }
         "edit.copy" if organize => enabled_id("page.copy"),
         "edit.copy" if view.is_some_and(|v| v.session.picked_image.is_some()) => doc.is_some_and(|d| d.allows_copying()),

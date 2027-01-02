@@ -7,20 +7,21 @@ use pdfcraft_render::AttachmentSource;
 
 use crate::PdfCraftApp;
 
-/// What the Attachments panel asks of the attachment clipboard. Copy and Cut name a row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the Attachments panel asks of the attachment clipboard. Copy and Cut name the file, not its
+/// row: the list can change between its paint and the command.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentClipAction {
-    Copy(usize),
-    Cut(usize),
+    Copy(AttachmentSource),
+    Cut(AttachmentSource),
     Paste,
 }
 
-/// Which attachments list owns the keyboard, the row selected in it, the document it lists and the
+/// Which attachments list owns the keyboard, the file selected in it, the document it lists and the
 /// pass that last painted it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct AttachmentsKeys {
     pub(crate) list: egui::Id,
-    pub(crate) selected: Option<usize>,
+    pub(crate) selected: Option<AttachmentSource>,
     pub(crate) doc: DocId,
     pub(crate) pass: u64,
 }
@@ -42,9 +43,10 @@ impl std::fmt::Debug for AttachmentClipboard {
     }
 }
 
-/// Whether row `index` is a file attached to the document itself, not to one of its comments.
-fn document_file(doc: &pdfcraft_engine::Document, index: usize) -> bool {
-    doc.info.attachments.get(index).is_some_and(|a| matches!(a.source, AttachmentSource::Document { .. }))
+/// Whether `source` is a file attached to the document itself, not to one of its comments, and
+/// `doc` still lists it.
+fn document_file(doc: &pdfcraft_engine::Document, source: &AttachmentSource) -> bool {
+    matches!(source, AttachmentSource::Document { .. }) && doc.info.attachments.iter().any(|a| a.source == *source)
 }
 
 /// Whether files can be attached to, pasted into or removed from `doc`.
@@ -53,15 +55,24 @@ pub(crate) fn attachable(doc: &pdfcraft_engine::Document) -> bool {
 }
 
 impl PdfCraftApp {
-    /// Answers a Copy or Cut key press the Attachments list declined because the selected row is a
-    /// file attached to a comment: says so. `false` when it was declined for another reason.
+    /// Answers a Copy or Cut key press the Attachments list declined because the selected file is
+    /// attached to a comment, or has left the document: says so. `false` when it was declined for
+    /// another reason.
     pub(crate) fn declined_attachment_key(&mut self, ctx: &egui::Context, id: &str) -> bool {
-        let Some(AttachmentClipAction::Copy(row) | AttachmentClipAction::Cut(row)) = self.attachment_command(ctx, id) else { return false };
-        let on_document = self.active_ids().and_then(|(_, doc)| self.session.get(doc)).is_some_and(|d| document_file(d, row));
-        if !on_document {
-            self.notify_comment_file();
+        let Some(AttachmentClipAction::Copy(source) | AttachmentClipAction::Cut(source)) = self.attachment_command(ctx, id) else { return false };
+        if self.active_ids().and_then(|(_, doc)| self.session.get(doc)).is_some_and(|d| document_file(d, &source)) {
+            return false;
         }
-        !on_document
+        self.notify_unavailable_attachment(&source);
+        true
+    }
+
+    /// Said when Copy or Cut is asked of a comment's file, or of a file that has left the document.
+    fn notify_unavailable_attachment(&mut self, source: &AttachmentSource) {
+        match source {
+            AttachmentSource::Annotation { .. } => self.notify_comment_file(),
+            AttachmentSource::Document { .. } => self.notify_tr("That attachment is no longer in the document."),
+        }
     }
 
     /// Said when Copy or Cut is asked of a file attached to a comment.
@@ -81,21 +92,22 @@ impl PdfCraftApp {
         // Painted in this pass or the last, whichever way the panel shows (docked, floating, a flyout), for the active document.
         let keys = self
             .attachments_keys
+            .as_ref()
             .filter(|k| Some(k.doc) == active && ctx.cumulative_pass_nr().saturating_sub(k.pass) <= 1 && ctx.memory(|m| m.has_focus(k.list)))?;
         match id {
-            "edit.copy" => keys.selected.map(AttachmentClipAction::Copy),
-            crate::menus::CUT => keys.selected.map(AttachmentClipAction::Cut),
+            "edit.copy" => keys.selected.clone().map(AttachmentClipAction::Copy),
+            crate::menus::CUT => keys.selected.clone().map(AttachmentClipAction::Cut),
             crate::menus::PASTE => Some(AttachmentClipAction::Paste),
             _ => None,
         }
     }
 
     /// Whether `action` can run on the active document now: what the Edit menu's rows show.
-    pub(crate) fn attachment_action_enabled(&self, action: AttachmentClipAction) -> bool {
+    pub(crate) fn attachment_action_enabled(&self, action: &AttachmentClipAction) -> bool {
         let Some(doc) = self.active_ids().and_then(|(_, id)| self.session.get(id)) else { return false };
         match action {
-            AttachmentClipAction::Copy(i) => document_file(doc, i),
-            AttachmentClipAction::Cut(i) => document_file(doc, i) && attachable(doc),
+            AttachmentClipAction::Copy(source) => document_file(doc, source),
+            AttachmentClipAction::Cut(source) => document_file(doc, source) && attachable(doc),
             AttachmentClipAction::Paste => attachable(doc) && self.attachment_clipboard.is_some(),
         }
     }
@@ -103,24 +115,26 @@ impl PdfCraftApp {
     /// Run `action` for the Attachments panel of document `doc`, saying why when it can't be done.
     pub(crate) fn attachment_clip_action(&mut self, ctx: &egui::Context, doc: DocId, action: AttachmentClipAction) {
         match action {
-            AttachmentClipAction::Copy(index) => self.copy_attachment(doc, index, false),
-            AttachmentClipAction::Cut(index) => self.copy_attachment(doc, index, true),
+            AttachmentClipAction::Copy(source) => self.copy_attachment(doc, &source, false),
+            AttachmentClipAction::Cut(source) => self.copy_attachment(doc, &source, true),
             AttachmentClipAction::Paste => self.paste_attachment(ctx, doc),
         }
     }
 
-    /// Put attachment `index` of `doc` on the clipboard. A cut is a copy that remembers where to
-    /// remove the file from once it has been pasted.
-    fn copy_attachment(&mut self, doc: DocId, index: usize, cut: bool) {
+    /// Put the attachment `source` of `doc` on the clipboard, saying why when the file has gone or
+    /// is a comment's. A cut is a copy that remembers where to remove the file from once it has
+    /// been pasted.
+    fn copy_attachment(&mut self, doc: DocId, source: &AttachmentSource, cut: bool) {
         let Some(d) = self.session.get(doc) else { return };
-        let key = match d.info.attachments.get(index).map(|a| &a.source) {
-            Some(AttachmentSource::Document { key }) => key.clone(),
-            Some(_) => {
-                self.notify_comment_file();
-                return;
-            }
-            None => return,
+        let AttachmentSource::Document { key } = source else {
+            self.notify_unavailable_attachment(source);
+            return;
         };
+        if !document_file(d, source) {
+            self.notify_unavailable_attachment(source);
+            return;
+        }
+        let key = key.clone();
         if cut && !attachable(d) {
             self.notify_tr("The document's security settings don't allow this change");
             return;

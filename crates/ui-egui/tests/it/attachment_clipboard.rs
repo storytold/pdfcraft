@@ -261,6 +261,50 @@ fn a_cut_after_a_switch_of_tab_in_the_same_batch_does_not_reach_the_new_document
     assert_eq!(names(&h, 1), ["inner.pdf", "notes.txt"]);
 }
 
+/// `doc.pdf` with `aaa.txt` added, so the list reads `aaa.txt`, `inner.pdf`, `notes.txt`, and its
+/// row `inner.pdf` selected in the painted list.
+fn with_aaa_and_inner_selected() -> H {
+    let mut h = harness_with_pdf(attachments_pdf());
+    open_other(&mut h, "other.pdf", OTHER.to_vec());
+    show_tab(&mut h, "doc.pdf");
+    let ctx = h.ctx.clone();
+    let add = pdfcraft_engine::Edit::AddAttachment { name: "aaa.txt".into(), bytes: b"a".to_vec(), description: None, mime: None };
+    assert!(h.state_mut().apply_edit(&ctx, add));
+    h.run_steps(3);
+    let at = row_center(&h, "inner.pdf");
+    click_at(&mut h, at);
+    h
+}
+
+#[test]
+fn an_undo_and_a_cut_in_one_batch_cut_the_selected_file_not_the_row_that_took_its_place() {
+    let mut h = with_aaa_and_inner_selected();
+    // Undo drops `aaa.txt`, so `inner.pdf`'s row index now holds `notes.txt`; no repaint in between.
+    h.undo();
+    assert!(h.execute("edit.cut"));
+    assert!(h.state().has_attachment_clip());
+    show_tab(&mut h, "other.pdf");
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["inner.pdf"], "the file that was selected was cut");
+    assert_eq!(names(&h, 0), ["notes.txt"], "and it is the one that left");
+}
+
+#[test]
+fn a_cut_of_a_selected_file_that_has_gone_is_refused_with_a_notice_and_does_not_reach_the_page() {
+    for command in ["edit.cut", "edit.copy"] {
+        let mut h = with_aaa_and_inner_selected();
+        let id = h.state().views[0].id;
+        h.state_mut().session.apply(id, pdfcraft_engine::Edit::DeleteAttachment { key: "inner.pdf".into() }).unwrap();
+        h.execute(command);
+        h.run_steps(1);
+        assert!(!h.state().has_attachment_clip(), "{command}: nothing is held");
+        let notice = crate::support::shown_notice(&h).unwrap_or_default();
+        assert!(notice.contains("no longer in the document"), "{command}: the user is told why: {notice}");
+        assert_eq!(names(&h, 0), ["aaa.txt", "notes.txt"], "{command}: nothing else was cut");
+    }
+}
+
 #[test]
 fn the_keys_reach_an_attachments_list_that_is_not_the_first_open_panel() {
     use serde_json::json;
