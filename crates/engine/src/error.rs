@@ -39,6 +39,10 @@ pub enum EditError {
     #[error("{0}")]
     Bookmark(#[from] pdfcraft_organize::OutlineError),
     #[error("{0}")]
+    Layers(#[from] pdfcraft_layers::LayerError),
+    #[error("{0}")]
+    LayerOrder(#[from] pdfcraft_layers::OrderError),
+    #[error("{0}")]
     Comment(#[from] pdfcraft_annot::AnnotError),
     #[error(transparent)]
     Measure(#[from] measure::MeasureError),

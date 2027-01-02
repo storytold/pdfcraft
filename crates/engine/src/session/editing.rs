@@ -156,6 +156,12 @@ fn drop_stale_measurement_entries(doc: &mut pdfcraft_cos::Document, cx: &mut Edi
         .map_err(|e| EditError::Invalid(format!("the measurement groups of a removed annotation couldn't be cleared: {e}")))
 }
 
+/// A non-empty batch of nothing but layer moves that left the layer arrangement as it was.
+fn is_unchanged_layer_batch(edit: &Edit, before: &pdfcraft_cos::Document, after: &pdfcraft_cos::Document) -> bool {
+    let Edit::Batch { edits, .. } = edit else { return false };
+    !edits.is_empty() && edits.iter().all(|e| matches!(e, Edit::MoveLayerEntry { .. })) && pdfcraft_layers::same_arrangement(before, after)
+}
+
 /// Discard callback effects if PDF commit fails after any code entered the retained realm.
 fn discard_edit_callbacks(cx: &EditCtx) {
     if let Some(runner) = cx.js.as_ref()
@@ -337,6 +343,12 @@ impl Session {
         if matches!(&edit, Edit::FlattenFillSign) && !pdfcraft_annot::has_visible_fill_sign(&editor.cos) {
             return Ok(None);
         }
+        // A move that leaves the arrangement as it is: no undo step, file not dirtied.
+        if let Edit::MoveLayerEntry { row, dest } = &edit
+            && pdfcraft_layers::move_is_noop(&editor.cos, *row, *dest)
+        {
+            return Ok(None);
+        }
         // Laying a form out again replaces its pages' annotations with the ones it generates, so
         // an import of data can take a comment with it, in the edit itself or in the layout that
         // follows it. Without the permission to comment (or change the document), the comments
@@ -375,6 +387,10 @@ impl Session {
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         checked?;
+        // A batch of layer moves that left the arrangement as it was: the same as a single no-op move.
+        if is_unchanged_layer_batch(&edit, &editor.cos, &next) {
+            return Ok(None);
+        }
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
         // a batch keeps the other edits it holds.
@@ -1027,9 +1043,18 @@ impl Session {
             }
         } else {
             for l in &mut info.layers {
-                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id) {
+                // A layer keeps the choice made on it unless its file default was edited: then it shows
+                // the new default.
+                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id)
+                    && old.initial == l.initial
+                {
                     l.visible = old.visible;
                 }
+            }
+            // The renderer is told the shown states too, or the page would follow the file and the
+            // eye not.
+            if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
+                doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
             }
         }
         note_warnings(&mut info.warnings, &doc.xfa_warnings);
@@ -1137,7 +1162,8 @@ fn carry_renumbered_layer_choices(old: &[pdfcraft_render::Layer], new: &mut [pdf
         let nth = seen.entry(layer.name.as_str()).or_insert(0);
         let counterpart = old.iter().filter(|o| o.name == layer.name).nth(*nth);
         *nth += 1;
-        layer.visible = counterpart.map_or(layer.initial, |o| o.visible);
+        // As elsewhere: the choice made on a layer stands unless its file default was edited.
+        layer.visible = counterpart.filter(|o| o.initial == layer.initial).map_or(layer.initial, |o| o.visible);
     }
 }
 
