@@ -40,6 +40,10 @@ set). Without that variable `CRAFT_FONTS` is empty and everything below copes:
 - `shape_hebrew` / `hebrew_has`: the Regular `Hebr` face shaped with harfrust for Hebrew Add
   Text content, one cluster per letter with its points and cantillation marks (positioned by the
   face), drawn by the same Type 3 writer as Arabic and Thai. `GlyphError::NoFont` without the face.
+- `document_korean_font` / `shape_korean` / `korean_has`: the first `Kore` or `Hang` face
+  (NanumGothic Regular in the pinned craft-fonts), shaped with harfrust for Hangul in form fields
+  and drawn by the same Type 3 writer. `None` without craft-fonts and on the web, which has no
+  Korean face; form fields then show `?` with a warning.
 - `document_japanese_font` / `japanese_glyph`: the face (Shippori Mincho, then BIZ UDMincho) whose
   outlines become the Type 3 fallback font for Japanese text written into PDFs. Without it,
   `japanese_glyph` returns `GlyphError::NoFont` and the editor reports a clear error.
