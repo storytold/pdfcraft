@@ -741,6 +741,82 @@ fn editable_word(w: &PlacedWord, info: &PageInfo) -> PlacedWord {
     }
 }
 
+/// Whether `images` cover enough of the page's `crop` box to be a scan of it: a quarter, so that one
+/// with wide margins, or cut into strips, counts as well. The visible parts are measured exactly (the
+/// area of their union inside the box), so pictures on top of each other count once and thin strips
+/// are not missed.
+fn are_a_scan(images: &[pdfcraft_edit::PageImage], crop: [f32; 4]) -> bool {
+    let [c0, c1, c2, c3] = crop.map(f64::from);
+    let (left, right, bottom, top) = (c0.min(c2), c0.max(c2), c1.min(c3), c1.max(c3));
+    let page = (right - left) * (top - bottom);
+    if page.is_nan() || page <= 0.0 {
+        return false;
+    }
+    let rects: Vec<[f64; 4]> = images
+        .iter()
+        .filter_map(|i| i.visible_rect)
+        .map(|r| [r[0].min(r[2]).max(left), r[1].min(r[3]).max(bottom), r[0].max(r[2]).min(right), r[1].max(r[3]).min(top)])
+        .filter(|r| r[0] < r[2] && r[1] < r[3])
+        .collect();
+    let mut ys: Vec<f64> = rects.iter().flat_map(|r| [r[1], r[3]]).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup();
+    if ys.len() < 2 {
+        return false;
+    }
+    // Sweep from left to right: each rectangle enters at its left edge and leaves at its right one,
+    // while a tree over the vertical edges keeps the length covered at the moment.
+    let row = |y: f64| ys.partition_point(|&v| v < y);
+    let mut events: Vec<(f64, i32, usize, usize)> =
+        rects.iter().flat_map(|r| [(r[0], 1, row(r[1]), row(r[3])), (r[2], -1, row(r[1]), row(r[3]))]).collect();
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut tree = CoveredLength { count: vec![0; 4 * ys.len()], length: vec![0.0; 4 * ys.len()], ys: &ys };
+    let mut covered = 0.0;
+    let mut at = events[0].0;
+    for (x, change, from, to) in events {
+        covered += tree.length[1] * (x - at);
+        at = x;
+        tree.change(1, 0, ys.len() - 1, from, to, change);
+        // Rounding of the sum must not push a page covered by exactly a quarter below it.
+        if covered * 4.0 >= page * (1.0 - 1e-9) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The length of a line covered by the intervals added to it, kept as they come and go: a segment
+/// tree over the gaps between the sorted edges `ys`.
+struct CoveredLength<'a> {
+    count: Vec<i32>,
+    length: Vec<f64>,
+    ys: &'a [f64],
+}
+
+impl CoveredLength<'_> {
+    /// Adds (`change` 1) or removes (-1) the interval from edge `from` to edge `to` to the gaps
+    /// `lo..hi` that the tree node `node` spans.
+    fn change(&mut self, node: usize, lo: usize, hi: usize, from: usize, to: usize, change: i32) {
+        if to <= lo || hi <= from {
+            return;
+        }
+        if from <= lo && hi <= to {
+            self.count[node] += change;
+        } else {
+            let middle = usize::midpoint(lo, hi);
+            self.change(2 * node, lo, middle, from, to, change);
+            self.change(2 * node + 1, middle, hi, from, to, change);
+        }
+        self.length[node] = if self.count[node] > 0 {
+            self.ys[hi] - self.ys[lo]
+        } else if hi - lo == 1 {
+            0.0
+        } else {
+            self.length[2 * node] + self.length[2 * node + 1]
+        };
+    }
+}
+
 impl OcrJob {
     /// The pixels-per-point this job renders `page` at (the real render dpi is this times 72).
     /// The Verify screen uses it to express a region picked on its own preview in the pixels
@@ -1050,9 +1126,14 @@ impl Session {
                 if seen.get(p) != Some(&true) {
                     return None;
                 }
-                doc.page_images(p)
+                let mut images = doc.page_images(p);
+                images.retain(|i| i.width > 1 && i.height > 1 && i.visible_rect.is_some());
+                // A page with only a logo or a small photo is no scan: its text has no resolution.
+                if !are_a_scan(&images, doc.info.pages.get(p)?.crop) {
+                    return None;
+                }
+                images
                     .iter()
-                    .filter(|i| i.width > 1 && i.height > 1)
                     .map(|i| {
                         let m = i.matrix;
                         let (w, h) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
@@ -2451,6 +2532,44 @@ mod tests {
             selected.render_scale(0),
             all.render_scale(0)
         );
+    }
+
+    /// A picture that covers little of a page, or none that shows, doesn't make it a scan: the page
+    /// is read at the chosen dpi, as it is without the picture. One that fills the page does.
+    #[test]
+    fn a_small_picture_does_not_lower_the_resolution_of_its_page() {
+        let scale = |content: &str| {
+            let pdf = pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+                .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>")
+                .stream("", content)
+                .stream("/Type /XObject /Subtype /Image /Width 40 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8", [255; 800]);
+            let mut s = Session::new();
+            let id = s.open("flyer.pdf", None, Arc::new(pdf.build()), None).unwrap();
+            s.ocr_job(id, &[0], OcrSettings { dpi: 300.0, ..Default::default() }).unwrap().render_scale(0)
+        };
+        let alone = scale("");
+        let fifth = "q 240 0 0 400 0 0 cm /Im Do Q ";
+        for (what, content) in [
+            ("a logo", "q 40 0 0 20 72 700 cm /Im Do Q".to_string()),
+            ("two pictures in one place", fifth.repeat(2)),
+            ("a hidden picture", "q 2000 2000 5 5 re W n 600 0 0 800 0 0 cm /Im Do Q".to_string()),
+        ] {
+            assert_eq!(scale(&content), alone, "{what}");
+        }
+        for (what, content) in [
+            ("a full page", "q 600 0 0 800 0 0 cm /Im Do Q".to_string()),
+            ("two parts of a page", format!("{fifth}q 240 0 0 400 300 400 cm /Im Do Q")),
+        ] {
+            assert!(scale(&content) < alone, "{what}");
+        }
+        // Strips that sit between any evenly spread measuring points still cover 40% of the page.
+        let strips: String = (0..16).map(|i| format!("q 600 0 0 20 0 {} cm /Im Do Q ", 15 + 50 * i)).collect();
+        assert!(scale(&strips) < alone, "strips with gaps between them");
+        // Exactly a quarter counts, also when a picture inside another adds rounding to the sum.
+        let quarter = "q 600 0 0 200 0 0 cm /Im Do Q q 50.1 0 0 200 0.1 0 cm /Im Do Q";
+        assert!(scale(quarter) < alone, "exactly a quarter");
     }
 
     /// Scans whose page box is their pixel size (one point per pixel, #1848) are read with
