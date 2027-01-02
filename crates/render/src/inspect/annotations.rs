@@ -514,6 +514,18 @@ impl<'a> Inspector<'a> {
             };
             let in_reply_to = d.get(b"IRT").ok().and_then(|o| self.dict(o)).and_then(|p| self.text(p, b"NM"));
             let parent = d.get(b"IRT").ok().and_then(|o| self.resolved_id(o)).and_then(|r| slots.get(&r).copied());
+            // Only a reply sets a state (ISO 32000-2 §12.5.6.3: a state change's `/IRT` refers to
+            // the annotation it sets), so a note of its own with `/StateModel` (which some editors
+            // write on every note) is a comment, hidden or not. A visible note of its own with a
+            // `/State` is a comment too, or it would leave an icon that opens nothing; a hidden one
+            // (the Hidden flag, Table 167, as the renderer reads `/F`), such as "Accepted set by
+            // …", is a state reply that lost its `/IRT` and keeps its state. A null `/IRT`, direct
+            // or through a live reference, is none (§7.3.9), but a broken reference still counts,
+            // so a state reply whose comment is gone stays one (keep in step with
+            // `pdfcraft_annot::summaries`).
+            let explicit_state = self.text(d, b"State");
+            let sets_state = d.get(b"IRT").is_ok_and(|o| !matches!(self.resolve(o), Object::Null))
+                || (explicit_state.is_some() && d.get(b"F").is_ok_and(|f| draw_flags(self.resolve(f)) & 2 != 0));
             let fill_sign = self.is_fill_sign(d, &subtype);
             // Keep in step with `pdfcraft_annot::summaries`.
             let key: &[u8] = if subtype == "Line" { b"L" } else { b"Vertices" };
@@ -571,7 +583,7 @@ impl<'a> Inspector<'a> {
                 rect,
                 color,
                 index,
-                state: state_or_default(self.text(d, b"State"), self.text(d, b"StateModel").as_deref()),
+                state: if sets_state { state_or_default(explicit_state, self.text(d, b"StateModel").as_deref()) } else { None },
                 quads,
                 locked: d.get(b"F").ok().and_then(|f| self.resolve(f).as_i64().ok()).unwrap_or(0) & 128 != 0,
                 intent: self.name(d, b"IT"),

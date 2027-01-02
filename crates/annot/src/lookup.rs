@@ -215,15 +215,21 @@ pub(crate) fn annotation_flags(doc: &Document, d: &Dict) -> i64 {
     d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0)
 }
 
-/// Whether the renderer keeps the annotation upright on a turned page: the NoRotate flag, with
-/// `/F` read as the renderer reads it (a real truncated, a value that isn't a `u32` no flags).
-pub(crate) fn drawn_upright(doc: &Document, d: &Dict) -> bool {
+/// The annotation's `/F` as the renderer reads it: a real truncated, a value that isn't a `u32`
+/// no flags (keep in step with `pdfcraft_render::inspect`).
+pub(crate) fn drawn_flags(doc: &Document, d: &Dict) -> i64 {
     let f = match d.get(b"F").map(|f| doc.resolve(f)).as_deref() {
         Some(Object::Int(i)) => *i,
         Some(Object::Real(r)) => *r as i64,
         _ => 0,
     };
-    u32::try_from(f).is_ok_and(|f| i64::from(f) & FLAG_NO_ROTATE != 0)
+    u32::try_from(f).map_or(0, i64::from)
+}
+
+/// Whether the renderer keeps the annotation upright on a turned page: the NoRotate flag, with
+/// `/F` read as the renderer reads it ([`drawn_flags`]).
+pub(crate) fn drawn_upright(doc: &Document, d: &Dict) -> bool {
+    drawn_flags(doc, d) & FLAG_NO_ROTATE != 0
 }
 
 /// Whether any page has a Fill & Sign annotation that flatten would bake in (not hidden).
