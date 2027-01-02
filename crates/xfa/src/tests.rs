@@ -140,6 +140,59 @@ fn scaled_text_template() -> (String, &'static str) {
     (xdp, TEXT)
 }
 
+#[test]
+fn shaped_text_keeps_its_measured_width_after_vertical_scaling() {
+    let xml = one_area_form(
+        "",
+        r#"<draw w="7in" h="2in"><font size="12pt"/><value><exData contentType="text/html">
+        <body xmlns="http://www.w3.org/1999/xhtml"><p><span style="xfa-font-horizontal-scale:1%; xfa-font-vertical-scale:600%">ชื่อ</span></p></body>
+        </exData></value></draw>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    let span = form.pages[0].items.iter().find_map(|i| if let Item::Text(s) = i { Some(s) } else { None }).unwrap();
+    let (doc, page) = written(&xml);
+    let content = page_content(&doc, &page);
+    let words: Vec<_> = content.split_whitespace().collect();
+    let scale = if pdfcraft_fonts::document_thai_font().is_some() {
+        let matrix = words.windows(8).find(|w| w[6..] == ["cm", "BT"]).expect("shaped text matrix");
+        matrix[0].parse::<f64>().unwrap()
+    } else {
+        let scale = words.windows(2).find(|w| w[1] == "Tz").expect("standard font scale");
+        scale[0].parse::<f64>().unwrap() / 100.0
+    };
+    assert!((scale / span.face.h_scale - 1.0).abs() < 0.005, "{content}");
+}
+
+#[test]
+fn rich_vertical_scaling_changes_height_without_widening_text() {
+    let xml = one_area_form(
+        "",
+        r#"<draw w="7in" h="1in"><font size="12pt"/><value><exData contentType="text/html">
+        <body xmlns="http://www.w3.org/1999/xhtml"><p>Base <span style="xfa-font-vertical-scale:150%"><b>Tall</b>
+        <span style="xfa-font-horizontal-scale:50%">Slim</span></span>
+        <span style="xfa-font-vertical-scale:50%">Short</span> <span style="xfa-font-vertical-scale:50">Bare</span></p></body>
+        </exData></value></draw>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    let face = |word: &str| {
+        form.pages[0]
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text(s) if s.text.contains(word) => Some(&s.face),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let base = face("Base");
+    assert!(face("Tall").size > base.size && face("Short").size < base.size);
+    assert_eq!(face("Bare").size, base.size);
+    assert_eq!(face("Slim").size, face("Tall").size);
+    let width = |word| face(word).width("1234");
+    assert!((width("Short") - width("Base")).abs() < 0.01);
+    assert!((2.0 * width("Slim") - width("Base")).abs() < 0.01);
+}
+
 /// `fontHorizontalScale` is read as a percentage and text is measured at it: the 80% draw
 /// fits its box on one line where the full-width one takes two, and a span's own scale
 /// applies to that span alone.

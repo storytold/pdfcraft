@@ -579,13 +579,14 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
         underline: Option<bool>,
         size: Option<f64>,
         h_scale: Option<f64>,
+        v_scale: Option<f64>,
         /// In a space run each non-breaking space represents one ordinary, breakable space.
         space_run: bool,
         /// The `href` of the `<a>` the text is in.
         link: Option<std::sync::Arc<str>>,
     }
     /// `base` with the CSS declarations in `css` applied: weight, style, underline, size,
-    /// horizontal scale and space runs. Anything else is ignored.
+    /// glyph scales and space runs. Anything else is ignored.
     fn styled(base: &Style, css: Option<&str>) -> Style {
         let mut s = base.clone();
         for decl in css.unwrap_or("").split(';') {
@@ -597,6 +598,13 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                 "text-decoration" => s.underline = Some(v.contains("underline")),
                 "font-size" => s.size = measure_css(v).filter(|x| *x > 0.0),
                 "xfa-font-horizontal-scale" => s.h_scale = scale(v),
+                "xfa-font-vertical-scale"
+                    if let Some(percent) = v.strip_suffix('%')
+                        && !percent.contains('%')
+                        && let Some(factor) = scale(percent) =>
+                {
+                    s.v_scale = Some(factor)
+                }
                 "xfa-spacerun" if matches!(v, "yes" | "no") => s.space_run = v == "yes",
                 _ => {}
             }
@@ -627,6 +635,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                             underline: style.underline,
                             size: style.size,
                             h_scale: style.h_scale,
+                            v_scale: style.v_scale,
                             embed: None,
                             link: style.link.clone(),
                         },
@@ -680,6 +689,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                                 underline: st.underline,
                                 size: st.size,
                                 h_scale: st.h_scale,
+                                v_scale: st.v_scale,
                                 embed: Some(e),
                                 link: st.link.clone(),
                             },
