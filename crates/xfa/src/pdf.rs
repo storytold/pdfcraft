@@ -958,7 +958,7 @@ impl Emitter<'_> {
         }
         let mut action = Dict::new();
         action.set(b"S".to_vec(), Object::name("URI"));
-        action.set(b"URI".to_vec(), Object::String(PdfString::literal(target.as_bytes().to_vec())));
+        action.set(b"URI".to_vec(), Object::String(PdfString::literal(pdfcraft_model::uri_bytes(&target))));
         let mut d = Dict::new();
         d.set(b"Type".to_vec(), Object::name("Annot"));
         d.set(b"Subtype".to_vec(), Object::name("Link"));
@@ -1020,7 +1020,7 @@ fn write_button_action(action: Option<&Action>, d: &mut Dict) {
                 }
                 Action::Url(url) => {
                     ad.set(b"S".to_vec(), Object::name("URI"));
-                    ad.set(b"URI".to_vec(), Object::String(PdfString::literal(url.as_bytes().to_vec())));
+                    ad.set(b"URI".to_vec(), Object::String(PdfString::literal(pdfcraft_model::uri_bytes(url))));
                 }
                 Action::Script(_) => {}
             }

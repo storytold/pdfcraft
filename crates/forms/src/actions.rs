@@ -231,7 +231,7 @@ fn write(doc: &mut Document, a: &FieldAction, pages: &[pdfcraft_cos::ObjRef]) ->
         }
         FieldAction::Uri(u) => {
             d.set(b"S".to_vec(), Object::name("URI"));
-            d.set(b"URI".to_vec(), PdfString::literal(u.as_bytes().to_vec()));
+            d.set(b"URI".to_vec(), PdfString::literal(pdfcraft_model::uri_bytes(u)));
         }
         FieldAction::Reset(f) => {
             d.set(b"S".to_vec(), Object::name("ResetForm"));
@@ -257,7 +257,7 @@ fn write(doc: &mut Document, a: &FieldAction, pages: &[pdfcraft_cos::ObjRef]) ->
             d.set(b"S".to_vec(), Object::name("SubmitForm"));
             let mut fs = Dict::new();
             fs.set(b"FS".to_vec(), Object::name("URL"));
-            fs.set(b"F".to_vec(), PdfString::literal(u.as_bytes().to_vec()));
+            fs.set(b"F".to_vec(), PdfString::literal(pdfcraft_model::uri_bytes(u)));
             d.set(b"F".to_vec(), Object::Dict(fs));
             // HTML form format, as Acrobat's default for web servers (ExportFormat, bit 3).
             d.set(b"Flags".to_vec(), Object::Int(4));

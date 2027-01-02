@@ -9,6 +9,8 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 mod mime;
 pub use mime::mime_for_name;
+mod uri;
+pub use uri::uri_bytes;
 pub mod encodings;
 
 /// Attributes a page inherits from its ancestors (ISO 32000-2 §7.7.3.4).

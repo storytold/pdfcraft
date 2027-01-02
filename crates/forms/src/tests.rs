@@ -3904,6 +3904,15 @@ fn field_actions_round_trip_on_every_trigger() {
 }
 
 #[test]
+fn web_addresses_of_field_actions_are_percent_encoded() {
+    let mut doc = fixture();
+    let (typed, stored) = ("https://example.com/ação?q=a%20b", "https://example.com/a%C3%A7%C3%A3o?q=a%20b");
+    let acts = |url: &str| [(Trigger::MouseUp, FieldAction::Uri(url.into())), (Trigger::OnFocus, FieldAction::Submit(url.into()))];
+    set_field_actions(&mut doc, "go", &acts(typed)).unwrap();
+    assert_eq!(field_actions(&doc, "go").unwrap(), acts(stored));
+}
+
+#[test]
 fn editing_one_script_keeps_the_other_actions_and_the_chain() {
     let mut doc = fixture();
     let go = field(&fields(&doc), "go").obj;
