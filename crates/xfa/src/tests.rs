@@ -2312,6 +2312,30 @@ fn a_cleared_check_box_stays_clear_in_widgets_scripts_and_embedded_text() {
     }
 }
 
+#[test]
+fn a_bound_non_interactive_check_box_registers_its_data_for_redraw() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <field name="agree" access="nonInteractive" w="1in" h="0.3in"><ui><checkButton/></ui>
+  <items><text>Yes</text><text>No</text></items><value><text>Yes</text></value></field>
+ <field name="free" access="nonInteractive" w="1in" h="0.3in"><ui><checkButton/></ui>
+  <items><text>Yes</text><text>No</text></items><value><text>Yes</text></value><bind match="none"/></field>
+ <field name="open" w="1in" h="0.3in"><ui><checkButton/></ui>
+  <items><text>Yes</text><text>No</text></items><value><text>Yes</text></value></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><agree>Yes</agree></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let path = |name: &str| vec![("form".to_string(), 0), (name.to_string(), 0)];
+    assert!(crate::path_is_drawn(&tpl, &path("agree")));
+    assert!(!crate::path_is_drawn(&tpl, &path("free")));
+    assert!(!crate::path_is_drawn(&tpl, &path("open")));
+    let data = parse_datasets(&xml.replace("<agree>Yes</agree>", "<agree/>")).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    // Only the unbound field still draws its default.
+    assert_eq!(texts(&form.pages[0]).join("").trim(), "Yes");
+}
+
 /// A date its data picture can't hold (2030 in a two-digit year) is written as ISO and reads
 /// back as written.
 #[test]
