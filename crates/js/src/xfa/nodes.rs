@@ -94,6 +94,33 @@ pub(super) fn som_segments(expr: &str, split_indexes: bool) -> impl Iterator<Ite
     })
 }
 
+/// A literal comparison against the candidate itself (XFA 3.3, pp. 101–103).
+/// Read the quoted text before splitting the next step so a period stays literal.
+/// Never evaluate script from a SOM string.
+fn text_predicate(s: &str) -> Option<(&str, &str)> {
+    let (rhs, close) = if let Some(js) = s.strip_prefix(".(") {
+        (js.trim_start().strip_prefix("this.rawValue")?.trim_start().strip_prefix("===")?, ')')
+    } else {
+        let calc = s.strip_prefix(".[")?.trim_start().strip_prefix('$')?.trim_start();
+        let (op, rhs) = calc.split_at_checked(2)?;
+        if op != "==" && !op.eq_ignore_ascii_case("eq") {
+            return None;
+        }
+        (rhs, ']')
+    };
+    let rhs = rhs.trim_start();
+    let quote = rhs.chars().next()?;
+    if quote != '"' && !(close == ')' && quote == '\'') {
+        return None;
+    }
+    let (value, tail) = rhs.strip_prefix(quote)?.split_once(quote)?;
+    if value.contains(['\\', '\r', '\n']) {
+        return None;
+    }
+    let rest = tail.trim_start().strip_prefix(close)?;
+    (rest.is_empty() || rest.starts_with('.')).then_some((value, rest))
+}
+
 /// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
 /// `parent`, `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
 pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
@@ -138,7 +165,8 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
             }
             None => (None, after),
         };
-        rest = after;
+        let predicate = text_predicate(after);
+        rest = predicate.map_or(after, |(_, tail)| tail);
         let mut next = Vec::new();
         for &c in &cur {
             match name {
@@ -174,10 +202,14 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                                 next.push(*k);
                             }
                         }
+                        None if predicate.is_some() => next.extend(found),
                         None => next.extend(found.first()),
                     }
                 }
             }
+        }
+        if let Some((text, _)) = predicate {
+            next.retain(|&i| h.nodes.get(i).is_some_and(|n| !n.numeric && !n.value.is_empty() && n.value == text));
         }
         // Each node once: `row[*].parent.row[*]` would otherwise multiply the list by the
         // number of rows at every step.

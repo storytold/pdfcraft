@@ -1098,6 +1098,33 @@ mod xfa_model {
     }
 
     #[test]
+    fn som_text_predicates_filter_each_live_sibling_before_the_next_step() {
+        let mut root = form();
+        let fields = &mut root.children[0].children;
+        for (i, value) in ["new", "A.2", "A.2"].iter().enumerate() {
+            fields.push(XfaNode { index: i, ..field("tag", &format!("form1[0].page1[0].tag[{i}]"), value, false) });
+        }
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let js = r#"
+            var tags = xfa.resolveNodes('tag.(this.rawValue === "A.2")');
+            var first = tags.item(0).index;
+            tags.item(0).rawValue = "new";
+            [tags.length, first, xfa.resolveNode('tag.[$ eq "A.2"]').index,
+             xfa.resolveNode('tag.(this.rawValue === "new").parent.qty').rawValue,
+             xfa.resolveNodes('qty.(this.rawValue === "4")').length,
+             xfa.resolveNodes('tag.(this.rawValue === "new" || true)').length].join('|')
+        "#;
+        let doc = XfaDoc::default();
+        let out = run_xfa(js, &event, &doc, &root, Limits::default());
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some("2|1|2|4|0|0"));
+        let calc = r#"Count(xfa.resolveNodes("tag.[$ eq ""A.2""]"))"#;
+        let out = crate::formcalc::run_formcalc(calc, &event, &doc, &root, Limits::default());
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some("2"));
+    }
+
+    #[test]
     fn som_descendant_indices_stay_with_the_first_matching_branch() {
         let mut root = form();
         let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
