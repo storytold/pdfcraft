@@ -7624,7 +7624,11 @@ fn mixed_calculation_preview_and_commit_agree_on_own_writes_and_failures() {
     ] {
         let script = format!("AFSimple_Calculate('PRD', 'price, qty'); {rest}");
         s.apply(id, Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some(script) }).unwrap();
-        let out = s.run_javascript(id, "getField('qty').value = 4; calculateNow(); getField('total').value;", None).unwrap();
+        // Reset the total inside the script, so only calculateNow can produce the expected value,
+        // whatever the edit above already stored.
+        let out = s
+            .run_javascript(id, "getField('total').value = 'reset'; getField('qty').value = 4; calculateNow(); getField('total').value;", None)
+            .unwrap();
         assert_eq!(out.error, None);
         assert_eq!(out.result.as_deref(), Some(expected));
         assert_eq!(total(&s), [expected]);
