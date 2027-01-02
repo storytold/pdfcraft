@@ -182,9 +182,61 @@ fn a_cut_of_a_file_the_catalog_lists_as_associated_is_refused_and_changes_nothin
     let (dir, mut auto, a, b) = pair();
     let listed = associate(&mut auto, dir.path(), a, "listed.pdf", true);
     let why = fails(&mut auto, "attachment_copy", json!({ "doc": b, "from": listed, "name": "note.txt", "cut": true }));
-    assert!(why.contains("associated"), "{why}");
+    assert!(why.contains("the catalog") && why.contains("copy it instead"), "{why}");
     assert_eq!(attachments(&mut auto, listed).len(), 1, "the source keeps its file");
     assert!(attachments(&mut auto, b).is_empty(), "nothing was pasted");
+}
+
+/// Save document `doc` as `name`, then rewrite that file with page 1's `/AF` naming the attachment
+/// (when `used`) and an annotation on that page attaching the same specification (when `annot`).
+fn use_on_page(auto: &mut Automation, dir: &std::path::Path, doc: u64, name: &str, used: bool, annot: bool) -> u64 {
+    use pdfcraft_cos::{Object, SaveOptions, write_full};
+    tool(auto, "doc_save", json!({ "doc": doc, "path": name }));
+    let mut d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+    let root = d.root().unwrap();
+    let catalog = d.resolve(&Object::Ref(root));
+    let names = d.resolve(catalog.as_dict().unwrap().get(b"Names").unwrap());
+    let embedded = d.resolve(names.as_dict().unwrap().get(b"EmbeddedFiles").unwrap());
+    let list = d.resolve(embedded.as_dict().unwrap().get(b"Names").unwrap());
+    let Object::Ref(spec) = list.as_array().unwrap()[1] else { panic!("indirect specification") };
+    let page = pdfcraft_model::pages(&d)[0].obj;
+    if used {
+        d.update_dict(page, |p| p.set(b"AF".to_vec(), Object::Array(vec![Object::Ref(spec)]))).unwrap();
+    }
+    if annot {
+        let mut a = pdfcraft_cos::Dict::new();
+        a.set(b"Subtype".to_vec(), Object::name("FileAttachment"));
+        a.set(b"FS".to_vec(), Object::Ref(spec));
+        let a = d.add(a);
+        d.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(a)]))).unwrap();
+    }
+    std::fs::write(dir.join(name), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    tool(auto, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap()
+}
+
+#[test]
+fn a_cut_of_a_file_a_page_or_annotation_still_uses_names_each_use_and_changes_nothing() {
+    let (dir, mut auto, a, b) = pair();
+    let used = use_on_page(&mut auto, dir.path(), a, "used.pdf", true, true);
+    // The annotation shows in the listing too, beside the document attachment.
+    let before = attachments(&mut auto, used).len();
+    let why = fails(&mut auto, "attachment_copy", json!({ "doc": b, "from": used, "name": "note.txt", "cut": true }));
+    assert!(why.contains("page 1") && why.contains("an annotation on page 1") && why.contains("copy it instead"), "{why}");
+    assert_eq!(attachments(&mut auto, used).len(), before, "the source keeps its file");
+    assert!(attachments(&mut auto, b).is_empty(), "nothing was pasted");
+    let copy = tool(&mut auto, "attachment_copy", json!({ "doc": b, "from": used, "name": "note.txt" }));
+    assert_eq!(copy["cut"], false, "a plain copy is not held back: {copy}");
+}
+
+#[test]
+fn a_cut_goes_through_once_nothing_uses_the_file() {
+    let (dir, mut auto, a, b) = pair();
+    let used = use_on_page(&mut auto, dir.path(), a, "used.pdf", true, false);
+    fails(&mut auto, "attachment_copy", json!({ "doc": b, "from": used, "name": "note.txt", "cut": true }));
+    let clear = use_on_page(&mut auto, dir.path(), a, "clear.pdf", false, false);
+    let out = tool(&mut auto, "attachment_copy", json!({ "doc": b, "from": clear, "name": "note.txt", "cut": true }));
+    assert_eq!(out["cut"], true, "{out}");
+    assert!(attachments(&mut auto, clear).is_empty());
 }
 
 /// `doc` saved as `name` with 4096 attachment keys of 4096 bytes, all sorting before `note.txt`:
@@ -288,4 +340,77 @@ fn a_name_that_picks_out_one_attachment_of_a_unique_key_still_copies() {
     assert_eq!(out["name"], "note.txt", "{out}");
     assert!(attachments(&mut auto, a).is_empty());
     drop(dir);
+}
+
+/// `doc` saved as `name` after `edit` changed it, reopened: `edit` gets the document, the
+/// attachment's specification and the first page.
+fn reopened_with(
+    auto: &mut Automation,
+    dir: &std::path::Path,
+    doc: u64,
+    name: &str,
+    edit: impl FnOnce(&mut pdfcraft_cos::Document, pdfcraft_cos::ObjRef, pdfcraft_cos::ObjRef),
+) -> u64 {
+    use pdfcraft_cos::{Object, SaveOptions, write_full};
+    tool(auto, "doc_save", json!({ "doc": doc, "path": name }));
+    let mut d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+    let catalog = d.resolve(&Object::Ref(d.root().unwrap()));
+    let names = d.resolve(catalog.as_dict().unwrap().get(b"Names").unwrap());
+    let embedded = d.resolve(names.as_dict().unwrap().get(b"EmbeddedFiles").unwrap());
+    let list = d.resolve(embedded.as_dict().unwrap().get(b"Names").unwrap());
+    let Object::Ref(spec) = list.as_array().unwrap()[1] else { panic!("indirect specification") };
+    let page = pdfcraft_model::pages(&d)[0].obj;
+    edit(&mut d, spec, page);
+    std::fs::write(dir.join(name), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    tool(auto, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap()
+}
+
+#[test]
+fn a_link_that_opens_the_attachment_by_name_keeps_a_cut_from_breaking_it() {
+    use pdfcraft_cos::{Dict, Object, PdfString};
+    let (dir, mut auto, a, b) = pair();
+    std::fs::copy(dir.path().join("b.pdf"), dir.path().join("inner.pdf")).unwrap();
+    tool(&mut auto, "attachment_add", json!({ "doc": a, "path": "inner.pdf" }));
+    let linked = reopened_with(&mut auto, dir.path(), a, "linked.pdf", |d, _, page| {
+        let mut target = Dict::new();
+        target.set(b"R".to_vec(), Object::name("C"));
+        target.set(b"N".to_vec(), Object::String(PdfString::literal(b"inner.pdf".to_vec())));
+        let mut action = Dict::new();
+        action.set(b"S".to_vec(), Object::name("GoToE"));
+        action.set(b"D".to_vec(), Object::Array(vec![Object::Int(0), Object::name("Fit")]));
+        action.set(b"T".to_vec(), Object::Dict(target));
+        let mut annot = Dict::new();
+        annot.set(b"Subtype".to_vec(), Object::name("Link"));
+        annot.set(b"Rect".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(50), Object::Int(50)]));
+        annot.set(b"A".to_vec(), Object::Dict(action));
+        let annot = d.add(annot);
+        d.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(annot)]))).unwrap();
+    });
+    let opened = tool(&mut auto, "link_open", json!({ "doc": linked, "page": 1, "index": 1 }));
+    assert_eq!(opened["embedded_file"], "inner.pdf", "the link works before the cut: {opened}");
+    let why = fails(&mut auto, "attachment_copy", json!({ "doc": b, "from": linked, "name": "inner.pdf", "cut": true }));
+    assert!(why.contains("an annotation on page 1") && why.contains("copy it instead"), "{why}");
+    assert!(attachments(&mut auto, b).is_empty(), "nothing was pasted");
+    tool(&mut auto, "link_open", json!({ "doc": linked, "page": 1, "index": 1 }));
+    let copy = tool(&mut auto, "attachment_copy", json!({ "doc": b, "from": linked, "name": "inner.pdf" }));
+    assert_eq!(copy["cut"], false, "{copy}");
+}
+
+#[test]
+fn a_file_with_related_files_is_not_cut_and_a_copy_says_they_were_not_carried() {
+    use pdfcraft_cos::{Dict, Object, PdfString};
+    let (dir, mut auto, a, b) = pair();
+    let related = reopened_with(&mut auto, dir.path(), a, "related.pdf", |d, spec, _| {
+        let Some(Object::Dict(ef)) = d.get(spec).as_dict().and_then(|s| s.get(b"EF")).cloned() else { panic!("direct /EF") };
+        let stream = ef.get(b"F").cloned().unwrap();
+        let mut files = Dict::new();
+        files.set(b"F".to_vec(), Object::Array(vec![Object::String(PdfString::literal(b"extra.txt".to_vec())), stream]));
+        d.update_dict(spec, |s| s.set(b"RF".to_vec(), Object::Dict(files))).unwrap();
+    });
+    let why = fails(&mut auto, "attachment_copy", json!({ "doc": b, "from": related, "name": "note.txt", "cut": true }));
+    assert!(why.contains("related files") && why.contains("copy it instead") && !why.contains("object"), "{why}");
+    assert!(attachments(&mut auto, b).is_empty(), "nothing was pasted");
+    assert_eq!(attachments(&mut auto, related).len(), 1, "the source keeps its file");
+    let copy = tool(&mut auto, "attachment_copy", json!({ "doc": b, "from": related, "name": "note.txt" }));
+    assert!(warnings(&copy).contains("related files"), "{copy}");
 }

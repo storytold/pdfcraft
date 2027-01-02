@@ -299,7 +299,7 @@ fn a_cut_of_an_associated_file_is_refused_with_a_notice_and_nothing_moves() {
     show_tab(&mut h, "doc.pdf");
     menu_pick(&mut h, "notes.txt", "Cut attachment");
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
-    assert!(notice.contains("associated file") && notice.contains("copy it instead"), "the user is told why: {notice}");
+    assert!(notice.contains("still used in this document") && notice.contains("Copy it instead"), "the user is told why: {notice}");
     assert!(!h.state().has_attachment_clip(), "a refused cut holds nothing");
     assert_eq!(names(&h, 0), ["inner.pdf", "notes.txt"], "the source keeps its file");
     assert!(names(&h, 1).is_empty(), "nothing reached the other document");
@@ -422,4 +422,55 @@ fn a_cut_whose_source_tab_was_closed_pastes_and_says_the_original_stays() {
     assert_eq!(names(&h, 0), ["notes.txt"], "the cut file was pasted");
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
     assert!(notice.contains("tab was closed"), "the user is told the original stays: {notice}");
+}
+
+/// A page link that opens `notes.txt` by its key.
+const LINK_TO_NOTES: &str =
+    "/Annots [<< /Type /Annot /Subtype /Link /Rect [10 10 30 30] /A << /S /GoToE /D [0 /Fit] /T << /R /C /N (notes.txt) >> >> >>]";
+
+#[test]
+fn a_cut_of_a_file_a_link_opens_is_refused_and_names_the_page() {
+    let mut h = harness_with_pdf(attachments_pdf_on_page("", "", LINK_TO_NOTES));
+    menu_pick(&mut h, "notes.txt", "Cut attachment");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("link on page 1") && notice.contains("Copy it instead"), "the user is told what uses it: {notice}");
+    assert!(!h.state().has_attachment_clip(), "a refused cut holds nothing");
+    menu_pick(&mut h, "inner.pdf", "Cut attachment");
+    assert!(h.state().has_attachment_clip(), "a file nothing uses is cut");
+}
+
+#[test]
+fn a_cut_original_that_came_into_use_before_the_paste_stays() {
+    let mut h = harness_with_pdf(attachments_pdf_on_page("", "", LINK_TO_NOTES));
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RemoveLinks { pages: None }));
+    h.run_steps(3);
+    menu_pick(&mut h, "notes.txt", "Cut attachment");
+    assert!(h.state().has_attachment_clip(), "nothing uses the file once its link is deleted");
+    h.state_mut().undo(&ctx);
+    open_other(&mut h, "other.pdf", OTHER.to_vec());
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["notes.txt"], "the file is pasted");
+    assert_eq!(names(&h, 0), ["inner.pdf", "notes.txt"], "the original its link opens again stays");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("its original stays") && notice.contains("link on page 1"), "the user is told why: {notice}");
+}
+
+#[test]
+fn a_file_with_related_files_is_not_cut_and_its_paste_says_they_stay() {
+    // A third attachment whose specification, written in place, lists a related file.
+    let extra = "(pair.txt) << /Type /Filespec /F (pair.txt) /EF << /F 6 0 R >> /RF << /F [(part.txt) 4 0 R] >> >>";
+    let mut h = harness_with_pdf(attachments_pdf_with("", extra));
+    menu_pick(&mut h, "pair.txt", "Cut attachment");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("related files") && notice.contains("Copy it instead"), "the user is told why: {notice}");
+    assert!(!h.state().has_attachment_clip(), "a refused cut holds nothing");
+    menu_pick(&mut h, "pair.txt", "Copy attachment");
+    open_other(&mut h, "other.pdf", OTHER.to_vec());
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["pair.txt"]);
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("related files are not carried"), "the user is told what was left out: {notice}");
 }

@@ -126,14 +126,13 @@ impl PdfCraftApp {
             return;
         }
         match self.session.attachment_clip(doc, &key) {
-            Some(Ok(clip)) if cut && clip.associated => {
-                // Removing it would leave the catalog's /AF pointing at a file that is gone.
-                self.notify_fmt(
-                    "{name} is held as an associated file of this document, which a cut would leave behind: copy it instead.",
-                    &[("name", &clip.name)],
-                );
+            Some(Ok(clip)) => {
+                if let Some(why) = cut.then(|| self.attachment_cut_refusal(doc, &key, &clip)).flatten() {
+                    self.notify(why);
+                    return;
+                }
+                self.attachment_clipboard = Some(AttachmentClipboard { clip, cut_from: cut.then_some((doc, key)) });
             }
-            Some(Ok(clip)) => self.attachment_clipboard = Some(AttachmentClipboard { clip, cut_from: cut.then_some((doc, key)) }),
             Some(Err(e)) => self.notify_error(e),
             None => self.notify_tr("This document can't be read to copy an attachment."),
         }
@@ -155,13 +154,16 @@ impl PdfCraftApp {
             return;
         }
         let (clip, cut_from) = (held.clip.clone(), held.cut_from.clone());
-        let (name, associated) = (clip.name.clone(), clip.associated);
+        let (name, associated, related) = (clip.name.clone(), clip.associated, clip.related_files);
         // The edit's refusal (a locked file, no permission to change the document) is shown by the edit.
         if !self.apply_edit(ctx, Edit::PasteAttachment { clip: clip.clone() }) {
             return;
         }
         if associated {
             self.notify_fmt("{name} was pasted as a plain attachment: its association with its document is not carried.", &[("name", &name)]);
+        }
+        if related {
+            self.notify_fmt("Only {name} itself was pasted: its related files are not carried.", &[("name", &name)]);
         }
         if let Some((from, key)) = cut_from {
             self.remove_cut_original(ctx, from, &key, &clip);
@@ -170,7 +172,7 @@ impl PdfCraftApp {
     }
 
     /// Delete the file `clip` was cut from, when it is still there unchanged: a name since given to
-    /// another file is left alone, and so is one that is gone or cannot be read. A source tab that has
+    /// another file is left alone, and so is one that is gone, cannot be read or is in use. A source tab that has
     /// been closed leaves its file where it was.
     fn remove_cut_original(&mut self, ctx: &egui::Context, from: DocId, key: &str, clip: &AttachmentClip) {
         let Some(i) = self.views.iter().position(|v| v.id == from) else {
@@ -190,6 +192,10 @@ impl PdfCraftApp {
                 return;
             }
             Some(Err(_)) | None => return,
+        }
+        if let Some(why) = self.cut_original_stays(from, key) {
+            self.notify(why);
+            return;
         }
         if self.try_apply_edit_at(ctx, i, Edit::DeleteAttachment { key: key.to_owned() }).is_err() {
             self.notify_tr("The attachment was pasted, but its original could not be removed from the document it was cut from.");

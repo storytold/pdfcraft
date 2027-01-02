@@ -31,6 +31,8 @@ pub struct AttachmentClip {
     /// Whether the catalog's `/AF` lists the file specification (ISO 32000-2 §14.13): the document
     /// holds the file as an associated file. Pasting does not carry that.
     pub associated: bool,
+    /// Whether the specification lists related files (`/RF`). Pasting does not carry them.
+    pub related_files: bool,
     /// The file's bytes, decoded.
     pub bytes: Vec<u8>,
 }
@@ -66,6 +68,7 @@ pub fn copy_attachment(doc: &Document, key: &str) -> Result<AttachmentClip, Orga
         modified: date(b"ModDate"),
         relationship: spec.name(b"AFRelationship").and_then(|n| String::from_utf8(n.to_vec()).ok()),
         associated: catalog_lists(doc, &value),
+        related_files: lists_related_files(doc, spec),
         bytes,
     })
 }
@@ -108,7 +111,7 @@ fn find(doc: &Document, key: &str) -> Result<(Vec<u8>, Object), OrganizeError> {
 
 /// [`find`], refusing a key that more than one name-tree entry carries (a malformed tree): the
 /// key could not say which file is meant, and a delete by key would remove all of them.
-fn find_unique(doc: &Document, key: &str) -> Result<(Vec<u8>, Object), OrganizeError> {
+pub(crate) fn find_unique(doc: &Document, key: &str) -> Result<(Vec<u8>, Object), OrganizeError> {
     let mut matches = entries(doc).into_iter().filter(|(k, _)| PdfString::literal(k.clone()).to_text() == key);
     let first = matches.next().ok_or_else(|| OrganizeError::Invalid(format!("there is no attachment named {key}")))?;
     if matches.next().is_some() {
@@ -122,7 +125,7 @@ fn text(doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {
 }
 
 /// The embedded stream of a file specification, `/EF /UF` else `/EF /F`, with its object reference.
-fn embedded_stream(doc: &Document, spec: &Dict) -> Option<(ObjRef, pdfcraft_cos::Stream)> {
+pub(crate) fn embedded_stream(doc: &Document, spec: &Dict) -> Option<(ObjRef, pdfcraft_cos::Stream)> {
     let ef = spec.get(b"EF").map(|o| doc.resolve(o))?;
     let ef = ef.as_dict()?;
     let Object::Ref(r) = ef.get(b"UF").or_else(|| ef.get(b"F"))? else { return None };
@@ -139,6 +142,32 @@ fn catalog_lists(doc: &Document, value: &Object) -> bool {
     let catalog = doc.resolve(&Object::Ref(root));
     let Some(af) = catalog.as_dict().and_then(|c| c.get(b"AF")).map(|o| doc.resolve(o)) else { return false };
     af.as_array().is_some_and(|a| a.iter().any(|o| matches!(o, Object::Ref(r) if r == spec)))
+}
+
+/// Whether the file specification `spec` has a `/RF` that lists any related file. One that can't
+/// be read, or isn't the dictionary it should be, counts as listing some.
+fn lists_related_files(doc: &Document, spec: &Dict) -> bool {
+    let Some(related) = spec.get(b"RF") else { return false };
+    match &*doc.resolve(related) {
+        Object::Dict(files) => files.iter().any(|(_, list)| holds_any(doc, list)),
+        _ => holds_any(doc, related),
+    }
+}
+
+/// Whether `value` is anything but null or an empty array; an object the file has but that can't
+/// be read counts as something.
+fn holds_any(doc: &Document, value: &Object) -> bool {
+    match &*doc.resolve(value) {
+        Object::Array(items) => !items.is_empty(),
+        Object::Null => unreadable(doc, value),
+        _ => true,
+    }
+}
+
+/// Whether `value` leads to an object the file has but that can't be read.
+fn unreadable(doc: &Document, value: &Object) -> bool {
+    let steps = crate::attachment_uses::chain(doc, value);
+    steps.last().is_some_and(|num| doc.try_get(*num).is_err() && doc.object_numbers().contains(num))
 }
 
 /// The reference of the file specification of the attachment filed under `key`.

@@ -45,8 +45,24 @@ pub(crate) fn document_attachment_key(doc: &Document, key: Option<&str>, name: O
     }
 }
 
+fn add_warning(out: &mut Value, note: String) {
+    match out.get_mut("warnings").and_then(Value::as_array_mut) {
+        Some(list) => list.push(json!(note)),
+        None => out["warnings"] = json!([note]),
+    }
+}
+
 impl Automation {
     pub(crate) fn attachment_copy(&mut self, a: &Args) -> Result<Value> {
+        self.attachment_copy_with(a, |session, id, key| session.apply(id, Edit::DeleteAttachment { key: key.to_string() }))
+    }
+
+    /// [`Self::attachment_copy`], removing a cut's original with `remove`.
+    fn attachment_copy_with(
+        &mut self,
+        a: &Args,
+        remove: impl FnOnce(&mut pdfcraft_engine::Session, DocId, &str) -> std::result::Result<(), pdfcraft_engine::EditError>,
+    ) -> Result<Value> {
         let from = u64::try_from(a.int("from")?).map_err(|_| ToolError::InvalidArgs("from must be positive".into()))?;
         let from = DocId(from);
         let cut = a.opt_bool("cut")?.unwrap_or(false);
@@ -63,12 +79,15 @@ impl Automation {
             Some(clip) => clip.map_err(failed)?,
             None => return Err(failed(format!("document {} can't be read for editing", from.0))),
         };
-        let (size, associated, relationship) = (clip.bytes.len(), clip.associated, clip.relationship.clone());
-        if cut && associated {
+        let (size, associated, relationship, related) = (clip.bytes.len(), clip.associated, clip.relationship.clone(), clip.related_files);
+        if cut && clip.related_files {
             return Err(ToolError::InvalidArgs(format!(
-                "the file {key:?} is held as an associated file of document {} (its catalog's /AF lists it), which a cut would leave behind: copy it instead, or remove the association first",
+                "{key:?} lists related files (/RF) and a paste can't carry them, so it was not cut from document {}: copy it instead",
                 from.0
             )));
+        }
+        if cut {
+            self.refuse_cut_while_used(from, &key)?;
         }
         let keys = |auto: &Self| auto.session.attachment_keys(target).unwrap_or_default();
         let before: HashSet<String> = keys(self).into_iter().collect();
@@ -76,9 +95,12 @@ impl Automation {
         let new_key = keys(self).into_iter().find(|n| !before.contains(n)).unwrap_or_default();
         if cut {
             // The paste came first: a cut whose paste is refused removes nothing.
-            self.session
-                .apply(from, Edit::DeleteAttachment { key: key.clone() })
-                .map_err(|e| failed(format!("the attachment was pasted as {new_key:?} but could not be removed from document {}: {e}", from.0)))?;
+            remove(&mut self.session, from, &key).map_err(|e| {
+                failed(format!(
+                    "the attachment was pasted as {new_key:?} into document {}, but {key:?} could not be removed from document {}: {e}",
+                    target.0, from.0
+                ))
+            })?;
             out["source"] = self.session.get(from).map(summary).unwrap_or(Value::Null);
         }
         out["name"] = json!(new_key);
@@ -87,12 +109,32 @@ impl Automation {
         out["cut"] = json!(cut);
         if associated {
             let how = relationship.map(|r| format!(" ({r})")).unwrap_or_default();
-            let note = format!("the file's association with its document{how} was not carried: it is pasted as a plain attachment");
-            match out.get_mut("warnings").and_then(Value::as_array_mut) {
-                Some(list) => list.push(json!(note)),
-                None => out["warnings"] = json!([note]),
-            }
+            add_warning(&mut out, format!("the file's association with its document{how} was not carried: it is pasted as a plain attachment"));
+        }
+        if related {
+            add_warning(&mut out, "the file's related files (/RF) were not carried: only the file itself is pasted".into());
         }
         Ok(out)
     }
+
+    /// Refuse a cut of attachment `key` while anything else in document `from` still uses its file,
+    /// naming each use; a check that cannot finish refuses too. Nothing is changed.
+    fn refuse_cut_while_used(&self, from: DocId, key: &str) -> Result<()> {
+        let uses = match self.session.attachment_uses(from, key) {
+            Some(Ok(uses)) => uses,
+            Some(Err(e)) => return Err(ToolError::InvalidArgs(format!("{e}, so {key:?} was not cut from document {}: copy it instead", from.0))),
+            None => return Err(failed(format!("document {} can't be read for editing", from.0))),
+        };
+        if uses.is_empty() {
+            return Ok(());
+        }
+        Err(ToolError::InvalidArgs(format!(
+            "the file {key:?} is still used in document {}: {}. A cut takes it off the attachments list, and a link that opens it by name would find nothing: copy it instead, or remove what uses it first",
+            from.0,
+            pdfcraft_organize::describe_uses(&uses)
+        )))
+    }
 }
+
+#[cfg(test)]
+mod tests;
