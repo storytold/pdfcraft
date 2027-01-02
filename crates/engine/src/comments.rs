@@ -177,7 +177,8 @@ pub fn comment_summary(name: &str, all: &[pdfcraft_render::Annotation], sort: Su
 }
 
 /// A PDF date (`D:YYYYMMDDHHmmSS` with an optional `Z` or `±HH'mm'` zone) as Unix seconds. Missing parts take the PDF
-/// defaults (month and day 1, time 0, zone UTC); text that is not a date gives `None`.
+/// defaults (month and day 1, time 0, zone UTC); text that is not a date, or a zone that is not
+/// `Z` or a sign with hour digits (and optional minutes) and apostrophes, gives `None`.
 pub fn pdf_date_seconds(text: &str) -> Option<i64> {
     let text = text.trim();
     let body = text.strip_prefix("D:").unwrap_or(text);
@@ -199,12 +200,23 @@ pub fn pdf_date_seconds(text: &str) -> Option<i64> {
 fn zone_seconds(zone: &str) -> Option<i64> {
     let mut chars = zone.chars();
     let sign = match chars.next() {
-        None | Some('Z') => return Some(0),
-        Some('+') => 1,
-        Some('-') => -1,
+        None => return Some(0),
+        Some(c @ ('Z' | '+' | '-')) => c,
         Some(_) => return None,
     };
-    let digits: String = chars.filter(char::is_ascii_digit).collect();
+    // Only digits and apostrophes may follow the sign, so text like `+oops` is not a zone.
+    let rest = chars.as_str();
+    if !rest.chars().all(|c| c.is_ascii_digit() || c == '\'') {
+        return None;
+    }
+    if sign == 'Z' {
+        return Some(0);
+    }
+    let sign = if sign == '-' { -1 } else { 1 };
+    let digits: String = rest.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() < 2 {
+        return None;
+    }
     let part = |from: usize| -> Option<i64> { if digits.len() <= from { Some(0) } else { digits.get(from..from + 2)?.parse().ok() } };
     let (hours, minutes) = (part(0)?, part(2)?);
     (hours < 24 && minutes < 60).then_some(sign * (hours * 3600 + minutes * 60))

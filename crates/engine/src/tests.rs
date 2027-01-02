@@ -6261,6 +6261,22 @@ fn a_comment_summary_by_date_follows_the_time_of_each_change() {
         let (first, second) = (text.find("EARLIER"), text.find("LATER"));
         assert!(first.is_some() && first < second, "{earlier} before {later}: {text}");
     }
+    // A zone that is not a zone makes the date unreadable: the comment comes first, not at the time read as UTC.
+    let text = comment_summary("doc.pdf", &[at(0, "D:20261001133000+02'00'", "VALID"), at(1, "D:20261001123000+oops", "BROKEN")], SummarySort::Date);
+    assert!(text.find("BROKEN") < text.find("VALID"), "{text}");
+}
+
+/// The forms of a PDF date's zone that programs write are read; text that is not a zone is not.
+#[test]
+fn a_pdf_date_reads_the_usual_zones_and_refuses_broken_ones() {
+    let utc = crate::pdf_date_seconds("D:20261001103000Z");
+    for zone in ["+02'00'", "+02'00", "+0200", "+02"] {
+        assert_eq!(crate::pdf_date_seconds(&format!("D:20261001123000{zone}")), utc, "{zone}");
+    }
+    assert_eq!(crate::pdf_date_seconds("D:20261001123000"), crate::pdf_date_seconds("D:20261001123000Z"));
+    for zone in ["+", "-", "+oops", "+0x", "+2", "+02'0a'", "Zoops", "Q"] {
+        assert_eq!(crate::pdf_date_seconds(&format!("D:20261001123000{zone}")), None, "{zone}");
+    }
 }
 
 /// #820: the generated summary includes replies to replies, indented one level deeper.
