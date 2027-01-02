@@ -6433,3 +6433,42 @@ fn a_zip_image_with_a_filter_array_and_decode_parms_is_predicted_again() {
     assert_eq!((report.images_predicted, after.dict.name(b"Filter"), predicted(&after)), (1, Some(&b"FlateDecode"[..]), true), "{report:?}");
     assert_eq!(decoded_image(&doc, &after).unwrap(), px);
 }
+
+/// Original synthetic PDF: action types may be indirect names, not just inline names.
+#[test]
+fn cleanup_resolves_indirect_goto_action_types() {
+    let mut doc = Document::new_empty();
+    let p = page(&mut doc, &[], "BT ET");
+    let name = |t: &str| Object::String(pdfcraft_cos::PdfString::literal(t.as_bytes().to_vec()));
+    let local = doc.add(Object::name("GoTo"));
+    let remote = doc.add(Object::name("GoToR"));
+    let mut links = Vec::new();
+    for (subtype, target) in [(local, "kept"), (local, "missing"), (remote, "unused")] {
+        let mut action = Dict::new();
+        action.set(b"S".to_vec(), Object::Ref(subtype));
+        action.set(b"D".to_vec(), name(target));
+        if subtype == remote {
+            action.set(b"F".to_vec(), name("elsewhere.pdf"));
+        }
+        let mut link = Dict::new();
+        link.set(b"Subtype".to_vec(), Object::name("Link"));
+        link.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 10.into(), 10.into()]));
+        link.set(b"A".to_vec(), Object::Dict(action));
+        links.push(Object::Ref(doc.add(link)));
+    }
+    doc.update_dict(p, |d| d.set(b"Annots".to_vec(), Object::Array(links.clone()))).unwrap();
+    let fit = Object::Array(vec![Object::Ref(p), Object::name("Fit")]);
+    let mut tree = Dict::new();
+    tree.set(b"Names".to_vec(), Object::Array(vec![name("kept"), fit.clone(), name("unused"), fit]));
+    let mut names = Dict::new();
+    names.set(b"Dests".to_vec(), Object::Dict(tree));
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+    let report = optimize(&mut doc, &Settings::default()).unwrap();
+    assert_eq!(report.unreferenced_dests, 1);
+    assert_eq!(report.invalid_links, 1);
+    assert_eq!(named_dest_keys(&doc), vec![b"kept".to_vec()]);
+    let page = doc.get(p);
+    let annots = page.as_dict().unwrap().get(b"Annots").unwrap();
+    assert_eq!(doc.resolve(annots).as_array().unwrap(), &vec![links[0].clone(), links[2].clone()]);
+}
