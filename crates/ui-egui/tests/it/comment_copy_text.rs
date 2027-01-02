@@ -163,10 +163,11 @@ fn a_mark_over_no_text_writes_nothing() {
     assert_eq!(clipboard.copied().as_deref(), Some("Alpha beta gamma\nDelta epsilon"));
 }
 
-/// Why a disabled "Copy text" is off shows beside the row once it is hovered.
+/// Why a disabled "Copy text" is off is the row's description, and shows beside it once it is hovered.
 fn assert_reason_shown(h: &mut Harness<'static, PdfCraftApp>, reason: &str) {
     let row = h.get_by_label("Copy text");
     assert!(row.accesskit_node().is_disabled(), "the row is off");
+    assert_eq!(row.accesskit_node().description().as_deref(), Some(reason), "a screen reader is told why");
     row.hover();
     h.run_steps(30);
     assert!(h.query_by_label(reason).is_some(), "the reason {reason:?} is shown");
