@@ -492,11 +492,22 @@ pub fn reading_blocks(doc: &Document, page: usize) -> Result<Vec<TextBlock>, Edi
     reading_blocks_checked(doc, page).map(|r| r.blocks)
 }
 
+/// A line that continues the row above it through a recorded wrap (`/PCSoft`), with its box in
+/// user space and how many separator characters the wrap consumed (`0` when Chinese or Japanese
+/// wrapped between characters without a space).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoftWrap {
+    pub rect: [f64; 4],
+    pub gap: usize,
+}
+
 /// A page's paragraphs as a reader sees them ([`reading_blocks_checked`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReadingBlocks {
     /// The paragraphs, as [`reading_blocks`] returns them.
     pub blocks: Vec<TextBlock>,
+    /// Lines that continue the row above through a recorded wrap (`/PCSoft`), in user space.
+    pub soft_wraps: Vec<SoftWrap>,
     /// The page draws forms nested deeper than [`MAX_FORM_DEPTH`], more of them than
     /// [`MAX_FORM_VISITS`], or forms that run past what the page's content left of its decode
     /// budget. Reading leaves those forms out to stay bounded on hostile files, so their text
@@ -517,7 +528,8 @@ pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBloc
     for line in &mut lines {
         line.italic = line.slanted || leans_right(line.origin.tm, line.origin.ctm);
     }
-    Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), truncated })
+    let soft_wraps = lines.iter().filter(|line| line.soft_break).map(|line| SoftWrap { rect: line.rect, gap: line.soft_gap }).collect();
+    Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), soft_wraps, truncated })
 }
 
 /// How far (degrees) text whose letters lean right through its matrix is from upright, at least
