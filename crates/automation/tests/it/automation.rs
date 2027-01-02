@@ -11913,6 +11913,18 @@ fn compare_pages_limits_text_comparison() {
 }
 
 #[test]
+fn doc_compare_says_which_older_page_each_page_was_compared_with() {
+    let dir = workdir("compare-inserted-page");
+    let mut a = auto(&dir);
+    let v1 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Sheet one\u{c}Sheet two" }))["doc"].as_u64().unwrap();
+    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Cover\u{c}Sheet one\u{c}Sheet two" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "doc_compare", json!({ "doc": v2, "other": v1, "visual": true }));
+    let pages: Vec<_> = r["similarity"].as_array().unwrap().iter().map(|p| (p["page"].as_u64(), p["other_page"].as_u64())).collect();
+    assert_eq!(pages, [(Some(2), Some(1)), (Some(3), Some(2))], "{r}");
+    assert_eq!(r["visual"], json!([]), "{r}");
+}
+
+#[test]
 fn doc_compare_mark_rejects_an_empty_pages_array() {
     let dir = workdir("compare-mark-empty-pages");
     let mut a = auto(&dir);
@@ -18205,6 +18217,24 @@ fn doc_compare_mark_places_marks_on_their_pages() {
     assert_eq!(comments.len(), 2, "{list}");
     let pages: Vec<u64> = comments.iter().map(|c| c["page"].as_u64().unwrap()).collect();
     assert!(pages.contains(&1) && pages.contains(&2), "{list}");
+}
+
+#[test]
+fn doc_compare_mark_marks_a_deleted_page_once() {
+    let dir = workdir("compare-mark-deleted-page");
+    let mut a = auto(&dir);
+    let v1 =
+        ok(&mut a, "doc_create", json!({ "from": "text", "text": "alpha one two\x0Cgone three four\x0Cbeta five six" }))["doc"].as_u64().unwrap();
+    for pages in [json!(null), json!([1, 2]), json!([1, 2, 3])] {
+        let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "alpha one two\x0Cbeta five six" }))["doc"].as_u64().unwrap();
+        let mut args = json!({ "doc": v2, "other": v1 });
+        if !pages.is_null() {
+            args["pages"] = pages.clone();
+        }
+        assert_eq!(ok(&mut a, "doc_compare_mark", args)["comments"], 1, "{pages}");
+        let list = ok(&mut a, "comment_list", json!({ "doc": v2 }));
+        assert_eq!(list["comments"][0]["page"], 1, "{list}");
+    }
 }
 
 #[test]

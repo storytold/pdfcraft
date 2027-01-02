@@ -34,12 +34,13 @@ pub struct CompareState {
     pub result: Comparison,
     /// The pages of the new file this comparison covers (0-based; empty: every page).
     pub pages: Vec<usize>,
-    /// Regions that look different (page, user-space box), page n against page n.
-    pub visual: Vec<(usize, [f64; 4])>,
+    /// Regions that look different (old page, new page, user-space box).
+    pub visual: Vec<(usize, usize, [f64; 4])>,
     /// How alike each compared page looks (0-based page, the engine's score); a page the engine
     /// could not score is absent.
     pub similarity: Vec<(usize, f64)>,
-    /// How many pages in the compared range got no score (not rendered, or sized differently).
+    /// How many pages in the compared range got no score (not rendered, sized differently, or
+    /// going with no page of the other file).
     pub unscored: usize,
     pub selected: Option<usize>,
     /// Side by side: the old file on the left, the new on the right, scrolled and zoomed
@@ -166,7 +167,7 @@ fn similarity_text(page: usize, pct: u32) -> String {
 
 /// The text of one scored page's row.
 fn similarity_row(s: &CompareState, &(page, score): &(usize, f64)) -> Option<String> {
-    let has_region = s.visual.iter().any(|(p, _)| *p == page);
+    let has_region = s.visual.iter().any(|(_, p, _)| *p == page);
     similarity_percent(score, has_region).map(|pct| similarity_text(page, pct))
 }
 
@@ -280,14 +281,14 @@ impl PdfCraftApp {
             Ok(pages) => pages,
             Err(e) => return self.notify_error(e.to_string()),
         };
-        match self.session.compare_pages(old, new, &pages) {
-            Ok(result) => {
-                let scored = self.session.compare_visual_pages(old, new, 72.0, &pages).unwrap_or_default();
-                let visual: Vec<(usize, [f64; 4])> = scored.iter().flat_map(|p| p.regions.iter().map(move |r| (p.page, *r))).collect();
+        match self.session.compare_text_and_looks(old, new, 72.0, &pages) {
+            Ok((result, scored)) => {
+                let visual = scored.iter().flat_map(|p| p.regions.iter().map(move |r| (p.old_page, p.page, *r))).collect();
                 let similarity: Vec<(usize, f64)> =
                     scored.iter().filter_map(|p| p.similarity.filter(|s| s.is_finite()).map(|s| (p.page, s))).collect();
                 let old_pages = self.session.get(old).map_or(0, |d| d.info.pages.len());
-                let expected = if pages.is_empty() { old_pages.max(count) } else { pages.len() };
+                // Without a choice of pages: each pair of pages once, and the pages of either file alone.
+                let expected = if pages.is_empty() { (old_pages + count).saturating_sub(scored.len()) } else { pages.len() };
                 let unscored = expected.saturating_sub(similarity.len());
                 let n = result.changes.len();
                 // Side by side when the old version is open in a tab and the window has the room.
@@ -411,7 +412,8 @@ fn shading(s: &CompareState, old: bool) -> Vec<(usize, [f32; 4], Color32)> {
         text.extend(side.rects.iter().map(|r| (side.page, r.map(|v| v as f32), colour(ch.kind))));
     }
     let mut visual = Vec::new();
-    for (p, r) in &s.visual {
+    for (old_page, new_page, r) in &s.visual {
+        let p = if old { old_page } else { new_page };
         let r = r.map(|v| v as f32);
         // The old file's half also skips a region overlapping one it already shades.
         if !overlaps(*p, r, &text) && !(old && overlaps(*p, r, &visual)) {

@@ -337,6 +337,31 @@ fn compared(v1: Vec<u8>, v2: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     h
 }
 
+/// A page inserted before a changed one: the visual difference is shaded on its own page in each
+/// file, and only the inserted page has no score.
+#[test]
+fn a_visual_difference_after_an_inserted_page_is_shaded_on_its_own_page_in_each_file() {
+    let mut s = Session::new();
+    let old = s.create_from_text("t", "First sheet\u{c}Second sheet").unwrap().to_vec();
+    let text = s.create_from_text("t", "Cover\u{c}First sheet\u{c}Second sheet").unwrap();
+    let id = s.open("v2.pdf", None, text, None).unwrap();
+    let square = pdfcraft_engine::Shape::Rectangle { rect: [100.0, 80.0, 300.0, 200.0] };
+    let style = pdfcraft_engine::Style::default_for(&square);
+    let new = pdfcraft_engine::NewAnnotation { page: 2, shape: square, style, contents: String::new(), author: "Ada".into() };
+    s.apply(id, pdfcraft_engine::Edit::AddAnnotation(new)).unwrap();
+    let h = compared(old, s.save_bytes(id).unwrap().to_vec());
+    let c = h.state().compare.as_ref().unwrap();
+    assert_eq!((c.similarity.len(), c.unscored), (2, 1));
+    let visual = egui::Color32::from_rgb(0xF0, 0x8C, 0x1A);
+    let shaded = |id: pdfcraft_engine::DocId| {
+        let view = h.state().views.iter().find(|v| v.id == id).unwrap();
+        let mut pages: Vec<usize> = view.session.compare_marks.iter().filter(|m| m.2 == visual).map(|m| m.0).collect();
+        pages.dedup();
+        pages
+    };
+    assert_eq!((shaded(c.old), shaded(c.new)), (vec![1], vec![2]));
+}
+
 /// The panel's list goes on to the last difference: it stopped at 2,000 while the counts above it
 /// gave them all.
 #[test]
