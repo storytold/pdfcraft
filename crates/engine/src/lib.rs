@@ -80,7 +80,8 @@ mod xfa_form;
 use std::sync::Arc;
 
 pub use links::{
-    MAX_REMOTE_DOCUMENT_BYTES, RemoteDocumentPathError, read_remote_document, remote_document_path_is_absolute, resolve_remote_document_path,
+    MAX_REMOTE_DOCUMENT_BYTES, RemoteDocumentPathError, local_file_path, read_remote_document, relative_file_path, remote_document_path_is_absolute,
+    resolve_remote_document_path,
 };
 pub use live_scripts::{MAX_TIMER_RUNS, ScriptRun};
 pub use mark_picture::{MAX_MARK_PICTURE_SIDE, MarkPicture, mark_picture};
@@ -135,7 +136,9 @@ pub use pdfcraft_fonts::{MAX_SIGNATURE_CHARS, ScriptOutline, script_missing, scr
 
 /// Comment geometry helpers (text-box line breaking) for frontends.
 pub use pdfcraft_annot::appearance as annot_text;
-pub use pdfcraft_annot::links::{Highlight as LinkHighlight, LinkAction, LinkItem, LinkStyle, LinkZoom};
+pub use pdfcraft_annot::links::{
+    Highlight as LinkHighlight, LinkAction, LinkItem, LinkStyle, LinkZoom, is_file_target, is_pdf_file, stored_file_path,
+};
 pub use pdfcraft_annot::{
     Activation3d, AppearanceCache, AttachIcon, BorderShape, CALLOUT_KNEE_LINE, FillMark, LineEnding, Markup, NOTE_SIZE, NewAnnotation, NoteIcon,
     OverlayFont, OverlayLook, Props as CommentProps, ReviewState, Rgb, Shape, Side as CalloutSide, StampGroup, StampKind, Style, callout_attach,

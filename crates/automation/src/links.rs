@@ -45,30 +45,33 @@ impl Automation {
         Ok(Some([u0[0].min(u1[0]) as f64, u0[1].min(u1[1]) as f64, u0[0].max(u1[0]) as f64, u0[1].max(u1[1]) as f64]))
     }
 
-    /// The action `url`, `to_page` and `zoom` ask for, if any. `current` is the link's action now
+    /// The action `url`, `to_page` and `file` ask for, if any. `current` is the link's action now
     /// (link_edit): a new page keeps the link's zoom, and a zoom alone keeps its page.
+    /// `url`, `to_page` and `file` are mutually exclusive; `zoom` goes with `to_page` only.
     fn link_action(&self, a: &Args, current: Option<&LinkAction>) -> Result<Option<LinkAction>> {
         let zoom = link_zoom(a)?;
         let (current_page, current_zoom) = match current {
             Some(LinkAction::Page { page, zoom }) => (Some(*page), Some(*zoom)),
             _ => (None, None),
         };
-        match (a.opt_str("url")?, a.opt_int("to_page")?) {
-            (Some(_), Some(_)) => Err(bad("pass url or to_page, not both")),
-            (Some(_), None) if zoom.is_some() => Err(bad("zoom goes with to_page, not url")),
-            (Some(u), None) => Ok(Some(LinkAction::Uri(u.to_string()))),
-            (None, Some(p)) => {
+        let (url, to_page, file) = (a.opt_str("url")?, a.opt_int("to_page")?, a.opt_str("file")?);
+        match (url, to_page, file) {
+            (Some(_), None, None) | (None, None, Some(_)) if zoom.is_some() => Err(bad("zoom goes with to_page, not url or file")),
+            (Some(u), None, None) => Ok(Some(LinkAction::Uri(u.to_string()))),
+            (None, None, Some(f)) => Ok(Some(LinkAction::File(f.to_string()))),
+            (None, Some(p), None) => {
                 let n = self.doc(a)?.info.pages.len() as i64;
                 if p < 1 || p > n {
                     return Err(bad(format!("to_page must be 1–{n}")));
                 }
                 Ok(Some(LinkAction::Page { page: p as usize - 1, zoom: zoom.or(current_zoom).unwrap_or(LinkZoom::FitPage) }))
             }
-            (None, None) => match (zoom, current_page) {
+            (None, None, None) => match (zoom, current_page) {
                 (None, _) => Ok(None),
                 (Some(zoom), Some(page)) => Ok(Some(LinkAction::Page { page, zoom })),
                 (Some(_), None) => Err(bad("zoom needs to_page: the link doesn't go to a page")),
             },
+            _ => Err(bad("pass url, to_page or file, not more than one")),
         }
     }
 
@@ -157,7 +160,7 @@ impl Automation {
                         match action {
                             LinkAction::Page { zoom, .. } => v["zoom"] = zoom_value(*zoom),
                             LinkAction::Other(_) => v["named"] = json!(true),
-                            LinkAction::Uri(_) => {}
+                            LinkAction::Uri(_) | LinkAction::File(_) => {}
                         }
                     }
                     (LinkAction::Page { page, zoom }, None) => {
@@ -165,6 +168,7 @@ impl Automation {
                         v["zoom"] = zoom_value(*zoom);
                     }
                     (LinkAction::Other(o), None) => v["other"] = json!(o),
+                    (LinkAction::File(f), None) => v["file"] = json!(f),
                 }
                 v
             })
@@ -305,9 +309,14 @@ impl Automation {
     pub(crate) fn link_add(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let rect = self.view_rect(a, page)?.ok_or_else(|| bad("link_add needs rect"))?;
-        let action = self.link_action(a, None)?.ok_or_else(|| bad("pass url or to_page"))?;
+        let action = self.link_action(a, None)?.ok_or_else(|| bad("pass url, to_page or file"))?;
         let style = self.link_style(a, LinkStyle::default())?;
-        self.apply(a, Edit::AddLink { page, rect, action, style })
+        let warning = non_pdf_file_warning(&action);
+        let mut out = self.apply(a, Edit::AddLink { page, rect, action, style })?;
+        if let Some(warning) = warning {
+            out["warning"] = json!(warning);
+        }
+        Ok(out)
     }
 
     /// The link `page` and `index` name: its page, index in `/Annots`, appearance and action.
@@ -328,7 +337,12 @@ impl Automation {
         let rect = self.view_rect(a, page)?;
         let action = self.link_action(a, Some(&current))?;
         let new_style = self.link_style(a, style)?;
-        self.apply(a, Edit::SetLink { page, index, rect, action, style: (new_style != style).then_some(new_style) })
+        let warning = action.as_ref().and_then(non_pdf_file_warning);
+        let mut out = self.apply(a, Edit::SetLink { page, index, rect, action, style: (new_style != style).then_some(new_style) })?;
+        if let Some(warning) = warning {
+            out["warning"] = json!(warning);
+        }
+        Ok(out)
     }
 
     pub(crate) fn link_delete(&mut self, a: &Args) -> Result<Value> {
@@ -360,6 +374,18 @@ impl Automation {
         let mut out = self.apply(a, Edit::RemoveLinks { pages })?;
         out["removed"] = json!(before);
         Ok(out)
+    }
+}
+
+/// The warning for a `file` action to a non-PDF (a Launch action): PdfCraft writes it but does
+/// not open such a file. A `.pdf` target in any case is a GoToR, which it does open.
+fn non_pdf_file_warning(action: &LinkAction) -> Option<&'static str> {
+    match action {
+        // Judged as it is written: `target.pdf ` is stored trimmed, a PDF.
+        LinkAction::File(path) if !pdfcraft_engine::is_pdf_file(pdfcraft_engine::stored_file_path(path).as_deref().unwrap_or(path)) => {
+            Some("This file is not a PDF, so PdfCraft cannot open it; other PDF readers may.")
+        }
+        _ => None,
     }
 }
 

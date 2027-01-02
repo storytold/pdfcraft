@@ -6,8 +6,12 @@ use craft::behavior::kurbo::{BezPath, Point};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton, PressPhase, PressState};
 use craft::pages::ui::{PageBody, PlacedPage};
 use craft::theme::Srgba;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::buttons::Button;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::canvas_controls::SelectionOutline;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::choice::Checkbox;
 use craft::ui::choice::{Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
@@ -20,8 +24,12 @@ use craft::ui::primitives::Draw;
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::text::{NumberField, TextField};
 use egui::{Pos2, Rect};
-use pdfcraft_engine::{Edit, LinkAction, LinkHighlight, LinkItem, LinkStyle, LinkZoom};
+use pdfcraft_engine::{
+    Edit, LinkAction, LinkHighlight, LinkItem, LinkStyle, LinkZoom, is_file_target, is_pdf_file, local_file_path, relative_file_path,
+    remote_document_path_is_absolute, stored_file_path,
+};
 use pdfcraft_render::{DocInfo, LinkTarget};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::PdfCraftApp;
 use crate::canvas::PageSession;
@@ -48,6 +56,15 @@ pub struct LinkView {
     pub open_existing: Option<(usize, usize)>,
 }
 
+/// Which destination Link Properties offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkActionKind {
+    #[default]
+    Web,
+    Page,
+    File,
+}
+
 /// Link Properties' working copy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkDraft {
@@ -57,8 +74,12 @@ pub struct LinkDraft {
     pub index: Option<usize>,
     /// Keep an existing action that Link Properties cannot edit.
     pub preserve_action: bool,
-    pub web: bool,
+    pub kind: LinkActionKind,
     pub url: String,
+    /// The file path as typed or picked, before any relative-path storage.
+    pub file_path: String,
+    /// Store a picked file as a path relative to the document's folder when possible.
+    pub relative: bool,
     /// 1-based target page.
     pub target: usize,
     /// How the target page is shown.
@@ -78,8 +99,10 @@ impl Default for LinkDraft {
             rect: [0.0; 4],
             index: None,
             preserve_action: false,
-            web: true,
+            kind: LinkActionKind::Web,
             url: "https://".into(),
+            file_path: String::new(),
+            relative: true,
             target: 1,
             zoom: LinkZoom::FitPage,
             current: None,
@@ -294,6 +317,8 @@ pub(crate) fn link_outlines(ui: &mut egui::Ui, body: &PageBody<'_>, view: &LinkV
 /// Link Properties: the draft of a new or existing link over a form dialog; OK answers the edit it makes.
 pub(crate) struct LinkPropsDialog {
     id: DialogId,
+    /// Tells this opening of the dialog from any other, for a late Browse… answer.
+    instance: u64,
     draft: LinkDraft,
     /// The document's page count, which bounds the Go to a page view target.
     pages: usize,
@@ -303,12 +328,29 @@ pub(crate) struct LinkPropsDialog {
     colour_request: Option<ColorRequest>,
     /// The session's recent custom colours, which the Color row offers.
     recent: RecentColours,
+    /// The document's path as saved, for storing a picked file relative to it.
+    doc_path: Option<String>,
+    /// Browse… was pressed this pass: the app asks the file service, off the UI thread.
+    browse: bool,
 }
 
 impl LinkPropsDialog {
     /// The dialog editing `draft` in a document of `pages` pages.
-    pub(crate) fn new(draft: LinkDraft, pages: usize, recent: RecentColours) -> Self {
-        LinkPropsDialog { id: dialog_id("linkProps"), draft, pages, open: true, colour_request: None, recent }
+    pub(crate) fn new(draft: LinkDraft, pages: usize, recent: RecentColours, doc_path: Option<String>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let instance = NEXT.fetch_add(1, Ordering::Relaxed);
+        LinkPropsDialog { id: dialog_id("linkProps"), instance, draft, pages, open: true, colour_request: None, recent, doc_path, browse: false }
+    }
+
+    /// Whether Browse… was pressed since the last call.
+    pub(crate) fn take_browse(&mut self) -> bool {
+        std::mem::take(&mut self.browse)
+    }
+
+    /// Shows a picked file; `relative` applies when OK is pressed, so ticking it later still works.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_picked_file(&mut self, picked: std::path::PathBuf) {
+        self.draft.file_path = picked.to_string_lossy().into_owned();
     }
 
     /// Sets the link's colour: the colour picker's answer.
@@ -322,9 +364,85 @@ impl LinkPropsDialog {
     }
 }
 
-/// Whether a draft can be accepted: a web link needs an address.
+/// Whether a draft can be accepted: a web link needs an address, a file link a usable path.
 fn draft_ok(d: &LinkDraft) -> bool {
-    d.preserve_action || !d.web || (d.url.trim().len() > 3 && d.url.trim() != "https://")
+    if d.preserve_action {
+        return true;
+    }
+    match d.kind {
+        LinkActionKind::Web => draft_ok_url(&d.url),
+        LinkActionKind::Page => true,
+        LinkActionKind::File => file_problem(&d.file_path).is_none(),
+    }
+}
+
+/// Why a file link's path is not accepted, shown under the field and as OK's reason.
+fn file_problem(path: &str) -> Option<String> {
+    if path.trim().is_empty() {
+        Some(tl!("Type a file path.").to_string())
+    } else if is_file_target(path) {
+        None
+    } else {
+        Some(tl!("That is not a file path. Use a plain file path, not a web address or network path.").to_string())
+    }
+}
+
+/// The reason OK is disabled, when it is.
+fn ok_reason(d: &LinkDraft) -> String {
+    let file = (d.kind == LinkActionKind::File).then(|| file_problem(&d.file_path)).flatten();
+    file.unwrap_or_else(|| tl!("Type the web address.").to_string())
+}
+
+/// The file path OK writes: relative to the saved document's folder when asked and possible.
+/// The preview under the field and the edit share it.
+fn stored_path(file_path: &str, relative: bool, doc_path: Option<&str>) -> String {
+    let path = file_path.trim();
+    // A relative path can be refused where the absolute one is not (its `../` make it too long).
+    let relative = doc_path.filter(|_| relative).and_then(|doc| relative_file_path(doc, path)).and_then(|p| stored_file_path(&p));
+    relative.or_else(|| stored_file_path(path)).unwrap_or_else(|| path.to_string())
+}
+
+/// Whether the dialog opens with the relative box ticked: not for a link that stores an absolute
+/// path, which an appearance edit must leave absolute.
+fn stores_relative(action: &LinkAction) -> bool {
+    !matches!(action, LinkAction::File(f) if remote_document_path_is_absolute(f))
+}
+
+/// Whether OK's `new` action is the one the link already has. A file also counts in this
+/// platform's spelling of the stored path, which is what the field shows.
+fn keeps_action(current: Option<&LinkAction>, new: &LinkAction) -> bool {
+    match (current, new) {
+        (Some(LinkAction::File(old)), LinkAction::File(new)) => old == new || stored_file_path(&local_file_path(old)).as_ref() == Some(new),
+        _ => current == Some(new),
+    }
+}
+
+/// The "Open a file" choice: its path, Browse…, the relative box and what will be saved.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_fields(ui: &mut egui::Ui, path: &mut String, relative: &mut bool, selected: bool, doc_path: Option<&str>, browse: &mut bool) {
+    Radio::new(LinkActionKind::File).label(tl!("Open a file").to_string()).show(ui);
+    let problem = selected.then(|| file_problem(path)).flatten();
+    let mut field = Field::new(tl!("File path").to_string());
+    if let Some(problem) = &problem {
+        field = field.help(Help::Text(problem.clone().into()));
+    }
+    field.show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            TextField::new(tl!("File path").to_string(), Bind::bound(path)).enabled(selected).show(ui);
+            if Button::new(tl!("Browse…")).enabled(selected).show(ui).clicked() {
+                *browse = true;
+            }
+        });
+    });
+    Checkbox::new(Bind::bound(relative)).label(tl!("Store as relative path").to_string()).enabled(selected).show(ui);
+    if !selected || problem.is_some() {
+        return;
+    }
+    let stored = stored_path(path, *relative, doc_path);
+    Text::new(crate::i18n::fmt(tl!("Will be stored as: {path}"), &[("path", &stored)]).to_string()).shade(Shade::Muted).show(ui);
+    if !is_pdf_file(&stored) {
+        Text::new(tl!("PdfCraft cannot open this kind of file; other PDF readers may.").to_string()).shade(Shade::Muted).show(ui);
+    }
 }
 
 fn entries<T: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static>(rows: impl IntoIterator<Item = (T, String)>) -> Vec<Entry<T>> {
@@ -396,7 +514,7 @@ fn appearance(ui: &mut egui::Ui, d: &mut LinkDraft, request: &mut Option<ColorRe
 }
 
 /// The Link Action group.
-fn action(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize) {
+fn action(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize, browse: &mut bool, doc_path: Option<&str>) {
     FieldGroup::new(tl!("Link Action").to_string()).show(ui, |ui, _| {
         Text::new(tl!("Link Action").to_uppercase()).shade(Shade::Muted).show(ui);
         if d.preserve_action {
@@ -405,9 +523,13 @@ fn action(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize) {
                 .show(ui, |_, _| {});
             return;
         }
-        let web = d.web;
-        RadioGroup::new(tl!("Link Action").to_string(), Bind::bound(&mut d.web)).show(ui, |ui, _| {
-            Radio::new(true).label(tl!("Open a web page").to_string()).show(ui);
+        let web = d.kind == LinkActionKind::Web;
+        let page_kind = d.kind == LinkActionKind::Page;
+        let file = d.kind == LinkActionKind::File;
+        #[cfg(target_arch = "wasm32")]
+        let _ = (&browse, doc_path, file);
+        RadioGroup::new(tl!("Link Action").to_string(), Bind::bound(&mut d.kind)).show(ui, |ui, _| {
+            Radio::new(LinkActionKind::Web).label(tl!("Open a web page").to_string()).show(ui);
             let mut field = Field::new(tl!("Link URL").to_string());
             if web && !draft_ok_url(&d.url) {
                 field = field.help(Help::Text(tl!("Type the web address.").to_string().into()));
@@ -415,13 +537,13 @@ fn action(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize) {
             field.show(ui, |ui, _| {
                 TextField::new(tl!("Link URL").to_string(), Bind::bound(&mut d.url)).placeholder("https://example.org").enabled(web).show(ui);
             });
-            Radio::new(false).label(tl!("Go to a page view").to_string()).show(ui);
+            Radio::new(LinkActionKind::Page).label(tl!("Go to a page view").to_string()).show(ui);
             Field::new(tl!("Page").to_string()).show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {
                     let page = NumberField::new(tl!("Page").to_string(), Bind::given(Some(d.target as f64)))
                         .range(1.0..=pages.max(1) as f64)
                         .step(1.0)
-                        .enabled(!web)
+                        .enabled(page_kind)
                         .show(ui);
                     if let Some(n) = page.edit.events.landed().cloned().flatten() {
                         d.target = (n.round().max(1.0) as usize).min(pages.max(1));
@@ -438,11 +560,13 @@ fn action(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize) {
             let rows: Vec<(usize, String)> = zooms.iter().enumerate().map(|(i, z)| (i, zoom_label(*z))).collect();
             let list = entries::<usize>(rows);
             Field::new(tl!("Zoom").to_string()).show(ui, |ui, _| {
-                let picked = Select::new(tl!("Zoom").to_string(), Bind::given(current), &list).enabled(!web).show(ui).value().copied();
+                let picked = Select::new(tl!("Zoom").to_string(), Bind::given(current), &list).enabled(page_kind).show(ui).value().copied();
                 if let Some(z) = picked.and_then(|i| zooms.get(i)) {
                     d.zoom = *z;
                 }
             });
+            #[cfg(not(target_arch = "wasm32"))]
+            file_fields(ui, &mut d.file_path, &mut d.relative, file, doc_path, browse);
         });
     });
 }
@@ -461,17 +585,22 @@ impl StackDialog for LinkPropsDialog {
 
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Edit>> {
         let title = if self.draft.index.is_some() { tl!("Link Properties") } else { tl!("Create Link") };
-        let LinkPropsDialog { draft, pages, open, colour_request, recent, .. } = self;
-        let form = FormDialog::new(title.to_string(), Bind::bound(&mut *draft))
-            .opened(Bind::bound(open))
-            .ok_reason(tl!("Type the web address.").to_string());
+        let LinkPropsDialog { draft, pages, open, colour_request, recent, browse, doc_path, .. } = self;
+        let reason = (!draft_ok(draft)).then(|| ok_reason(draft));
+        let mut form = FormDialog::new(title.to_string(), Bind::bound(&mut *draft)).opened(Bind::bound(open));
+        if let Some(reason) = reason {
+            form = form.ok_reason(reason);
+        }
         let shown = form.show(ui, |ui, _, d| {
             appearance(ui, d, colour_request, recent);
-            action(ui, d, *pages);
+            action(ui, d, *pages, browse, doc_path.as_deref());
             draft_ok(d)
         });
         match (shown.accepted, shown.closed) {
-            (Some(d), _) => Some(DialogResult::Ok(edit_for(&d))),
+            (Some(mut d), _) => {
+                d.file_path = stored_path(&d.file_path, d.relative, doc_path.as_deref());
+                Some(DialogResult::Ok(edit_for(&d)))
+            }
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
@@ -493,11 +622,20 @@ impl PdfCraftApp {
                 rect: l.rect,
                 index,
                 preserve_action: matches!(l.action, LinkAction::Other(_)),
-                web: matches!(l.action, LinkAction::Uri(_)),
+                kind: match &l.action {
+                    LinkAction::Uri(_) => LinkActionKind::Web,
+                    LinkAction::File(_) => LinkActionKind::File,
+                    _ => LinkActionKind::Page,
+                },
                 url: match &l.action {
                     LinkAction::Uri(u) => u.clone(),
                     _ => "https://".into(),
                 },
+                file_path: match &l.action {
+                    LinkAction::File(f) => local_file_path(f),
+                    _ => String::new(),
+                },
+                relative: stores_relative(&l.action),
                 target: match l.action {
                     LinkAction::Page { page, .. } => page + 1,
                     _ => 1,
@@ -511,14 +649,32 @@ impl PdfCraftApp {
             },
             None => LinkDraft { page, rect: rect.unwrap_or_default(), ..LinkDraft::default() },
         };
-        let pages = self.session.get(id).map_or(1, |d| d.info.pages.len());
-        crate::dialogs::host::open(self, LinkPropsDialog::new(draft, pages, self.recent_colours.clone()));
+        let doc = self.session.get(id);
+        let pages = doc.map_or(1, |d| d.info.pages.len());
+        let doc_path = doc.and_then(|d| d.path.clone());
+        crate::dialogs::host::open(self, LinkPropsDialog::new(draft, pages, self.recent_colours.clone(), doc_path));
     }
 
     /// One pass of Link Properties for the app: opens the colour picker the Color row asked for, and
     /// applies the edit OK answered.
     // PLAN: pdf-hub-w2's `dialogs/host.rs::results` calls `app.link_props_pass(ctx)`; the pass needs no context, so it calls it without.
     pub(crate) fn link_props_pass(&mut self, ctx: &egui::Context) {
+        if self.dialogs.get_mut::<LinkPropsDialog>().is_some_and(|d| d.take_browse()) {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let asked = self.dialogs.get_mut::<LinkPropsDialog>().map(|d| d.instance);
+                self.pick_first(
+                    craft::host::PickRequest::open("link.file").title(tl!("Open a file").to_string()),
+                    None,
+                    move |app: &mut PdfCraftApp, _: &egui::Context, path| {
+                        // The answer belongs to the dialog that asked: closed meanwhile, nothing to fill.
+                        if let Some(d) = app.dialogs.get_mut::<LinkPropsDialog>().filter(|d| Some(d.instance) == asked) {
+                            d.set_picked_file(path);
+                        }
+                    },
+                );
+            }
+        }
         if let Some(request) = self.dialogs.get_mut::<LinkPropsDialog>().and_then(|d| d.take_colour_request()) {
             self.open_colour_picker(PickerHost::App, request, |app: &mut PdfCraftApp, _: &egui::Context, picked: Srgba| {
                 if let Some(d) = app.dialogs.get_mut::<LinkPropsDialog>() {
@@ -569,7 +725,11 @@ impl PdfCraftApp {
 
 /// The action a confirmed draft sets.
 fn action_for(d: &LinkDraft) -> LinkAction {
-    if d.web { LinkAction::Uri(d.url.trim().to_string()) } else { LinkAction::Page { page: d.target.saturating_sub(1), zoom: d.zoom } }
+    match d.kind {
+        LinkActionKind::Web => LinkAction::Uri(d.url.trim().to_string()),
+        LinkActionKind::Page => LinkAction::Page { page: d.target.saturating_sub(1), zoom: d.zoom },
+        LinkActionKind::File => LinkAction::File(d.file_path.trim().to_string()),
+    }
 }
 
 /// The edit for a confirmed draft.
@@ -580,7 +740,7 @@ pub(crate) fn edit_for(d: &LinkDraft) -> Edit {
             page: d.page,
             index,
             rect: None,
-            action: (!d.preserve_action).then(|| action_for(d)).filter(|a| d.current.as_ref() != Some(a)),
+            action: (!d.preserve_action).then(|| action_for(d)).filter(|a| !keeps_action(d.current.as_ref(), a)),
             style: Some(d.style),
         },
     }
@@ -588,7 +748,7 @@ pub(crate) fn edit_for(d: &LinkDraft) -> Edit {
 
 #[cfg(test)]
 mod tests {
-    use super::{LinkDraft, edit_for, zoom_label};
+    use super::{LinkActionKind, LinkDraft, edit_for, zoom_label};
     use pdfcraft_engine::{Edit, LinkAction, LinkStyle, LinkZoom};
 
     fn draft(current: LinkAction) -> LinkDraft {
@@ -597,8 +757,10 @@ mod tests {
             rect: [0.0; 4],
             index: Some(3),
             preserve_action: matches!(current, LinkAction::Other(_)),
-            web: false,
+            kind: LinkActionKind::Page,
             url: String::new(),
+            file_path: String::new(),
+            relative: true,
             target: 1,
             zoom: LinkZoom::FitPage,
             current: Some(current),
@@ -624,6 +786,43 @@ mod tests {
         d.zoom = LinkZoom::Percent(200.0);
         d.target = 2;
         assert!(matches!(edit_for(&d), Edit::SetLink { action: Some(LinkAction::Page { page: 1, .. }), .. }));
+    }
+
+    #[test]
+    fn the_relative_box_applies_whenever_it_is_ticked() {
+        let mut d = LinkDraft { file_path: r"C:\docs\plans.pdf".into(), relative: false, ..LinkDraft::default() };
+        let doc = Some(r"C:\docs\devis.pdf");
+        assert_eq!(super::stored_path(&d.file_path, d.relative, doc), "/C/docs/plans.pdf");
+        d.relative = true;
+        assert_eq!(super::stored_path(&d.file_path, d.relative, doc), "plans.pdf");
+        // An unsaved document has no folder to be relative to.
+        assert_eq!(super::stored_path(&d.file_path, d.relative, None), "/C/docs/plans.pdf");
+    }
+
+    #[test]
+    fn a_relative_path_too_long_to_store_stays_absolute() {
+        // Short as typed, but one `../` per folder of the document makes it too long.
+        let doc = format!("/{}report.pdf", "d/".repeat(1500));
+        assert_eq!(super::stored_path("/other/a.pdf", true, Some(&doc)), "/other/a.pdf");
+    }
+
+    #[test]
+    fn an_appearance_edit_keeps_a_file_link_as_stored() {
+        let doc = Some("/C/docs/devis.pdf");
+        // `/C:/…` is another writer's spelling of the same drive path.
+        for stored in ["/C/docs/plans.pdf", "/C:/docs/plans.pdf", "plans.pdf", "../plans.pdf"] {
+            let current = LinkAction::File(stored.into());
+            let mut d = draft(current.clone());
+            d.kind = LinkActionKind::File;
+            d.relative = super::stores_relative(&current);
+            d.file_path = super::stored_path(&super::local_file_path(stored), d.relative, doc);
+            assert!(matches!(edit_for(&d), Edit::SetLink { action: None, .. }), "{stored}");
+        }
+        // Ticking the box on an absolute link asks for the change.
+        let mut d = draft(LinkAction::File("/C/docs/plans.pdf".into()));
+        d.kind = LinkActionKind::File;
+        d.file_path = super::stored_path("/C/docs/plans.pdf", true, Some("/C/docs/devis.pdf"));
+        assert!(matches!(edit_for(&d), Edit::SetLink { action: Some(LinkAction::File(f)), .. } if f == "plans.pdf"));
     }
 
     #[test]

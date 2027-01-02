@@ -2,6 +2,7 @@
 //! About dialog, the home screen, the CLI and the README agree.
 
 use icu_properties::props::Script;
+use pdfcraft_annot::links::hides_text;
 use std::path::{Path, PathBuf};
 
 /// The app's name in ArtCraft URLs (`getartcraft.com/apps/{APP}`, `github.com/storytold/{APP}`).
@@ -77,14 +78,6 @@ impl std::fmt::Display for BlockedLink {
             Self::MailEncodedWord => write!(f, "it contains encoded text that some email apps turn into other instructions"),
         }
     }
-}
-
-/// Characters that can hide or disguise part of an address in the confirmation dialog. A plain
-/// space is visible and turns up in real links (`mailto:…?subject=Order form`), so it is allowed.
-fn hides_text(c: char) -> bool {
-    (c.is_whitespace() && c != ' ')
-        || c.is_control()
-        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// Check an address that came from a document (a link, a button's URI action or a script's
@@ -166,10 +159,81 @@ impl std::fmt::Display for RemoteDocumentPathError {
     }
 }
 
+/// `target` as a path relative to the folder of the document at `document`, with `/` separators,
+/// for a file link to store. `None` when there is no such path: either one is not absolute, or
+/// they are on different drives. Purely textual, so it reads both separators on every platform.
+pub fn relative_file_path(document: &str, target: &str) -> Option<String> {
+    /// The drive (lower case) and the folded components of an absolute, non-network path.
+    fn split(path: &str) -> Option<(Option<char>, Vec<&str>)> {
+        let mut chars = path.chars();
+        let (drive, rest) = match (chars.next(), chars.next()) {
+            (Some(d), Some(':')) if d.is_ascii_alphabetic() => (Some(d.to_ascii_lowercase()), chars.as_str()),
+            _ => (None, path),
+        };
+        let rest = rest.strip_prefix(['/', '\\'])?;
+        if rest.starts_with(['/', '\\']) {
+            return None;
+        }
+        let mut parts = Vec::new();
+        for part in rest.split(['/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." => _ = parts.pop(),
+                _ => parts.push(part),
+            }
+        }
+        Some((drive, parts))
+    }
+    // Either one may be in the stored `/C/...` form: compare them as this platform writes them.
+    let (document, target) = (local_file_path(document), local_file_path(target));
+    let (document_drive, mut folder) = split(&document)?;
+    let (target_drive, target) = split(&target)?;
+    folder.pop()?;
+    if document_drive != target_drive {
+        return None;
+    }
+    // Windows drives ignore case; the target's own file name always stays in the result.
+    let same = |a: &str, b: &str| if target_drive.is_some() { a.eq_ignore_ascii_case(b) } else { a == b };
+    let folders = target.split_last()?.1;
+    let common = folder.iter().zip(folders).take_while(|(a, b)| same(a, b)).count();
+    let up = std::iter::repeat_n("..", folder.len() - common);
+    let path = up.chain(target.get(common..)?.iter().copied()).collect::<Vec<_>>().join("/");
+    // A colon in the first component would read as a URL scheme or a drive, and leading
+    // whitespace would be trimmed off the stored name: `./` keeps both part of the name.
+    let guard = path.starts_with(char::is_whitespace) || path.split('/').next().is_some_and(|first| first.contains(':'));
+    Some(if guard { format!("./{path}") } else { path })
+}
+
+/// A stored file specification as this platform writes paths: on Windows the drive form below
+/// as `C:/dir/a.pdf`, anything else unchanged.
+pub fn local_file_path(stored: &str) -> String {
+    #[cfg(windows)]
+    if let Some(path) = windows_drive_path(stored) {
+        return path;
+    }
+    stored.to_string()
+}
+
+/// The drive path Acrobat's device-independent `/C/dir/a.pdf` (ISO 32000-2 §7.11.2), or
+/// `/C:/dir/a.pdf`, names on Windows (#2081).
+#[cfg(windows)]
+fn windows_drive_path(raw: &str) -> Option<String> {
+    let b = raw.as_bytes();
+    match (b.first(), b.get(1), b.get(2), b.get(3)) {
+        (Some(b'/'), Some(d), Some(b'/'), _) if d.is_ascii_alphabetic() => raw.get(2..).map(|rest| format!("{}:{rest}", char::from(*d))),
+        (Some(b'/'), Some(d), Some(b':'), Some(b'/')) if d.is_ascii_alphabetic() => raw.get(1..).map(str::to_string),
+        _ => None,
+    }
+}
+
 /// Whether the original GoToR file specification is absolute on this platform.
 /// Check this before resolving relative paths against the source document. This does no I/O;
 /// the resolver must still reject URL/network paths and malformed file specifications.
 pub fn remote_document_path_is_absolute(raw: &str) -> bool {
+    #[cfg(windows)]
+    if windows_drive_path(raw).is_some() {
+        return true;
+    }
     Path::new(raw).is_absolute()
 }
 
@@ -178,6 +242,11 @@ pub fn remote_document_path_is_absolute(raw: &str) -> bool {
 /// in-memory source has no fallback to CWD. URLs (including `file:`), network and device paths are
 /// refused ([`craft_docpath::resolve_absolute`]).
 pub fn resolve_remote_document_path(source: Option<&Path>, raw: &str) -> Result<PathBuf, RemoteDocumentPathError> {
+    // The §7.11.2 drive form first, so every check below sees the drive path it names.
+    #[cfg(windows)]
+    let converted = windows_drive_path(raw);
+    #[cfg(windows)]
+    let raw = converted.as_deref().unwrap_or(raw);
     if raw.is_empty() || raw.trim().is_empty() {
         return Err(RemoteDocumentPathError::Empty);
     }
