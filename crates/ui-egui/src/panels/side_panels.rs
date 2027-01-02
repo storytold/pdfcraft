@@ -393,11 +393,10 @@ fn restore_toolbar_steps(app: &mut PdfCraftApp, ui: &Ui) {
     drop(Arc::make_mut(&mut app.dock).apply(Action::set_column_steps(PanelId::Toolbar, steps), false, permissions));
 }
 
-/// Home fits the localized tool list. An open document also needs room for the editing controls
-/// that share this dock, so switching tools keeps both the controls and the page in place.
+/// Keep the same room for Tools on Home and in a document. Longer localized labels can
+/// widen the default, but a column the user resized keeps its width.
 fn fit_tools_to_window(app: &mut PdfCraftApp, ui: &Ui) {
-    let list_width = super::tools::all_tools_width(ui, app.all_tools_expanded);
-    let width = if app.active.is_some() { list_width.max(TOOLS_WIDTH) } else { list_width };
+    let width = super::tools::all_tools_width(ui, app.all_tools_expanded).max(TOOLS_WIDTH);
     let previous = app.default_tools_width;
     if (width - previous).abs() < 1.0 {
         return;
