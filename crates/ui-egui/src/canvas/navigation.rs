@@ -353,8 +353,8 @@ impl DocView {
     }
 
     /// Retain the current page when `typed` exactly matches its displayed label, even if
-    /// another page has that label. Otherwise resolve a trimmed label (case-insensitive),
-    /// then a position in parentheses ("(3)", as print ranges take it), then a physical page
+    /// another page has that label. Otherwise resolve a label exactly as typed, else the trimmed
+    /// text exactly, else the trimmed text in another case, then a position in parentheses ("(3)", as print ranges take it), then a physical page
     /// number; a number past the last page goes to the last, and zero or less to the first, as other
     /// viewers do. `false` when it names no page.
     pub fn go_to_typed(&mut self, typed: &str, labels: &[String]) -> bool {
@@ -409,15 +409,20 @@ pub(crate) enum Typed {
     Unknown,
 }
 
-/// Resolve box text against the page `labels` of a document of `count` pages: a label
-/// (case-insensitive), a position in parentheses ("(3)"), then a physical page number. A number
-/// past the end names the last page and zero or a negative number the first.
+/// Resolve box text against the page `labels` of a document of `count` pages: a label (exactly as
+/// typed, else with the text trimmed, else in another case), a position in parentheses ("(3)"),
+/// then a physical page number. A number past the end names the last page and zero or a negative
+/// number the first.
 pub(crate) fn resolve_typed(typed: &str, labels: &[String], count: usize) -> Typed {
     if count == 0 {
         return Typed::Unknown;
     }
     let t = typed.trim();
-    if let Some(p) = labels.iter().position(|l| !l.is_empty() && l.eq_ignore_ascii_case(t)) {
+    // A document can have both "i" and "I", and a label can itself contain spaces: the label
+    // exactly as typed comes first, then the trimmed text, then the trimmed text in another case.
+    let find = |matches: &dyn Fn(&str) -> bool| labels.iter().position(|l| !l.is_empty() && matches(l));
+    let found = find(&|l| l == typed).or_else(|| find(&|l| l == t)).or_else(|| find(&|l| l.eq_ignore_ascii_case(t)));
+    if let Some(p) = found {
         return if p < count { Typed::Page(p) } else { Typed::Unknown };
     }
     let number = pdfcraft_engine::print::position(t).or_else(|| {
@@ -463,6 +468,15 @@ mod tests {
     fn labels_win_over_numbers_and_unknown_text_names_nothing() {
         let roman = labels(&["i", "ii", "1", "2"]);
         assert_eq!(resolve_typed("II", &roman, 4), Typed::Page(1));
+        // Two ranges that differ only in case: each page is found by its own label.
+        let both = labels(&["i", "ii", "I", "II"]);
+        assert_eq!(resolve_typed("I", &both, 4), Typed::Page(2));
+        assert_eq!(resolve_typed("ii", &both, 4), Typed::Page(1));
+        // A label with spaces is found as typed before its trimmed, case-folded look-alike.
+        let spaced = labels(&[" a", " A", "a", "b"]);
+        assert_eq!(resolve_typed(" A", &spaced, 4), Typed::Page(1));
+        assert_eq!(resolve_typed(" a", &spaced, 4), Typed::Page(0));
+        assert_eq!(resolve_typed("A", &spaced, 4), Typed::Page(2));
         // The label "2" belongs to the last page, not to the second.
         assert_eq!(resolve_typed("2", &roman, 4), Typed::Page(3));
         assert_eq!(resolve_typed("(2)", &roman, 4), Typed::Page(1));
