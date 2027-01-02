@@ -188,12 +188,17 @@ pub(crate) struct Scope<'a> {
     pub hidden_text: Option<[f64; 4]>,
     /// Sanitize: optional content groups that are off; content marked with them is removed.
     pub hidden_layers: HashSet<ObjRef>,
+    /// Sanitize: optional content groups listed in `/OCProperties /OCGs`.
+    pub listed_layers: HashSet<ObjRef>,
     /// Whether this pass is evaluating optional-content rules. An empty off set is meaningful:
     /// policies such as `/AllOff` can still hide content when every group is on.
     pub layers_enabled: bool,
     /// Off groups referenced by optional content that remains visible and therefore still needs
     /// its original default state after sanitization.
     pub retained_off_layers: HashSet<ObjRef>,
+    /// Memberships of content that stays whose malformed `/VE` may lead to an off layer. Their
+    /// `/OCGs` and `/P` decide without it, so a removal takes it out.
+    pub ignored_expressions: HashSet<ObjRef>,
     /// Cache membership results so repeated blocks cannot repeatedly walk hostile expressions.
     ocmd_cache: HashMap<ObjRef, bool>,
     /// Direct `/OC` dictionaries on XObjects have no object reference of their own. Cache them
@@ -249,8 +254,10 @@ impl<'a> Scope<'a> {
             images,
             hidden_text: None,
             hidden_layers: HashSet::new(),
+            listed_layers: HashSet::new(),
             layers_enabled: false,
             retained_off_layers: HashSet::new(),
+            ignored_expressions: HashSet::new(),
             ocmd_cache: HashMap::new(),
             xobject_oc_cache: HashMap::new(),
             layer_blocks: 0,

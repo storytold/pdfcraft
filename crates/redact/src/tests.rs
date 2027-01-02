@@ -4692,6 +4692,451 @@ fn hidden_ocmd_policy_matches_the_default_configuration() {
 }
 
 #[test]
+fn hidden_ocmd_ve_with_unlisted_or_indirect_operand_falls_back_to_policy() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+
+    // Object 7: listed G_on (ON)
+    // Object 8: listed G_off (OFF)
+    // Object 9: OCMD /MC0 -> /OCGs [8] /P /AnyOn /VE [/Or 10 0 R] where 10 = [/Not 8 0 R]
+    // Object 10: indirect nested expression [/Not 8 0 R]
+    // Object 11: OCMD /MC1 -> /OCGs [8] /P /AnyOn /VE [/And 12 0 R] where 12 is an unlisted OCG
+    // Object 12: unlisted /Type /OCG
+    // Object 13: OCMD /MC2 -> /OCGs [7] /P /AllOff /VE [/And 12 0 R] (fallback hides via /AllOff on ON group)
+    // Object 14: OCMD /MC3 -> /OCGs [8] /P /AnyOn /VE [/Or [/Not 8 0 R]] (valid inline nested expr -> visible)
+    let mut doc = one_page(
+        concat!(
+            "BT /F1 12 Tf 72 720 Td (VISIBLE-CONTROL) Tj ET\n",
+            "/OC /MC0 BDC BT /F1 12 Tf 72 640 Td (SECRET-NESTED-REF) Tj ET EMC\n",
+            "/OC /MC1 BDC BT /F1 12 Tf 72 560 Td (SECRET-UNLISTED-OCG) Tj ET EMC\n",
+            "/OC /MC2 BDC BT /F1 12 Tf 72 480 Td (SECRET-FALLBACK-ALLOFF) Tj ET EMC\n",
+            "/OC /MC3 BDC BT /F1 12 Tf 72 400 Td (VISIBLE-INLINE-NESTED) Tj ET EMC\n",
+        )
+        .as_bytes(),
+        "/Properties << /MC0 9 0 R /MC1 11 0 R /MC2 13 0 R /MC3 14 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (G_on) >>".to_vec(),
+            b"<< /Type /OCG /Name (G_off) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [8 0 R] /P /AnyOn /VE [/Or 10 0 R] >>".to_vec(),
+            b"[/Not 8 0 R]".to_vec(),
+            b"<< /Type /OCMD /OCGs [8 0 R] /P /AnyOn /VE [/And 12 0 R] >>".to_vec(),
+            b"<< /Type /OCG /Name (G_unlisted) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AllOff /VE [/And 12 0 R] >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [8 0 R] /P /AnyOn /VE [/Or [/Not 8 0 R]] >>".to_vec(),
+        ],
+    );
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(
+            b"OCProperties".to_vec(),
+            Object::Dict(Dict::from_iter([
+                (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                (
+                    b"D".to_vec(),
+                    Object::Dict(Dict::from_iter([
+                        (b"Order".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                        (b"OFF".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(8, 0))])),
+                    ])),
+                ),
+            ])),
+        );
+    })
+    .unwrap();
+
+    let (_, removed) = remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap()[0];
+    assert_eq!(removed, 4, "three hidden OCMD blocks plus the off layer");
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-CONTROL"), "control text must survive: {text}");
+    assert!(text.contains("VISIBLE-INLINE-NESTED"), "valid inline nested /VE must survive: {text}");
+    assert!(!text.contains("SECRET-NESTED-REF"), "nested expression by reference must be removed: {text}");
+    assert!(!text.contains("SECRET-UNLISTED-OCG"), "unlisted /Type /OCG ref must be removed: {text}");
+    assert!(!text.contains("SECRET-FALLBACK-ALLOFF"), "/AllOff fallback on ON group must be removed: {text}");
+
+    // The off group stays in /OCProperties /OFF because VISIBLE-INLINE-NESTED references it.
+    let oc = doc.get(doc.root().unwrap()).as_dict().unwrap().get(b"OCProperties").unwrap().clone();
+    let oc = doc.resolve(&oc).as_dict().unwrap().clone();
+    let default = oc.get(b"D").unwrap().clone();
+    let off = doc.resolve(&default).as_dict().unwrap().get(b"OFF").unwrap().clone();
+    let off_refs: Vec<ObjRef> = doc.resolve(&off).as_array().unwrap().iter().filter_map(Object::as_ref).collect();
+    assert_eq!(off_refs, [ObjRef::new(8, 0)], "retained visible /VE block must keep G_off in /OFF");
+
+    // Without the kept inline block, removing both #10092 shapes leaves 0 hidden layers.
+    let mut doc_only_hidden = one_page(
+        concat!(
+            "BT /F1 12 Tf 72 720 Td (VISIBLE-CONTROL) Tj ET\n",
+            "/OC /MC0 BDC BT /F1 12 Tf 72 640 Td (SECRET-NESTED-REF) Tj ET EMC\n",
+            "/OC /MC1 BDC BT /F1 12 Tf 72 560 Td (SECRET-UNLISTED-OCG) Tj ET EMC\n",
+        )
+        .as_bytes(),
+        "/Properties << /MC0 8 0 R /MC1 10 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (G_off) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE [/Or 9 0 R] >>".to_vec(),
+            b"[/Not 7 0 R]".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE [/And 11 0 R] >>".to_vec(),
+            b"<< /Type /OCG /Name (G_unlisted) >>".to_vec(),
+        ],
+    );
+    let root = doc_only_hidden.root().unwrap();
+    doc_only_hidden
+        .update_dict(root, |d| {
+            d.set(
+                b"OCProperties".to_vec(),
+                Object::Dict(Dict::from_iter([
+                    (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0))])),
+                    (
+                        b"D".to_vec(),
+                        Object::Dict(Dict::from_iter([
+                            (b"Order".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0))])),
+                            (b"OFF".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0))])),
+                        ])),
+                    ),
+                ])),
+            );
+        })
+        .unwrap();
+    let (_, removed) = remove_hidden(&mut doc_only_hidden, &[Hidden::HiddenLayers]).unwrap()[0];
+    assert_eq!(removed, 3, "two hidden blocks plus the unlinked off layer");
+    assert_eq!(scan_only(&doc_only_hidden, &[Hidden::HiddenLayers]), [(Hidden::HiddenLayers, 0)]);
+    let saved = Document::open(Arc::new(write_full(&doc_only_hidden, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-CONTROL"), "control text must survive: {text}");
+    assert!(!text.contains("SECRET-NESTED-REF"), "nested ref must be gone: {text}");
+    assert!(!text.contains("SECRET-UNLISTED-OCG"), "unlisted OCG ref must be gone: {text}");
+}
+
+#[test]
+fn hidden_ocmd_malformed_ve_uses_decisive_policy_and_depth_limit_32() {
+    use crate::sanitize::{Hidden, remove_hidden};
+
+    fn nested_not(leaf: ObjRef, levels: usize) -> Object {
+        let mut expr = Object::Ref(leaf);
+        for _ in 0..levels {
+            expr = Object::Array(vec![Object::name("Not"), expr]);
+        }
+        expr
+    }
+
+    // Object 7: listed G_on (ON)
+    // Object 8: listed G_off (OFF)
+    // Object 9: /MC0 -> /OCGs [7] /P /AnyOn /VE [/Or 10 0 R] (10 = [/Not 8 0 R], indirect -> malformed, /AnyOn keeps visible)
+    // Object 10: indirect nested expression [/Not 8 0 R]
+    // Object 11: /MC1 -> /OCGs [7] /P /AnyOn /VE with 33 nested Not around 7 (depth 32, valid -> odd Not hides G_on)
+    // Object 12: /MC2 -> /OCGs [7] /P /AnyOn /VE with 34 nested Not around 7 (depth 33 > 32, malformed -> /AnyOn keeps visible)
+    // Object 13: /X0 -> Form XObject with /OC 9 0 R (same malformed /VE with /AnyOn fallback -> stays visible)
+    let xobj = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >> /OC 9 0 R",
+        b"BT /F1 10 Tf 10 200 Td (VISIBLE-XOBJ-POLICY-FALLBACK) Tj ET",
+    );
+    let mut doc = one_page(
+        concat!(
+            "/OC /MC0 BDC BT /F1 12 Tf 72 720 Td (VISIBLE-POLICY-FALLBACK) Tj ET EMC\n",
+            "/OC /MC1 BDC BT /F1 12 Tf 72 640 Td (SECRET-DEPTH-32) Tj ET EMC\n",
+            "/OC /MC2 BDC BT /F1 12 Tf 72 560 Td (VISIBLE-DEPTH-33) Tj ET EMC\n",
+            "/X0 Do\n",
+        )
+        .as_bytes(),
+        "/Properties << /MC0 9 0 R /MC1 11 0 R /MC2 12 0 R >> /XObject << /X0 13 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (G_on) >>".to_vec(),
+            b"<< /Type /OCG /Name (G_off) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE [/Or 10 0 R] >>".to_vec(),
+            b"[/Not 8 0 R]".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn >>".to_vec(),
+            xobj,
+        ],
+    );
+    doc.update_dict(ObjRef::new(11, 0), |d| {
+        d.set(b"VE".to_vec(), nested_not(ObjRef::new(7, 0), 33));
+    })
+    .unwrap();
+    doc.update_dict(ObjRef::new(12, 0), |d| {
+        d.set(b"VE".to_vec(), nested_not(ObjRef::new(7, 0), 34));
+    })
+    .unwrap();
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(
+            b"OCProperties".to_vec(),
+            Object::Dict(Dict::from_iter([
+                (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                (
+                    b"D".to_vec(),
+                    Object::Dict(Dict::from_iter([
+                        (b"Order".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                        (b"OFF".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(8, 0))])),
+                    ])),
+                ),
+            ])),
+        );
+    })
+    .unwrap();
+
+    remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    let saved = Document::open(Arc::new(bytes.clone())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-POLICY-FALLBACK"), "explicit /AnyOn fallback must keep visible content: {text}");
+    assert!(!text.contains("SECRET-DEPTH-32"), "33 nested arrays (depth 32) must still be evaluated and hidden: {text}");
+    assert!(text.contains("VISIBLE-DEPTH-33"), "34 nested arrays (depth 33 > 32) must fall back to /AnyOn and stay visible: {text}");
+    assert!(
+        bytes.windows(b"VISIBLE-XOBJ-POLICY-FALLBACK".len()).any(|w| w == b"VISIBLE-XOBJ-POLICY-FALLBACK"),
+        "explicit /AnyOn fallback must keep visible XObject payload"
+    );
+    let page_content = content(&saved, 0);
+    assert!(page_content.contains("/X0 Do"), "explicit /AnyOn fallback must keep /X0 Do: {page_content}");
+}
+
+/// The viewer ignores a malformed `/VE`, so one on a block that stays keeps no off layer in the file; a well-formed
+/// one still keeps the layers it names.
+#[test]
+fn a_malformed_ve_on_kept_content_does_not_keep_unrelated_off_layers() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+
+    // Object 7: on. Object 8: off, named by the expression. Object 9: off, named by nothing. Object 11: not listed.
+    // Each expression leaves the block visible: through /P when it is malformed, by its own value when it is not.
+    for (expression, kept) in [("[/Or 12 0 R]", &[][..]), ("[/And 11 0 R]", &[]), ("[/Or [/Not 8 0 R]]", &[8])] {
+        let mut doc = one_page(
+            b"/OC /MC0 BDC BT /F1 12 Tf 72 720 Td (VISIBLE) Tj ET EMC",
+            "/Properties << /MC0 10 0 R >>",
+            vec![
+                b"<< /Type /OCG /Name (On) >>".to_vec(),
+                b"<< /Type /OCG /Name (Named) >>".to_vec(),
+                b"<< /Type /OCG /Name (Unrelated) >>".to_vec(),
+                format!("<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE {expression} >>").into_bytes(),
+                b"<< /Type /OCG /Name (Unlisted) >>".to_vec(),
+                b"[/Not 8 0 R]".to_vec(),
+            ],
+        );
+        let refs = |numbers: &[u32]| Object::Array(numbers.iter().map(|n| Object::Ref(ObjRef::new(*n, 0))).collect());
+        let config = Object::Dict(Dict::from_iter([(b"OFF".to_vec(), refs(&[8, 9]))]));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |d| {
+            d.set(b"OCProperties".to_vec(), Object::Dict(Dict::from_iter([(b"OCGs".to_vec(), refs(&[7, 8, 9])), (b"D".to_vec(), config)])));
+        })
+        .unwrap();
+
+        remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+        let text = pdfcraft_edit::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("VISIBLE"), "{expression}: shown content stays: {text}");
+        assert_eq!(scan_only(&doc, &[Hidden::HiddenLayers]), [(Hidden::HiddenLayers, kept.len())], "{expression}: off layers left");
+        let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+        let saved = Document::open(Arc::new(saved)).unwrap();
+        let names: Vec<Vec<u8>> = saved
+            .object_numbers()
+            .into_iter()
+            .filter_map(|n| match saved.get(ObjRef::new(n, 0)).as_dict()?.get(b"Name")? {
+                Object::String(s) => Some(s.bytes.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.contains(&b"On".to_vec()), "{expression}: the layer that is on stays");
+        assert!(!names.contains(&b"Unrelated".to_vec()), "{expression}: the unrelated layer and its name go");
+        assert_eq!(names.contains(&b"Named".to_vec()), !kept.is_empty(), "{expression}: the file holds the layers still reported, and no other");
+    }
+}
+
+/// A membership with no object of its own, written directly in an XObject's `/OC` or the page's `/Properties`, keeps
+/// its malformed `/VE`. The off layers that expression leads to stay in the configuration, so a later scan reports what
+/// the file still holds; the other off layers go. All of them stay only when the expression can't be followed.
+#[test]
+fn off_layers_a_direct_membership_leads_to_are_still_reported() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+
+    // Object 7: on. Object 8: off, reached through the indirect operand, object 10. Object 9: off, unrelated.
+    for (expression, kept) in [("[/Or 10 0 R]", &[8][..]), ("[/Or << /Or 10 0 R >>]", &[8, 9])] {
+        let membership = format!("<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE {expression} >>");
+        for (holder, drawing, resources, oc) in [
+            ("XObject", &b"/X0 Do"[..], "/XObject << /X0 11 0 R >>".to_string(), format!("/OC {membership}")),
+            ("Properties", b"/OC /MC0 BDC 0 0 10 10 re f EMC", format!("/Properties << /MC0 {membership} >>"), String::new()),
+        ] {
+            let mut doc = one_page(
+                drawing,
+                &resources,
+                vec![
+                    b"<< /Type /OCG /Name (On) >>".to_vec(),
+                    b"<< /Type /OCG /Name (Named) >>".to_vec(),
+                    b"<< /Type /OCG /Name (Unrelated) >>".to_vec(),
+                    b"[/Not 8 0 R]".to_vec(),
+                    stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 300 300] {oc}"), b"0 0 10 10 re f"),
+                ],
+            );
+            let refs = |numbers: &[u32]| Object::Array(numbers.iter().map(|n| Object::Ref(ObjRef::new(*n, 0))).collect());
+            let config = Object::Dict(Dict::from_iter([(b"OFF".to_vec(), refs(&[8, 9]))]));
+            let root = doc.root().unwrap();
+            doc.update_dict(root, |d| {
+                d.set(b"OCProperties".to_vec(), Object::Dict(Dict::from_iter([(b"OCGs".to_vec(), refs(&[7, 8, 9])), (b"D".to_vec(), config)])));
+            })
+            .unwrap();
+
+            remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+            let page = content(&doc, 0);
+            assert!(page.contains("/X0 Do") || page.contains("/MC0 BDC"), "{holder} {expression}: the shown content stays: {page}");
+            let catalog = doc.get(root).as_dict().unwrap().clone();
+            let properties = doc.resolve(catalog.get(b"OCProperties").unwrap()).as_dict().unwrap().clone();
+            let config = doc.resolve(properties.get(b"D").unwrap()).as_dict().unwrap().clone();
+            assert_eq!(config.get(b"OFF"), Some(&refs(kept)), "{holder} {expression}: the layers still off");
+            assert_eq!(scan_only(&doc, &[Hidden::HiddenLayers]), [(Hidden::HiddenLayers, kept.len())], "{holder} {expression}: and reported");
+        }
+    }
+}
+
+#[test]
+fn hidden_ocmd_oversized_ve_fails_closed_instead_of_policy_fallback() {
+    use crate::sanitize::{Hidden, remove_hidden};
+
+    // Object 7: listed G_on (ON), Object 8: listed G_off (OFF).
+    // Object 9: /OCGs [7 0 R] /P /AnyOn /VE [/And <4096 x 7 0 R> 8 0 R] (4098 items > 4097).
+    // The renderer has no operand-count cap and hides this block; redaction must fail closed
+    // rather than fall back to the visible /AnyOn policy.
+    let mut doc = one_page(
+        concat!("BT /F1 12 Tf 72 720 Td (VISIBLE-CONTROL) Tj ET\n", "/OC /MC0 BDC BT /F1 12 Tf 72 640 Td (SECRET-OVERSIZED-AND) Tj ET EMC\n",)
+            .as_bytes(),
+        "/Properties << /MC0 9 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (G_on) >>".to_vec(),
+            b"<< /Type /OCG /Name (G_off) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn >>".to_vec(),
+        ],
+    );
+    let mut expr = Vec::with_capacity(4098);
+    expr.push(Object::name("And"));
+    expr.extend(std::iter::repeat_n(Object::Ref(ObjRef::new(7, 0)), 4096));
+    expr.push(Object::Ref(ObjRef::new(8, 0)));
+    doc.update_dict(ObjRef::new(9, 0), |d| {
+        d.set(b"VE".to_vec(), Object::Array(expr));
+    })
+    .unwrap();
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(
+            b"OCProperties".to_vec(),
+            Object::Dict(Dict::from_iter([
+                (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                (
+                    b"D".to_vec(),
+                    Object::Dict(Dict::from_iter([
+                        (b"Order".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                        (b"OFF".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(8, 0))])),
+                    ])),
+                ),
+            ])),
+        );
+    })
+    .unwrap();
+
+    remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-CONTROL"), "control text must survive: {text}");
+    assert!(!text.contains("SECRET-OVERSIZED-AND"), "oversized /And must fail closed and be removed: {text}");
+}
+
+/// A group `/OFF` or a View usage rule turns off is off for the viewer even when `/OCGs` does not list it: content it
+/// hides goes, whether the group is named directly, by a membership's policy, or by the policy a malformed `/VE` falls
+/// back to. Content shown because such a group is off stays, and the group stays off for it.
+#[test]
+fn content_hidden_by_an_off_group_the_document_does_not_list_is_removed() {
+    use crate::sanitize::{Hidden, remove_hidden};
+
+    // Object 7: listed, off. Objects 8 and 9: unlisted, off by /OFF. Object 10: unlisted, off by a usage rule.
+    let mut doc = one_page(
+        concat!(
+            "BT /F1 12 Tf 72 720 Td (VISIBLE-CONTROL) Tj ET\n",
+            "/OC /MC0 BDC BT /F1 12 Tf 72 640 Td (SECRET-FALLBACK) Tj ET EMC\n",
+            "/OC /MC1 BDC BT /F1 12 Tf 72 560 Td (SECRET-DIRECT) Tj ET EMC\n",
+            "/OC /MC2 BDC BT /F1 12 Tf 72 480 Td (SECRET-USAGE-RULE) Tj ET EMC\n",
+            "/OC /MC3 BDC BT /F1 12 Tf 72 400 Td (VISIBLE-ANYOFF) Tj ET EMC\n",
+            "/OC /MC4 BDC BT /F1 12 Tf 72 320 Td (SECRET-NOT-OFF) Tj ET EMC\n",
+            "/OC /MC5 BDC BT /F1 12 Tf 72 240 Td (SECRET-NOT-USAGE-RULE) Tj ET EMC\n",
+        )
+        .as_bytes(),
+        "/Properties << /MC0 11 0 R /MC1 8 0 R /MC2 10 0 R /MC3 12 0 R /MC4 13 0 R /MC5 14 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (Listed) >>".to_vec(),
+            b"<< /Type /OCG /Name (Unlisted) >>".to_vec(),
+            b"<< /Type /OCG /Name (Unlisted, kept) >>".to_vec(),
+            b"<< /Type /OCG /Name (Unlisted, by rule) /Usage << /View << /ViewState /OFF >> >> >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [8 0 R] /P /AnyOn /VE [/And 7 0 R 8 0 R] >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [9 0 R] /P /AnyOff >>".to_vec(),
+            // An unlisted operand makes the expression malformed: it is not read as "8 is off, so show".
+            b"<< /Type /OCMD /OCGs [8 0 R] /P /AnyOn /VE [/Not 8 0 R] >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [10 0 R] /P /AnyOn /VE [/Not 10 0 R] >>".to_vec(),
+        ],
+    );
+    let refs = |numbers: &[u32]| Object::Array(numbers.iter().map(|n| Object::Ref(ObjRef::new(*n, 0))).collect());
+    let rule = Object::Dict(Dict::from_iter([
+        (b"Event".to_vec(), Object::name("View")),
+        (b"Category".to_vec(), Object::Array(vec![Object::name("View")])),
+        (b"OCGs".to_vec(), refs(&[10])),
+    ]));
+    let config = Object::Dict(Dict::from_iter([(b"OFF".to_vec(), refs(&[7, 8, 9])), (b"AS".to_vec(), Object::Array(vec![rule]))]));
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(b"OCProperties".to_vec(), Object::Dict(Dict::from_iter([(b"OCGs".to_vec(), refs(&[7])), (b"D".to_vec(), config)])));
+    })
+    .unwrap();
+
+    remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-CONTROL") && text.contains("VISIBLE-ANYOFF"), "shown content stays: {text}");
+    assert!(!text.contains("SECRET"), "hidden content goes: {text}");
+    let catalog = doc.get(root).as_dict().unwrap().clone();
+    let properties = doc.resolve(catalog.get(b"OCProperties").unwrap()).as_dict().unwrap().clone();
+    let config = doc.resolve(properties.get(b"D").unwrap()).as_dict().unwrap().clone();
+    assert_eq!(config.get(b"OFF"), Some(&refs(&[8, 9])), "the groups the document does not list stay off");
+}
+
+/// A group `/OCGs` does not list stays off after its page content is removed: annotations are not page content, so one
+/// on such a group is still in the file and must stay hidden.
+#[test]
+fn an_annotation_on_an_off_group_the_document_does_not_list_stays_hidden() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+
+    // Object 7: listed, off. Object 8: unlisted, off by /OFF. Object 9: unlisted, off by a usage rule.
+    let mut doc = one_page(
+        b"BT /F1 12 Tf 72 720 Td (VISIBLE) Tj ET /OC /L BDC BT /F1 12 Tf 72 640 Td (SECRET) Tj ET EMC",
+        "/Properties << /L 8 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (Listed) >>".to_vec(),
+            b"<< /Type /OCG /Name (Unlisted) >>".to_vec(),
+            b"<< /Type /OCG /Name (Unlisted, by rule) /Usage << /View << /ViewState /OFF >> >> >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Square /Rect [10 10 50 50] /OC 8 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Square /Rect [60 10 90 50] /OC 9 0 R >>".to_vec(),
+        ],
+    );
+    let refs = |numbers: &[u32]| Object::Array(numbers.iter().map(|n| Object::Ref(ObjRef::new(*n, 0))).collect());
+    let rule = Object::Dict(Dict::from_iter([
+        (b"Event".to_vec(), Object::name("View")),
+        (b"Category".to_vec(), Object::Array(vec![Object::name("View")])),
+        (b"OCGs".to_vec(), refs(&[9])),
+    ]));
+    let rules = Object::Array(vec![rule]);
+    let config = Object::Dict(Dict::from_iter([(b"OFF".to_vec(), refs(&[7, 8])), (b"AS".to_vec(), rules.clone())]));
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(b"OCProperties".to_vec(), Object::Dict(Dict::from_iter([(b"OCGs".to_vec(), refs(&[7])), (b"D".to_vec(), config)])));
+    })
+    .unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Annots".to_vec(), refs(&[10, 11]))).unwrap();
+
+    remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert_eq!(text, "VISIBLE");
+    assert_eq!(pdfcraft_model::pages(&doc)[0].dict.get(b"Annots"), Some(&refs(&[10, 11])), "the annotations are still there");
+    let catalog = doc.get(root).as_dict().unwrap().clone();
+    let properties = doc.resolve(catalog.get(b"OCProperties").unwrap()).as_dict().unwrap().clone();
+    let config = doc.resolve(properties.get(b"D").unwrap()).as_dict().unwrap().clone();
+    assert_eq!(config.get(b"OFF"), Some(&refs(&[8])), "the listed layer goes, the annotation's group stays off");
+    assert_eq!(config.get(b"AS"), Some(&rules), "the rule that hides the other annotation stays");
+    assert_eq!(scan_only(&doc, &[Hidden::HiddenLayers]), [(Hidden::HiddenLayers, 0)], "nothing is left to remove");
+}
+
+#[test]
 fn redacting_an_xfa_field_drops_the_xfa_packet_so_its_value_cannot_survive() {
     // A static AcroForm+XFA form whose field value lives both in the widget /V and in the XFA
     // datasets packet (Designer-style /XFA array). Redacting the widget must delete the field and

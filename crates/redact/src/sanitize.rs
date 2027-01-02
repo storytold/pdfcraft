@@ -692,11 +692,14 @@ fn hidden_layers(doc: &Document) -> Vec<ObjRef> {
     // The default state is /BaseState, then /ON turns groups on and /OFF turns them off, so a
     // group both lists name ends up off (§8.11.4.3, Table 101) — the viewer reads it the same way.
     let base_off = d.get(b"BaseState").map(|b| crate::resolve_chain(doc, b)).is_some_and(|b| b.as_name() == Some(b"OFF".as_slice()));
-    let mut hidden: Vec<ObjRef> = all.iter().copied().filter(|g| off.contains(g) || (base_off && !on.contains(g))).collect();
+    // A group /OFF names is off even when /OCGs does not list it, as the viewer reads it: leaving it
+    // out would keep content the viewer hides.
+    let named_off = refs(d.get(b"OFF"));
+    let mut looked = std::collections::HashSet::new();
+    let mut hidden: Vec<ObjRef> =
+        all.into_iter().filter(|g| off.contains(g) || (base_off && !on.contains(g))).chain(named_off).filter(|g| looked.insert(*g)).collect();
     // Each rule, layer list and layer is read once, however often the rules name them: many rules
     // can share one long list.
-    let known: std::collections::HashSet<ObjRef> = all.iter().copied().collect();
-    let mut looked: std::collections::HashSet<ObjRef> = hidden.iter().copied().collect();
     let mut read = std::collections::HashSet::new();
     let rules = d.get(b"AS").and_then(|a| doc.resolve(a).as_array().cloned()).unwrap_or_default();
     for rule in &rules {
@@ -716,7 +719,7 @@ fn hidden_layers(doc: &Document) -> Vec<ObjRef> {
             continue;
         }
         for g in refs(rule.get(b"OCGs")) {
-            if !known.contains(&g) || !looked.insert(g) {
+            if !looked.insert(g) {
                 continue;
             }
             let usage = doc.get(g).as_dict().and_then(|layer| sub(doc, layer, b"Usage"));
@@ -823,9 +826,23 @@ fn config_without(doc: &mut Document, mut d: Dict, keep: &impl Fn(&Object) -> bo
     Ok(d)
 }
 
+/// The optional content groups listed in `/OCProperties /OCGs`.
+fn listed_layers(doc: &Document) -> std::collections::HashSet<ObjRef> {
+    let Some((_, cat)) = catalog(doc) else { return std::collections::HashSet::new() };
+    let Some(oc) = sub(doc, &cat, b"OCProperties") else { return std::collections::HashSet::new() };
+    oc.get(b"OCGs").and_then(|g| doc.resolve(g).as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default()
+}
+
+/// The off layers a removal takes out of the configuration. A group `/OCGs` does not list keeps its off
+/// state: what is not page content (an annotation) may still be on it, and would show without it.
+fn removable_layers(doc: &Document) -> Vec<ObjRef> {
+    let listed = listed_layers(doc);
+    hidden_layers(doc).into_iter().filter(|g| listed.contains(g)).collect()
+}
+
 /// Glyphs of hidden text, or content of hidden layers, on every page (`write` = remove them).
 fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Result<(usize, std::collections::HashSet<ObjRef>), RedactError> {
-    let off = if layers { hidden_layers(doc) } else { Vec::new() };
+    let (off, listed) = if layers { (hidden_layers(doc), listed_layers(doc)) } else { (Vec::new(), std::collections::HashSet::new()) };
     if !text && !layers {
         return Ok((0, std::collections::HashSet::new()));
     }
@@ -833,6 +850,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     CONTENT_PASSES.with(|n| n.set(n.get() + 1));
     let mut total = 0;
     let mut retained_off_layers = std::collections::HashSet::new();
+    let mut ignored_expressions = std::collections::HashSet::new();
     // The original image and form XObjects the rewrite drops or replaces, on any page.
     let mut doomed = Vec::new();
     let mut retired_properties = Vec::new();
@@ -862,6 +880,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
             scope.hidden_text = Some([c[0].min(c[2]), c[1].min(c[3]), c[0].max(c[2]), c[1].max(c[3])]);
         }
         scope.hidden_layers = off.iter().copied().collect();
+        scope.listed_layers = listed.clone();
         scope.layers_enabled = layers;
         let out = process(doc, &mut scope, &data, &resources, Matrix::IDENTITY);
         if let Some(error) = out.error {
@@ -886,6 +905,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
         let blocks = scope.layer_blocks;
         let glyphs = scope.report.glyphs;
         let retained_for_page = std::mem::take(&mut scope.retained_off_layers);
+        ignored_expressions.extend(std::mem::take(&mut scope.ignored_expressions));
         // What the walk leaves of the page's allowance, the cleanups below spend.
         let mut budget = scope.into_budget();
         total += out.residue + blocks + glyphs + usize::from(out.vertical);
@@ -956,6 +976,13 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     if write {
         crate::interp::unlink_doomed(doc, &doomed, &retired_properties)?;
     }
+    if write {
+        for membership in ignored_expressions {
+            doc.update_dict(membership, |d| {
+                d.remove(b"VE");
+            })?;
+        }
+    }
     Ok((total, retained_off_layers))
 }
 
@@ -1019,7 +1046,7 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                 }
                 Hidden::HiddenText => content_pass(&mut doc2, true, false, false).map(|(n, _)| n).unwrap_or(0),
                 Hidden::HiddenLayers => {
-                    let off = hidden_layers(doc).len();
+                    let off = removable_layers(doc).len();
                     off + content_pass(&mut doc2, false, true, false).map(|(n, _)| n).unwrap_or(0)
                 }
                 Hidden::Bookmarks => sub(doc, &cat, b"Outlines").map_or(0, |o| outline_len(doc, o.get(b"First"), 0)),
@@ -1260,7 +1287,7 @@ pub(crate) fn remove_counted(
         let gone: std::collections::HashSet<ObjRef> = listed_before.difference(&still).copied().collect();
         crate::tags::drop_object_refs(doc, &gone)?;
     }
-    let off = hidden_layers(doc);
+    let off = removable_layers(doc);
     let mut cat = doc.get(root).as_dict().cloned().unwrap_or_default();
     let mut names = sub(doc, &cat, b"Names");
     for &h in which {
