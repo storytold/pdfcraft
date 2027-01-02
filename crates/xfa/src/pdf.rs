@@ -84,6 +84,8 @@ const IMAGE_SHA_KEY: &[u8] = b"PCXfaSHA256";
 const MAX_PAGES_SEARCHED: usize = 10_000;
 /// Most pictures remembered from earlier passes.
 const MAX_REMEMBERED_IMAGES: usize = 1000;
+/// Most XObject entries read while looking for those images, reusable or not.
+const MAX_IMAGES_EXAMINED: usize = 100_000;
 
 struct Emitter<'a> {
     doc: &'a mut Document,
@@ -1167,6 +1169,17 @@ fn has_host(after: &str) -> bool {
     !host.is_empty()
 }
 
+/// The last reference of the chain `o` starts (at most 16 links), `None` when `o` is not a reference.
+fn end_of_chain(doc: &Document, o: &Object) -> Option<ObjRef> {
+    let Object::Ref(mut last) = *o else { return None };
+    for _ in 0..16 {
+        // Only a reference is followed further; whatever else it names is not copied.
+        let Object::Ref(next) = *doc.get(last) else { break };
+        last = next;
+    }
+    Some(last)
+}
+
 /// Replace the document's pages with the laid-out form and add its fields to the AcroForm. The
 /// XFA packets and everything else in the catalog stay.
 /// The image XObjects earlier passes wrote for pictures, by the SHA-256 each records: those on
@@ -1174,14 +1187,50 @@ fn has_host(after: &str) -> bool {
 fn earlier_images(doc: &Document, pages: ObjRef) -> HashMap<[u8; 32], ObjRef> {
     let mut out = HashMap::new();
     let kids = doc.get(pages).as_dict().and_then(|d| d.get(b"Kids").map(|k| doc.resolve(k))).and_then(|k| k.as_array().cloned()).unwrap_or_default();
+    // A page, resource or XObject dictionary listed again in the same role is read once, and
+    // every entry read counts, whether or not it is a reusable image. One dictionary can serve
+    // as one page's resources and another's XObjects, so each role keeps its own set.
+    let (mut seen_pages, mut seen_resources, mut seen_xobjects) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let mut examined = 0usize;
     for page in kids.iter().filter_map(Object::as_ref).take(MAX_PAGES_SEARCHED) {
+        if !seen_pages.insert(page) {
+            continue;
+        }
         let page = doc.get(page);
-        let Some(resources) = page.as_dict().and_then(|p| p.get(b"Resources")).map(|r| doc.resolve(r)) else { continue };
-        let Some(xobjects) = resources.as_dict().and_then(|r| r.get(b"XObject")).map(|x| doc.resolve(x)) else { continue };
-        for r in xobjects.as_dict().into_iter().flat_map(|x| x.iter()).filter_map(|(_, v)| v.as_ref()) {
-            if out.len() >= MAX_REMEMBERED_IMAGES {
+        let Some(res_entry) = page.as_dict().and_then(|p| p.get(b"Resources")) else { continue };
+        // A dictionary reached through a different alias is the same dictionary: the end of the
+        // reference chain is what is recorded. A direct one is borrowed, not copied.
+        if end_of_chain(doc, res_entry).is_some_and(|r| !seen_resources.insert(r)) {
+            continue;
+        }
+        let resolved;
+        let resources: &Dict = match res_entry {
+            Object::Dict(d) => d,
+            other => {
+                resolved = doc.resolve(other);
+                let Some(d) = resolved.as_dict() else { continue };
+                d
+            }
+        };
+        let Some(xo_entry) = resources.get(b"XObject") else { continue };
+        if end_of_chain(doc, xo_entry).is_some_and(|r| !seen_xobjects.insert(r)) {
+            continue;
+        }
+        let xo_resolved;
+        let xobjects: &Dict = match xo_entry {
+            Object::Dict(d) => d,
+            other => {
+                xo_resolved = doc.resolve(other);
+                let Some(d) = xo_resolved.as_dict() else { continue };
+                d
+            }
+        };
+        for (_, v) in xobjects.iter() {
+            examined += 1;
+            if out.len() >= MAX_REMEMBERED_IMAGES || examined > MAX_IMAGES_EXAMINED {
                 return out;
             }
+            let Some(r) = v.as_ref() else { continue };
             if let Object::Stream(s) = &*doc.get(r)
                 && s.dict.name(b"Subtype") == Some(b"Image")
                 && let Some(hash) = s.dict.get(IMAGE_SHA_KEY).and_then(Object::as_string).and_then(|h| parse_hex32(&h.bytes))
@@ -1912,6 +1961,121 @@ mod tests {
         let mut catalog = Dict::new();
         catalog.set(b"AcroForm".to_vec(), Object::Dict(acro));
         existing_fields(doc, &catalog)
+    }
+
+    /// A document whose image XObject carries the hash `[7; 32]`, and a page showing it.
+    fn image_page(doc: &mut Document) -> ObjRef {
+        let mut d = Dict::new();
+        d.set(IMAGE_SHA_KEY.to_vec(), Object::String(PdfString::literal(hex32(&[7; 32]))));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        let img = doc.add(Object::Stream(Stream::from_raw(d, Vec::new())));
+        let mut xo = Dict::new();
+        xo.set(b"Im".to_vec(), Object::Ref(img));
+        page_with(doc, Object::Dict(xo))
+    }
+
+    /// A page whose resources list `xobjects`.
+    fn page_with(doc: &mut Document, xobjects: Object) -> ObjRef {
+        let mut res = Dict::new();
+        res.set(b"XObject".to_vec(), xobjects);
+        let mut page = Dict::new();
+        page.set(b"Resources".to_vec(), Object::Dict(res));
+        doc.add(Object::Dict(page))
+    }
+
+    /// An XObject dictionary of 1,000 entries that are not images.
+    fn non_images(doc: &mut Document) -> ObjRef {
+        let null = doc.add(Object::Null);
+        let mut xo = Dict::new();
+        for i in 0..1_000 {
+            xo.set(format!("X{i}").into_bytes(), Object::Ref(null));
+        }
+        doc.add(Object::Dict(xo))
+    }
+
+    fn pages(doc: &mut Document, kids: Vec<ObjRef>) -> ObjRef {
+        let mut d = Dict::new();
+        d.set(b"Kids".to_vec(), Object::Array(kids.into_iter().map(Object::Ref).collect()));
+        doc.add(Object::Dict(d))
+    }
+
+    #[test]
+    fn a_page_listed_many_times_leaves_room_for_a_later_image() {
+        // One page of 1,000 non-image entries listed 200 times: read every time, its 200,000
+        // entries would spend the examination limit before the last page's image.
+        let mut doc = Document::new_empty();
+        let xo = non_images(&mut doc);
+        let page = page_with(&mut doc, Object::Ref(xo));
+        let last = image_page(&mut doc);
+        let mut kids = vec![page; 200];
+        kids.push(last);
+        let root = pages(&mut doc, kids);
+        assert!(earlier_images(&doc, root).contains_key(&[7; 32]));
+    }
+
+    #[test]
+    fn one_xobject_dictionary_under_many_aliases_is_read_once() {
+        // 200 pages each reach one XObject dictionary of 1,000 non-image entries through a
+        // reference of their own to it. It is read once, so the last page's image is found.
+        let mut doc = Document::new_empty();
+        let xo = non_images(&mut doc);
+        let mut kids: Vec<ObjRef> = (0..200)
+            .map(|_| {
+                let alias = doc.add(Object::Ref(xo));
+                page_with(&mut doc, Object::Ref(alias))
+            })
+            .collect();
+        kids.push(image_page(&mut doc));
+        let root = pages(&mut doc, kids);
+        assert!(earlier_images(&doc, root).contains_key(&[7; 32]));
+    }
+
+    #[test]
+    fn the_image_search_stops_at_the_examination_limit() {
+        // 101 distinct XObject dictionaries of 1,000 entries each pass `MAX_IMAGES_EXAMINED`
+        // before the last page: its image is not looked at, and nothing else goes wrong.
+        let mut doc = Document::new_empty();
+        let mut kids: Vec<ObjRef> = (0..=MAX_IMAGES_EXAMINED / 1_000)
+            .map(|_| {
+                let xo = non_images(&mut doc);
+                page_with(&mut doc, Object::Ref(xo))
+            })
+            .collect();
+        kids.push(image_page(&mut doc));
+        let root = pages(&mut doc, kids);
+        assert!(earlier_images(&doc, root).is_empty());
+    }
+
+    #[test]
+    fn a_dictionary_used_as_resources_and_as_xobjects_is_read_in_both_roles() {
+        // One dictionary holds only the image: page A uses it as its resources (no XObject
+        // category there), page B as its XObject dictionary, where the image is found.
+        let mut doc = Document::new_empty();
+        let img_page = image_page(&mut doc);
+        let shared = doc.get(img_page).as_dict().and_then(|p| p.get(b"Resources")).and_then(|r| r.as_dict()).and_then(|r| r.get(b"XObject")).cloned();
+        let shared = doc.add(shared.expect("image page lists its XObjects"));
+        let mut page_a = Dict::new();
+        page_a.set(b"Resources".to_vec(), Object::Ref(shared));
+        let page_a = doc.add(Object::Dict(page_a));
+        let page_b = page_with(&mut doc, Object::Ref(shared));
+        let root = pages(&mut doc, vec![page_a, page_b]);
+        assert!(earlier_images(&doc, root).contains_key(&[7; 32]));
+    }
+
+    #[test]
+    fn direct_entries_that_are_not_references_count_toward_the_limit() {
+        // Past `MAX_IMAGES_EXAMINED` direct (non-reference) entries, the last page's image is
+        // not looked at.
+        let mut doc = Document::new_empty();
+        let mut xo = Dict::new();
+        for i in 0..=MAX_IMAGES_EXAMINED {
+            xo.set(format!("X{i}").into_bytes(), Object::Null);
+        }
+        let xo = doc.add(Object::Dict(xo));
+        let first = page_with(&mut doc, Object::Ref(xo));
+        let last = image_page(&mut doc);
+        let root = pages(&mut doc, vec![first, last]);
+        assert!(earlier_images(&doc, root).is_empty());
     }
 
     #[test]
