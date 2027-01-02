@@ -100,23 +100,38 @@ pub(super) const MAX_DAYS: f64 = 1e8;
 /// p. 1171, which makes 30 the default and lets the century split be set otherwise).
 const CENTURY_SPLIT: i64 = 30;
 
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+// XFA 3.3, Date2Num and Num2Date. The explicit locale belongs to this call, independently
+// of the process-wide language for util.printd. Use the same spellings as engine::dates.
+pub(super) struct MonthNames {
+    long: [&'static str; 12],
+    short: [&'static str; 12],
+}
 
-/// Characters of the longest month name: all a month token needs to read of the text.
-const LONGEST_MONTH: usize = 9;
+const ENGLISH: MonthNames = MonthNames {
+    long: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+    short: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+};
+const SPANISH: MonthNames = MonthNames {
+    long: ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"],
+    short: ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"],
+};
+
+pub(super) fn month_names(locale: Option<&str>) -> &'static MonthNames {
+    if locale.and_then(|s| s.split(['-', '_']).next()).is_some_and(|lang| lang.eq_ignore_ascii_case("es")) { &SPANISH } else { &ENGLISH }
+}
 
 /// Parse `text` as a date by `picture` (`YYYY-MM-DD`, `MM/DD/YYYY`, `MMM D, YYYY`, …).
 pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
-    parse_picture(text, picture, false)
+    parse_picture(text, picture, false, &ENGLISH)
 }
 
 /// As [`parse_date`], but a year that ends the picture takes every digit there, so the years
 /// past 9999 that `Num2Date` writes are not cut to four digits.
 pub(super) fn parse_date_to_last_digit(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
-    parse_picture(text, picture, true)
+    parse_picture(text, picture, true, &ENGLISH)
 }
 
-fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i64, u32, u32)> {
+pub(super) fn parse_picture(text: &str, picture: &str, whole_final_year: bool, names: &MonthNames) -> Option<(i64, u32, u32)> {
     let pic: Vec<char> = picture.chars().collect();
     let txt: Vec<char> = text.trim().chars().collect();
     let (mut y, mut m, mut d) = (None, None, None);
@@ -130,17 +145,16 @@ fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i
             }
             i += run;
             if c == 'M' && run >= 3 {
-                // Month name: only as much of the text as a name can be, so a picture of many
-                // month tokens does not copy the rest of a long text for each of them.
-                let rest: String = txt.get(j..).unwrap_or(&[]).iter().take(LONGEST_MONTH).collect();
-                let lower = rest.to_ascii_lowercase();
-                let found = MONTHS
-                    .iter()
-                    .position(|name| lower.starts_with(&name.to_ascii_lowercase()) || lower.starts_with(&name[..3].to_ascii_lowercase()));
-                let k = found?;
-                m = Some(k as u32 + 1);
-                let full = MONTHS[k].to_ascii_lowercase();
-                j += if lower.starts_with(&full) { full.chars().count() } else { 3 };
+                // Try the full name first. Match just the name, even on a long input.
+                let rest = txt.get(j..)?;
+                let (index, length) = [&names.long, &names.short].into_iter().find_map(|months| {
+                    months.iter().enumerate().find_map(|(index, name)| {
+                        let length = name.chars().count();
+                        rest.get(..length)?.iter().zip(name.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b)).then_some((index, length))
+                    })
+                })?;
+                m = Some(index as u32 + 1);
+                j += length;
                 continue;
             }
             let width = if c == 'Y' && whole_final_year && i == pic.len() {
@@ -261,6 +275,10 @@ pub(crate) fn days_in(y: i64, m: u32) -> u32 {
 const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 pub(super) fn format_date(y: i64, m: u32, d: u32, picture: &str) -> String {
+    format_picture(y, m, d, picture, &ENGLISH)
+}
+
+pub(super) fn format_picture(y: i64, m: u32, d: u32, picture: &str, names: &MonthNames) -> String {
     let pic: Vec<char> = picture.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -277,8 +295,8 @@ pub(super) fn format_date(y: i64, m: u32, d: u32, picture: &str) -> String {
                 ('Y', _) => out.push_str(&format!("{y:04}")),
                 ('M', 1) => out.push_str(&m.to_string()),
                 ('M', 2) => out.push_str(&format!("{m:02}")),
-                ('M', 3) => out.push_str(MONTHS.get((m as usize).saturating_sub(1)).map_or("", |n| &n[..3])),
-                ('M', _) => out.push_str(MONTHS.get((m as usize).saturating_sub(1)).copied().unwrap_or("")),
+                ('M', 3) => out.push_str(names.short.get((m as usize).saturating_sub(1)).copied().unwrap_or("")),
+                ('M', _) => out.push_str(names.long.get((m as usize).saturating_sub(1)).copied().unwrap_or("")),
                 ('D', 1) => out.push_str(&d.to_string()),
                 (_, _) => out.push_str(&format!("{d:02}")),
             }
