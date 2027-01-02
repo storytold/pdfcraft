@@ -602,6 +602,8 @@ pub struct Style {
     pub fill_opacity: Option<f64>,
     /// A text box's text's own opacity, 0–1 (`/PCTextOpacity`); `None`: as the fill's.
     pub text_opacity: Option<f64>,
+    /// Alignment of a new rectangular text box. `None` uses left alignment.
+    pub text_alignment: Option<u8>,
 }
 
 /// The style properties changed by one annotation edit. `None` leaves a property unchanged.
@@ -640,6 +642,7 @@ impl Default for Style {
             fill: None,
             fill_opacity: None,
             text_opacity: None,
+            text_alignment: None,
             border_color: None,
             border_shape: BorderShape::Rectangle,
         }
