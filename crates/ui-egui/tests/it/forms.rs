@@ -1610,15 +1610,7 @@ fn buttons_over_text_show_the_pointing_hand_not_the_i_beam() {
     // Wait for the page text: the I-beam over it shows the text layer is live.
     let scale = background.width() / 180.0;
     let notes = egui::pos2(background.left() + 12.0 * scale, background.bottom() + (196.0 - 154.0) * scale);
-    let mut over_notes = egui::CursorIcon::Default;
-    for _ in 0..100 {
-        over_notes = cursor_at(&mut h, notes);
-        if over_notes == egui::CursorIcon::Text {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert_eq!(over_notes, egui::CursorIcon::Text, "printed text off any field shows the I-beam");
+    crate::support::wait_for_page_ibeam(&mut h, notes);
     use egui::CursorIcon::{PointingHand, Text};
     let over_fields = [agree, strength, background].map(|r| cursor_at(&mut h, r.center()));
     assert_eq!(over_fields, [PointingHand, PointingHand, Text], "check boxes are buttons, not text to select; a text field keeps the I-beam");

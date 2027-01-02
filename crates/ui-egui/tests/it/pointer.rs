@@ -379,7 +379,7 @@ fn a_drag_from_text_onto_a_link_selects_the_text() {
     let mut h = open(linked_text_pdf(), "150", false);
     // "before you start." lies right of the link, which covers x 40..160.
     let (plain, linked) = (at(&h, 200.0, 303.0), at(&h, 100.0, 303.0));
-    assert_eq!(wait_for_cursor(&mut h, plain, |c| c == egui::CursorIcon::Text), egui::CursorIcon::Text, "the page's text has arrived");
+    crate::support::wait_for_page_ibeam(&mut h, plain);
     mouse_drag(&mut h, plain, linked - plain);
     let selected = h.state().views[0].selected_text().unwrap_or_default();
     assert!(selected.contains("example.org"), "the drag selected across the link: {selected:?}");
@@ -575,11 +575,11 @@ fn a_click_on_a_link_over_a_picture_follows_it_and_picks_no_picture() {
 fn the_i_beam_drops_over_a_link_only_where_the_press_goes_to_it() {
     let mut h = open(linked_text_pdf(), "150", false);
     let (plain, linked) = (at(&h, 200.0, 303.0), at(&h, 100.0, 303.0));
-    assert_eq!(wait_for_cursor(&mut h, plain, |c| c == egui::CursorIcon::Text), egui::CursorIcon::Text, "the page's text has arrived");
+    crate::support::wait_for_page_ibeam(&mut h, plain);
     assert_eq!(cursor_at(&mut h, linked), egui::CursorIcon::PointingHand, "the Select tool follows the link");
     h.state_mut().quick_tool = QuickTool::Comment(CommentTool::Highlight);
     h.run_steps(2);
-    assert_eq!(cursor_at(&mut h, linked), egui::CursorIcon::Text, "the highlighter selects its text");
+    crate::support::wait_for_page_ibeam(&mut h, linked);
 }
 
 /// Over two comments the tip names the one drawn on top (#3620), and a click should select that
@@ -609,7 +609,7 @@ fn a_comments_tip_shows_with_every_tool_beside_its_cursor() {
         h.run_steps(2);
         (cursor, tip_says(h, "Reviewer"))
     };
-    use egui::CursorIcon::{Crosshair, Move, Text};
+    use egui::CursorIcon::{Crosshair, Move};
     // A new position each time, so the hover is fresh.
     let nudge = |n: f32| blank + egui::vec2(n, 0.0);
     assert_eq!(hover(&mut h, QuickTool::Select, blank, Move), (Move, true), "the Select tool picks the comment up");
@@ -617,8 +617,11 @@ fn a_comments_tip_shows_with_every_tool_beside_its_cursor() {
     assert_eq!(hover(&mut h, stamp, nudge(1.0), Crosshair), (Crosshair, true), "a stamp keeps its crosshair, and the comment still says whose it is");
     let rectangle = QuickTool::Comment(CommentTool::Rectangle);
     assert_eq!(hover(&mut h, rectangle, nudge(2.0), Crosshair), (Crosshair, true), "so does a drawing tool");
-    let highlight = QuickTool::Comment(CommentTool::Highlight);
-    assert_eq!(hover(&mut h, highlight, on_text, Text), (Text, true), "and the highlighter its I-beam");
+    h.state_mut().quick_tool = QuickTool::Comment(CommentTool::Highlight);
+    h.run_steps(4);
+    crate::support::wait_for_page_ibeam(&mut h, on_text);
+    h.run_steps(2);
+    assert!(tip_says(&mut h, "Reviewer"), "the comment still shows its author beside the highlighter's I-beam");
     // Not while drawing freehand, where it would cover the next stroke (#429), nor with Fill & Sign.
     let ink = QuickTool::Comment(CommentTool::Ink);
     assert_eq!(hover(&mut h, ink, nudge(3.0), Crosshair), (Crosshair, false), "freehand");
@@ -772,7 +775,7 @@ fn drag_a_highlight(escape: bool) -> usize {
     h.state_mut().quick_tool = QuickTool::Comment(CommentTool::Highlight);
     h.run_steps(4);
     let (a, b) = (at(&h, 45.0, 303.0), at(&h, 150.0, 303.0));
-    assert_eq!(wait_for_cursor(&mut h, a, |c| c == egui::CursorIcon::Text), egui::CursorIcon::Text, "the page's text has arrived");
+    crate::support::wait_for_page_ibeam(&mut h, a);
     h.drag_at(a);
     h.run_steps(1);
     h.hover_at(b);
