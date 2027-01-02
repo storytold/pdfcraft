@@ -9371,6 +9371,41 @@ fn configured_empty_groups_take_structured_picks_in_memory_and_on_save() {
     assert_eq!(crate::script::data_of(&doc).unwrap().text_at(&other), Some("saved"));
 }
 
+/// The reader takes a stream with no name before it as a packet of its own, so the configuration
+/// is found when unnamed streams shift the names off the even positions of the `/XFA` array.
+#[test]
+fn configured_empty_groups_are_found_past_unnamed_packets_on_save() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xci="http://www.xfa.org/schema/xci/3.0/">
+    <template><subform name="form"/></template><xci:config><common><data><transform ref="options"><ifEmpty>dataGroup</ifEmpty></transform></data></common></xci:config>
+    <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+    <form><options/></form>
+    </xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xml))).unwrap();
+    let mut parts = Vec::new();
+    let mut rest = xml;
+    for (name, end) in
+        [(None, ">"), (None, "</template>"), (Some("config"), "</xci:config>"), (Some("datasets"), "</xfa:datasets>"), (None, "</xdp:xdp>")]
+    {
+        let (part, tail) = rest.split_at(rest.find(end).unwrap() + end.len());
+        let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), part.as_bytes())));
+        if let Some(name) = name {
+            parts.push(Object::String(pdfcraft_cos::PdfString::literal(name.as_bytes().to_vec())));
+        }
+        parts.push(Object::Ref(stream));
+        rest = tail;
+    }
+    doc.update_dict(doc.root().unwrap(), |catalog| {
+        let mut acro = catalog.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+        acro.set(b"XFA".to_vec(), Object::Array(parts));
+        catalog.set(b"AcroForm".to_vec(), Object::Dict(acro));
+    })
+    .unwrap();
+    let path = som_to_path("form.options");
+    assert_eq!(crate::script::data_of(&doc).unwrap().get(&path).map(|n| n.group), Some(true));
+    assert!(write_data_value(&mut doc, &path, "tea\ncoffee").unwrap().written);
+    assert_eq!(crate::script::data_of(&doc).unwrap().count(&path, "value"), 2);
+}
+
 /// A multi-select choice list is bound to a data group of `value` elements, one per pick, and its
 /// value is theirs joined by newlines (XFA 3.3 p. 198). New picks replace the group's `value`
 /// elements, values off the list included, as Acrobat discards them (p. 199): the group was left
