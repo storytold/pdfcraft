@@ -52,9 +52,10 @@ pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: b
     let readings: &[Hyphen] = if divided.contains(&true) { &[Hyphen::Written, Hyphen::Joined, Hyphen::Kept] } else { &[Hyphen::Written] };
     let prefix = prefix_table(&needle);
     let mut hits: Vec<(Range<usize>, usize)> = Vec::new();
+    let options = SearchOptions { whole_words, limit, distinct_owners: false };
     for (r, &reading) in readings.iter().enumerate() {
         let (chars, zero_width_space) = characters(page, &texts, &divided, reading);
-        let found = search(&chars, &zero_width_space, &needle, &prefix, whole_words, limit);
+        let found = search(&chars, &zero_width_space, &needle, &prefix, options);
         hits.extend(found.into_iter().map(|hit| (hit, r)));
     }
     if readings.len() == 1 {
@@ -86,7 +87,7 @@ pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: b
 /// [`super::find_in_text`]: the same search over a string (find and replace matches a paragraph's
 /// text with it), as the byte ranges of the characters each hit covers. Hyphenated line ends do
 /// not arise in a string, so there is the one reading.
-pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words: bool, limit: usize) -> Vec<Range<usize>> {
+pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words: bool, limit: usize) -> Vec<super::TextMatch> {
     if limit == 0 {
         return Vec::new();
     }
@@ -115,9 +116,16 @@ pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words
         }
     }
     let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).chain(std::iter::once(text.len())).collect();
-    search(&chars, &zero_width_space, &needle, &prefix_table(&needle), whole_words, limit)
+    let options = SearchOptions { whole_words, limit, distinct_owners: true };
+    search(&chars, &zero_width_space, &needle, &prefix_table(&needle), options)
         .into_iter()
-        .filter_map(|hit| Some(*starts.get(hit.start)?..*starts.get(hit.end)?))
+        .filter_map(|hit| {
+            // The letters of the characters the hit covers: more than it matched when it takes
+            // only some letters of a ligature.
+            let letters = |owner: usize| chars.partition_point(|c| c.1 < owner);
+            let whole = letters(hit.end).saturating_sub(letters(hit.start)) == needle.len();
+            Some(super::TextMatch { bytes: *starts.get(hit.start)?..*starts.get(hit.end)?, whole })
+        })
         .collect()
 }
 
@@ -234,20 +242,25 @@ fn characters(page: &PageText, texts: &[String], divided: &[bool], reading: Hyph
     (chars, zero_width_space)
 }
 
-/// Non-overlapping hits of `needle` (with its KMP `prefix` table) in `chars`, as glyph ranges.
-/// `zero_width_space` says which characters come right after a skipped zero width space.
-fn search(
-    chars: &[(char, usize)],
-    zero_width_space: &[bool],
-    needle: &[char],
-    prefix: &[usize],
+/// Matching rules for [`search`].
+#[derive(Clone, Copy)]
+struct SearchOptions {
     whole_words: bool,
     limit: usize,
-) -> Vec<Range<usize>> {
-    if needle.len() > chars.len() {
+    /// Require each hit to start at an owner past the previous hit's end. Page search keeps
+    /// multiple hits within one multi-character glyph; string search (`find_in_text`) maps
+    /// owners to UTF-8 byte ranges that must not overlap.
+    distinct_owners: bool,
+}
+
+/// Non-overlapping hits of `needle` (with its KMP `prefix` table) in `chars`, as owner ranges.
+/// `zero_width_space` says which characters come right after a skipped zero width space.
+fn search(chars: &[(char, usize)], zero_width_space: &[bool], needle: &[char], prefix: &[usize], options: SearchOptions) -> Vec<Range<usize>> {
+    if options.limit == 0 || needle.len() > chars.len() {
         return Vec::new();
     }
     let mut matched = 0;
+    let mut consumed_end = 0;
     // A neighbour bounds a word only in a script that puts spaces between words. Han, kana, Thai
     // and the like run their words together, so a character of theirs next to the match is no
     // reason to reject it: Acrobat finds 台北 inside 台北市 with Whole words only on. Digits still
@@ -257,19 +270,23 @@ fn search(
     let after_break = |i: usize| zero_width_space.get(i).copied().unwrap_or(false);
     let mut hits = Vec::new();
     for (i, &(c, owner)) in chars.iter().enumerate() {
+        if options.distinct_owners && owner < consumed_end {
+            continue;
+        }
         matched = advance(needle, prefix, matched, c);
         if matched != needle.len() {
             continue;
         }
         let end = i.saturating_add(1);
         let start = end.saturating_sub(needle.len());
-        let bounded = !whole_words || ((after_break(start) || !word(start.checked_sub(1))) && (after_break(end) || !word(Some(end))));
+        let bounded = !options.whole_words || ((after_break(start) || !word(start.checked_sub(1))) && (after_break(end) || !word(Some(end))));
         if bounded {
             if let Some((_, first)) = chars.get(start)
                 && let Some(last) = owner.checked_add(1)
             {
                 hits.push(*first..last);
-                if hits.len() == limit {
+                consumed_end = last;
+                if hits.len() == options.limit {
                     break;
                 }
             }

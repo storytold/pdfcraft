@@ -1276,6 +1276,65 @@ fn text_search_agrees_with_the_page_search() {
     assert!(find_in_text("cat", "cat", false, false, 0).is_empty());
 }
 
+/// Ligatures expand one UTF-8 character into two or three search letters. `find_in_text` must
+/// still return strictly ordered, non-overlapping byte ranges on valid character boundaries,
+/// without duplicating a ligature's range, partially overlapping across adjacent ligatures, or
+/// burning `limit` on a duplicate hit inside one ligature.
+#[test]
+fn find_in_text_ligatures_return_non_overlapping_byte_ranges() {
+    // Repeated letters inside one ligature must produce a single byte range, not duplicates.
+    assert_eq!(find_in_text("\u{FB03}ce", "f", false, false, usize::MAX), vec![0..3]);
+    assert_eq!(find_in_text("\u{FB03}ce", "f", true, false, usize::MAX), vec![0..3]);
+    assert_eq!(find_in_text("\u{FB00}", "f", false, false, usize::MAX), vec![0..3]);
+    assert_eq!(find_in_text("ba\u{FB04}e", "f", false, false, usize::MAX), vec![2..5]);
+
+    // Separate matches after a ligature are still found, and `limit` counts unique ranges.
+    assert_eq!(find_in_text("\u{FB03}ce of", "f", false, false, usize::MAX), vec![0..3, 7..8]);
+    assert_eq!(find_in_text("\u{FB03}ce of", "f", false, false, 2), vec![0..3, 7..8]);
+
+    // Partial and full ligature matches span the whole UTF-8 character.
+    assert_eq!(find_in_text("\u{FB01}le", "f", false, false, usize::MAX), vec![0..3]);
+    assert_eq!(find_in_text("\u{FB01}le", "i", false, false, usize::MAX), vec![0..3]);
+    assert_eq!(find_in_text("\u{FB01}le", "fi", false, false, usize::MAX), vec![0..3]);
+    assert_eq!(find_in_text("\u{FB01}le", "il", false, false, usize::MAX), vec![0..4]);
+    assert_eq!(find_in_text("o\u{FB03}ce", "office", false, false, usize::MAX), vec![0..6]);
+
+    // Adjacent ligatures must not emit partially overlapping byte ranges, and skipping the
+    // remainder of a consumed ligature must still find subsequent non-overlapping matches.
+    assert_eq!(find_in_text("\u{FB01}\u{FB01}\u{FB01}", "if", false, false, usize::MAX), vec![0..6]);
+    assert_eq!(find_in_text("\u{FB01}\u{FB01}\u{FB01}\u{FB01}", "if", false, false, usize::MAX), vec![0..6, 6..12]);
+    assert_eq!(find_in_text("\u{FB02}\u{FB02}\u{FB02}", "lf", false, false, usize::MAX), vec![0..6]);
+    assert_eq!(find_in_text("\u{FB05}\u{FB05}\u{FB05}", "ts", false, false, usize::MAX), vec![0..6]);
+    assert_eq!(find_in_text("\u{FB06}\u{FB06}\u{FB06}", "ts", false, false, usize::MAX), vec![0..6]);
+    assert_eq!(find_in_text("f\u{FB00}f", "ff", false, false, usize::MAX), vec![0..4]);
+    assert_eq!(find_in_text("f\u{FB00}\u{FB00}", "ff", false, false, usize::MAX), vec![0..4, 4..7]);
+    assert_eq!(find_in_text("f\u{FB00}ff", "ff", false, false, usize::MAX), vec![0..4, 4..6]);
+
+    // Every returned range across all compatibility ligatures is non-empty, non-overlapping,
+    // ordered, and lies on valid UTF-8 character boundaries.
+    let samples = [
+        "\u{FB00}\u{FB01}\u{FB02}\u{FB03}\u{FB04}\u{FB05}\u{FB06}",
+        "\u{FB03}ce of \u{FB00} \u{FB01}le \u{FB02}ow ba\u{FB04}e \u{FB05}op \u{FB06}ep",
+        "f\u{FB00}\u{FB00}f\u{FB03}\u{FB01}\u{FB01}\u{FB01}",
+    ];
+    for text in samples {
+        for needle in ["f", "ff", "fi", "fl", "if", "lf", "st", "ts", "i", "l", "s", "t"] {
+            for sensitive in [false, true] {
+                for whole in [false, true] {
+                    let hits = find_in_text(text, needle, sensitive, whole, usize::MAX);
+                    let mut end = 0;
+                    for r in &hits {
+                        assert!(r.start >= end, "overlapping range {r:?} after {end} in {text:?} for {needle:?}");
+                        assert!(r.start < r.end, "empty range {r:?} in {text:?} for {needle:?}");
+                        assert!(text.get(r.clone()).is_some(), "invalid UTF-8 boundary {r:?} in {text:?} for {needle:?}");
+                        end = r.end;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn greek_sigma_forms_match_without_changing_exact_search_or_glyph_ranges() {
     let mut v = Vec::new();

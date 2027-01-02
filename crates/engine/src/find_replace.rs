@@ -238,6 +238,8 @@ impl Document {
                     out.skip(Skip::ScannedText, count);
                     continue;
                 }
+                let ranges = whole_matches(&mut out, page, &block.editor_text, query, ranges);
+                let count = ranges.len();
                 let Some((text, sources)) = block.replaced(&ranges, &query.with) else {
                     out.skip(Skip::Refused, count);
                     continue;
@@ -277,6 +279,20 @@ impl Document {
 
 fn find(text: &str, query: &Replace, limit: usize) -> Vec<Range<usize>> {
     pdfcraft_render::text::find_in_text(text, &query.find, query.case_sensitive, query.whole_words, limit)
+}
+
+/// Those of `ranges` (matches in `text`) that take whole characters. One that takes only some
+/// letters of a ligature is counted as refused: replacing the character would lose the others.
+fn whole_matches(out: &mut Replacement, page: usize, text: &str, query: &Replace, mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    let found = pdfcraft_render::text::find_matches_in_text(text, &query.find, query.case_sensitive, query.whole_words, usize::MAX);
+    let cut: std::collections::BTreeSet<usize> = found.into_iter().filter(|m| !m.whole).map(|m| m.bytes.start).collect();
+    let all = ranges.len();
+    ranges.retain(|r| !cut.contains(&r.start));
+    let left = all - ranges.len();
+    if left > 0 {
+        refused(out, left, page, "the match is only part of a joined character such as \u{FB01}".into());
+    }
+    ranges
 }
 
 fn refused(out: &mut Replacement, count: usize, page: usize, why: String) {

@@ -107,6 +107,21 @@ pub fn fold_case(s: &str) -> String {
 /// and not overlapping. Find and replace matches a paragraph's text with it, so what the find bar
 /// highlights is what gets replaced.
 pub fn find_in_text(text: &str, needle: &str, case_sensitive: bool, whole_words: bool, limit: usize) -> Vec<std::ops::Range<usize>> {
+    find_matches_in_text(text, needle, case_sensitive, whole_words, limit).into_iter().map(|m| m.bytes).collect()
+}
+
+/// A match in a string ([`find_matches_in_text`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextMatch {
+    /// The characters the match touches.
+    pub bytes: std::ops::Range<usize>,
+    /// Whether it takes them whole. `false` when a character has letters the match leaves out, as
+    /// "i" does in the ligature "\u{FB01}": replacing `bytes` would lose the "f".
+    pub whole: bool,
+}
+
+/// [`find_in_text`], also saying which matches take only part of a character.
+pub fn find_matches_in_text(text: &str, needle: &str, case_sensitive: bool, whole_words: bool, limit: usize) -> Vec<TextMatch> {
     search::find_in_text(text, needle, case_sensitive, whole_words, limit)
 }
 
