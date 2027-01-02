@@ -278,17 +278,39 @@ fn frame_width(h: f64) -> f64 {
     (h * 0.07).clamp(1.0, 3.0)
 }
 
+/// Outline of a vector text stamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StampShape {
+    Frame,
+    LeftArrow,
+    RightArrow,
+}
+
+impl From<bool> for StampShape {
+    fn from(sign_here: bool) -> Self {
+        if sign_here { Self::LeftArrow } else { Self::Frame }
+    }
+}
+
 /// Between which x the texts of a rubber stamp drawn in `rect` are centred, and the usual size of
 /// its "By … at …" line.
-pub(super) fn by_line_place([x0, y0, x1, y1]: [f64; 4], sign_here: bool) -> ([f64; 2], f64) {
+pub(super) fn by_line_place([x0, y0, x1, y1]: [f64; 4], shape: StampShape) -> ([f64; 2], f64) {
     let h = y1 - y0;
     let margin = frame_width(h) * 2.0;
-    ([if sign_here { x0 + h * 0.45 } else { x0 + margin }, x1 - margin], h * 0.22)
+    let left = if shape == StampShape::LeftArrow { h * 0.45 } else { margin };
+    let right = if shape == StampShape::RightArrow { h * 0.45 } else { margin };
+    ([x0 + left, x1 - right], h * 0.22)
 }
 
 /// A rubber stamp: a rounded frame (a pointed tag for sign-here stamps) with the label in bold
 /// capitals, and the dynamic stamps' "By … at …" line.
-pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: Option<&str>, opacity: f64, mut res: Dict) -> Stream {
+pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: Option<&str>, opacity: f64, res: Dict) -> Stream {
+    let (resources, content) = stamp_contents(label, sign_here.into(), rect, col, by, opacity, res);
+    form(rect, &content, resources)
+}
+
+/// The same drawing can be used as the page of a saved text stamp.
+pub fn stamp_contents(label: &str, shape: StampShape, rect: [f64; 4], col: Rgb, by: Option<&str>, opacity: f64, mut res: Dict) -> (Dict, Vec<u8>) {
     let [x0, y0, x1, y1] = rect;
     let h = y1 - y0;
     let mut c = String::new();
@@ -297,23 +319,25 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
     }
     let lw = frame_width(h);
     let inset = lw / 2.0 + 0.5;
-    if sign_here {
-        // A tag pointing left, filled, with white text.
-        let tip = h * 0.45;
+    if shape != StampShape::Frame {
+        let (point, shoulder, back) = match shape {
+            StampShape::RightArrow => (x1 - inset, x1 - h * 0.45, x0 + inset),
+            _ => (x0 + inset, x0 + h * 0.45, x1 - inset),
+        };
         c.push_str(&format!(
             "{}{}{} w 1 j\n{} {} m {} {} l {} {} l {} {} l {} {} l h B\n",
             rg(col),
             rg_stroke(col),
             n(lw),
-            n(x0 + inset),
+            n(point),
             n(y0 + h / 2.0),
-            n(x0 + tip),
+            n(shoulder),
             n(y1 - inset),
-            n(x1 - inset),
+            n(back),
             n(y1 - inset),
-            n(x1 - inset),
+            n(back),
             n(y0 + inset),
-            n(x0 + tip),
+            n(shoulder),
             n(y0 + inset)
         ));
     } else {
@@ -364,15 +388,13 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
         ));
     }
     let title_h = if by.is_some() { h * 0.5 } else { h * 0.52 };
-    let place = by_line_place(rect, sign_here);
+    let place = by_line_place(rect, shape);
     let ([left, right], _) = place;
-    let mut size = title_h;
-    let tw = text_width(label, size) * 1.12;
-    if tw > right - left - 4.0 {
-        size *= (right - left - 4.0) / tw;
-    }
-    let tw = text_width(label, size) * 1.12;
-    let text_col = if sign_here { [1.0, 1.0, 1.0] } else { col };
+    let advance = pdfcraft_fonts::Std14::HelveticaBold.text_width(label, 1.0);
+    let available = right - left - 4.0;
+    let size = if advance > 0.0 { title_h.min(available / advance) } else { title_h };
+    let tw = advance * size;
+    let text_col = if shape != StampShape::Frame { [1.0, 1.0, 1.0] } else { col };
     let ty = if by.is_some() { y0 + h * 0.48 } else { y0 + (h - size * 0.72) / 2.0 };
     let mut out = c.into_bytes();
     out.extend(format!("BT\n{}/HelvB {} Tf\n1 0 0 1 {} {} Tm ", rg(text_col), n(size), n(left + (right - left - tw) / 2.0), n(ty)).bytes());
@@ -394,7 +416,7 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
     }
     out.extend_from_slice(b"ET\n");
     res.set(b"Font".to_vec(), Object::Dict(fonts));
-    form(rect, &out, res)
+    (res, out)
 }
 
 /// An ellipse inscribed in a rectangle, as four Bézier arcs.

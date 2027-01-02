@@ -6,6 +6,65 @@ use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::QuickTool;
 
 #[test]
+fn creating_a_text_stamp() {
+    check_text_stamp("Left arrow", false);
+    check_text_stamp("Right arrow", true);
+}
+
+fn check_text_stamp(shape: &str, right: bool) {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+            app
+        }
+    });
+    h.run_steps(6);
+    assert!(h.execute("comment.stamp"));
+    h.run_steps(2);
+    h.get_by_label("Create text stamp…").click();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Stamp text").is_focused());
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Stamp text").type_text("VALID");
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Stamp text").type_text("É");
+    h.run_steps(2);
+    h.get_by_label(shape).click();
+    h.run_steps(2);
+    h.get_by_label("Orange").click();
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Stamp text").value().as_deref(), Some("VALIDÉ"));
+    h.get_by_label("Add name, date and time").click();
+    h.run_steps(2);
+    h.get_by_label("Continue…").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(h.state().quick_tool, QuickTool::CustomStamp(0));
+    h.get_by_label("VALIDÉ");
+
+    let saved = &h.state().custom_stamps[0];
+    assert_eq!(saved.line.as_deref(), Some("By {name} at {time}, {date}"));
+    let mut renderer = pdfcraft_render::PageRenderer::new(saved.data.clone(), Default::default());
+    let page = renderer.render(pdfcraft_render::RenderRequest { page: saved.page, scale: 2., ..Default::default() });
+    assert!(page.error.is_none(), "{:?}", page.error);
+    let rgb = |x, y| {
+        let offset = ((y * page.width + x) * 4) as usize;
+        &page.rgba[offset..offset + 3]
+    };
+    // Sample inward from the pointed end, where the corner should be clear.
+    let from_tip = |offset: u32| if right { page.width - 1 - offset } else { offset };
+    let orange = pdfcraft_engine::StampKind::Witness.color().map(|v| (v * 255.).round() as u8);
+    for x in [page.height / 10, page.width / 6] {
+        assert!(rgb(from_tip(x), page.height / 2).iter().zip(orange).all(|(&actual, expected)| actual.abs_diff(expected) <= 1));
+    }
+    assert!(rgb(from_tip(page.height / 10), page.height / 5).iter().all(|&channel| channel > orange[0]));
+}
+
+#[test]
 fn choosing_and_placing_stamps() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);

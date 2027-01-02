@@ -187,6 +187,50 @@ fn stamp_pixel(rendered: &pdfcraft_render::RenderedPage, x: u32, y: u32) -> [u8;
     rendered.rgba[offset..offset + 4].try_into().unwrap()
 }
 
+#[test]
+fn maximum_length_stamp_labels_fit_and_center_on_both_shapes() {
+    // W and i have very different bold-to-regular advance ratios.
+    for glyph in ["W", "i"] {
+        let label = glyph.repeat(48);
+        for shape in [StampShape::Frame, StampShape::LeftArrow, StampShape::RightArrow] {
+            let arrow = shape != StampShape::Frame;
+            let pdf = text_stamp_pdf(&label, shape, [0.; 3]).unwrap();
+            let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(pdf), Default::default());
+            let page = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 6., ..Default::default() });
+            assert!(page.error.is_none(), "{:?}", page.error);
+            // Exclude the frame stroke and the triangular tip. Text is white on the arrow.
+            let left = if shape == StampShape::LeftArrow { page.height * 45 / 100 } else { page.height * 14 / 100 };
+            let right = page.width - if shape == StampShape::RightArrow { page.height * 45 / 100 } else { page.height * 14 / 100 };
+            let mut ink = (left..right).filter(|&x| (page.height / 3..page.height * 2 / 3).any(|y| (stamp_pixel(&page, x, y)[0] > 128) == arrow));
+            let start = ink.next().expect("visible label");
+            let end = ink.next_back().expect("visible label width");
+            let margins = (start - left, right - end - 1);
+            assert!(margins.0.min(margins.1) > 0 && margins.0.abs_diff(margins.1) < page.height / 25, "{glyph} {shape:?}: {margins:?}");
+            assert!(end - start > (right - left) * 9 / 10, "long label should fill the available width");
+            assert!(text_stamp_pdf(&format!("{label}{glyph}"), shape, [0.; 3]).is_err());
+        }
+    }
+}
+
+#[test]
+fn text_stamp_ink_fills_the_arrow_but_leaves_the_frame_light() {
+    let render = |arrow| {
+        let pdf = text_stamp_pdf("REÇU", arrow, [0.8, 0.1, 0.2]).unwrap();
+        let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(pdf), Default::default());
+        let page = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 2., ..Default::default() });
+        assert!(page.error.is_none(), "{:?}", page.error);
+        page
+    };
+    let arrow = render(true);
+    let frame = render(false);
+    let (x, y) = (arrow.width / 6, arrow.height / 2);
+    let [red, green, blue, _] = stamp_pixel(&arrow, x, y);
+    assert!(red > blue && blue > green);
+    assert!(stamp_pixel(&frame, x, y)[1] > green);
+    assert!(stamp_pixel(&arrow, arrow.height / 10, arrow.height / 5)[1] > green);
+    assert!(text_stamp_pdf("✓", false, [0.; 3]).is_err());
+}
+
 /// #1398: a Sign Here tag points left as displayed, on every page rotation, including after save.
 #[test]
 fn rubber_stamps_point_left_as_displayed_on_rotated_pages() {
