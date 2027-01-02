@@ -25,8 +25,17 @@ fn the_desktop_monitor_service_installs_once_on_the_root_context() {
     use pdfcraft_ui_egui::i18n::Lang;
     let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
     let frame = decide_for(craft::window::Prefix::new("PDFCRAFT"), Backend::from_env(), Default::default());
-    super::install_runtime(&cc, frame.clone(), Lang::EN).expect("the desktop runtime installs before the first frame");
-    assert!(super::install_runtime(&cc, frame, Lang::EN).is_err(), "the same root cannot be initialized twice");
+    let install = |frame| {
+        super::install_runtime(
+            &cc,
+            #[cfg(target_os = "windows")]
+            None,
+            frame,
+            Lang::EN,
+        )
+    };
+    install(frame.clone()).expect("the desktop runtime installs before the first frame");
+    assert!(install(frame).is_err(), "the same root cannot be initialized twice");
 }
 
 #[test]
@@ -112,6 +121,30 @@ fn opengl_is_the_fallback_unless_a_renderer_was_chosen() {
     // Each run states its renderer rather than relying on eframe's default.
     assert_eq!(native_options(false, eframe::Renderer::Wgpu).renderer, eframe::Renderer::Wgpu);
     assert_eq!(native_options(false, eframe::Renderer::Glow).renderer, eframe::Renderer::Glow);
+}
+
+#[test]
+fn the_window_is_drawn_on_the_processor_only_over_remote_desktop_without_a_gpu_or_when_asked() {
+    use super::{RendererChoice, draws_in_software, renderer_choice, retry_with_gl};
+    // Only Windows has the software renderer: elsewhere the names are unrecognised, and wgpu keeps
+    // its fallback to OpenGL.
+    let named = if cfg!(target_os = "windows") { RendererChoice::Software } else { RendererChoice::Auto };
+    for software in ["software", " Soft ", "CPU"] {
+        assert_eq!(renderer_choice(Some(software)), named);
+    }
+    assert!(!retry_with_gl(RendererChoice::Software, false), "a chosen renderer is not worked around");
+    let never_asked = || -> bool { panic!("the graphics processor is looked for only in a Remote Desktop session with no renderer chosen") };
+    // Asked for: anywhere. Another renderer asked for: never.
+    for remote in [false, true] {
+        assert!(draws_in_software(RendererChoice::Software, remote, never_asked));
+        assert!(!draws_in_software(RendererChoice::Wgpu, remote, never_asked));
+        assert!(!draws_in_software(RendererChoice::Gl, remote, never_asked));
+    }
+    // By itself: at the machine's own display nothing changes, with or without a GPU.
+    assert!(!draws_in_software(RendererChoice::Auto, false, never_asked));
+    // Over Remote Desktop, a host without a GPU is drawn here; one with a GPU keeps it.
+    assert!(draws_in_software(RendererChoice::Auto, true, || false));
+    assert!(!draws_in_software(RendererChoice::Auto, true, || true));
 }
 
 #[test]
