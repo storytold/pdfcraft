@@ -1642,6 +1642,42 @@ fn repeated_content_references_share_one_decode_budget() {
     assert!(data.is_none_or(|d| d.len() <= pdfcraft_cos::MAX_PAGE_DECODED + 300));
 }
 
+#[test]
+fn decoded_contents_resolves_an_indirect_filter() {
+    let content = b"BT /F1 24 Tf 72 700 Td (Hello, print me) Tj ET";
+    let compressed = Stream::flate(Dict::new(), content).raw.to_vec();
+    let mut doc = Document::new_empty();
+    let flate = doc.add(Object::Name(b"FlateDecode".to_vec()));
+    let array = doc.add(Object::Array(vec![Object::Ref(flate)]));
+    let cases = [Object::Ref(array), Object::Ref(flate), Object::Array(vec![Object::Ref(flate)])];
+    for (i, filter) in cases.into_iter().enumerate() {
+        let mut dict: Dict = Dict::new();
+        dict.set(b"Filter".to_vec(), filter);
+        let stream = doc.add(Stream::from_raw(dict, compressed.clone()));
+        let page: Dict = [(b"Contents".to_vec(), Object::Ref(stream))].into_iter().collect();
+        let out = decoded_contents(&doc, &page, &mut DecodeBudget::page()).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out).trim_end(), String::from_utf8_lossy(content), "filter shape {i}");
+    }
+
+    // `/Crypt` is left out of the chain by the decoder, so it does not count against
+    // MAX_CHAIN: one indirect Crypt plus eight indirect ASCIIHexDecode references still decode.
+    let mut data = content.to_vec();
+    let params = pdfcraft_filters::Params::default();
+    for _ in 0..pdfcraft_filters::MAX_CHAIN {
+        data = pdfcraft_filters::encode(&pdfcraft_filters::Filter::AsciiHex, &params, &data).unwrap();
+    }
+    let crypt = doc.add(Object::Name(b"Crypt".to_vec()));
+    let hex = doc.add(Object::Name(b"ASCIIHexDecode".to_vec()));
+    let mut filters = vec![Object::Ref(crypt)];
+    filters.extend((0..pdfcraft_filters::MAX_CHAIN).map(|_| Object::Ref(hex)));
+    let mut dict: Dict = Dict::new();
+    dict.set(b"Filter".to_vec(), Object::Array(filters));
+    let stream = doc.add(Stream::from_raw(dict, data));
+    let page: Dict = [(b"Contents".to_vec(), Object::Ref(stream))].into_iter().collect();
+    let out = decoded_contents(&doc, &page, &mut DecodeBudget::page()).unwrap();
+    assert_eq!(String::from_utf8_lossy(&out).trim_end(), String::from_utf8_lossy(content), "Crypt plus the full chain");
+}
+
 /// 20 draws of a form that draws the next form 20 times, four levels down: 168,420 form
 /// entries from a few hundred bytes.
 fn form_fanout(doc: &mut Document) -> Dict {
