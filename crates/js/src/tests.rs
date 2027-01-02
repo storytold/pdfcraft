@@ -2006,6 +2006,17 @@ mod formcalc {
         assert_eq!(calc(r#"Decode("a%20b", "url")"#), "a b");
     }
 
+    #[test]
+    fn date2num_and_parse_read_the_weekdays_num2date_writes() {
+        assert_eq!(calc("Date2Num(Num2Date(45350, DateFmt(4)), DateFmt(4))"), "45350");
+        assert_eq!(calc(r#"Parse("EEE DD MMM YYYY", "thu 29 Feb 2024")"#), "2024-02-29");
+        assert_eq!(calc(r#"Date2Num("Sunday, January 7, 1900", DateFmt(4))"#), "7");
+        assert_eq!(calc(r#"Date2Num("Friday, February 29, 2024", DateFmt(4))"#), "0");
+        assert_eq!(calc(r#"Date2Num("2024-02-29 Fri", "YYYY-MM-DD EEE")"#), "0");
+        assert_eq!(calc(r#"Date2Num("2024-02-29 Thu", "YYYY-MM-DD EEE")"#), "45350");
+        assert_eq!(calc(r#"Parse("EEE DD MMM YYYY", "abc 29 Feb 2024") == null"#), "1");
+    }
+
     fn assert_format_and_date_builtins() {
         assert_eq!(calc(r#"Format("zzz,zz9.99", 1234.5)"#), "1,234.50");
         assert_eq!(calc(r#"Format("$z,zz9.99", -5)"#), "-$5.00");
