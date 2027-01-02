@@ -19,7 +19,7 @@ fn widget_text_bytes(w: &Widget) -> usize {
         WidgetKind::Date(p) | WidgetKind::Time(p) => p.len(),
         WidgetKind::CheckBox { on, .. } => on.len(),
         WidgetKind::Radio { group, on, .. } => group.len().saturating_add(on.len()),
-        WidgetKind::Button { caption } => caption.len(),
+        WidgetKind::Button { caption } => caption.len().saturating_add(opt(&w.down_caption)).saturating_add(opt(&w.rollover_caption)),
         _ => 0,
     };
     let action = match &w.action {

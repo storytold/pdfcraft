@@ -149,6 +149,9 @@ pub struct Widget {
     /// The template's default value (what a reset restores); data values are not defaults.
     pub default: Option<String>,
     pub action: Option<Action>,
+    /// Alternate text legends of a push-highlight button (XFA 3.3 p. 479).
+    pub down_caption: Option<String>,
+    pub rollover_caption: Option<String>,
     /// Check boxes: the on and off values of the data; radio buttons: the on value.
     pub items: Vec<String>,
     /// A text field that doesn't scroll: it takes no more text than it shows (`DoNotScroll`).
