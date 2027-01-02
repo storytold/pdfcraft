@@ -6870,6 +6870,7 @@ dependencies = [
  "pdfcraft-region",
  "pdfcraft-render",
  "pdfcraft-sign",
+ "pdfcraft-svg-import",
  "pdfcraft-testkit",
  "pdfcraft-xfa",
  "pdfcraft-xfdf",
@@ -7176,6 +7177,19 @@ dependencies = [
  "sha3",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "pdfcraft-svg-import"
+version = "0.24.0"
+dependencies = [
+ "craft-svg",
+ "pdfcraft-cos",
+ "pdfcraft-edit",
+ "pdfcraft-model",
+ "simplecss",
+ "svgtypes 0.16.2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

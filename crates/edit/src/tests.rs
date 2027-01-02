@@ -157,6 +157,27 @@ fn header_and_footer_are_drawn_in_display_space_and_wrap_the_original_content() 
 }
 
 #[test]
+fn stamping_content_only_adds_the_stream_and_no_font() {
+    let font_names = |doc: &Document, page: usize| -> Vec<Vec<u8>> {
+        let p = &pdfcraft_model::pages(doc)[page];
+        let res = doc.resolve(p.dict.get(b"Resources").unwrap());
+        let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap());
+        fonts.as_dict().unwrap().iter().map(|(k, _)| k.to_vec()).collect()
+    };
+    let mut doc = fixture();
+    let before = font_names(&doc, 0);
+    stamp_content_only(&mut doc, 0, "PCTest", b"0 0 1 1 re f".to_vec()).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(font_names(&doc, 0), before, "no font was installed");
+    assert!(streams(&doc, 0).last().unwrap().contains("re f"));
+    assert!(stamp_content_only(&mut doc.clone(), 99, "PCTest", Vec::new()).is_err(), "a page that does not exist is refused");
+    // The font-installing stamp does add one, which is what the content-only path avoids.
+    let mut with_font = doc.clone();
+    stamp(&mut with_font, 0, "PCTest", b"0 0 1 1 re f".to_vec()).unwrap();
+    assert!(font_names(&with_font, 0).iter().any(|n| n == b"PCHelv"));
+}
+
+#[test]
 fn header_and_footer_are_drawn_in_the_chosen_standard_face() {
     // #3754: Times or Courier instead of Helvetica. The content names the face, the page's fonts
     // gain it, and right-aligned text is placed by that face's widths (not Helvetica's).

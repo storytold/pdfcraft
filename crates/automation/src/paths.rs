@@ -142,21 +142,34 @@ pub(crate) const MAX_INPUT: u64 = 512 * 1024 * 1024;
 
 /// Read a resolved input file of at most [`MAX_INPUT`] bytes without buffering past the cap.
 pub(crate) fn read_input_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    read_input_bytes_within(path, MAX_INPUT)
+}
+
+/// [`read_input_bytes`] with the cap `limit`, for a format whose importer refuses less than
+/// [`MAX_INPUT`]: a regular file over it is refused unread, and a file that grows while it is
+/// read stops at `limit` + 1 bytes.
+pub(crate) fn read_input_bytes_within(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
+    let too_big = || std::io::Error::new(std::io::ErrorKind::InvalidData, format!("input exceeds {} MiB", limit >> 20));
     let file = std::fs::File::open(path)?;
-    if file.metadata().is_ok_and(|m| m.is_file() && m.len() > MAX_INPUT) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "input exceeds 512 MiB"));
+    if file.metadata().is_ok_and(|m| m.is_file() && m.len() > limit) {
+        return Err(too_big());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_INPUT {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "input exceeds 512 MiB"));
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_big());
     }
     Ok(bytes)
 }
 
 pub(crate) fn read_input(path: &Path) -> Result<Vec<u8>> {
     read_input_bytes(path).map_err(|e| failed(format!("{}: {e}", path.display())))
+}
+
+/// [`read_input`] with the cap `limit` (see [`read_input_bytes_within`]).
+pub(crate) fn read_input_within(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    read_input_bytes_within(path, limit).map_err(|e| failed(format!("{}: {e}", path.display())))
 }
 
 /// Write and sync a temporary file in the same directory, then rename over the target.
