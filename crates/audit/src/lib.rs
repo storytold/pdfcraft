@@ -121,6 +121,9 @@ const COVER_CONTRAST: f64 = 3.0;
 /// Relative luminance from which an opaque cover counts as white (white is 1.0; `0.9 g`, the
 /// kind of shading a table has, is 0.79): dark text under it is gone, not shaded.
 const WHITE_LUMINANCE: f64 = 0.9;
+/// Minimum unmodeled stroke width (pt) that may match a single narrow word rather than the whole
+/// line's thickness, keeping standard 1–2 pt borders unflagged over narrow single-letter words.
+const MIN_WORD_STROKE_WIDTH: f64 = 2.0;
 /// Bytes of a hidden line's text read (copied or trimmed) that cost one comparison: a byte scan
 /// is far cheaper than a box comparison, but a long padded line under many covers adds up.
 const TEXT_BYTES_PER_COMPARISON: usize = 16;
@@ -239,6 +242,90 @@ impl Budget {
         Ok((!covered.trim().is_empty()).then_some(covered))
     }
 
+    /// Lines in `lines` whose boxes may overlap `areas`, charging both the coarse scan and the
+    /// per-line comparison budget (`work_per_line` per line box/run).
+    fn near_lines<'a>(&mut self, lines: &'a [TextLine], areas: &[[f64; 4]], work_per_line: usize) -> Result<Vec<&'a TextLine>, AuditError> {
+        if lines.is_empty() || areas.is_empty() {
+            return Ok(Vec::new());
+        }
+        if let Some(b) = self.text_bounds
+            && areas.iter().all(|r| apart(r, &b))
+        {
+            self.spend(areas.len())?;
+            return Ok(Vec::new());
+        }
+        self.spend(lines.len().saturating_mul(areas.len()).div_ceil(BOXES_PER_COMPARISON))?;
+        let mut near = Vec::new();
+        let mut cost = 0usize;
+        for (line, (bounds, line_cost)) in lines.iter().zip(&self.lines) {
+            if bounds.is_none_or(|b| areas.iter().any(|r| !apart(r, &b))) {
+                near.push(line);
+                cost = cost.saturating_add(*line_cost);
+            }
+        }
+        self.spend(cost.saturating_mul(work_per_line))?;
+        Ok(near)
+    }
+
+    /// Classifies whether `mark` hides any non-blank text in `lines` and, when `copying` is
+    /// allowed, collects the covered words. The returned [`LineCover`] is identical whether
+    /// `copying` is allowed or withheld and regardless of line order, while never assembling
+    /// protected text when `copying` is false.
+    fn hidden_mark(&mut self, lines: &[TextLine], copying: bool, mark: &Annot) -> Result<Option<(LineCover, String)>, AuditError> {
+        let work_per_line = match &mark.kind {
+            Mark::Square(SquareCover::Painted(streams)) => streams.iter().map(cover::PaintedStream::paint_count).sum::<usize>().max(1),
+            _ => mark.areas.len(),
+        };
+        let near = self.near_lines(lines, &mark.areas, work_per_line)?;
+        if near.is_empty() {
+            return Ok(None);
+        }
+        if copying { self.hidden_mark_copied(&near, mark) } else { self.hidden_mark_withheld(&near, mark) }
+    }
+
+    fn hidden_mark_withheld(&mut self, near: &[&TextLine], mark: &Annot) -> Result<Option<(LineCover, String)>, AuditError> {
+        let mut found = LineCover::None;
+        let mut unused = Vec::new();
+        for &line in near {
+            let cover = mark_line_cover(mark, line, &mut unused, false);
+            if cover == LineCover::None || (cover == LineCover::White && found == LineCover::White) {
+                continue;
+            }
+            // Trimming walks the line's text (padding and all): it costs its bytes.
+            self.spend(line.text.len() / TEXT_BYTES_PER_COMPARISON)?;
+            if !line.text.trim().is_empty() {
+                found = found.merge(cover);
+                if found == LineCover::Dark {
+                    break;
+                }
+            }
+        }
+        Ok((found != LineCover::None).then(|| (found, String::new())))
+    }
+
+    fn hidden_mark_copied(&mut self, near: &[&TextLine], mark: &Annot) -> Result<Option<(LineCover, String)>, AuditError> {
+        let mut found = LineCover::None;
+        let mut covered = String::new();
+        let mut hiding_rects = Vec::new();
+        for &line in near {
+            hiding_rects.clear();
+            let cover = mark_line_cover(mark, line, &mut hiding_rects, true);
+            if cover == LineCover::None {
+                continue;
+            }
+            self.spend(line.text.len() / TEXT_BYTES_PER_COMPARISON)?;
+            if !line.text.trim().is_empty() {
+                found = found.merge(cover);
+                if !covered.is_empty() {
+                    covered.push(' ');
+                }
+                let word_areas = if hiding_rects.is_empty() { mark.areas.as_slice() } else { hiding_rects.as_slice() };
+                covered_words(word_areas, line, &mut covered);
+            }
+        }
+        Ok((found != LineCover::None).then_some((found, covered)))
+    }
+
     /// `n` units of work done against the comparison bound.
     fn spend(&mut self, n: usize) -> Result<(), AuditError> {
         self.comparisons = self.comparisons.saturating_add(n);
@@ -283,15 +370,11 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         // hide the text under them (annotations are drawn over the page's content): dark enough
         // against it, or, for a square, white, like a white rectangle in the content.
         for mark in annots(doc, &page.dict)? {
-            let dark_hit = std::cell::Cell::new(false);
-            let covered = budget.hidden_text(&lines, copying, &mark.areas, |line| {
-                mark.areas.iter().any(|a| covers(a, line)) && mark_hides(&mark.kind, line.color, &dark_hit)
-            })?;
-            if let Some(covered) = covered {
-                let kind = match mark.kind {
-                    Mark::Redact => FindingKind::UnappliedMark,
-                    Mark::Square(SquareCover::Colors { .. }) if !dark_hit.get() => FindingKind::HiddenUnderWhite,
-                    Mark::Highlight(_) | Mark::Square(_) => FindingKind::CoveredText,
+            if let Some((cover, covered)) = budget.hidden_mark(&lines, copying, &mark)? {
+                let kind = match (&mark.kind, cover) {
+                    (Mark::Redact, _) => FindingKind::UnappliedMark,
+                    (Mark::Square(_), LineCover::White) => FindingKind::HiddenUnderWhite,
+                    _ => FindingKind::CoveredText,
                 };
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind, rect: mark.rect, covered_text });
@@ -379,7 +462,15 @@ fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
 ///
 /// A line without word boxes is measured on its box alone.
 fn covers(cover: &[f64; 4], line: &TextLine) -> bool {
-    let hidden = |b: &[f64; 4]| area(&[cover[0].max(b[0]), cover[1].max(b[1]), cover[2].min(b[2]), cover[3].min(b[3])]);
+    covers_disjoint(std::slice::from_ref(cover), line)
+}
+
+/// [`covers`] generalized to a set of pairwise-disjoint rectangles `rects`.
+fn covers_disjoint(rects: &[[f64; 4]], line: &TextLine) -> bool {
+    if rects.is_empty() {
+        return false;
+    }
+    let hidden = |b: &[f64; 4]| -> f64 { rects.iter().map(|c| area(&[c[0].max(b[0]), c[1].max(b[1]), c[2].min(b[2]), c[3].min(b[3])])).sum() };
     let fraction = |boxes: &[[f64; 4]]| {
         let total: f64 = boxes.iter().map(area).sum();
         if total > 0.0 { boxes.iter().map(hidden).sum::<f64>() / total } else { 0.0 }
@@ -449,69 +540,165 @@ fn luminance(rgb: [f64; 3]) -> f64 {
 
 /// WCAG contrast ratio between two sRGB colors: 1.0 (identical) to 21.0 (black on white).
 fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
-    contrast_lum(luminance(a), luminance(b))
-}
-
-/// WCAG contrast ratio between two relative luminances.
-fn contrast_lum(l1: f64, l2: f64) -> f64 {
+    let (l1, l2) = (luminance(a), luminance(b));
     let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// Whether any sorted cover luminance in `lums` has WCAG contrast below [`COVER_CONTRAST`]
-/// against `text_lum`. Contrast is minimized at the nearest luminance on either side.
-fn hides_luminance(text_lum: f64, lums: &[f64]) -> bool {
-    let idx = lums.partition_point(|&l| l < text_lum);
-    let right = lums.get(idx).is_some_and(|&l| contrast_lum(text_lum, l) < COVER_CONTRAST);
-    let left = idx.checked_sub(1).and_then(|i| lums.get(i)).is_some_and(|&l| contrast_lum(text_lum, l) < COVER_CONTRAST);
-    right || left
+/// How a mark hides a single text line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineCover {
+    None,
+    White,
+    Dark,
 }
 
-/// Whether `mark` hides text of `text_color` by colour contrast (or unconditionally for `/Redact`,
-/// white `/Square`, or an unreadable/non-rectangular `/Square` appearance). Sets `dark_hit` when
-/// a non-white colour hides the text, so a `/Square` that paints both white and dark colours
-/// reports [`FindingKind::CoveredText`] when a dark colour hides the line.
-fn mark_hides(mark: &Mark, text_color: [f64; 3], dark_hit: &std::cell::Cell<bool>) -> bool {
-    match mark {
-        Mark::Redact | Mark::Square(SquareCover::Unknown) => true,
-        Mark::Highlight(rgb) => contrast(text_color, *rgb) < COVER_CONTRAST,
-        Mark::Square(SquareCover::Colors { lums, white }) => {
-            if hides_luminance(luminance(text_color), lums) {
-                dark_hit.set(true);
-                true
-            } else {
-                *white
+impl LineCover {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Dark, _) | (_, Self::Dark) => Self::Dark,
+            (Self::White, _) | (_, Self::White) => Self::White,
+            (Self::None, Self::None) => Self::None,
+        }
+    }
+}
+
+/// Classifies one opaque paint colour against `text_color` (`None` is unknown opaque paint).
+fn paint_cover(rgb: Option<[f64; 3]>, text_color: [f64; 3]) -> LineCover {
+    let Some(rgb) = rgb else {
+        return LineCover::Dark;
+    };
+    if luminance(rgb) >= WHITE_LUMINANCE {
+        LineCover::White
+    } else if contrast(text_color, rgb) < COVER_CONTRAST {
+        LineCover::Dark
+    } else {
+        LineCover::None
+    }
+}
+
+/// Whether an unmodeled stroke of page-space `width` is thick enough to hide `line` under the
+/// same fraction rules as [`covers`].
+fn stroke_wide_enough(width: f64, line: &TextLine) -> bool {
+    if !width.is_finite() {
+        return true;
+    }
+    let line_dim = (line.rect[2] - line.rect[0]).max(0.0).min((line.rect[3] - line.rect[1]).max(0.0));
+    if line_dim > 0.0 && width >= COVER_FRACTION * line_dim {
+        return true;
+    }
+    width > MIN_WORD_STROKE_WIDTH
+        && line.ink.iter().any(|w| {
+            let dim = (w[2] - w[0]).max(0.0).min((w[3] - w[1]).max(0.0));
+            dim > 0.0 && width >= WORD_FRACTION * dim
+        })
+}
+
+fn exact_stream_cover(stream: &cover::PaintedStream, line: &TextLine, hiding_rects: &mut Vec<[f64; 4]>, collect_rects: bool) -> LineCover {
+    let mut dark_exact = Vec::new();
+    let mut white_exact = Vec::new();
+    let mut found = LineCover::None;
+    for p in &stream.exact {
+        let kind = paint_cover(p.rgb, line.color);
+        if kind == LineCover::None {
+            continue;
+        }
+        if collect_rects {
+            hiding_rects.push(p.rect);
+        }
+        if stream.disjoint {
+            match kind {
+                LineCover::Dark => dark_exact.push(p.rect),
+                LineCover::White => white_exact.push(p.rect),
+                LineCover::None => {}
             }
+        } else if covers(&p.rect, line) {
+            found = found.merge(kind);
+        }
+    }
+    if !stream.disjoint {
+        return found;
+    }
+    if covers_disjoint(&dark_exact, line) {
+        return LineCover::Dark;
+    }
+    if covers_disjoint(&white_exact, line) {
+        return LineCover::White;
+    }
+    if !dark_exact.is_empty() && !white_exact.is_empty() {
+        dark_exact.extend_from_slice(&white_exact);
+        if covers_disjoint(&dark_exact, line) {
+            return LineCover::Dark;
+        }
+    }
+    LineCover::None
+}
+
+fn approx_stream_cover(stream: &cover::PaintedStream, line: &TextLine, hiding_rects: &mut Vec<[f64; 4]>, collect_rects: bool) -> LineCover {
+    let mut found = LineCover::None;
+    for p in &stream.approx {
+        if p.stroke_width.is_some_and(|w| !stroke_wide_enough(w, line)) {
+            continue;
+        }
+        let kind = paint_cover(p.rgb, line.color);
+        if kind == LineCover::None {
+            continue;
+        }
+        if collect_rects {
+            hiding_rects.push(p.rect);
+        }
+        if covers(&p.rect, line) {
+            found = found.merge(kind);
+        }
+    }
+    found
+}
+
+fn mark_line_cover(mark: &Annot, line: &TextLine, hiding_rects: &mut Vec<[f64; 4]>, collect_rects: bool) -> LineCover {
+    match &mark.kind {
+        Mark::Redact | Mark::Square(SquareCover::Unknown) => {
+            if mark.areas.iter().any(|a| covers(a, line)) {
+                LineCover::Dark
+            } else {
+                LineCover::None
+            }
+        }
+        Mark::Highlight(rgb) => {
+            if contrast(line.color, *rgb) < COVER_CONTRAST && mark.areas.iter().any(|a| covers(a, line)) {
+                LineCover::Dark
+            } else {
+                LineCover::None
+            }
+        }
+        Mark::Square(SquareCover::Color(rgb)) => {
+            let cover = paint_cover(Some(*rgb), line.color);
+            if cover != LineCover::None && mark.areas.iter().any(|a| covers(a, line)) { cover } else { LineCover::None }
+        }
+        Mark::Square(SquareCover::Painted(streams)) => {
+            let mut best = LineCover::None;
+            for stream in streams {
+                let exact = exact_stream_cover(stream, line, hiding_rects, collect_rects);
+                let approx = approx_stream_cover(stream, line, hiding_rects, collect_rects);
+                best = best.merge(exact).merge(approx);
+                if best == LineCover::Dark && !collect_rects {
+                    break;
+                }
+            }
+            best
         }
     }
 }
 
 /// How an opaque `/Square` annotation covers the text under it.
 enum SquareCover {
-    /// Known opaque colours (from `/AP /N`, or from `/IC` when no normal appearance exists):
-    /// sorted WCAG luminances below [`WHITE_LUMINANCE`], and whether any painted colour is white.
-    Colors { lums: Vec<f64>, white: bool },
-    /// Malformed, undecodable, or non-rectangular opaque appearance (curved path, image, shading):
-    /// fail closed as a dark cover over any text under `/Rect`.
+    /// Synthesized from `/IC` when no normal appearance exists (covers all of `/Rect`).
+    Color([f64; 3]),
+    /// Opaque geometry painted by `/AP /N` (one entry per appearance stream checked), mapped to
+    /// page user space and clipped to `/Rect`.
+    Painted(Vec<cover::PaintedStream>),
+    /// Malformed, unloadable, undecodable, or unmappable `/Square` appearance: fail closed as a
+    /// dark cover over any text under `/Rect`.
     Unknown,
-}
-
-impl SquareCover {
-    fn from_colors(rgbs: impl IntoIterator<Item = [f64; 3]>) -> Self {
-        let mut lums = Vec::new();
-        let mut white = false;
-        for rgb in rgbs {
-            let lum = luminance(rgb);
-            if lum >= WHITE_LUMINANCE {
-                white = true;
-            } else {
-                lums.push(lum);
-            }
-        }
-        lums.sort_by(f64::total_cmp);
-        lums.dedup();
-        Self::Colors { lums, white }
-    }
 }
 
 /// An annotation the audit looks at.
@@ -572,46 +759,48 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
             }
             Some(rgb.map(|v| v.clamp(0.0, 1.0)))
         };
-        let kind = match subtype(doc, dict)?.as_deref() {
+        let st = subtype(doc, dict)?;
+        let v = nums(b"Rect");
+        if !(v.len() == 4 && v.iter().all(|x| x.is_finite())) {
+            continue;
+        }
+        let rect = [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])];
+        let kind = match st.as_deref() {
             Some(b"Redact") => Mark::Redact,
             Some(b"Highlight") => match opaque(b"C", annot_alpha(doc, dict, b"CA").unwrap_or(1.0)) {
                 Some(rgb) if drawn => Mark::Highlight(rgb),
                 _ => continue,
             },
             Some(b"Square") if drawn => {
-                let Some(cover) = square_cover(doc, dict, &mut appearances, |a| opaque(b"IC", a)) else { continue };
+                let Some(cover) = square_cover(doc, dict, rect, &mut appearances, |a| opaque(b"IC", a)) else { continue };
                 Mark::Square(cover)
             }
             _ => continue,
         };
-        let v = nums(b"Rect");
-        if v.len() == 4 && v.iter().all(|x| x.is_finite()) {
-            let rect = [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])];
-            // Only a highlight paints quads, and only a whole number of them is read: the length
-            // is checked before any number is collected.
-            let quads = if matches!(kind, Mark::Highlight(_)) { dict.get(b"QuadPoints").map(|q| doc.resolve(q)) } else { None };
-            let q: Vec<f64> = quads
-                .as_ref()
-                .and_then(|q| q.as_array())
-                .filter(|arr| !arr.is_empty() && arr.len() % 8 == 0)
-                .and_then(|arr| arr.iter().map(|o| doc.resolve(o).as_f64()).collect())
-                .unwrap_or_default();
-            let areas = if !q.is_empty() && q.iter().all(|x| x.is_finite()) {
-                q.chunks(8)
-                    .map(|c| {
-                        [
-                            c[0].min(c[2]).min(c[4]).min(c[6]),
-                            c[1].min(c[3]).min(c[5]).min(c[7]),
-                            c[0].max(c[2]).max(c[4]).max(c[6]),
-                            c[1].max(c[3]).max(c[5]).max(c[7]),
-                        ]
-                    })
-                    .collect()
-            } else {
-                vec![rect]
-            };
-            out.push(Annot { rect, areas, kind });
-        }
+        // Only a highlight paints quads, and only a whole number of them is read: the length
+        // is checked before any number is collected.
+        let quads = if matches!(kind, Mark::Highlight(_)) { dict.get(b"QuadPoints").map(|q| doc.resolve(q)) } else { None };
+        let q: Vec<f64> = quads
+            .as_ref()
+            .and_then(|q| q.as_array())
+            .filter(|arr| !arr.is_empty() && arr.len() % 8 == 0)
+            .and_then(|arr| arr.iter().map(|o| doc.resolve(o).as_f64()).collect())
+            .unwrap_or_default();
+        let areas = if !q.is_empty() && q.iter().all(|x| x.is_finite()) {
+            q.chunks(8)
+                .map(|c| {
+                    [
+                        c[0].min(c[2]).min(c[4]).min(c[6]),
+                        c[1].min(c[3]).min(c[5]).min(c[7]),
+                        c[0].max(c[2]).max(c[4]).max(c[6]),
+                        c[1].max(c[3]).max(c[5]).max(c[7]),
+                    ]
+                })
+                .collect()
+        } else {
+            vec![rect]
+        };
+        out.push(Annot { rect, areas, kind });
     }
     Ok(out)
 }
@@ -627,21 +816,22 @@ fn annot_alpha(doc: &Document, dict: &Dict, key: &[u8]) -> Option<f64> {
 fn square_cover(
     doc: &Document,
     dict: &Dict,
+    rect: [f64; 4],
     appearances: &mut Option<cover::AppearanceCheck>,
     fallback_ic: impl FnOnce(f64) -> Option<[f64; 3]>,
 ) -> Option<SquareCover> {
     let appearance = if dict.get(b"AP").is_some() {
-        appearances.get_or_insert_with(|| cover::AppearanceCheck::new(doc)).check(doc, dict)
+        appearances.get_or_insert_with(|| cover::AppearanceCheck::new(doc)).check(doc, dict, rect)
     } else {
         cover::SquareAppearance::Absent
     };
     match appearance {
         cover::SquareAppearance::Absent => {
             let fill_alpha = annot_alpha(doc, dict, b"ca").or_else(|| annot_alpha(doc, dict, b"CA")).unwrap_or(1.0);
-            fallback_ic(fill_alpha).map(|rgb| SquareCover::from_colors([rgb]))
+            fallback_ic(fill_alpha).map(SquareCover::Color)
         }
         cover::SquareAppearance::Transparent => None,
-        cover::SquareAppearance::Painted(rgbs) => Some(SquareCover::from_colors(rgbs)),
+        cover::SquareAppearance::Painted(streams) => Some(SquareCover::Painted(streams)),
         cover::SquareAppearance::UnknownOpaque => Some(SquareCover::Unknown),
     }
 }

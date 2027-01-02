@@ -1934,6 +1934,217 @@ fn square_absent_or_null_ap_falls_back_while_malformed_ap_fails_closed() {
     }
 }
 
+/// Thick opaque unmodeled strokes (diagonal lines, wide stroked rectangles) in a `/Square`
+/// appearance stream must not fail open behind a light fill, while thin 1pt borders and
+/// translucent strokes stay unflagged.
+#[test]
+fn square_thick_unmodeled_stroke_over_light_fill_is_flagged() {
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 105 40]";
+    let form_with_gs = "/Type /XObject /Subtype /Form /BBox [0 0 105 40] /Resources << /ExtGState << /GS0 << /CA 0.3 >> >> >>";
+
+    // Light-gray fill plus thick opaque black diagonal stroke must flag `CoveredText` with or
+    // without `/IC`, and a thick white diagonal stroke must flag `HiddenUnderWhite`.
+    for (ic, stream, expected) in [
+        ("", b"0.85 g 0 0 105 40 re f\n0 G 100 w 0 0 m 105 40 l S\n".as_slice(), FindingKind::CoveredText),
+        ("/IC [0.85 0.85 0.85]", b"0.85 g 0 0 105 40 re f\n0 G 100 w 0 0 m 105 40 l S\n".as_slice(), FindingKind::CoveredText),
+        ("", b"0.85 g 0 0 105 40 re f\n1 G 100 w 0 0 m 105 40 l S\n".as_slice(), FindingKind::HiddenUnderWhite),
+        ("", b"0 G 40 w 0 0 105 40 re S\n".as_slice(), FindingKind::CoveredText),
+    ] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] {ic} /AP << /N 7 0 R >> >>");
+        let findings = audit_square_annot(&annot, &[], Some((stream, form)));
+        assert_eq!(findings.len(), 1, "{ic}: {findings:?}");
+        assert_eq!(findings[0].kind, expected);
+        assert_eq!(findings[0].covered_text, "SECRET");
+    }
+
+    // Thin 1pt diagonal stroke and translucent thick diagonal stroke stay unflagged.
+    let annot = "<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /AP << /N 7 0 R >> >>";
+    let thin = audit_square_annot(annot, &[], Some((b"0.85 g 0 0 105 40 re f\n0 G 1 w 0 0 m 105 40 l S\n", form)));
+    assert!(thin.is_empty(), "thin diagonal stroke must not flag: {thin:?}");
+    let translucent = audit_square_annot(annot, &[], Some((b"/GS0 gs 0 G 100 w 0 0 m 105 40 l S\n", form_with_gs)));
+    assert!(translucent.is_empty(), "translucent thick diagonal stroke must not flag: {translucent:?}");
+}
+
+/// Curved-fill `/Square` appearances (such as cloudy borders) keep their painted fill colour so
+/// light-gray fills stay readable, white fills report `HiddenUnderWhite`, and black fills still
+/// report `CoveredText`.
+#[test]
+fn square_cloudy_curved_fill_keeps_its_colour() {
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 105 40]";
+    let cloud = "10 0 m 50 -5 90 5 100 20 c 90 35 50 45 10 40 c 0 20 l h";
+
+    // Light-gray curved fill (with or without a 1pt black border) over black text is readable.
+    for ops in [format!("0.85 g {cloud} f\n"), format!("0.85 g 0 G 1 w {cloud} B\n")] {
+        let annot = "<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0.85 0.85 0.85] /AP << /N 7 0 R >> >>";
+        let findings = audit_square_annot(annot, &[], Some((ops.as_bytes(), form)));
+        assert!(findings.is_empty(), "light-gray cloudy fill must not flag: {ops}: {findings:?}");
+    }
+
+    // White curved fill (with or without a 1pt black border) reports `HiddenUnderWhite`.
+    for ops in [format!("1 g {cloud} f\n"), format!("1 g 0 G 1 w {cloud} B\n")] {
+        let annot = "<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [1 1 1] /AP << /N 7 0 R >> >>";
+        let findings = audit_square_annot(annot, &[], Some((ops.as_bytes(), form)));
+        assert_eq!(findings.len(), 1, "{ops}: {findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::HiddenUnderWhite);
+    }
+
+    // Dark curved fill still flags `CoveredText` even when `/IC` is light or absent.
+    for ic in ["", "/IC [0.85 0.85 0.85]"] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] {ic} /AP << /N 7 0 R >> >>");
+        let ops = format!("0 g {cloud} f\n");
+        let findings = audit_square_annot(&annot, &[], Some((ops.as_bytes(), form)));
+        assert_eq!(findings.len(), 1, "{ic}: {findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    }
+}
+
+/// An indirect `/AP` or `/AP /N` pointing to a corrupt/unloadable object fails closed instead of
+/// falling back to `/ca`, while a reference to a genuinely undefined object still resolves to
+/// null and falls back.
+#[test]
+fn square_unloadable_ap_or_n_reference_fails_closed() {
+    let build_doc = |annot: &str, corrupt_obj: Option<&str>| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n");
+        b.add(FONT);
+        b.add(annot);
+        if let Some(obj) = corrupt_obj {
+            b.add(obj);
+        }
+        open(b.build())
+    };
+
+    let corrupt = "<< >>\nstream\nunterminated";
+    for ap in ["/AP 7 0 R", "/AP << /N 7 0 R >>"] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.3 {ap} >>");
+        let doc = build_doc(&annot, Some(corrupt));
+        assert!(doc.try_get(7).is_err(), "fixture object 7 must fail to load for {ap}");
+        let findings = audit_redactions(&doc).expect("audit must run");
+        assert_eq!(findings.len(), 1, "corrupt {ap} must fail closed: {findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    }
+
+    for ap in ["/AP 99 0 R", "/AP << /N 99 0 R >>"] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.3 {ap} >>");
+        let doc = build_doc(&annot, None);
+        let findings = audit_redactions(&doc).expect("audit must run");
+        assert!(findings.is_empty(), "undefined {ap} resolves to null and falls back to /ca 0.3: {findings:?}");
+    }
+}
+
+/// `/Square` appearance streams preserve page-space rectangle geometry (`/Matrix` + `/BBox` ->
+/// `/Rect`), respect paint order so later exact fills occlude earlier ones, ignore thin
+/// axis-aligned border lines, and fail closed safely when `/BBox` is missing or degenerate.
+#[test]
+fn square_appearance_preserves_geometry_paint_order_and_ignores_thin_strokes() {
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 105 40]";
+    let annot = "<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /AP << /N 7 0 R >> >>";
+
+    // Paint order: black overwritten by light gray is readable; black overwritten by white is
+    // `HiddenUnderWhite`.
+    let over_gray = audit_square_annot(annot, &[], Some((b"0 g 0 0 105 40 re f\n0.85 g 0 0 105 40 re f\n", form)));
+    assert!(over_gray.is_empty(), "later light-gray fill occludes earlier black fill: {over_gray:?}");
+    let over_white = audit_square_annot(annot, &[], Some((b"0 g 0 0 105 40 re f\n1 g 0 0 105 40 re f\n", form)));
+    assert_eq!(over_white.len(), 1, "{over_white:?}");
+    assert_eq!(over_white[0].kind, FindingKind::HiddenUnderWhite);
+
+    // Thin 1pt axis-aligned strokes (along the bottom edge or across the middle) do not cover
+    // 24pt text.
+    for stroke in [b"0 G 1 w 0 0 m 105 0 l S\n".as_slice(), b"0 G 1 w 0 20 m 105 20 l S\n".as_slice()] {
+        let findings = audit_square_annot(annot, &[], Some((stroke, form)));
+        assert!(findings.is_empty(), "thin axis-aligned stroke must not cover text: {findings:?}");
+    }
+
+    // Geometry: a dark fill restricted to the left margin of `/Rect` does not cover text placed on
+    // the right, whereas one mapped over the text (including through `/Matrix` + `/BBox`) does.
+    let audit_at = |stream: &[u8], form_dict: &str| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(b"BT /F1 24 Tf 150 700 Td (SECRET) Tj ET\n");
+        b.add(FONT);
+        b.add("<< /Type /Annot /Subtype /Square /Rect [95 685 260 725] /AP << /N 7 0 R >> >>");
+        b.add_stream_with(stream, form_dict);
+        audit_redactions(&open(b.build())).expect("audit must run")
+    };
+    let left_only = audit_at(b"0 g 0 0 30 40 re f\n", "/Type /XObject /Subtype /Form /BBox [0 0 165 40]");
+    assert!(left_only.is_empty(), "dark fill away from text must not flag: {left_only:?}");
+    let mapped = audit_at(b"0 g 0 0 10 10 re f\n", "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Matrix [2 0 0 2 10 20]");
+    assert_eq!(mapped.len(), 1, "scaled /Matrix + /BBox maps cover onto text: {mapped:?}");
+    assert_eq!(mapped[0].kind, FindingKind::CoveredText);
+
+    // Missing or degenerate `/BBox`: empty stream stays transparent; opaque paint fails closed
+    // cleanly without NaN.
+    for bad_form in ["/Type /XObject /Subtype /Form", "/Type /XObject /Subtype /Form /BBox [0 0 0 0]"] {
+        let empty = audit_square_annot(annot, &[], Some((b"", bad_form)));
+        assert!(empty.is_empty(), "empty stream with {bad_form} stays transparent: {empty:?}");
+        let opaque = audit_square_annot(annot, &[], Some((b"0 g 0 0 105 40 re f\n", bad_form)));
+        assert_eq!(opaque.len(), 1, "opaque stream with {bad_form} must fail closed: {opaque:?}");
+        assert_eq!(opaque[0].kind, FindingKind::CoveredText);
+        assert!(opaque[0].rect.iter().all(|v| v.is_finite()));
+    }
+}
+
+/// A `/Square` whose appearance paints both white and dark colours must report the same
+/// `FindingKind` whether copying is allowed or withheld and regardless of line order, and must
+/// not let a whitespace-only line flip a white-only finding to `CoveredText`.
+#[test]
+fn square_finding_kind_is_independent_of_copy_permission_and_line_order() {
+    let audit_encrypted = |content: &[u8], ap_stream: &[u8]| -> (Vec<AuditFinding>, Vec<AuditFinding>) {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(content);
+        b.add(FONT);
+        b.add("<< /Type /Annot /Subtype /Square /Rect [95 650 220 725] /AP << /N 7 0 R >> >>");
+        b.add_stream_with(ap_stream, "/Type /XObject /Subtype /Form /BBox [0 0 125 75]");
+        let mut doc = open(b.build());
+        doc.set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions: -1 ^ 0b1_0000,
+            encrypt_metadata: true,
+            seed: [9; 32],
+        })
+        .expect("encrypt");
+        let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).expect("save"));
+        let withheld = audit_redactions(&Document::open_with_password(bytes.clone(), None).expect("open user")).expect("audit user");
+        let allowed = audit_redactions(&Document::open_with_password(bytes, Some("owner")).expect("open owner")).expect("audit owner");
+        (withheld, allowed)
+    };
+
+    // White covers top half (y 688..725), black covers bottom half (y 650..688).
+    let split_ap = b"1 g 0 38 125 37 re f\n0 g 0 0 125 38 re f\n";
+    let mid_then_dark = b"BT /F1 24 Tf 0.5 g 100 700 Td (MID) Tj ET\nBT /F1 24 Tf 0 g 100 660 Td (DARK) Tj ET\n";
+    let dark_then_mid = b"BT /F1 24 Tf 0 g 100 660 Td (DARK) Tj ET\nBT /F1 24 Tf 0.5 g 100 700 Td (MID) Tj ET\n";
+    for content in [&mid_then_dark[..], &dark_then_mid[..]] {
+        let (withheld, allowed) = audit_encrypted(content, split_ap);
+        assert_eq!(withheld.len(), 1, "{withheld:?}");
+        assert_eq!(allowed.len(), 1, "{allowed:?}");
+        assert_eq!(withheld[0].kind, FindingKind::CoveredText);
+        assert_eq!(allowed[0].kind, FindingKind::CoveredText);
+        assert_eq!(withheld[0].covered_text, "");
+        assert!(allowed[0].covered_text.contains("DARK"), "{:?}", allowed[0].covered_text);
+    }
+
+    // Whitespace-only line under the black half + visible text under the white half: must report
+    // `HiddenUnderWhite` in both permission modes.
+    let blank_dark_white_text = b"BT /F1 24 Tf 0 g 100 660 Td (   ) Tj ET\nBT /F1 24 Tf 0 g 100 700 Td (SECRET) Tj ET\n";
+    let (withheld, allowed) = audit_encrypted(blank_dark_white_text, split_ap);
+    assert_eq!(withheld.len(), 1, "{withheld:?}");
+    assert_eq!(allowed.len(), 1, "{allowed:?}");
+    assert_eq!(withheld[0].kind, FindingKind::HiddenUnderWhite);
+    assert_eq!(allowed[0].kind, FindingKind::HiddenUnderWhite);
+    assert_eq!(withheld[0].covered_text, "");
+    assert_eq!(allowed[0].covered_text, "SECRET");
+}
+
 /// `sc`/`scn` in an ICC-based, CIE-based or Separation space paints a dark cover after a light
 /// fill; so does a space that is not read, which must not keep the light colour.
 #[test]
