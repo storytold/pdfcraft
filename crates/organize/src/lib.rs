@@ -23,6 +23,7 @@ mod import;
 mod labels;
 mod outline;
 mod outline_io;
+mod parts;
 mod pdfx;
 mod prune;
 mod scale;
@@ -290,8 +291,14 @@ pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organiz
     if keep.is_empty() {
         return Err(OrganizeError::WouldRemoveAllPages);
     }
+    // Read before anything changes: a part tree that cannot be kept true refuses the deletion.
+    let parts = parts::plan(doc, &all, indices)?;
     rebuild(doc, &keep)?;
     labels::drop_deleted_pages(doc, indices)?;
+    // Document parts span the pages they have left; one with none goes (ISO 32000-2 §14.12).
+    if let Some(parts) = parts {
+        parts.apply(doc, &keep)?;
+    }
     // The deleted pages go for good: bookmarks, links and widgets that still point at one would
     // otherwise keep it, with its content, in the saved file. Their form widgets leave the form,
     // and bookmarks and links that went to them lose that destination.

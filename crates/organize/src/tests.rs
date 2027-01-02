@@ -5,6 +5,7 @@ use pdfcraft_cos::{Document, Object, SaveOptions, write_full, write_incremental}
 use super::*;
 
 mod combine_tags;
+mod document_parts;
 
 #[test]
 fn page_rotation_resolves_inheritance_overrides_and_missing_pages() {
@@ -5384,6 +5385,12 @@ fn assert_document_parts_and_namespaces_kept(doc: &Document, what: &str) {
     assert_eq!(part.name(b"Type"), Some(&b"DPart"[..]), "{what}");
     assert!(part.get(b"Start").is_some(), "{what}: /Start dropped");
     assert!(part.get(b"End").is_some(), "{what}: /End dropped");
+    assert_structure_namespaces_kept(doc, what);
+}
+
+fn assert_structure_namespaces_kept(doc: &Document, what: &str) {
+    let catalog = doc.get(doc.root().unwrap());
+    let catalog = catalog.as_dict().unwrap();
     let tree = doc.resolve(catalog.get(b"StructTreeRoot").unwrap_or_else(|| panic!("{what}: /StructTreeRoot dropped")));
     let namespaces = doc.resolve(tree.as_dict().unwrap().get(b"Namespaces").unwrap_or_else(|| panic!("{what}: /Namespaces dropped")));
     let namespace = doc.resolve(&namespaces.as_array().unwrap()[0]);
@@ -5403,8 +5410,8 @@ fn page_edits_keep_document_parts_and_structure_namespaces() {
         ("insert blank", |d| {
             let _ = insert_blank_page(d, 0, 100.0, 100.0).unwrap();
         }),
-        // The part's start page goes: the keys stay, the page reference is the part's to repair.
-        ("delete", |d| delete_pages(d, &[0]).unwrap()),
+        // A page outside the part goes: the part is as it was.
+        ("delete", |d| delete_pages(d, &[1]).unwrap()),
     ];
     for (what, edit) in edits {
         let mut doc = with_document_parts_and_namespaces();
@@ -5418,6 +5425,17 @@ fn page_edits_keep_document_parts_and_structure_namespaces() {
             &format!("{what}, incremental save"),
         );
         assert_document_parts_and_namespaces_kept(&open(write_full(&doc, &SaveOptions::default()).unwrap()), &format!("{what}, full save"));
+    }
+
+    // The part's only page goes: the part goes with it instead of naming a page that is gone
+    // (`tests/document_parts.rs` has the ranges), and the structure namespaces and version stay.
+    let mut doc = open(write_full(&with_document_parts_and_namespaces(), &SaveOptions::default()).unwrap());
+    delete_pages(&mut doc, &[0]).unwrap();
+    let saves = [("in memory", doc.clone()), ("incremental save", save_and_reopen(&doc)), ("full save", full_roundtrip(&doc))];
+    for (how, saved) in saves {
+        let what = format!("delete the part's only page, {how}");
+        assert!(!saved.get(saved.root().unwrap()).as_dict().unwrap().contains(b"DPartRoot"), "{what}: a tree with no part is not written");
+        assert_structure_namespaces_kept(&saved, &what);
     }
 }
 
