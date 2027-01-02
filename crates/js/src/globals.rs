@@ -258,6 +258,25 @@ fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(JsValue::undefined())
 }
 
+/// Return a new [display time, effect name, effect duration] array on every call.
+fn get_page_transition(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let given = arg(args, 0);
+    let page = match given.as_object().filter(|o| !o.is_array() && !o.is_callable()) {
+        Some(o) => o.get(js_string!("nPage"), ctx)?,
+        None => given,
+    };
+    let n = if page.is_undefined() { 0.0 } else { page.as_number().unwrap_or(f64::NAN) };
+    let values = {
+        let h = host(ctx)?.borrow();
+        if n.fract() != 0.0 || n < 0.0 || n >= h.doc.num_pages as f64 {
+            return Err(error("getPageTransition needs a page index in this document"));
+        }
+        let t = h.doc.page_transitions.get(&(n as usize));
+        [JsValue::from(t.and_then(|t| t.display).unwrap_or(-1.0)), s(t.map_or("", |t| &t.effect)), JsValue::from(t.map_or(1.0, |t| t.duration))]
+    };
+    Ok(JsArray::from_iter(values, ctx).into())
+}
+
 /// Return a page box in Acrobat's rotated-user-space order: left, top, right, bottom.
 fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let name = arg(args, 0);
@@ -581,7 +600,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -590,6 +609,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
+        ("getPageTransition", 1, NativeFunction::from_fn_ptr(get_page_transition)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),

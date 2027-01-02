@@ -8145,6 +8145,44 @@ fn inactive_xfa_and_ordinary_pdfs_keep_document_helpers_and_alerts() {
 }
 
 #[test]
+fn js_page_transition_follows_the_rendered_direction() {
+    for (style, direction, expected) in [("Wipe", "90.0", "WipeRight"), ("Wipe", "315", "WipeDownRight"), ("Fly", "315", "FlyIn")] {
+        let pdf = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /Trans << /S /{style} /Di {direction} >> >>"),
+        ]);
+        let mut s = Session::new();
+        let id = s.open("transition.pdf", None, Arc::new(pdf), None).unwrap();
+        let out = s.run_javascript(id, "getPageTransition(0)[1]", None).unwrap();
+        assert_eq!(out.result.as_deref(), Some(expected), "{out:?}");
+    }
+}
+
+#[test]
+fn js_page_transition_follows_the_pages_timing_and_undo() {
+    let (mut s, id) = session_with(3);
+    let mut wipe = Transition::new("Wipe");
+    wipe.direction = Some(270);
+    wipe.duration = 0.5;
+    let spec = TransitionSpec { transition: Some(wipe), display: Some(4.5) };
+    s.apply(id, Edit::SetTransition { pages: vec![1], spec }).unwrap();
+    let timed = TransitionSpec { transition: None, display: Some(3.0) };
+    s.apply(id, Edit::SetTransition { pages: vec![2], spec: timed }).unwrap();
+    let read = |s: &mut Session| {
+        let out = s.run_javascript(id, "var t = this.getPageTransition(1); t[1] = 'changed'; JSON.stringify([getPageTransition(), getPageTransition({nPage:1}), getPageTransition(2)])", None).unwrap();
+        assert_eq!(out.error, None);
+        out.result.unwrap()
+    };
+    assert_eq!(read(&mut s), r#"[[-1,"",1],[4.5,"WipeDown",0.5],[3,"",1]]"#);
+    s.undo(id).unwrap();
+    assert_eq!(read(&mut s), r#"[[-1,"",1],[4.5,"WipeDown",0.5],[-1,"",1]]"#);
+    for page in ["-1", "1.5", "numPages", "NaN"] {
+        assert!(s.run_javascript(id, &format!("getPageTransition({page})"), None).unwrap().error.is_some());
+    }
+}
+
+#[test]
 /// Read inherited page boxes without dirtying the document and reject invalid box/page requests.
 fn js_get_page_box_reads_effective_boxes_without_editing_the_document() {
     let (mut s, id) = session_with(1);

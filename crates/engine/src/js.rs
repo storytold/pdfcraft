@@ -581,6 +581,9 @@ impl JsRunner {
             info: info(cos),
             page_boxes: pdfcraft_organize::page_boxes(cos).unwrap_or_default(),
             page_rotations: pages.iter().map(|page| page.rotation(cos)).collect(),
+            page_transitions: std::sync::Arc::new(
+                pages.iter().enumerate().filter_map(|(i, p)| page_transition(cos, &p.dict).map(|t| (i, t))).collect(),
+            ),
             xfa,
             templates,
             zoom: 100.0,
@@ -647,6 +650,50 @@ fn last_highlight(requests: &[Request]) -> Option<bool> {
         Request::Highlight(on) => Some(*on),
         _ => None,
     })
+}
+
+/// ISO 32000-2 §12.4.4. Read the same page dictionaries as getPageBox, including
+/// between edits of a batch, before the document has been inspected again.
+fn page_transition(doc: &pdfcraft_cos::Document, page: &pdfcraft_cos::Dict) -> Option<pdfcraft_js::PageTransition> {
+    use pdfcraft_render::TransitionStyle as Style;
+
+    let seconds = |value: &pdfcraft_cos::Object| doc.resolve(value).as_f64().filter(|s| s.is_finite() && *s >= 0.0);
+    let display = page.get(b"Dur").and_then(seconds);
+    let trans = page.get(b"Trans").map(|o| doc.resolve(o));
+    let Some(t) = trans.as_ref().and_then(|o| o.as_dict()) else {
+        return display.map(|_| pdfcraft_js::PageTransition { display, effect: String::new(), duration: 1.0 });
+    };
+    let duration = t.get(b"D").and_then(seconds).unwrap_or(1.0);
+    let style = t.get(b"S").map(|o| doc.resolve(o));
+    let style = style.as_ref().and_then(|o| o.as_name()).and_then(|s| std::str::from_utf8(s).ok()).map_or(Style::Replace, Style::from_name);
+    let is = |key: &[u8], name: &[u8]| t.get(key).is_some_and(|o| doc.resolve(o).as_name() == Some(name));
+    let axis = if is(b"Dm", b"V") { "Vertical" } else { "Horizontal" };
+    let motion = if is(b"M", b"O") { "Out" } else { "In" };
+    // Match the renderer: only integer directions are read, and a
+    // diagonal Fly uses the directionless effect.
+    let direction = match t.get(b"Di").and_then(|o| match *doc.resolve(o) {
+        pdfcraft_cos::Object::Int(n) => Some(n),
+        _ => None,
+    }) {
+        Some(90) => "Up",
+        Some(180) => "Left",
+        Some(270) => "Down",
+        Some(315) if matches!(style, Style::Glitter | Style::Wipe) => "DownRight",
+        Some(315) if style == Style::Fly => "",
+        _ if style == Style::Fly && is(b"Di", b"None") => "",
+        _ => "Right",
+    };
+    // The script API uses a single viewer effect name, including its direction.
+    let effect = match style {
+        Style::Replace => String::new(),
+        Style::Split => format!("Split{axis}{motion}"),
+        Style::Blinds => format!("Blinds{axis}"),
+        Style::Box => format!("Box{motion}"),
+        Style::Fly => format!("Fly{motion}{direction}"),
+        Style::Dissolve | Style::Fade => style.name().into(),
+        _ => format!("{}{direction}", style.name()),
+    };
+    Some(pdfcraft_js::PageTransition { display, effect, duration })
 }
 
 /// The Info dictionary as `this.info` keys (lower-case).

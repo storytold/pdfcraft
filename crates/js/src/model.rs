@@ -166,6 +166,14 @@ impl Event {
     }
 }
 
+/// The page's automatic advance time and transition effect, in seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageTransition {
+    pub display: Option<f64>,
+    pub effect: String,
+    pub duration: f64,
+}
+
 /// About the document, for `this.numPages`, `this.info` and the like.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DocInfo {
@@ -183,6 +191,8 @@ pub struct DocInfo {
     pub page_boxes: Vec<[[f64; 4]; 5]>,
     /// Clockwise page rotations, normalized to 0, 90, 180 or 270 degrees.
     pub page_rotations: Vec<i64>,
+    /// Only pages with a transition or automatic advance, shared across field events.
+    pub page_transitions: std::sync::Arc<std::collections::BTreeMap<usize, PageTransition>>,
     /// The document has an XFA form, so scripts see `xfa_installed`.
     pub xfa: bool,
     /// The page templates, with whether each is hidden (`this.templates`, #1429).
