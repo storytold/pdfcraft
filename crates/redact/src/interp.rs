@@ -374,6 +374,24 @@ impl<'a> Scope<'a> {
             .map(|(i, _)| i)
             .collect()
     }
+
+    /// The regions a glyph is under whose box is `glyph` in text space, placed by `trm`. A Type 3
+    /// glyph paints where its whole font matrix puts it: its box moved by the matrix's skew and
+    /// translation. That box, the unmoved one and their union each get their own overlap
+    /// threshold, which is set by the box's size: a narrow glyph's own box can be hit where the
+    /// union's larger threshold would let a mark pass.
+    fn box_rects(&self, gs: &Gs, trm: &Matrix, glyph: [f64; 4]) -> Vec<usize> {
+        let origin = trm.apply(0.0, 0.0);
+        let metrics = trm.bbox(glyph);
+        let mut rects = self.glyph_rects(metrics, origin);
+        if let Some(moved) = gs.glyph_shift.map(|g| g.then(trm).bbox(glyph)) {
+            rects.extend(self.glyph_rects(moved, origin));
+            rects.extend(self.glyph_rects(union(metrics, moved), origin));
+            rects.sort_unstable();
+            rects.dedup();
+        }
+        rects
+    }
 }
 
 pub(crate) fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
@@ -1081,7 +1099,10 @@ impl Walk {
         {
             self.out.dropped_codes = true;
         }
-        let (new_items, removed) = show(scope, &self.gs, &mut self.tm, &items);
+        let (new_items, removed, beside) = show(scope, &self.gs, &mut self.tm, &items);
+        if scope.mode == Mode::Apply {
+            scope.report.glyphs_beside_marks += beside;
+        }
         if (4..=7).contains(&mode) {
             self.clip_removed |= removed > 0 && !self.gs.font.type3;
             self.clip_kept |= !self.gs.font.type3 && shows_an_outline(&self.gs.font, &new_items);
@@ -1214,9 +1235,21 @@ fn clean_replacements(
     }
 }
 
-/// Lay out a shown string (or `TJ` array) glyph by glyph, advancing `tm`. Returns the `TJ`
-/// items with the glyphs under a region replaced by displacements, and how many were removed.
-/// In apply mode the runs removed under each region are also handed to `scope.removed`.
+/// The box around `a` and `b`.
+fn union(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// The glyph box a mark is measured against, across the line: the font's descent to ascent,
+/// scaled down to one em when it is taller. A font's ascent and descent include the gap between
+/// lines, so with lines set solid (spacing = font size) each line's box would reach a few points
+/// into the marks on the next line and lose glyphs nobody marked. One em is also the box text
+/// selection uses, so a mark made from a selection covers its own line only.
+fn em_box(descent: f64, ascent: f64) -> (f64, f64) {
+    let h = ascent - descent;
+    if h > 1.0 { (descent / h, ascent / h) } else { (descent, ascent) }
+}
+
 /// Whether the strings of a show's `items` hold a glyph that can have an outline: one whose text isn't known, or is
 /// something other than white space. A space adds nothing to a text clip, so a clipping show that keeps only spaces
 /// keeps no clip, and the text object still needs its empty one (#10307).
@@ -1230,13 +1263,20 @@ fn shows_an_outline(font: &Metrics, items: &[Object]) -> bool {
     })
 }
 
-fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (Vec<Object>, usize) {
+/// Lay out a shown string (or `TJ` array) glyph by glyph, advancing `tm`. Returns the `TJ`
+/// items with the glyphs under a region replaced by displacements, how many were removed, and
+/// how many were kept although their full font box reaches a region (see [`em_box`]).
+/// In apply mode the runs removed under each region are also handed to `scope.removed`.
+fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (Vec<Object>, usize, usize) {
     let f = &gs.font;
     let size = gs.size;
+    // Keeping an area asks what is certainly inside it, so there the full font box decides.
+    let (descent, ascent) = if scope.keep.is_some() { (f.descent, f.ascent) } else { em_box(f.descent, f.ascent) };
     let mut out: Vec<Object> = Vec::new();
     let mut removed = 0;
     scope.shown += 1;
     let op = scope.shown;
+    let mut beside = 0;
     let push_num = |out: &mut Vec<Object>, v: f64| {
         if v == 0.0 {
             return;
@@ -1260,11 +1300,8 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (V
                     let spacing = gs.char_spacing + if f.is_space(code, len) { gs.word_spacing } else { 0.0 };
                     let trm = Matrix([size * gs.scale, 0.0, 0.0, size, 0.0, gs.rise]).then(tm).then(&gs.ctm);
                     let metrics = trm.bbox([0.0, f.descent, w0, f.ascent]);
-                    // A Type 3 glyph paints where its whole font matrix puts it: the metrics' box moved
-                    // by the matrix's skew and translation. The union covers both positions, and the
-                    // moved box is kept on its own so it can be tested separately.
-                    let type3 = gs.glyph_shift.map(|g| g.then(&trm).bbox([0.0, f.descent, w0, f.ascent]));
-                    let b = type3.map_or(metrics, |p| [metrics[0].min(p[0]), metrics[1].min(p[1]), metrics[2].max(p[2]), metrics[3].max(p[3])]);
+                    // A Type 3 glyph paints where its whole font matrix puts it (see [`Scope::box_rects`]).
+                    let b = gs.glyph_shift.map_or(metrics, |g| union(metrics, g.then(&trm).bbox([0.0, f.descent, w0, f.ascent])));
                     let origin = trm.apply(0.0, 0.0);
                     let advance = w0 * size + spacing;
                     let mut rects = Vec::new();
@@ -1275,14 +1312,10 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (V
                             matches!(gs.render_mode, 3 | 7) || !(overlaps(page, b, 0.0) || degenerate)
                         }
                         None => {
-                            // The union box, the metrics box and the moved Type 3 box each get their own overlap
-                            // threshold, which is set by the box's size: a narrow glyph's own box can be hit where the
-                            // union's larger threshold would let a mark pass.
-                            rects = scope.glyph_rects(b, origin);
-                            rects.extend(scope.glyph_rects(metrics, origin));
-                            rects.extend(type3.into_iter().flat_map(|p| scope.glyph_rects(p, origin)));
-                            rects.sort_unstable();
-                            rects.dedup();
+                            rects = scope.box_rects(gs, &trm, [0.0, descent, w0, ascent]);
+                            if rects.is_empty() && !scope.box_rects(gs, &trm, [0.0, f.descent, w0, f.ascent]).is_empty() {
+                                beside += 1;
+                            }
                             !rects.is_empty()
                         }
                     };
@@ -1365,7 +1398,7 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (V
             }
         }
     }
-    (out, removed)
+    (out, removed, beside)
 }
 
 /// The content of form `s` (named `name`, object `r`) for [`xobject`], or what `xobject` returns
