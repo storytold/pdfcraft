@@ -1628,49 +1628,58 @@ pub(crate) fn on_changes(
 ) -> Result<(), String> {
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
     let mut ran_exits = Vec::new();
-    // Each field's value once its scripts have run, for a later mention of the same field.
-    let mut done: HashMap<String, Vec<String>> = HashMap::new();
-    for name in names {
-        let som = r.by_som().iter().find(|(_, f)| *f == name).map(|(s, _)| s.clone());
-        let Some(som) = som else { continue };
-        let value = r.fields().get(name).map(|f| f.value.join("\n")).unwrap_or_default();
-        let clicked = r.clicked(name, &som, done.get(name).or_else(|| before.get(name)));
-        let steps: &[&str] = if clicked.is_some() { &TOGGLE_ORDER } else { &["change"] };
-        // A radio group's button now on runs each activity's scripts after the group's, and
-        // its exit scripts before the group's, as when leaving it.
-        let button = clicked.as_deref().filter(|b| *b != som);
-        let since = r.run.instances_removed.len() + r.pending_removals.len();
-        for activity in steps.iter().copied() {
-            for at in [Some(som.as_str()), button].into_iter().flatten() {
-                let Some(at) = r.current_target(at, since) else { continue };
-                let events = r.events_of(&at, activity);
-                r.deliver(&at, events, &value)?;
+    // The edited fields' occurrences before any script runs: an earlier field's listener can
+    // remove a row, and a field's generated name then names another row.
+    let soms: Vec<Option<String>> = names.iter().map(|name| r.by_som().iter().find(|(_, f)| *f == name).map(|(s, _)| s.clone())).collect();
+    let batch_since = r.run.instances_removed.len() + r.pending_removals.len();
+    let result = (|| -> Result<(), String> {
+        // Each field's value once its scripts have run, for a later mention of the same field.
+        let mut done: HashMap<String, Vec<String>> = HashMap::new();
+        for (queued, som) in names.iter().zip(soms) {
+            let Some(som) = som.and_then(|som| r.current_target(&som, batch_since)) else { continue };
+            let Some(name) = r.by_som().get(&som).cloned() else { continue };
+            let name = &name;
+            let value = r.fields().get(name).map(|f| f.value.join("\n")).unwrap_or_default();
+            let clicked = r.clicked(name, &som, done.get(queued).or_else(|| before.get(queued)));
+            let steps: &[&str] = if clicked.is_some() { &TOGGLE_ORDER } else { &["change"] };
+            // A radio group's button now on runs each activity's scripts after the group's, and
+            // its exit scripts before the group's, as when leaving it.
+            let button = clicked.as_deref().filter(|b| *b != som);
+            let since = r.run.instances_removed.len() + r.pending_removals.len();
+            for activity in steps.iter().copied() {
+                for at in [Some(som.as_str()), button].into_iter().flatten() {
+                    let Some(at) = r.current_target(at, since) else { continue };
+                    let events = r.events_of(&at, activity);
+                    r.deliver(&at, events, &value)?;
+                }
+            }
+            for original in [button, Some(som.as_str())].into_iter().flatten() {
+                if r.exit_of(original, since, &value)? {
+                    ran_exits.push((original.to_owned(), since));
+                }
+            }
+            let Some(at) = r.current_target(&som, since) else { continue };
+            for mut ev in r.events_of(&at, "validate") {
+                let Some(current) = r.current_target(&som, since) else { break };
+                ev.som = current;
+                let Some(o) = r.run(&ev, &value)? else { continue };
+                if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
+                    r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
+                }
+            }
+            if let Some(f) = r.fields().get(name) {
+                done.insert(queued.clone(), f.value.clone());
             }
         }
-        for original in [button, Some(som.as_str())].into_iter().flatten() {
-            if r.exit_of(original, since, &value)? {
-                ran_exits.push((original.to_owned(), since));
-            }
-        }
-        let Some(at) = r.current_target(&som, since) else { continue };
-        for mut ev in r.events_of(&at, "validate") {
-            let Some(current) = r.current_target(&som, since) else { break };
-            ev.som = current;
-            let Some(o) = r.run(&ev, &value)? else { continue };
-            if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
-                r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
-            }
-        }
-        if let Some(f) = r.fields().get(name) {
-            done.insert(name.clone(), f.value.clone());
-        }
-    }
-    r.calculates()?;
-    r.finish()?;
-    // Validation, calculations and layout:ready can still renumber or remove
-    // an exited field. Suppress focus loss only for the surviving occurrence.
+        r.calculates()?;
+        r.finish().map(|_| ())
+    })();
+    // Validation, calculations and layout:ready can still renumber or remove an exited
+    // field. Suppress focus loss only for the surviving occurrence. An exit that ran is
+    // noted even when a later step failed: the edit is kept, and running the exit again on
+    // focus loss would repeat what it wrote and its error.
     exited.extend(ran_exits.into_iter().filter_map(|(som, since)| som_after_removals(&som, run.instances_removed.iter().skip(since))));
-    Ok(())
+    result
 }
 
 /// The form was laid out again outside its scripts (a field's text grew or shrank): its
