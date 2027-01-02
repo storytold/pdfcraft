@@ -199,11 +199,15 @@ impl PdfCraftApp {
             }
         }
         if let Some(dialog) = self.prompts.sanitize
-            && let Some(go) = proceeded(self.dialogs.take_by_id::<StandardPrompt>(dialog))
+            && let Some(result) = self.dialogs.take_by_id::<StandardPrompt>(dialog)
         {
             self.prompts.sanitize = None;
-            if go {
-                crate::redact_ui::finish_sanitize(ctx, self);
+            if let DialogResult::Ok(answer) = result {
+                match answer.choice {
+                    PromptChoice::Proceed => crate::redact_ui::finish_sanitize(ctx, self),
+                    PromptChoice::Alternate => self.open_remove_hidden(),
+                    _ => {}
+                }
             }
         }
         if let Some(dialog) = self.prompts.lock_signatures
