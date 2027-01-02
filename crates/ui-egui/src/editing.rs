@@ -396,7 +396,11 @@ impl PdfCraftApp {
                         view.session.pending_text_open = None;
                     }
                 }
-                let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
+                let message = match &edit {
+                    Edit::MoveObjects { .. } => crate::object_ui::move_error(&e),
+                    Edit::EditTextBlock { .. } | Edit::EditTextLine { .. } => crate::edit_text_ui::text_edit_error(&e),
+                    _ => e.to_string(),
+                };
                 let text = crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &crate::i18n::edit_label(&label)), ("e", &message)]);
                 self.last_edit_refusal = Some(text.clone());
                 self.notify(text);
