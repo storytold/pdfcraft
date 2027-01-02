@@ -649,6 +649,16 @@ fn escaped_letters_of_a_date_format_are_shown_and_not_typed() {
     // An escaped digit is typed or left out like any other digit of a format.
     let century = Format::Date(r"dd.mm.\2\0yy".into());
     assert_eq!(format_value(&century, "15.05.2026"), "15.05.2026");
+    // Digits shown right after a fixed-width field are read apart from it.
+    let after = Format::Date(r"dd mm yyyy\2".into());
+    for typed in ["18 10 2026", "18 10 20262", "18/10/2026"] {
+        assert_eq!(format_value(&after, typed), "18 10 20262", "{typed}");
+    }
+    assert_eq!(format_value(&after, "18 10 20262"), "18 10 20262");
+    let day = Format::Date(r"dd\2 mm yyyy".into());
+    for typed in ["18 10 2026", "182 10 2026"] {
+        assert_eq!(format_value(&day, typed), "182 10 2026", "{typed}");
+    }
     // What is refused stays refused.
     assert!(parse_date("18/10", r"d \de mmmm \de yyyy").is_none());
 }
