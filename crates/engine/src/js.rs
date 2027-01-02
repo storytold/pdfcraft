@@ -816,6 +816,11 @@ impl crate::Document {
         self.editor.as_ref().and_then(|e| pdfcraft_forms::field_action_chains(&e.cos, name).ok()).unwrap_or_default()
     }
 
+    /// Sources in catalog action chains, without running any scripts.
+    pub fn catalog_scripts(&self) -> Option<pdfcraft_forms::CatalogScripts> {
+        pdfcraft_forms::catalog_scripts(&self.editor.as_ref()?.cos)
+    }
+
     /// Document JavaScripts (name, source), in name order.
     pub fn document_scripts(&self) -> Vec<(String, String)> {
         self.editor.as_ref().map(|e| document_scripts(&e.cos)).unwrap_or_default()

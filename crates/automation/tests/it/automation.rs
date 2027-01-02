@@ -11551,6 +11551,43 @@ fn ocr_recognize_files_with_distinct_names_runs_as_before() {
     }
 }
 
+#[test]
+fn the_document_script_inventory_includes_catalog_chains_on_request() {
+    let dir = workdir("catalog-inventory");
+    // A named helper, scripts after a destination and a mixed set of additional actions.
+    let bytes = fixture_with(
+        1,
+        r#"
+        /Names << /JavaScript << /Names [(helper) << /S /JavaScript /JS (1) >>] >> >>
+        /OpenAction << /S /GoTo /D [4 0 R /Fit] /Next [
+            << /S /JavaScript /JS (2) /Next << /S /JavaScript /JS (3) >> >>
+            << /S /JavaScript /JS (4) >> ] >>
+        /AA << /WP << /S /JavaScript /JS (5) >> /DS << /S /JavaScript /JS (6) >>
+            /WC << /S /JavaScript /JS 42 >> >>"#,
+    );
+    std::fs::write(dir.join("actions.pdf"), bytes).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"actions.pdf"}))["doc"].clone();
+    let named = ok(&mut a, "js_document_scripts", json!({"doc":doc}));
+    assert_eq!(named, json!({"scripts":[{"name":"helper","script":"1"}]}));
+    let all = ok(&mut a, "js_document_scripts", json!({"doc":doc,"include_actions":true}));
+    assert_eq!(all["scripts"], named["scripts"]);
+    let list = all["actions"].as_array().expect("catalog actions requested");
+    let opening: Vec<_> = list.iter().filter(|v| v["trigger"] == "Open").map(|v| v["script"].as_str().unwrap()).collect();
+    assert_eq!(opening, ["2", "3", "4"]);
+    assert!(list.iter().any(|v| v["trigger"] == "WillPrint" && v["script"] == "5"));
+    assert!(list.iter().any(|v| v["trigger"] == "DidSave" && v["script"] == "6"));
+    let ids: std::collections::HashSet<_> = list.iter().map(|v| v["location"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), list.len());
+    assert_eq!(all["actions_incomplete"], true, "unreadable close script");
+    let view = fixture_with(1, "/OpenAction [4 0 R /Fit]");
+    std::fs::write(dir.join("view.pdf"), view).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"view.pdf"}))["doc"].clone();
+    let view = ok(&mut a, "js_document_scripts", json!({"doc":doc,"include_actions":true}));
+    assert_eq!(view["actions"], json!([]));
+    assert_eq!(view["actions_incomplete"], false);
+}
+
 /// Field scripts set through the tools validate, calculate and format, and `js_run` reports console
 /// lines, every message with its details, and requests.
 #[test]
