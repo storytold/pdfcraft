@@ -188,6 +188,7 @@ pub(crate) struct DocumentCopyJob {
     pub(crate) pages: Vec<CopyPage>,
     span: Option<crate::canvas::TextSpan>,
     bottoms: Vec<f32>,
+    remove_hyphenation: bool,
     bytes: std::sync::Arc<Vec<u8>>,
     password: Option<std::sync::Arc<str>>,
     /// Where a job run a few pages at a time ([`Self::run`]) goes on: the next page to take, the
@@ -217,6 +218,7 @@ impl DocumentCopyJob {
             pages,
             span: None,
             bottoms,
+            remove_hyphenation: false,
             bytes: doc.bytes.clone(),
             password: doc.password.as_deref().map(std::sync::Arc::from),
             next: 0,
@@ -236,6 +238,11 @@ impl DocumentCopyJob {
         }
         job.span = Some(span);
         job
+    }
+
+    pub(crate) fn with_hyphenation_removed(mut self, remove: bool) -> Self {
+        self.remove_hyphenation = remove;
+        self
     }
 
     /// The document's text in page order, a page per line run, taking the pages in order until
@@ -291,7 +298,7 @@ impl DocumentCopyJob {
             Some(span) => span.on(page, t.glyphs.len()).unwrap_or_default(),
             None => 0..t.glyphs.len(),
         };
-        t.text_above(range, self.bottoms.get(page).copied().unwrap_or(f32::INFINITY))
+        crate::canvas::join_copy_words(t.text_above(range, self.bottoms.get(page).copied().unwrap_or(f32::INFINITY)), self.remove_hyphenation)
     }
 }
 

@@ -372,6 +372,48 @@ fn footer_margin_filters_the_selection_and_both_clipboard_formats() {
     assert_eq!(plain, "Body text");
 }
 
+/// The preference changes Copy's plain text, while the selection and its original hyphens remain
+/// available. It is saved with the other view preferences and can be restored.
+#[test]
+fn remove_copy_hyphenation_joins_only_divided_words() {
+    use egui_kittest::kittest::Queryable;
+
+    let pdf = text_pdf("BT /F1 14 Tf 20 150 Td (re-) Tj 0 -18 Td (construction well-known) Tj 0 -18 Td (value-) Tj 0 -18 Td (42) Tj ET");
+    let clipboard = RecordingClipboard::default();
+    let (mut h, _) = harness_clip(pdf, clipboard.clone(), readable_zoom);
+    assert!(h.state_mut().views[0].select_all());
+    let original = "re-\nconstruction well-known\nvalue-\n42";
+    assert_eq!(h.state().views[0].selected_text().as_deref(), Some(original));
+    assert!(h.execute("edit.copy"));
+    assert_eq!(clipboard.copied().as_deref(), Some(original));
+
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    let label = "Remove line-end hyphenation when copying text";
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label(label).click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.state_mut().views[0].select_all());
+    assert!(h.execute("edit.copy"));
+    let joined = "reconstruction well-known\nvalue-\n42";
+    assert_eq!(clipboard.copied().as_deref(), Some(joined));
+    assert_eq!(h.state().views[0].selected_text().as_deref(), Some(original));
+    assert!(clipboard.writes().last().unwrap().iter().all(|f| f.mime != "text/html"));
+
+    let saved = h.state().settings_snapshot();
+    h.set_option("remove_copy_hyphenation", "false").unwrap();
+    assert!(h.execute("edit.copy"));
+    assert_eq!(clipboard.copied().as_deref(), Some(original));
+    h.state_mut().apply_settings(&saved);
+    crate::support::wait_until(&mut h, "restored page text", |app| app.views[0].glyph_screen_pos(0, 5).is_some() && !app.render_pending());
+    assert!(h.state_mut().views[0].select_all());
+    assert!(h.execute("edit.copy"));
+    assert_eq!(clipboard.copied().as_deref(), Some(joined));
+}
+
 /// When the system clipboard refuses the HTML, Copy still copies the plain text.
 #[test]
 fn selected_text_copy_falls_back_to_plain_text_when_html_is_refused() {

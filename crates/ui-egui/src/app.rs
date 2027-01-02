@@ -408,6 +408,7 @@ impl PdfCraftApp {
             show_signature_badges: true,
             text_links: true,
             selection_footer_percent: 0,
+            remove_copy_hyphenation: false,
             always_default_view: false,
             #[cfg(not(target_arch = "wasm32"))]
             watch,

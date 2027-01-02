@@ -22,6 +22,7 @@ pub(crate) struct AppText<'a> {
     /// The page's size in view space.
     size: (f64, f64),
     bottom: f32,
+    remove_hyphenation: bool,
 }
 
 /// The cutoff in native page view space. Turning the view keeps the same document footer.
@@ -35,6 +36,7 @@ impl<'a> AppText<'a> {
         Self {
             text,
             bottom: selection_bottom(size.1, footer_percent),
+            remove_hyphenation: false,
             rotation: rotation.rem_euclid(360),
             size: (f64::from(size.0), f64::from(size.1)),
         }
@@ -82,6 +84,30 @@ impl<'a> AppText<'a> {
     }
 }
 
+/// Join words divided across a physical line break in a single page's reading-order copy.
+/// Visible hyphens between letters at a line end are ambiguous, so this is opt-in. Soft hyphens
+/// are discretionary. The caller handles page breaks separately, and table columns use their
+/// original cell text.
+pub(crate) fn join_copy_words(text: String, remove: bool) -> String {
+    if !remove {
+        return text;
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        let hyphen = matches!(c, '-' | '\u{2010}' | '\u{ad}');
+        if hyphen
+            && result.chars().next_back().is_some_and(char::is_alphabetic)
+            && chars.as_str().strip_prefix('\n').and_then(|next| next.chars().next()).is_some_and(char::is_alphabetic)
+        {
+            chars.next();
+        } else if c != '\u{ad}' {
+            result.push(c);
+        }
+    }
+    result
+}
+
 impl PageTextSource for AppText<'_> {
     fn glyph_count(&self) -> usize {
         self.text.glyphs.len()
@@ -114,7 +140,7 @@ impl PageTextSource for AppText<'_> {
     }
 
     fn text_of(&self, glyphs: Range<usize>) -> String {
-        self.text.text_above(glyphs, self.bottom)
+        join_copy_words(self.text.text_above(glyphs, self.bottom), self.remove_hyphenation)
     }
 
     fn column_text(&self, glyphs: &[usize]) -> String {
@@ -157,6 +183,13 @@ impl<'a> DocTexts<'a> {
             pages.entry(p).or_insert_with(|| AppText::new(&NO_TEXT, rotation, size(p), footer_percent));
         }
         Self { pages }
+    }
+
+    fn for_copy(mut self, remove_hyphenation: bool) -> Self {
+        for page in self.pages.values_mut() {
+            page.remove_hyphenation = remove_hyphenation;
+        }
+        self
     }
 
     /// Page `page`'s layer, with its mappings to view space.
@@ -402,10 +435,14 @@ impl DocView {
     /// the others, [`DocView::pages_without_text`]). A selection across pages has each page's
     /// part on a line of its own, as Select All of the document does.
     pub fn selected_text(&self) -> Option<String> {
+        self.selected_copy_text(false)
+    }
+
+    pub(crate) fn selected_copy_text(&self, remove_hyphenation: bool) -> Option<String> {
         if self.session.all_text {
-            return Some(self.whole_text(&HashMap::new())).filter(|x| !x.is_empty());
+            return Some(self.whole_text(&HashMap::new(), remove_hyphenation)).filter(|x| !x.is_empty());
         }
-        self.session.text.selection?.text(&self.doc_texts()).filter(|x| !x.is_empty())
+        self.session.text.selection?.text(&self.doc_texts().for_copy(remove_hyphenation)).filter(|x| !x.is_empty())
     }
 
     /// The selection's page, its text layer and the selected glyphs in copy order, for Copy with
@@ -474,12 +511,13 @@ impl DocView {
 
     /// The whole document's text in page order, one page after another on new lines, from the
     /// pages' text read so far and `more` (pages read for this, keyed by page).
-    pub(crate) fn whole_text(&self, more: &HashMap<usize, Arc<PageText>>) -> String {
+    pub(crate) fn whole_text(&self, more: &HashMap<usize, Arc<PageText>>, remove_hyphenation: bool) -> String {
         let mut out = String::new();
         for p in 0..self.page_count {
             let Some(t) = self.session.texts.get(&p).or_else(|| more.get(&p)) else { continue };
             let height = self.page_sizes.get(p).map_or(0.0, |s| s.1);
-            let text = t.text_above(0..t.glyphs.len(), selection_bottom(height, self.session.selection_footer_percent));
+            let text =
+                join_copy_words(t.text_above(0..t.glyphs.len(), selection_bottom(height, self.session.selection_footer_percent)), remove_hyphenation);
             if text.is_empty() {
                 continue;
             }
@@ -647,6 +685,13 @@ pub(super) fn selection_bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_removes_discretionary_hyphens_and_keeps_non_word_breaks() {
+        let source = "ca\u{ad}fé ré\u{2010}\nunion soft\u{ad}\nware\n- item\nvalue-\n42\nend-\n\nNext";
+        assert_eq!(join_copy_words(source.into(), false), source);
+        assert_eq!(join_copy_words(source.into(), true), "café réunion software\n- item\nvalue-\n42\nend-\n\nNext");
+    }
 
     #[test]
     fn footer_margin_keeps_rotated_hits_and_selection_rectangles_with_the_body() {
