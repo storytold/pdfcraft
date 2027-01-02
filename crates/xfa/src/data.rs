@@ -124,6 +124,14 @@ impl DataNode {
         Some(picks_of(n.children.iter().map(|c| c.text.as_str())).collect::<Vec<_>>().join("\n"))
     }
 
+    /// A cleared numeric value is distinct from a missing one. Only the latter
+    /// should let a template amount back into the form or its calculations.
+    pub(crate) fn trimmed_value_at(&self, path: &DataPath, ui: &Ui) -> Option<String> {
+        let value = self.value_at(path)?;
+        let value = value.trim();
+        (*ui == Ui::NumericEdit || !value.is_empty()).then(|| value.to_string())
+    }
+
     /// Whether this node holds a multi-select list's picks: children, all `value` elements.
     pub(crate) fn holds_picks(&self) -> bool {
         !self.children.is_empty() && self.children.iter().all(|c| c.name == "value")

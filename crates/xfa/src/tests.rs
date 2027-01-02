@@ -2470,6 +2470,31 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn clearing_a_bound_number_does_not_restore_the_template_amount() {
+    let xml = one_area_form(r#"layout="tb""#, r##"
+        <field name="amount" id="amount" w="2in" h="20pt"><ui><numericEdit/></ui><value><decimal>125</decimal></value></field>
+        <field name="other" w="2in" h="20pt"><ui><numericEdit/></ui><value><decimal>58</decimal></value></field>
+        <field name="total" access="nonInteractive" w="2in" h="20pt"><ui><numericEdit/></ui><value><decimal>999</decimal></value></field>
+        <draw w="3in" h="20pt"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Due [<span xfa:embed="#amount"/>]</p></body></exData></value></draw>"##)
+        .replace("</xdp:xdp>", r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><amount/><total/></form></xfa:data></xfa:datasets></xdp:xdp>"#);
+    let form = layout_xml(&xml).unwrap();
+    let w = widgets(&form.pages[0]);
+    let value = |name| w.iter().find(|f| f.name == name).unwrap().value.as_deref();
+    assert_eq!(value("amount"), Some(""));
+    assert_eq!(value("other"), Some("58"));
+    assert_eq!(texts(&form.pages[0]), ["Due []"]);
+    let (tpl, _) = parse(&xml).unwrap();
+    let data = parse_datasets(&xml).unwrap();
+    let mut live = form_tree(&tpl, None, &Overrides::default());
+    let path = "form[0].amount[0]";
+    assert_eq!(node_at(&live.root, path).unwrap().value, "125");
+    assert_eq!(crate::refresh_value(&mut live, &tpl, Some(&data), path), Some(true));
+    assert!(node_at(&live.root, path).unwrap().value.is_empty());
+    let loaded = form_tree(&tpl, Some(&data), &Overrides::default());
+    assert!(node_at(&loaded.root, path).unwrap().value.is_empty());
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));
