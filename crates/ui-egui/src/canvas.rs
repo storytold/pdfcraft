@@ -50,6 +50,7 @@ pub mod rulers;
 pub mod scroll_speed;
 mod selection;
 pub(super) mod signature_drag;
+mod writing_guides;
 mod xform;
 mod zoom;
 pub(super) mod zoom_snap;
@@ -1182,6 +1183,7 @@ struct PageBodyCx<'a> {
     text_links: bool,
     /// Preferences: the validation marks over signed signatures (#4221).
     signature_badges: bool,
+    show_writing_guides: bool,
     /// No dialog, close prompt or palette over the pages.
     unobstructed: bool,
     /// Every page's size in view space, unturned by the view (`DocView::page_sizes`).
@@ -1789,6 +1791,12 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     let view = body.rect.intersect(ui.clip_rect());
     let pointer = model_pointer(ui, session, cx, view);
     for (page, xf, page_tabs) in &tabs {
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(body.rect));
+
+        if cx.show_writing_guides {
+            writing_guides::paint(ui, &painter, xf, 24.0, 0.30);
+        }
+
         let mut overlays = PageOverlays::new(*page, *xf, cx.doc, page_tabs, &session.compare_marks, &mut session.flash)
             .highlight_fields(session.highlight_fields)
             .paper(cx.paper)
@@ -2234,6 +2242,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         comments_hidden: doc.comments_hidden(),
         text_links: app.text_links,
         signature_badges: app.show_signature_badges,
+        show_writing_guides: app.show_writing_guides,
         unobstructed,
         prefs: &app.comment_prefs,
         redact_hover: (app.redact_prefs.hover_fill, app.redact_prefs.opacity),
