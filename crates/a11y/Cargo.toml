@@ -15,4 +15,5 @@ pdfcraft-cos = { workspace = true }
 pdfcraft-model = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-fonts = { workspace = true }
+craft-xml = { workspace = true }
 thiserror.workspace = true

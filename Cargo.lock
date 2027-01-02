@@ -6677,6 +6677,7 @@ dependencies = [
 name = "pdfcraft-a11y"
 version = "0.24.0"
 dependencies = [
+ "craft-xml",
  "pdfcraft-content",
  "pdfcraft-cos",
  "pdfcraft-fonts",

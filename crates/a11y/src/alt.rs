@@ -78,7 +78,7 @@ pub(crate) fn tree_root(doc: &Document) -> Option<Dict> {
 /// The standard type of a structure type through the role map.
 pub(crate) fn standard(doc: &Document, role_map: &Dict, s: &[u8]) -> Vec<u8> {
     let mut t = s.to_vec();
-    for _ in 0..12 {
+    for _ in 0..crate::structure::MAX_ROLE_STEPS {
         if crate::structure::is_standard(&t) {
             break;
         }
