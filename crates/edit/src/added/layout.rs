@@ -52,29 +52,44 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
         // paragraph's; a space between Latin words is drawn in the item's font, a few hundredths
         // of an em apart.
         let measure = |s: &str| if rtl_script || thai { shaped_width(t, s, rtl) } else { latin_width(t, s) };
-        let space = measure(" ");
-        let (mut line, mut line_w) = (String::new(), 0.0);
-        // Widths add up (the standard-14 widths have no kerning), so each word is measured once
-        // and appended in place: a line that never fills (negative character spacing) stays
-        // linear instead of being copied and measured again for every word.
-        for word in para.split(' ') {
-            let word_w = measure(word);
-            let candidate_w = if line.is_empty() { word_w } else { line_w + space + word_w };
-            if !line.is_empty() && candidate_w > width {
-                out.push((std::mem::take(&mut line), rtl, index));
-                line.push_str(word);
-                line_w = word_w;
-            } else {
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                line.push_str(word);
-                line_w = candidate_w;
-            }
-        }
-        out.push((line, rtl, index));
+        let Ok(rows) = wrap_at_spaces::<std::convert::Infallible>(para, width, measure(" "), |word| Ok(measure(word)));
+        out.extend(rows.into_iter().map(|line| (line, rtl, index)));
     }
     out
+}
+
+/// The rows of one paragraph, broken at its spaces, each word as wide as `measure` says.
+///
+/// The spaces that open a paragraph are drawn, but are no row of their own: the first word stays
+/// beside them. The space where a row ends is dropped.
+pub(super) fn wrap_at_spaces<E>(para: &str, width: f64, space: f64, measure: impl Fn(&str) -> Result<f64, E>) -> Result<Vec<String>, E> {
+    let mut rows = Vec::new();
+    // Widths add up (the standard-14 widths have no kerning), so each word is measured once
+    // and appended in place: a line that never fills (negative character spacing) stays
+    // linear instead of being copied and measured again for every word.
+    let (mut line, mut line_w) = (String::new(), 0.0);
+    let mut opening = true;
+    for (i, word) in para.split(' ').enumerate() {
+        let word_w = measure(word)?;
+        let joins = !line.is_empty() || (opening && i > 0);
+        let candidate_w = if joins { line_w + space + word_w } else { word_w };
+        if joins && !opening && candidate_w > width {
+            rows.push(std::mem::take(&mut line));
+            line_w = word_w;
+        } else {
+            if joins {
+                line.push(' ');
+            }
+            line_w = candidate_w;
+        }
+        line.push_str(word);
+        opening &= word.is_empty();
+    }
+    // A space that ended the last full row leaves nothing for a row of its own.
+    if !line.is_empty() || rows.is_empty() {
+        rows.push(line);
+    }
+    Ok(rows)
 }
 
 /// Thai wrapping: a row ends before a word that would overflow it, the words found by the

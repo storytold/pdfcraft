@@ -1,5 +1,6 @@
 use super::layout::{
-    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thai_error, wrapped,
+    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thai_error, wrap_at_spaces,
+    wrapped,
 };
 use super::types::{AddedText, Align, Family, Ink};
 use super::{
@@ -171,22 +172,7 @@ fn wrap_measured(t: &AddedText, measure: impl Fn(&str) -> Result<f64, EditError>
     let space = if t.text.contains(' ') { measure(" ")? } else { 0.0 };
     let mut out = Vec::new();
     for (paragraph, text) in t.text.split('\n').enumerate() {
-        let mut words = text.split(' ');
-        let mut line = words.next().unwrap_or_default().to_string();
-        let mut line_width = measure(&line)?;
-        for word in words {
-            let word_width = measure(word)?;
-            if !line.is_empty() && line_width + space + word_width > width {
-                out.push((std::mem::take(&mut line), paragraph));
-                line_width = 0.0;
-            } else {
-                line.push(' ');
-                line_width += space;
-            }
-            line.push_str(word);
-            line_width += word_width;
-        }
-        out.push((line, paragraph));
+        out.extend(wrap_at_spaces(text, width, space, &measure)?.into_iter().map(|line| (line, paragraph)));
     }
     Ok(out)
 }
