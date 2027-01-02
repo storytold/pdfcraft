@@ -182,7 +182,23 @@ fn unsupported_stream_filter_is_not_classified_as_a_size_limit() {
     let mut dict = Dict::new();
     dict.set(b"Filter".to_vec(), Object::name("UnsupportedFilter"));
     let stream = Object::Stream(Stream::from_raw(dict, b"q Q".to_vec()));
-    assert!(matches!(place::isolation(&doc, &[stream]), place::Isolation::Unknown { .. }));
+    assert!(matches!(place::isolation(&doc, &[stream]), place::Isolation::Unreadable));
+}
+
+/// Content that does not decode may leave a hidden optional-content sequence open, so a mark is
+/// refused on top of it and the page stays as it was.
+#[test]
+fn a_mark_is_refused_on_top_of_content_that_cannot_be_read() {
+    let mut doc = fixture(&[b"/OC /Hidden BDC\n"]);
+    let page = page_list(&doc).remove(0);
+    let stream = contents(&mut doc, &page).unwrap().remove(0);
+    let Object::Ref(r) = stream else { panic!("a stream entry") };
+    let mut dict = Dict::new();
+    dict.set(b"Filter".to_vec(), Object::name("UnsupportedFilter"));
+    doc.set(r, Object::Stream(Stream::from_raw(dict, b"q Q".to_vec())));
+    let before = (*doc.get(page.obj)).clone();
+    assert!(matches!(stamp(&mut doc, 0, "Probe", b"q Q\n".to_vec()), Err(EditError::Invalid(m)) if m.contains("cannot be read")));
+    assert_eq!((*doc.get(page.obj)).clone(), before);
 }
 
 /// The byte limit is inclusive: content of exactly that many decoded bytes, over two streams, is

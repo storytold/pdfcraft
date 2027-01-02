@@ -361,6 +361,22 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// [`Self::page_images`] for each of `pages`, from one walk of the page tree.
+    pub fn page_images_for(&self, pages: &[usize]) -> Vec<Vec<pdfcraft_edit::PageImage>> {
+        match &self.editor {
+            Some(e) => pdfcraft_edit::page_images_for(&e.cos, pages).into_iter().map(Result::unwrap_or_default).collect(),
+            None => vec![Vec::new(); pages.len()],
+        }
+    }
+
+    /// Reduce one page at a time so OCR retains only one image inventory.
+    pub(crate) fn map_page_images<T>(&self, pages: &[usize], mut reduce: impl FnMut(Vec<pdfcraft_edit::PageImage>) -> T) -> Vec<T> {
+        match &self.editor {
+            Some(e) => pdfcraft_edit::map_page_images(&e.cos, pages, |result| reduce(result.unwrap_or_default())),
+            None => pages.iter().map(|_| reduce(Vec::new())).collect(),
+        }
+    }
+
     /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order; empty when
     /// the page cannot be read.
     pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {

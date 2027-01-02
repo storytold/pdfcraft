@@ -53,7 +53,9 @@ pub struct PageImage {
     pub op: usize,
     /// CTM before `Do`, excluding a Form's own Matrix.
     draw_matrix: [f64; 6],
-    clips: Vec<ClipPath>,
+    /// Shared between the images one clip state covers, so a long run of images under many
+    /// clips does not copy the clips per image.
+    clips: ClipPaths,
 }
 
 impl PageImage {
@@ -73,6 +75,13 @@ impl PageImage {
 
     /// Whether a user-space point belongs to the placed artwork and every active clip.
     pub fn contains(&self, point: [f64; 2]) -> bool {
+        self.contains_with(point, &mut ClipWindings::new())
+    }
+
+    /// [`PageImage::contains`] for one point against many images: `cache` keeps each clip path's
+    /// winding at that point, so images drawn under one shared clip evaluate it once. Use a
+    /// fresh cache for each point.
+    pub fn contains_with(&self, point: [f64; 2], cache: &mut ClipWindings) -> bool {
         if !point.iter().all(|v| v.is_finite()) {
             return false;
         }
@@ -92,9 +101,31 @@ impl PageImage {
             }
         }
         self.clips.iter().all(|clip| {
-            let winding = clip.path.winding(Point::new(point[0], point[1]));
+            let winding =
+                cache.entry(Arc::as_ptr(&clip.path)).or_insert_with(|| (clip.path.clone(), clip.path.winding(Point::new(point[0], point[1])))).1;
             if clip.even_odd { winding % 2 != 0 } else { winding != 0 }
         })
+    }
+}
+
+/// The winding of clip paths at one point, keyed by path identity: see [`PageImage::contains_with`].
+/// Hold each path while its address is a key, even if its original image is dropped.
+pub type ClipWindings = std::collections::HashMap<*const BezPath, (Arc<BezPath>, i32)>;
+
+/// Placement copies share their clips until a path or form adds another clip.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ClipPaths(Arc<Vec<ClipPath>>);
+
+impl std::ops::Deref for ClipPaths {
+    type Target = Vec<ClipPath>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl ClipPaths {
+    fn push(&mut self, path: ClipPath) {
+        Arc::make_mut(&mut self.0).push(path);
     }
 }
 
@@ -943,7 +974,7 @@ fn intersection(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 struct Placement {
     matrix: Matrix,
     clip: [f64; 4],
-    clips: Vec<ClipPath>,
+    clips: ClipPaths,
 }
 
 /// Path coordinates are transformed when constructed; q/Q save clips, not the current path.
@@ -957,7 +988,7 @@ struct ImageState {
 }
 
 impl ImageState {
-    fn new(matrix: Matrix, clip: [f64; 4], clips: Vec<ClipPath>) -> Self {
+    fn new(matrix: Matrix, clip: [f64; 4], clips: ClipPaths) -> Self {
         Self {
             placement: Placement { matrix, clip, clips },
             stack: Vec::new(),
@@ -1097,11 +1128,26 @@ impl ImageState {
 /// The images and Form artwork page `page` (0-based) draws, in drawing order.
 /// Forms stay intact: no traversal or rewriting of their internal objects is needed.
 pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
-    let p = page_of(doc, page)?;
+    page_images_in(doc, &page_of(doc, page)?)
+}
+
+/// [`page_images`] for each of `pages` (0-based), walking the page tree once for all of them
+/// rather than once per page. A page that does not exist or cannot be read gives its error.
+pub fn page_images_for(doc: &Document, pages: &[usize]) -> Vec<Result<Vec<PageImage>, EditError>> {
+    map_page_images(doc, pages, std::convert::identity)
+}
+
+/// Reduce each inventory before reading the next page, using one page-tree traversal.
+pub fn map_page_images<T>(doc: &Document, pages: &[usize], mut reduce: impl FnMut(Result<Vec<PageImage>, EditError>) -> T) -> Vec<T> {
+    let all = pdfcraft_model::pages(doc);
+    pages.iter().map(|&page| reduce(all.get(page).ok_or(EditError::NoSuchPage(page)).and_then(|p| page_images_in(doc, p)))).collect()
+}
+
+fn page_images_in(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<PageImage>, EditError> {
     let xo = xobjects(doc, &p.dict);
     let mut out = Vec::new();
     // The streams are one stream in pieces, so the graphics state and operators carry over.
-    let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
+    let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), ClipPaths::default());
     let pieces = joined(&content_streams(doc, &p.dict)?);
     for (i, op) in pieces.parse().ops.iter().enumerate() {
         state.apply(op)?;
@@ -1277,7 +1323,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
     let p = page_of(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut out = Vec::new();
-    let mut st = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
+    let mut st = ImageState::new(Matrix::IDENTITY, p.crop(doc), ClipPaths::default());
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
     let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
@@ -2151,7 +2197,7 @@ fn arrange_image(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStr
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let ext_gstates = res.get(b"ExtGState").map(|g| doc.resolve(g)).and_then(|g| g.as_dict().cloned()).unwrap_or_default();
 
-    let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
+    let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), ClipPaths::default());
     let mut tracker = ExtendedGStateTracker::default();
     let mut drawing_tracker = DrawingStateTracker::default();
     let mut source_effective_state = EffectiveGState::default();
@@ -2161,8 +2207,8 @@ fn arrange_image(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStr
     let mut dest_drawing_state = DrawingState::default();
     let mut dest_ctm = Matrix::IDENTITY;
     let mut scope_start_ctm = Matrix::IDENTITY;
-    let mut outer_clips = Vec::new();
-    let mut dest_clips = Vec::new();
+    let mut outer_clips: ClipPaths = ClipPaths::default();
+    let mut dest_clips: ClipPaths = ClipPaths::default();
     let mut ctm_before_removal = Matrix::IDENTITY;
     let mut ctm_after_removal = Matrix::IDENTITY;
 
@@ -2253,7 +2299,7 @@ fn arrange_image(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStr
     }
 
     if all_clips {
-        for clip in &img.clips {
+        for clip in img.clips.iter() {
             let ops = clip_path_to_ops(clip)
                 .ok_or_else(|| EditError::Invalid("unsupported graphics state: the image clipping path cannot be cleanly preserved".into()))?;
             extracted.clip_ops.extend(ops);

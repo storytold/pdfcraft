@@ -420,15 +420,19 @@ fn paragraph_text(text: &str) -> String {
 /// The wrapped lines, and for each the paragraph it starts (see [`wrap_paragraphs`]).
 type Wrapped = (Vec<(String, bool, usize)>, Vec<Option<usize>>);
 
-/// Every paragraph (text between line breaks) wrapped on its own, with, per line, the number of
-/// the paragraph it starts when it is a paragraph's first line after the first paragraph.
+/// Every paragraph (text between line breaks) wrapped, with, per line, the number of the
+/// paragraph it starts when it is a paragraph's first line after the first paragraph. One call to
+/// [`wrap`] lays out every paragraph, so its measuring budget bounds the block, not each paragraph.
 fn wrap_paragraphs(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Wrapped {
-    let (mut wrapped, mut starts) = (Vec::new(), Vec::new());
-    for (paragraph, text) in text.split('\n').enumerate() {
-        for (line, wrapped_line) in wrap(text, width, &advance).into_iter().enumerate() {
-            wrapped.push(wrapped_line);
-            starts.push((paragraph > 0 && line == 0).then_some(paragraph));
+    let wrapped = wrap(text, width, advance);
+    // A line that does not continue the one before it is a paragraph's first.
+    let (mut starts, mut paragraph) = (Vec::with_capacity(wrapped.len()), 0usize);
+    for (line, (_, soft, _)) in wrapped.iter().enumerate() {
+        let first = line > 0 && !*soft;
+        if first {
+            paragraph += 1;
         }
+        starts.push(first.then_some(paragraph));
     }
     (wrapped, starts)
 }
