@@ -5,10 +5,11 @@
 
 use base64::Engine as _;
 use craft::behavior::selection::Selection;
-use craft::behavior::{CancelReason, Cursor, CursorIcon, IconId, PressState, keyed};
+use craft::behavior::{CancelReason, Cursor, CursorIcon, IconId, PressState, Proposal, keyed};
 use craft::keymap::CommandRef;
 use craft::review::ui::signature::{SignatureSettings, paint_signature};
 use craft::review::{SavedSignature, SignatureImage as SavedImage};
+use craft::ui::buttons::{Arrangement, Button};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing};
 use craft::ui::list::ThumbAspect;
@@ -569,16 +570,28 @@ struct Slot<'a> {
 /// Saved previews and add/remove controls, shared by the left panel and quick-tool picker. Returns
 /// the command the user chose.
 pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp) -> Option<&'static str> {
-    let label = |template: &str, what: &str| crate::i18n::fmt(tl!(template), &[("what", tl!(what))]);
+    let label = |template: &str, what: &str| crate::i18n::fmt(template, &[("what", what)]);
     let slots = [
-        (app.signature.as_ref(), "signature", "sign.fill.signature", "sign.fill.signature.change", "sign.fill.signature.remove", FillTool::Signature),
-        (app.initials.as_ref(), "initials", "sign.fill.initials", "sign.fill.initials.change", "sign.fill.initials.remove", FillTool::Initials),
+        (
+            app.signature.as_ref(),
+            tl!("signature"),
+            "sign.fill.signature",
+            "sign.fill.signature.change",
+            "sign.fill.signature.remove",
+            FillTool::Signature,
+        ),
+        (app.initials.as_ref(), tl!("initials"), "sign.fill.initials", "sign.fill.initials.change", "sign.fill.initials.remove", FillTool::Initials),
     ];
     let mut command = None;
     let mut shown = Vec::new();
     for (saved, what, use_id, change_id, remove_id, tool) in slots {
         let Some(saved) = saved else {
-            if craft::ui::buttons::Button::new(label("Add {what}", what)).icon(IconId::new("plus")).show(ui).clicked() {
+            let mut add = Button::new(label(tl!("Add {what}"), what)).icon(IconId::new("plus"));
+            // Give the translated label its own line when the plus would crowd it out.
+            if add.measure_in(ui, Proposal::Ideal).x > ui.available_width() {
+                add = add.arrangement(Arrangement::Stacked).sizing(Sizing::FillWidth);
+            }
+            if add.show(ui).clicked() {
                 command = Some(use_id);
             }
             continue;
@@ -591,7 +604,6 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp)
     let mut selection = shown.iter().position(|s| s.on).map_or_else(Selection::default, Selection::single);
     let keys: Vec<usize> = (0..shown.len()).collect();
     let source = keyed(&keys, |k: &usize| *k);
-    let ctx_less_label = &label;
     // The grid places the actions of every tile; a tile never sets it. Two cards at most, in a panel body that
     // scrolls: the grid is as tall as its cards and owns no scroll.
     let out = TileGrid::new(tl!("Saved signatures"))
@@ -604,12 +616,12 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp)
         .show_items(ui, &source, &mut |key, _| {
             let slot = &shown[*key];
             let saved = slot.saved;
-            Tile::new(ctx_less_label("Use {what}", slot.what))
+            Tile::new(label(tl!("Use {what}"), slot.what))
                 .thumb(ThumbAspect::new(3, 1), move |cx, rect| {
                     cx.with_draw(|draw| paint_signature(cx.painter.ctx(), draw, rect, saved, DataColor::new(cx.ink())));
                 })
-                .action_named(IconId::new("pencil"), CommandRef::new(slot.change_id), ctx_less_label("Change {what}", slot.what))
-                .action_named(IconId::new("close"), CommandRef::new(slot.remove_id), ctx_less_label("Remove saved {what}", slot.what))
+                .action_named(IconId::new("pencil"), CommandRef::new(slot.change_id), label(tl!("Change {what}"), slot.what))
+                .action_named(IconId::new("close"), CommandRef::new(slot.remove_id), label(tl!("Remove saved {what}"), slot.what))
         });
     for event in out.response.events {
         command = match event {

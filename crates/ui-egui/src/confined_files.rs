@@ -1,12 +1,14 @@
 //! The window's file service, held to the agent folders in force ([`crate::agent_scope`]).
 //!
-//! The window saves through the host's file service (Save, Save As, exports) and answers file
-//! picks there (`ui.pick`). [`ConfinedFiles`] checks every such path while an agent's request or
-//! the input it queued is handled, so an agent in the open window reaches only the agent folders.
-//! Outside those nothing changes.
+//! The window saves through the host's file service (Save, Save As, exports).
+//! [`ConfinedFiles`] checks file paths while handling an agent's request or its queued input.
+//! The underlying picker supplies user answers for its own tickets.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use craft::host::{FileError, Files, PendingPick, PickId, PickKind, PickRequest, Picked, WriteIntent};
 
@@ -22,6 +24,8 @@ pub struct ConfinedFiles {
     /// result as a folder: rfd on macOS (#10265). [`Self::new`] sets it by platform; tests
     /// choose either behavior.
     joins_save_name: bool,
+    next_ticket: AtomicU64,
+    tickets: Mutex<BTreeMap<PickId, Option<PickId>>>,
 }
 
 impl ConfinedFiles {
@@ -33,9 +37,21 @@ impl ConfinedFiles {
     /// [`Self::new`] with the save panel's behavior given: `joins_save_name` is true where the
     /// panel appends a save's name to its folder (rfd on macOS, before PolyMeilex/rfd#114).
     pub(crate) fn with_save_panel(inner: Arc<dyn Files>, joins_save_name: bool) -> Self {
-        Self { inner, joins_save_name }
+        Self { inner, joins_save_name, next_ticket: AtomicU64::new(0), tickets: Mutex::new(BTreeMap::new()) }
+    }
+    // Own the public ticket namespace so refused requests cannot collide with backend tickets.
+    fn remember(&self, inner: Option<PickId>) -> PickId {
+        let id = PickId(self.next_ticket.fetch_add(1, Ordering::Relaxed));
+        self.tickets.lock().unwrap_or_else(|e| e.into_inner()).insert(id, inner);
+        id
+    }
+
+    fn inner_ticket(&self, id: PickId) -> Option<Option<PickId>> {
+        self.tickets.lock().unwrap_or_else(|e| e.into_inner()).get(&id).copied()
     }
 }
+
+pub(crate) const AGENT_DIALOG_REFUSAL: &str = "File dialogs must be opened and answered by the person. Use document tools within the agent folders.";
 
 fn check(path: &Path, use_: FileUse) -> Result<(), FileError> {
     agent_scope::check(path, use_).map_err(FileError::Other)
@@ -78,6 +94,9 @@ fn without_joined_save_name(mut request: PickRequest, last: Option<&Path>, joins
 
 impl Files for ConfinedFiles {
     fn pick(&self, mut request: PickRequest) -> PickId {
+        if agent_scope::confined() {
+            return self.remember(None);
+        }
         let last = self.inner.last_folder(&request.purpose);
         // The shared save flow proposes the document's own folder. For Save As, prefer
         // the destination of the last answered Save As while it is still available.
@@ -89,19 +108,41 @@ impl Files for ConfinedFiles {
             request.directory = Some(folder.clone());
         }
         request = without_joined_save_name(request, last.as_deref(), self.joins_save_name);
-        self.inner.pick(request)
+        self.remember(Some(self.inner.pick(request)))
     }
 
     fn take_answer(&self, id: PickId) -> Option<Picked> {
-        self.inner.take_answer(id)
+        let answer = match self.inner_ticket(id)? {
+            Some(inner) => self.inner.take_answer(inner),
+            None => Some(Picked::Unavailable(AGENT_DIALOG_REFUSAL.into())),
+        };
+        if answer.is_some() {
+            self.tickets.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        }
+        answer
+    }
+
+    fn take_handles(&self, id: PickId) -> Option<Vec<craft::host::FileHandle>> {
+        let inner = self.inner_ticket(id)??;
+        let handles = self.inner.take_handles(inner)?;
+        self.tickets.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        Some(handles)
     }
 
     fn forget(&self, id: PickId) {
-        self.inner.forget(id)
+        let inner = self.tickets.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        if let Some(Some(inner)) = inner {
+            self.inner.forget(inner);
+        }
     }
 
     fn pending_pick(&self) -> Option<PendingPick> {
         self.inner.pending_pick()
+    }
+
+    fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
+        check(path, FileUse::Read)?;
+        self.inner.read_metadata(path)
     }
 
     fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
@@ -124,10 +165,13 @@ impl Files for ConfinedFiles {
     }
 
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
+        if agent_scope::confined() {
+            return self.remember(None);
+        }
         // The save settles the request's own path, so it gets the same rule as a pick.
         let last = self.inner.last_folder(&request.purpose);
         let request = without_joined_save_name(request, last.as_deref(), self.joins_save_name);
-        self.inner.save(request, bytes)
+        self.remember(Some(self.inner.save(request, bytes)))
     }
 
     fn can_pick(&self) -> bool {
@@ -136,18 +180,6 @@ impl Files for ConfinedFiles {
 
     fn browser_saves(&self) -> bool {
         self.inner.browser_saves()
-    }
-
-    fn answer_next(&self, picked: Picked) -> Result<(), FileError> {
-        // The pick may be one to open or one the service saves to itself, past `write`: an
-        // agent's answer must be a path it may both read and write.
-        if agent_scope::confined() {
-            for path in picked.paths() {
-                check(&path, FileUse::Read)?;
-                check(&path, FileUse::Write)?;
-            }
-        }
-        self.inner.answer_next(picked)
     }
 }
 
@@ -158,6 +190,39 @@ mod tests {
     use super::*;
     use craft::host::NoPickFiles;
 
+    #[test]
+    fn agent_dialog_requests_never_reach_the_file_service() {
+        let inner = Arc::new(craft::host::ScriptedFiles::held());
+        let files = ConfinedFiles::new(inner.clone());
+        let guard: agent_scope::Guard = Arc::new(|_, _| Ok(()));
+        agent_scope::confine(Some(&guard), || {
+            for request in [PickRequest::open("open"), PickRequest::folder("export"), PickRequest::save("save-as")] {
+                let ticket = files.pick(request);
+                assert!(matches!(files.take_answer(ticket), Some(Picked::Unavailable(_))));
+                assert!(files.take_answer(ticket).is_none(), "refusal is consumed once");
+            }
+            let ticket = files.save(PickRequest::save("save"), b"fixture".to_vec());
+            assert!(matches!(files.take_answer(ticket), Some(Picked::Unavailable(_))));
+        });
+        assert!(inner.requests().is_empty(), "refused requests never start a chooser or backend work");
+        assert!(files.pending_pick().is_none());
+    }
+
+    #[test]
+    fn refused_and_person_tickets_are_independent() {
+        let inner = Arc::new(craft::host::ScriptedFiles::held());
+        let files = ConfinedFiles::new(inner.clone());
+        let person = files.pick(PickRequest::open("person"));
+        let refused = agent_scope::confine(Some(&agent_scope::deny_all()), || files.pick(PickRequest::open("agent")));
+        assert_ne!(person, refused);
+        assert!(files.pending_pick().is_some_and(|pending| pending.request.purpose == "person"));
+        files.forget(refused);
+        assert!(files.take_answer(refused).is_none());
+        assert!(inner.answer(Picked::Paths(vec![PathBuf::from("person.pdf")])).is_some());
+        assert!(matches!(files.take_answer(person), Some(Picked::Paths(paths)) if paths == [PathBuf::from("person.pdf")]));
+        assert!(files.pending_pick().is_none());
+    }
+
     fn temp(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("pdfcraft-confined-files-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -165,10 +230,9 @@ mod tests {
         dir
     }
 
-    // The window's own reads, saves and pick answers reach only the agent folders while they are
-    // in force, and everything as before outside them.
+    // The window's reads and saves respect the agent folders while they are in force.
     #[test]
-    fn reads_saves_and_picks_follow_the_folders_in_force() {
+    fn reads_and_saves_follow_the_folders_in_force() {
         let base = temp("rw");
         let (inside, outside) = (base.join("agents"), base.join("elsewhere"));
         std::fs::create_dir_all(&inside).unwrap();
@@ -186,7 +250,6 @@ mod tests {
             assert!(!files.exists(&outside.join("secret.pdf")), "nor is it there for the request");
             assert!(files.write(&inside.join("out.pdf"), b"pdf", WriteIntent::SaveAs).is_ok());
             assert!(files.write(&outside.join("out.pdf"), b"pdf", WriteIntent::Save).is_err(), "a save outside is refused");
-            assert!(files.answer_next(Picked::Paths(vec![outside.join("secret.pdf")])).is_err(), "so is a pick answer");
         });
         assert!(!outside.join("out.pdf").exists());
         // The person at the keyboard: nothing in force.
