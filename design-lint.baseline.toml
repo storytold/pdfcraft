@@ -1,0 +1,132 @@
+# craft-design-lint baseline: finding counts per file and rule.
+# `cargo xtask widgets` fails when a count rises; after removing findings, lower it with `cargo xtask widgets --write`.
+
+["apps/pdfcraft/src/window_frame.rs"]
+style-mutation = 1
+
+["crates/ui-egui/src/app/prefs.rs"]
+style-mutation = 1
+
+["crates/ui-egui/src/canvas.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/canvas/find.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/canvas/organize.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/canvas/page_overlays.rs"]
+"literal-size/corner-radius" = 1
+"literal-size/vec2" = 1
+"raw-colour/const" = 5
+
+["crates/ui-egui/src/canvas/presenter.rs"]
+"raw-colour/const" = 2
+
+["crates/ui-egui/src/canvas/rulers.rs"]
+"literal-size/stroke" = 2
+
+["crates/ui-egui/src/canvas/xform.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/chrome/doc_tabs.rs"]
+"literal-size/vec2" = 2
+
+["crates/ui-egui/src/dialogs/appearance.rs"]
+"literal-size/add-space" = 3
+"literal-size/corner-radius" = 15
+"literal-size/margin" = 1
+"literal-size/stroke" = 4
+"literal-size/vec2" = 17
+"raw-colour/const" = 2
+
+["crates/ui-egui/src/dialogs/comment_props.rs"]
+style-mutation = 1
+
+["crates/ui-egui/src/dialogs/marks_picture.rs"]
+"raw-colour/const" = 3
+
+["crates/ui-egui/src/dialogs/marks_ui.rs"]
+"literal-size/font-id" = 2
+"literal-size/stroke" = 2
+"raw-colour/const" = 6
+
+["crates/ui-egui/src/dialogs/pageboxes.rs"]
+"literal-size/vec2" = 1
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/dialogs/preferences.rs"]
+"literal-size/font-id" = 2
+
+["crates/ui-egui/src/panels/bookmarks.rs"]
+"literal-size/add-space" = 2
+
+["crates/ui-egui/src/panels/edit.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/panels/pages.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/panels/side_panels.rs"]
+"literal-size/vec2" = 1
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/shown_boxes.rs"]
+"literal-size/stroke" = 2
+
+["crates/ui-egui/src/tab_group.rs"]
+"literal-size/corner-radius" = 1
+"literal-size/font-id" = 1
+"literal-size/stroke" = 1
+"literal-size/vec2" = 10
+"raw-colour/const" = 2
+style-mutation = 1
+
+["crates/ui-egui/src/theme.rs"]
+"literal-size/corner-radius" = 2
+"literal-size/margin" = 1
+"literal-size/stroke" = 3
+"literal-size/vec2" = 2
+style-mutation = 1
+
+["crates/ui-egui/src/tools/calc_order_ui.rs"]
+"literal-size/corner-radius" = 3
+"literal-size/vec2" = 5
+
+["crates/ui-egui/src/tools/content_ui.rs"]
+"raw-colour/const" = 4
+
+["crates/ui-egui/src/tools/edit_text_ui.rs"]
+"tooltip/stock" = 1
+
+["crates/ui-egui/src/tools/edit_text_ui/image.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/tools/edit_text_ui/layout.rs"]
+"raw-colour/const" = 3
+
+["crates/ui-egui/src/tools/fill_sign/type_box.rs"]
+"literal-size/vec2" = 1
+"raw-colour/const" = 2
+
+["crates/ui-egui/src/tools/forms_ui.rs"]
+"raw-colour/const" = 9
+
+["crates/ui-egui/src/tools/forms_ui/editor.rs"]
+"literal-size/stroke" = 1
+"literal-size/vec2" = 1
+"raw-colour/const" = 5
+
+["crates/ui-egui/src/tools/prepare/tool.rs"]
+"literal-size/corner-radius" = 2
+"literal-size/vec2" = 4
+
+["crates/ui-egui/src/tools/sign_ui/dialog.rs"]
+"raw-colour/const" = 2
+
+["crates/ui-egui/src/workflows/combine_grid/card.rs"]
+"raw-colour/const" = 2
+
+["crates/ui-egui/src/workflows/optimize_ui.rs"]
+"literal-size/vec2" = 1

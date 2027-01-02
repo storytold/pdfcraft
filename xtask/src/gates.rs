@@ -120,6 +120,7 @@ pub fn ci(_: &[String]) -> anyhow::Result<()> {
         ("license-check", Box::new(|| crate::license_check::run(&[]))),
         ("deny", Box::new(|| deny(&[]))),
         ("parity", Box::new(|| crate::parity::run(&[]))),
+        ("widgets", Box::new(|| crate::widgets::run(&[]))),
     ];
     // Independent steps keep running after a failure, so one run reports every failing step.
     let mut failed = Vec::new();

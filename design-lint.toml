@@ -1,0 +1,8 @@
+# What `cargo xtask widgets` reads with the suite's checker (craft-design-lint): the interface's literal sizes,
+# named colour constants, style changes and stock tooltips. A finding that must stay carries a
+# `// design: allow(<reason>)` marker; the ones there when the check was added are counted in
+# design-lint.baseline.toml.
+[lint]
+paths = ["crates/ui-egui/src", "apps/pdfcraft/src", "apps/pdfcraft-web/src"]
+include-tests = false
+deny-unused = true
