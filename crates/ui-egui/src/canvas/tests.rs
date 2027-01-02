@@ -1172,8 +1172,10 @@ fn web_image_copy_app(image_fails: bool) -> (PdfCraftApp, Arc<std::sync::Mutex<V
     (app, copied)
 }
 
+type ImageCopy = fn(&mut PdfCraftApp) -> bool;
+
 /// Copies that put an image on the clipboard themselves, and the marked-text copy they are tried over.
-fn image_copies() -> [(&'static str, fn(&mut PdfCraftApp) -> bool); 2] {
+fn image_copies() -> [(&'static str, ImageCopy); 2] {
     [
         ("Copy Image", |app| app.copy_page_image(0, 0)),
         ("area snapshot", |app| app.snapshot(&egui::Context::default(), 0, 0, [0.0, 0.0, 100.0, 100.0]).is_ok()),
