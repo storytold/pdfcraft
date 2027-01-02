@@ -774,7 +774,8 @@ impl PdfCraftApp {
                 if let (Some(i), Some(&last)) = (active, targets.last())
                     && let Some(p) = self.session.get(self.views[i].id).and_then(|d| d.info.pages.get(last))
                 {
-                    let (w, h) = ((p.crop[2] - p.crop[0]).abs().max(1.0) as f64, (p.crop[3] - p.crop[1]).abs().max(1.0) as f64);
+                    // The size the page shows at, after its /Rotate and /UserUnit, which the new page doesn't have.
+                    let (w, h) = (f64::from(p.width.max(1.0)), f64::from(p.height.max(1.0)));
                     self.apply_edit(ctx, Edit::InsertBlankPage { at: last + 1, width: w, height: h });
                 }
             }

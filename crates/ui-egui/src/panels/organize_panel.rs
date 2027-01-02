@@ -107,7 +107,6 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 
     let targets = view.target_pages();
-    let last = targets.last().copied().unwrap_or(0);
     let _ = Text::new(tl!("Page options").to_string()).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
     // A document keeps at least one page.
     let can_delete = editable && targets.len() < n;
@@ -132,8 +131,6 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     });
 
     // Insert: a blank page, pages from a file, or copies of the selected pages.
-    let crop = info.pages.get(last).map_or([0.0, 0.0, 612.0, 792.0], |p| p.crop);
-    let (w, h) = ((crop[2] - crop[0]).abs().max(1.0) as f64, (crop[3] - crop[1]).abs().max(1.0) as f64);
     // Each label is a literal `tl!` call, so the translation report finds it (#10956).
     let row = |icon, label, act, enabled, later, space| Line::Row { icon, label, menu: false, act, enabled, later, space };
     let mut lines = vec![
@@ -188,7 +185,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let picked =
             Menu::context(tl!("Insert").to_owned(), &out.response).anchor(Anchor::Point(at)).open(Bind::bound(&mut open)).pick(ui, &entries).picked;
         match picked {
-            Some(0) => act = Some(Act::Edit(Box::new(Edit::InsertBlankPage { at: last.saturating_add(1), width: w, height: h }))),
+            Some(0) => act = Some(Act::Command("page.insert_blank")),
             Some(1) => act = Some(Act::View(ViewAction::InsertFromFile)),
             Some(2) => act = Some(Act::Command("page.duplicate")),
             _ => {}

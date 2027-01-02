@@ -90,6 +90,10 @@ fn saved_file(path: &std::path::Path) -> Vec<u8> {
 }
 
 fn harness(pages: usize, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
+    harness_of(fixture(pages), setup)
+}
+
+fn harness_of(bytes: Vec<u8>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
     let mut builder = Harness::builder().with_size(egui::vec2(1400.0, 900.0));
     if std::env::var_os("PDFCRAFT_ORGANIZE_SNAPSHOT").is_some() {
         builder = builder.wgpu();
@@ -99,7 +103,7 @@ fn harness(pages: usize, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harn
         {
             let mut app = scripted_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "doc.pdf", None, fixture(pages)).expect("fixture opens");
+            app.open_bytes(&egui::Context::default(), "doc.pdf", None, bytes).expect("fixture opens");
             setup(&mut app);
             app
         }
@@ -529,6 +533,43 @@ fn insert_blank_page_after_selection() {
     let app = h.state();
     let info = &app.session.get(app.views[0].id).unwrap().info;
     assert_eq!((info.pages[1].width, info.pages[1].height), (200.0, 300.0), "matches the neighbouring page");
+}
+
+/// With pages 1 and 2 selected, `insert` adds a blank page after page 2, as large and as wide as page
+/// 2 is shown: page 2 is 200 × 300 in its own units, turned by /Rotate or enlarged by /UserUnit.
+fn blank_page_matches_the_page_before_it(insert: impl Fn(&mut Harness<'static, PdfCraftApp>)) {
+    use pdfcraft_cos::{Document, Object};
+    for (rotate, unit, shown) in [(90, 1, (300.0, 200.0)), (270, 1, (300.0, 200.0)), (0, 2, (400.0, 600.0)), (90, 2, (600.0, 400.0))] {
+        let mut doc = Document::open(std::sync::Arc::new(fixture(3))).unwrap();
+        let page = pdfcraft_model::pages(&doc)[1].obj;
+        doc.update_dict(page, |d| {
+            d.set(b"Rotate".to_vec(), Object::Int(rotate));
+            d.set(b"UserUnit".to_vec(), Object::Int(unit));
+        })
+        .unwrap();
+        let bytes = pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap();
+        let mut h = harness_of(bytes, |app| app.set_option(&egui::Context::default(), "organize", "on").unwrap());
+        h.state_mut().views[0].select_pages(&[0, 1]);
+        h.run_steps(2);
+        insert(&mut h);
+        h.run_steps(3);
+        let case = format!("/Rotate {rotate}, /UserUnit {unit}");
+        assert_eq!(page_texts(h.state()), ["Page 1", "Page 2", "", "Page 3"], "{case}");
+        let app = h.state();
+        let pages = &app.session.get(app.views[0].id).unwrap().info.pages;
+        assert_eq!((pages[1].width, pages[1].height), shown, "{case}");
+        assert_eq!((pages[2].width, pages[2].height), shown, "{case}");
+    }
+}
+
+#[test]
+fn insert_blank_page_command_matches_a_turned_page() {
+    blank_page_matches_the_page_before_it(|h| assert!(h.execute("page.insert_blank")));
+}
+
+#[test]
+fn insert_blank_page_menu_matches_a_turned_page() {
+    blank_page_matches_the_page_before_it(|h| insert_menu(h, "Insert a blank page after the selection"));
 }
 
 #[test]
