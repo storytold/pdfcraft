@@ -8,8 +8,9 @@ tools (`ui_*`, `control_call`) act in the open window under its own settings
 ([Agents in the open window](#agents-in-the-open-window)). Logs stay
 on stderr. There are two
 setups: plain `pdfcraft-cli mcp` also reaches the open PdfCraft window while agents may use it
-([In the open window](#in-the-open-window)), and `pdfcraft-cli mcp --headless` always works without
-a window, in the folders the command is given ([Without a window](#without-a-window)).
+([In the open window](#in-the-open-window)), and `pdfcraft-cli mcp --headless` works without a
+window, in the two folders the command gives (`--automation-read-root` and `--automation-write-root`;
+it refuses to start without both) ([Without a window](#without-a-window)).
 
 Supply `--root` at most once, followed by a nonempty directory path. Missing operands,
 repeated roots and another long option in place of the directory are refused before any
@@ -89,8 +90,10 @@ or turn off window tools. Explicit automation read/write roots still replace the
 ### Without a window
 
 For servers, CI and agents that should never touch an open window, add `--headless` and the
-folders the agent may read from and write to. Both must be existing folders, given as absolute
-paths (give the same folder twice for both):
+folders the agent may read from and write to. Both flags are required: `--headless` without both
+`--automation-read-root` and `--automation-write-root` refuses to start, and `--root` alone does not
+stand in for them. Both must be existing folders, given as absolute paths (give the same folder
+twice for both):
 
 ```json
 {"mcpServers":{"pdfcraft":{"command":"/home/me/.cargo/bin/pdfcraft-cli",
@@ -136,10 +139,11 @@ config works across the suite) keep the agent to the folders you give it:
   `comments_summarize`, the accessibility report and review record, `doc_compare_report`,
   `form_merge_data`, the output folders of `action_run` and `ocr_recognize_files`, `sign_id_create`
   and `sign_document`.
-- Read and write access are separate. Give the same folder twice for both. A root left out grants
-  none of its access: with only `--automation-read-root`, nothing can be written to disk, though
+- Read and write access are separate. Give the same folder twice for both. On normal entry, a root left out
+  grants none of its access: with only `--automation-read-root`, nothing can be written to disk, though
   tools that give their result back instead of a path still do. Without either flag, normal entry refuses an unscoped session when consent is unavailable.
-  Explicit `--headless` retains its existing standalone behavior; supply roots to confine it.
+  Explicit `--headless` needs both roots: with one, or with only `--root`, it refuses to start and
+  names the missing flag.
 - A path is made absolute against the server's working directory, then its links are followed: a file
   (or folder) link that leads out of a root is outside it. For a file that doesn't exist yet, its
   nearest existing folder's links are followed and the rest must be plain names, so `..` below a
@@ -233,8 +237,7 @@ no client configuration of its own; you register plain `pdfcraft-cli mcp`
     supplies `--root DIR` or automation read/write roots. Merely setting folders in Preferences
     does not grant consent. Enable Let AI agents use this window and Allow Agent Control
     (with AI-MCP, use the launcher switch), then restart the MCP client; or restart with explicit
-    roots for a scoped document session. Explicit `--headless` keeps standalone behavior; supply
-    roots to confine it.
+    roots for a scoped document session. Explicit `--headless` starts only with both roots.
   - Withdrawing consent also prevents saving documents in an existing session without explicit
     command scope. Unsaved edits remain in memory but are lost if the MCP client exits. Save
     needed work before withdrawing consent or ending the session.

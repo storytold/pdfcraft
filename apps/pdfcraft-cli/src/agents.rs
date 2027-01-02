@@ -377,7 +377,7 @@ impl LiveSessions {
             } else if !consent {
                 let Some(root) = &common_root else {
                     return Err(
-                        "window automation consent is off or agent control is disabled; enable Let AI agents use this window and Allow Agent Control in Preferences › AI Integrations (with AI-MCP, use the ArtCraft Launcher's AI agents switch), then restart the MCP client; or restart with --root DIR, --automation-read-root DIR and/or --automation-write-root DIR for a scoped document session, or explicit --headless for standalone mode"
+                        "window automation consent is off or agent control is disabled; enable Let AI agents use this window and Allow Agent Control in Preferences › AI Integrations (with AI-MCP, use the ArtCraft Launcher's AI agents switch), then restart the MCP client; or restart with --root DIR, --automation-read-root DIR and/or --automation-write-root DIR for a scoped document session, or explicit --headless with --automation-read-root DIR and --automation-write-root DIR for standalone mode"
                             .into(),
                     );
                 };
@@ -473,7 +473,7 @@ impl Sessions for LiveSessions {
                 } else if let Some(root) = &self.common_root {
                     folders(Some(root.clone()), Some(root.clone()))
                 } else {
-                    return Err("window automation consent is off or agent control is disabled; restart with --root DIR or explicit automation roots for a scoped document session, or explicit --headless for standalone mode".into());
+                    return Err("window automation consent is off or agent control is disabled; restart with --root DIR or explicit automation roots for a scoped document session, or explicit --headless with both --automation-read-root DIR and --automation-write-root DIR for standalone mode".into());
                 };
                 let roots = roots_for(&folders, true)?;
                 (folders, roots)

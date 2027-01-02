@@ -45,7 +45,8 @@ pdfcraft-cli mcp    [--root DIR] [--compact] [--automation-read-root DIR] [--aut
                                                            Let AI agents use this window; with the suite's AI-MCP flag,
                                                            ArtCraft Launcher › Settings › AI agents), the ui_* tools drive
                                                            the open window, found without a port or token; --headless never
-                                                           looks for it; --when-closed overrides what a closed app does
+                                                           looks for it, and needs both --automation-read-root and
+                                                           --automation-write-root; --when-closed overrides what a closed app does
                                                            (Preferences › AI Integrations)
                                                            --compact lists a core set of tools plus tool_search and tool_call
                                                            --automation-read-root / --automation-write-root confine the files the
