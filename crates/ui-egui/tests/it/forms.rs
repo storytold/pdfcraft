@@ -2270,8 +2270,8 @@ fn a_push_button_takes_the_focus_on_a_click_and_as_a_tab_stop() {
     assert_eq!(focused(&h), Some(("go".into(), 0)), "Tab reaches the push button");
     assert_eq!(value(&h, "a"), Vec::<String>::new(), "and does not press it");
     h.key_press(egui::Key::Space);
-    h.run_steps(4);
-    assert_eq!(value(&h, "a"), ["pressed"], "Space presses the focused button");
+    // The button's script runs on a worker; its result arrives on a later frame.
+    assert!(crate::support::step_until(&mut h, |h| value(h, "a") == ["pressed"]), "Space presses the focused button: {:?}", value(&h, "a"));
     click_field(&mut h, "a", 0);
     assert_eq!(focused(&h), Some(("a".into(), 0)));
     click_field(&mut h, "go", 0);
