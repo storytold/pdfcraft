@@ -500,10 +500,7 @@ impl PdfCraftApp {
         if let Some(p) = path {
             #[cfg(target_os = "macos")]
             crate::macos_association::repair(std::path::Path::new(&p));
-            self.recent.retain(|r| r.path != p);
-            self.recent_check.opened(&p);
-            self.recent.insert(0, RecentFile { name: name.to_string(), path: p, pages, size });
-            self.recent.truncate(self.recent_limit);
+            self.remember_recent(name, p, pages, size);
         }
         // What the form's scripts said while it opened (messages, errors) shows now, not with
         // the next edit.
@@ -517,6 +514,14 @@ impl PdfCraftApp {
             self.script_highlight(id, on);
         }
         Ok(id)
+    }
+
+    /// Put the file at `path` first in the recent files, as many as Preferences keeps.
+    pub(crate) fn remember_recent(&mut self, name: &str, path: String, pages: usize, size: usize) {
+        self.recent.retain(|r| r.path != path);
+        self.recent_check.opened(&path);
+        self.recent.insert(0, RecentFile { name: name.to_string(), path, pages, size });
+        self.recent.truncate(self.recent_limit);
     }
 
     /// Edit ▸ Attach a file…: choose a file, then attach it to the active document and show
