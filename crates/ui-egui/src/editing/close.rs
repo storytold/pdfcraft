@@ -47,7 +47,7 @@ impl PdfCraftApp {
             }
         }
         // Once per tab, one after the other: split view shows a document in two, and both close.
-        // The second asks only for typing of its own (`run_guard_step`).
+        // One question is for both (`run_guard_step`).
         let tabs: Vec<DocId> = self.views.iter().map(|v| v.id).collect();
         let unsaved = self.dirty_documents().into_iter().flat_map(|doc| tabs.iter().copied().filter(move |tab| *tab == doc)).collect();
         self.begin_close(ctx, CloseScope::Close, unsaved);
@@ -240,15 +240,18 @@ impl PdfCraftApp {
                     return;
                 }
                 GuardStep::Discard(doc) => {
+                    // Without anything to save, the document was answered for without a question (`ask_close`).
+                    let asked = self.asking_tab(doc).is_some_and(|i| self.has_unsaved_work(i));
                     if self.discard_for_guard(ctx, doc) {
                         self.end_close_guard(ctx, false);
                         return;
                     }
                     let Some(guard) = self.close_guard.as_mut() else { return };
                     step = guard.discarded();
-                    // Close all: the document's other tab. Its changes were just answered for, so only
-                    // typing that tab holds of its own is asked about.
-                    if step == GuardStep::Ask(doc) && self.asking_tab(doc).is_none_or(|i| !self.has_unsaved_typing(i)) {
+                    // Close all: the document's other tab. The answer was about the document, with what is
+                    // typed in any tab of it, as Save writes it all. Asked again, Save would write the
+                    // changes just declined.
+                    if step == GuardStep::Ask(doc) && (asked || self.asking_tab(doc).is_none_or(|i| !self.has_unsaved_typing(i))) {
                         step = GuardStep::Discard(doc);
                     }
                 }
@@ -390,7 +393,7 @@ mod tests {
     use std::sync::Arc;
 
     use craft::host::{AppInfo, Host, ManualJobs, Picked, ScriptedFiles};
-    use craft::quit::CloseAnswer;
+    use craft::quit::{CloseAnswer, CloseScope};
     use craft::ui::dialog::HostedUnsavedChangesDialog;
     use craft::ui::shell::embed::CloseDecision;
     use pdfcraft_engine::DocId;
@@ -448,8 +451,8 @@ mod tests {
     }
 
     /// Close all with an unsaved document in both panes of split view closes both of its tabs. It
-    /// used to close one and leave the document open. Its changes are asked about once; typing in the
-    /// tab that is left is never dropped without a question of its own.
+    /// used to close one and leave the document open. One question is about the document and what is
+    /// typed in either tab.
     #[test]
     fn close_all_closes_a_document_shown_in_both_panes() {
         let ctx = egui::Context::default();
@@ -459,14 +462,13 @@ mod tests {
             app.close_all(&ctx);
             assert_eq!(app.views.len(), 3, "nothing closes before the answer");
             // The tab in use, the second pane's, is the first one closed.
-            let expected = if typed_in.contains(&0) { vec![a, a, b] } else { vec![a, b] };
             let mut asked = Vec::new();
             while let Some(doc) = app.close_guard.as_ref().and_then(|g| g.current().copied()) {
                 asked.push(doc);
                 assert!(asked.len() <= 3, "the questions end");
                 app.answer_close(&ctx, CloseAnswer::DontSave, false);
             }
-            assert_eq!(asked, expected, "typing in {typed_in:?}");
+            assert_eq!(asked, [a, b], "typing in {typed_in:?}");
             assert!(app.views.is_empty(), "every tab closed, typing in {typed_in:?}");
         }
 
@@ -476,6 +478,26 @@ mod tests {
         app.answer_close(&ctx, CloseAnswer::Cancel, false);
         assert_eq!(app.views.len(), 3, "Cancel closes nothing");
         assert_eq!(app.views.iter().filter(|v| v.session.content.draft.is_some()).count(), 2);
+    }
+
+    /// A tab with nothing to save closes without a question, and that is no answer about what is typed
+    /// in the document's other tab.
+    #[test]
+    fn typing_is_asked_about_when_the_other_tab_had_nothing_to_save() {
+        use crate::content_ui::{TextDraft, default_style};
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "a.pdf", None, bytes.to_vec()).unwrap();
+        app.toggle_split(&ctx);
+        let a = app.views[0].id;
+        assert_eq!((app.views.len(), app.active), (2, Some(1)));
+        app.views[0].session.content.draft = Some(TextDraft::new(0, None, [20.0, 20.0, 120.0, 40.0], "Typed".into(), default_style()));
+        app.begin_close(&ctx, CloseScope::Close, vec![a, a]);
+        assert_eq!(app.views.len(), 1, "the tab in use had nothing to save");
+        assert_eq!(app.close_guard.as_ref().and_then(|g| g.current()), Some(&a), "the typing is asked about");
+        app.answer_close(&ctx, CloseAnswer::DontSave, false);
+        assert!(app.views.is_empty());
     }
 
     /// Close all, then Save, with text being typed in both panes: one save writes both texts, and
