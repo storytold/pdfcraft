@@ -233,11 +233,37 @@ pub(super) const REDRAW_CANDIDATES: usize = 32;
 /// neighbour, so it stays far below this. A segment that needs more is dense, and [`collide`] joins its runs instead.
 const COLLIDE_PAIRS_PER_GLYPH: usize = 16;
 
+/// Ink glyphs on each side of a glyph that [`in_leader`] looks at, and glyphs it passes, blanks too, to find them.
+const LEADER_REACH: usize = 6;
+const LEADER_SCAN: usize = 4 * LEADER_REACH;
+
 /// Glyph positions within a fifth of their height are considered the same for redraws.
 const REDRAW_POSITION_TOLERANCE: f32 = 0.2;
 
 /// A reset needs three matching glyphs at the start of the run, keeping local kerning from splitting it.
 const REDRAW_PREFIX_GLYPHS: usize = 3;
+
+/// What a glyph's text draws, for [`in_leader`].
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum GlyphKind {
+    #[default]
+    Blank,
+    /// Ink without a letter or digit, such as a leader dot.
+    Symbol,
+    Word,
+}
+
+impl GlyphKind {
+    fn of(text: &str) -> Self {
+        if text.contains(char::is_alphanumeric) {
+            Self::Word
+        } else if text.trim().is_empty() {
+            Self::Blank
+        } else {
+            Self::Symbol
+        }
+    }
+}
 
 /// Reusable buffers, so a page allocates them once rather than per segment. Glyph placement works in them, one
 /// segment at a time, when the segment is emitted.
@@ -247,6 +273,12 @@ pub(super) struct Scratch {
     pub(super) owner: Vec<(usize, usize)>,
     /// The text runs of the segment (runs that are not all zero-width).
     pub(super) text: Vec<Run>,
+    /// The left edges of the first and the last ink glyph of each run of `text`, by x ([`ink_ends`]).
+    pub(super) ends: Vec<(f32, f32)>,
+    /// The kind of each glyph of the page, set for the runs of `text`. Read once per glyph: its text can be very long.
+    pub(super) kinds: Vec<GlyphKind>,
+    /// The blanks of the runs that have ink too, by left edge.
+    pub(super) word_gaps: Vec<(f32, f32)>,
     /// The glyphs of the zero-width runs, in run order.
     pub(super) marks: Vec<usize>,
     /// Union-find parents over `text`, and for each root the list of its runs through `next`.
@@ -577,7 +609,8 @@ fn keep_taken_back_blanks(glyphs: &[&TextGlyph], placed: &mut [usize]) {
 /// Removes blank glyphs from `sc.placed` that are mostly covered by the ink of other glyphs on the line. A run of blanks
 /// drawn over the digits of an earlier run (a cover headline that overprints a number with spaces) would otherwise sort
 /// between the digits and show as spaces inside the number (#3172). Only other runs' ink counts: a blank its own run's
-/// letters overlap (kerned into a tight word gap) is that run's word break. A blank that stands in a gap is kept. A
+/// letters overlap (kerned into a tight word gap) is that run's word break. A blank that stands in a gap is kept,
+/// unless its run is only blanks and another run has a blank there that stays (#5641). A
 /// forced word break on a removed blank moves to the next glyph of its run that is kept. Each blank costs two binary
 /// searches over the line's ink, and a blank that ink mostly covers then a scan of the glyphs that can reach it.
 fn drop_covered_blanks(glyphs: &[&TextGlyph], sc: &mut Scratch) {
@@ -635,10 +668,25 @@ fn drop_covered_blanks(glyphs: &[&TextGlyph], sc: &mut Scratch) {
         }
         sum
     };
+    let overdrawn = |l: f32, r: f32, run: usize| covered(l, r) > 0.5 * (r - l) && covered_by_others(l, r, run) > 0.5 * (r - l);
+    // The blanks of the runs that have ink too and stay, as disjoint intervals: a blank that is removed separates nothing.
+    let has_ink = |run: usize| sc.ends.get(run).is_some_and(|e| e.0 <= e.1);
+    let word_gaps = &mut sc.word_gaps;
+    word_gaps.clear();
+    let gaps = sc.owner.iter().filter(|&&(i, run)| blank(i) && has_ink(run)).map(|&(i, run)| (glyphs[i].rect[0], glyphs[i].rect[2], run));
+    word_gaps.extend(gaps.filter(|&(l, r, run)| !(r - l > 0.0 && overdrawn(l, r, run))).map(|(l, r, _)| (l, r)));
+    word_gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    word_gaps.dedup_by(|cur, prev| {
+        let overlaps = cur.0 <= prev.1;
+        prev.1 = if overlaps { prev.1.max(cur.1) } else { prev.1 };
+        overlaps
+    });
+    let word_gaps = &sc.word_gaps;
+    let repeats = |l: f32, r: f32| word_gaps.get(word_gaps.partition_point(|gap| gap.1 <= l)).is_some_and(|gap| gap.0 < r);
     sc.merged.clear();
     for &(i, run) in &sc.owner {
         let (l, r) = (glyphs[i].rect[0], glyphs[i].rect[2]);
-        if blank(i) && r - l > 0.0 && covered(l, r) > 0.5 * (r - l) && covered_by_others(l, r, run) > 0.5 * (r - l) {
+        if blank(i) && r - l > 0.0 && ((!has_ink(run) && repeats(l, r)) || overdrawn(l, r, run)) {
             sc.merged.push(i);
         }
     }
@@ -667,6 +715,25 @@ fn drop_covered_blanks(glyphs: &[&TextGlyph], sc: &mut Scratch) {
     sc.merged.clear();
 }
 
+/// The left edges of the first and the last ink glyph of `run`, by x. Nothing lies between those of a run of blanks.
+fn ink_ends(glyphs: &[&TextGlyph], run: Run) -> (f32, f32) {
+    let ink = glyphs.get(run.range()).unwrap_or_default().iter().filter(|g| !g.text.trim().is_empty());
+    ink.fold((f32::INFINITY, f32::NEG_INFINITY), |(first, last), g| (first.min(g.rect[0]), last.max(g.rect[0])))
+}
+
+/// Whether the ink glyph `i` of `run` is part of a leader: at least three more symbols stand around it, with or without
+/// blanks between them. A bounded look on each side is enough.
+fn in_leader(kinds: &[GlyphKind], i: usize, run: Run) -> bool {
+    let kind = |i: usize| kinds.get(i).copied().unwrap_or_default();
+    let symbols = |side: &mut dyn Iterator<Item = usize>| {
+        let ink = side.take(LEADER_SCAN).map(kind).filter(|&k| k != GlyphKind::Blank);
+        ink.take(LEADER_REACH).take_while(|&k| k == GlyphKind::Symbol).count()
+    };
+    let before = symbols(&mut (run.start..i).rev());
+    let after = symbols(&mut (i.saturating_add(1)..run.end));
+    kind(i) == GlyphKind::Symbol && before.saturating_add(after) >= 3
+}
+
 /// `place_glyphs` for a segment of two or more text runs. `h` is the segment's line height. Returns whether the segment
 /// was too dense to sweep ([`COLLIDE_PAIRS_PER_GLYPH`]), in which case all its text runs form one component.
 ///
@@ -680,7 +747,13 @@ pub(super) fn collide(glyphs: &[&TextGlyph], height: &dyn Fn(usize) -> f32, h: f
     for (r, run) in sc.text.iter().enumerate() {
         sc.owner.extend(run.range().map(|i| (i, r)));
     }
+    sc.kinds.resize(glyphs.len(), GlyphKind::Blank);
+    for &(i, _) in &sc.owner {
+        sc.kinds[i] = GlyphKind::of(&glyphs[i].text);
+    }
     sc.owner.sort_unstable_by(|a, b| by_cluster(glyphs, &sc.anchor, a.0, b.0));
+    sc.ends.clear();
+    sc.ends.extend(sc.text.iter().map(|&run| ink_ends(glyphs, run)));
     sc.parent.clear();
     sc.parent.extend(0..runs);
     let mut budget = COLLIDE_PAIRS_PER_GLYPH.saturating_mul(sc.owner.len());
@@ -721,7 +794,15 @@ pub(super) fn collide(glyphs: &[&TextGlyph], height: &dyn Fn(usize) -> f32, h: f
             let script = (is_script_on(&glyphs[i].rect, hi, &glyphs[j].rect, hj) && may_kern(i, rj))
                 || (is_script_on(&glyphs[j].rect, hj, &glyphs[i].rect, hi) && may_kern(j, ri));
             let overlap = x1.min(glyphs[j].rect[2]) - x0(j);
-            if ra != rb && !script && overlap > RUN_COLLISION * hi.min(hj) {
+            // A value drawn over a leader (#5641): each glyph starts between the first and the last ink glyph of the other
+            // run, those included (a run whose ink starts at one x has no span), and the two glyphs share half the width of the
+            // narrower one.
+            let within = |i: usize, r: usize| sc.ends[r].0 < sc.ends[r].1 && sc.ends[r].0 <= x0(i) && x0(i) <= sc.ends[r].1;
+            let half = 0.5 * (x1 - x0(i)).min(glyphs[j].rect[2] - x0(j));
+            let ink = [i, j].iter().all(|&i| sc.kinds[i] != GlyphKind::Blank);
+            let crossed = ink && overlap > half && within(i, rj) && within(j, ri);
+            let on_leader = crossed && (in_leader(&sc.kinds, i, sc.text[ri]) || in_leader(&sc.kinds, j, sc.text[rj]));
+            if ra != rb && (on_leader || (!script && overlap > RUN_COLLISION * hi.min(hj))) {
                 sc.parent[ra] = rb;
                 collided = true;
             }
