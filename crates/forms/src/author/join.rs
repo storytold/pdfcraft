@@ -78,17 +78,21 @@ fn joined_choices(f: &Field, target: &Field) -> Result<JoinedChoices, FormError>
         let explicit = !f.options.is_empty();
         let state = if let Some(state) = incoming.get(export) {
             state.clone()
-        } else if let Some(state) = target_exports.get(export).filter(|_| explicit) {
-            // An explicitly repeated export represents the same checked choice.
+        } else if let Some(state) = target_exports.get(export).filter(|_| explicit || f.kind == FieldKind::CheckBox) {
+            // A repeated export, explicit or the on state a checkbox without /Opt exports,
+            // represents the same checked choice.
             (*state).clone()
+        } else if f.kind == FieldKind::CheckBox && options.is_none() && target.widgets.iter().any(|w| w.on_state.as_ref() == Some(old)) {
+            // Without /Opt a checkbox exports its on state: the same one is the same choice, so
+            // the two are checked and cleared together, as in the reference application (#9915).
+            old.clone()
         } else if occupied.contains(old) || target_exports.contains_key(old.as_str()) {
             candidates.find(|name| !reserved.contains(name)).ok_or_else(|| FormError::Invalid(format!("no free button state for {old}")))?
         } else {
             old.clone()
         };
         if let Some(options) = &mut options {
-            let value = if !explicit && target_exports.contains_key(export) { state.as_str() } else { export };
-            options.push(Object::String(super::PdfString::text(value)));
+            options.push(Object::String(super::PdfString::text(export)));
         }
         incoming.insert(export, state.clone());
         occupied.insert(state.clone());
@@ -161,7 +165,7 @@ pub(super) fn join_button_group(doc: &mut Document, f: &Field, target: &Field) -
 /// Rename the appearance state `old` to `new` in the widget dictionary `d` (`/AP` `/N`, `/D`,
 /// `/R`). A shared `/AP` or state dictionary is copied into `d` rather than renamed for its other
 /// users. Whether `/N` had the state: when it didn't, nothing is changed.
-fn rename_state(doc: &Document, d: &mut Dict, old: &str, new: &str) -> bool {
+pub(super) fn rename_state(doc: &Document, d: &mut Dict, old: &str, new: &str) -> bool {
     let (old, new) = (crate::name_bytes(old), crate::name_bytes(new));
     let Some(mut ap) = d.get(b"AP").and_then(|a| doc.resolve(a).as_dict().cloned()) else { return false };
     let states = |ap: &Dict, key: &[u8]| ap.get(key).and_then(|s| doc.resolve(s).as_dict().cloned());
