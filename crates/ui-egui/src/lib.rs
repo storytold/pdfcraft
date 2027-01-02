@@ -651,6 +651,9 @@ pub struct PdfCraftApp {
     pub ocr_draft: ocr_ui::OcrDraft,
     pub ocr_run: Option<ocr_ui::OcrRun>,
     pub ocr_batch: Option<std::sync::Arc<JobCount>>,
+    /// The jobs `ocr_runs` and `ocr_batches` run on.
+    #[cfg(not(target_arch = "wasm32"))]
+    ocr_lanes: std::sync::Arc<ocr_ui::LaneStarts>,
     /// Pages being recognized, by document.
     pub(crate) ocr_runs: Queue<DocId, Result<Vec<pdfcraft_engine::ocr::OcrPage>, String>>,
     /// Recognize Text in Multiple Files: the batch's summary.

@@ -3,7 +3,9 @@
 //! is applied as one undoable edit when it is done.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use craft::host::Jobs;
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope};
 use craft::ui::buttons::Button;
@@ -18,6 +20,65 @@ use super::job_count::JobCount;
 // PLAN: assumed `crate::notices::{set_progress, end_progress, ProgressKey, ProgressNotice}` from pdf-chrome-w19 (free functions taking the app).
 use crate::PdfCraftApp;
 use crate::notices::{self, ProgressKey, ProgressNotice};
+
+/// The host's jobs for the recognition queues, noting a lane dropped unrun: a thread that could
+/// not start, which the queue does not report (#1819).
+pub(crate) struct LaneStarts {
+    jobs: Arc<dyn Jobs>,
+    refused: Arc<AtomicBool>,
+}
+
+impl LaneStarts {
+    pub(crate) fn new(jobs: Arc<dyn Jobs>) -> Self {
+        Self { jobs, refused: Arc::default() }
+    }
+
+    /// Whether a lane was dropped unrun since the last call.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take_refused(&self) -> bool {
+        self.refused.swap(false, Ordering::Relaxed)
+    }
+}
+
+impl Jobs for LaneStarts {
+    fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
+        let lane = Lane(Some(self.refused.clone()));
+        self.jobs.spawn(
+            name,
+            Box::new(move || {
+                lane.started();
+                job();
+            }),
+        );
+    }
+
+    fn runs_inline(&self) -> bool {
+        self.jobs.runs_inline()
+    }
+}
+
+/// Raises its flag when dropped before the lane started.
+struct Lane(Option<Arc<AtomicBool>>);
+
+impl Lane {
+    fn started(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Lane {
+    fn drop(&mut self) {
+        if let Some(refused) = &self.0 {
+            refused.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Why recognition did not start when its thread could not (#1819).
+#[cfg(not(target_arch = "wasm32"))]
+fn no_thread() -> String {
+    tl!("Text recognition could not start a background thread. Try again.").to_string()
+}
 
 /// Which pages to read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -558,8 +619,7 @@ impl PdfCraftApp {
             OcrPages::Range => (d.from.saturating_sub(1)..d.to).collect(),
         };
         let settings = d.settings();
-        self.start_ocr_pages(ctx, id, &pages, settings, false);
-        Ok(())
+        self.start_ocr_pages(ctx, id, &pages, settings, false)
     }
 
     /// Edit on a scanned page: like Acrobat's "Converting scanned page to Editable Text and
@@ -585,7 +645,12 @@ impl PdfCraftApp {
         // a page with real text and a background picture is left alone.
         settings.skip_text_pages = true;
         settings.native_text_only = true;
-        self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
+        if let Err(why) = self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true) {
+            // Not read after all: judged again once the document changes, not every frame.
+            self.views[scan.view].auto_ocr_tried.remove(&scan.page);
+            self.views[scan.view].auto_ocr_skipped.insert(scan.page, scan.generation);
+            self.notify_error(why);
+        }
     }
 
     /// Edit found a scan but no engine can read it. The page is set aside until one can (rather
@@ -656,15 +721,16 @@ impl PdfCraftApp {
         Some(ScanToRead { view, doc, page, generation })
     }
 
-    /// Recognize `pages` (0-based; empty = all) of document `id` in the background.
-    fn start_ocr_pages(&mut self, ctx: &egui::Context, id: DocId, pages: &[usize], settings: OcrSettings, automatic: bool) {
+    /// Recognize `pages` (0-based; empty = all) of document `id` in the background; the reason no
+    /// run could start otherwise.
+    fn start_ocr_pages(&mut self, ctx: &egui::Context, id: DocId, pages: &[usize], settings: OcrSettings, automatic: bool) -> Result<(), String> {
         // What an automatic run's result must still fit when it arrives (see `AutoOcr`).
         let auto = if automatic {
             pages.first().map(|&page| AutoOcr { page, generation: self.session.get(id).map_or(0, |d| d.edit_generation()) })
         } else {
             None
         };
-        let Some(job) = self.session.ocr_job(id, pages, settings.clone()) else { return };
+        let Some(job) = self.session.ocr_job(id, pages, settings.clone()) else { return Ok(()) };
         let generation = self.session.get(id).map_or(0, |d| d.content_generation());
         let guard = job.guard.clone();
         let editable = settings.output_mode == OutputMode::EditableText;
@@ -675,9 +741,12 @@ impl PdfCraftApp {
             let web = Some(crate::ocr_web::Pages::new(job.steps()));
             self.ocr_run = Some(OcrRun { doc: id, count, guard, generation, automatic: auto, editable, web, web_result: None });
             self.poll_ocr(ctx);
+            Ok(())
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.run_ocr_job(ctx, id, job, settings, count, (guard, generation), auto, editable);
+        {
+            self.run_ocr_job(ctx, id, job, settings, count, (guard, generation), auto, editable)
+        }
     }
 
     /// Reads the pages on the host's job queue. A cancel keeps the pages read so far, so the
@@ -694,7 +763,7 @@ impl PdfCraftApp {
         (guard, generation): (OcrGuard, u64),
         auto: Option<AutoOcr>,
         editable: bool,
-    ) {
+    ) -> Result<(), String> {
         let reading = count.clone();
         let wake = self.wake.clone();
         // A failure is written on the worker thread: in the UI's language.
@@ -711,8 +780,14 @@ impl PdfCraftApp {
                 })
             })
         });
+        if self.ocr_lanes.take_refused() {
+            // No thread will run the job: it is dropped, and no run is registered.
+            self.ocr_runs.reprioritize(|_, _| None);
+            return Err(no_thread());
+        }
         self.ocr_run = Some(OcrRun { doc: id, count, guard, generation, automatic: auto, editable });
         self.poll_ocr(ctx);
+        Ok(())
     }
 
     /// Recognize text in each file, writing the searchable copies into a folder the user picks
@@ -872,6 +947,11 @@ impl PdfCraftApp {
             counting.set(total, total);
             msg
         });
+        if self.ocr_lanes.take_refused() {
+            self.ocr_batches.reprioritize(|_, _| None);
+            self.notify_error(no_thread());
+            return;
+        }
         self.ocr_batch = Some(count);
         self.poll_ocr(ctx);
     }
@@ -1219,7 +1299,7 @@ fn recognize_guarded<T>(recognize: impl FnOnce() -> Result<T, String>) -> Result
 mod tests {
     use super::*;
     use crate::{LeftPanel, Mode, QuickTool};
-    use craft::host::{AppInfo, ManualJobs};
+    use craft::host::{AppInfo, Jobs, ManualJobs};
     use pdfcraft_engine::ocr::{Recognizer, Recognizers};
     use pdfcraft_engine::{Edit, Session};
 
@@ -1411,6 +1491,54 @@ mod tests {
         app.poll_ocr(&egui::Context::default());
         assert!(label(&app).is_some(), "one undo step was added");
     }
+
+    /// The host's jobs while the system refuses new threads: a job is dropped unrun, as `ThreadJobs`
+    /// drops one whose thread could not start.
+    #[derive(Default)]
+    struct RefusingJobs {
+        refuse: std::sync::atomic::AtomicBool,
+        jobs: ManualJobs,
+    }
+
+    impl Jobs for RefusingJobs {
+        fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
+            if !self.refuse.load(std::sync::atomic::Ordering::Relaxed) {
+                self.jobs.spawn(name, job);
+            }
+        }
+    }
+
+    /// A run or a batch whose thread cannot start says so and leaves nothing active, so it can be
+    /// tried again (#1819).
+    #[test]
+    fn recognition_whose_thread_cannot_start_says_so_and_can_be_tried_again() {
+        let ctx = egui::Context::default();
+        let jobs = Arc::new(RefusingJobs::default());
+        let host = craft::host::Host::builder(AppInfo { id: "pdfcraft-test", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        app.open_bytes(&ctx, "doc.pdf", None, scan()).unwrap();
+        jobs.jobs.run_all();
+
+        jobs.refuse.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(app.start_ocr(&ctx).is_err(), "the dialog is told why");
+        assert!(app.ocr_run.is_none(), "no run is left to wait for or cancel");
+        assert_eq!(app.ocr_runs.counts().queued, 0);
+
+        // A batch builds its engines before it starts, so it gets this far only with the OCR models.
+        if pdfcraft_engine::ocr::recognizers(&app.ocr_draft.settings()).is_ok() {
+            app.posted_notices.clear();
+            app.run_ocr_files(&ctx, vec![("a.pdf".into(), scan())], app.ocr_draft.settings(), std::env::temp_dir());
+            assert!(app.ocr_batch.is_none(), "no batch is left to wait for or cancel");
+            assert_eq!(app.ocr_batches.counts().queued, 0);
+            assert!(!posted(&mut app).is_empty(), "the failure is reported");
+        }
+
+        jobs.refuse.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(app.start_ocr(&ctx).is_ok());
+        assert!(app.ocr_run.is_some());
+        assert_eq!(jobs.jobs.waiting(), 1, "its thread started");
+    }
+
     /// #6655: Undo of the recognition Edit ran by itself says how to get the text back (Edit won't
     /// read the page again), and Redo still does. Undo of a recognition the user asked for, or of
     /// any other step, says only what it undid. The result is made up, so no OCR models are needed.
