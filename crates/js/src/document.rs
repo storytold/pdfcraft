@@ -223,6 +223,29 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
 
+    let fit_bounds_get = getter!(ctx, n, |f, c| {
+        // A generic field walk (including JSON.stringify) also reads this on text fields.
+        if f.kind == FieldType::Button && f.rect.is_some() { JsValue::from(f.button_fit_bounds) } else { JsValue::undefined() }
+    });
+    let fit_bounds_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            let f = read(c, name)?;
+            if f.kind != FieldType::Button || f.rect.is_none() {
+                return Err(error("buttonFitBounds requires a push button widget"));
+            }
+            if host(c)?.borrow().event_name == "Format" {
+                return Err(error("buttonFitBounds is not available in a Format event"));
+            }
+            let on = arg(args, 0).to_boolean();
+            write(c, name, |f| {
+                f.button_fit_bounds = on;
+                f.fit_bounds_mixed = false;
+            })?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
+
     /// Read the normal caption of the first button widget and refuse unsupported caption faces.
     fn button_get_caption(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
         let f = read(c, name)?;
@@ -396,6 +419,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("userName"), Some(user_name_get), Some(user_name_set), rw)
         .accessor(js_string!("strokeColor"), Some(stroke_color_get), Some(stroke_color_set), rw)
         .accessor(js_string!("rect"), Some(rect_get), Some(rect_set), rw)
+        .accessor(js_string!("buttonFitBounds"), Some(fit_bounds_get), Some(fit_bounds_set), rw)
         .function(get_item_at, js_string!("getItemAt"), 2)
         .function(is_box_checked, js_string!("isBoxChecked"), 1)
         .function(check_this_box, js_string!("checkThisBox"), 2)

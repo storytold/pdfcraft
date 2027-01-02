@@ -1281,6 +1281,13 @@ pub(crate) fn button_state_shown(doc: &Document, f: &Field, w: &Widget, on: bool
     Stream::flate(d, &content)
 }
 
+/// Whether the icon uses the entire push button, including its border area (/MK /IF /FB).
+pub fn button_fit_bounds(doc: &Document, mk: &Dict) -> bool {
+    mk.get(b"IF").is_some_and(|fit| {
+        doc.resolve(fit).as_dict().and_then(|fit| fit.get(b"FB")).is_some_and(|flag| matches!(&*doc.resolve(flag), Object::Bool(true)))
+    })
+}
+
 /// How a push button widget `w` of field `f` with no normal appearance looks: its `/MK`
 /// background and border, in the `/BS` width and style ([`frame`]: Table 168, `B` beveled, `I`
 /// inset), with its caption `/MK /CA` (Table 192) centred in the `/DA` font, size and colour.

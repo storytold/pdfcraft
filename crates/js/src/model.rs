@@ -74,6 +74,9 @@ pub struct FieldState {
     pub caption_mixed: bool,
     pub icon_mixed: bool,
     pub icon_written: bool,
+    /// Whether the first widget fits the icon to its full bounds, and whether others differ.
+    pub button_fit_bounds: bool,
+    pub fit_bounds_mixed: bool,
     /// JavaScript actions a script installed with `setAction` during this run, by trigger
     /// (`MouseUp`, `MouseDown`, `MouseEnter`, `MouseExit`, `OnFocus`, `OnBlur`, `Keystroke`,
     /// `Validate`, `Calculate`, `Format`), the last one for each trigger. Empty in a snapshot:
@@ -113,6 +116,8 @@ impl FieldState {
             caption_mixed: false,
             icon_mixed: false,
             icon_written: false,
+            button_fit_bounds: false,
+            fit_bounds_mixed: false,
             actions: Vec::new(),
         }
     }
