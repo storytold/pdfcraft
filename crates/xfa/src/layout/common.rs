@@ -18,6 +18,8 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         let picture = if is_time_field(f) && f.data_picture.is_none() && !date_display {
             // A bind picture may reorder the components, so only assume canonical data without one.
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(time_letters).map(EmbedPicture::Time)
+        } else if let Some(era) = crate::picture::EraDate::for_field(tpl, f) {
+            Some(EmbedPicture::Era(era))
         } else if f.ui == Ui::DateTimeEdit {
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
         } else {
@@ -49,6 +51,7 @@ pub(crate) struct EmbedSource<'t> {
 enum EmbedPicture {
     /// Display pattern and optional data pattern.
     Date(String, Option<String>),
+    Era(crate::picture::EraDate),
     Time(String),
 }
 
@@ -186,6 +189,7 @@ impl EmbedSource<'_> {
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {
+            (value, Some(EmbedPicture::Era(era))) => era.shown(value.as_deref().unwrap_or(&self.default), value.is_some()),
             (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
             (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,

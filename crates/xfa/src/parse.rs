@@ -1408,6 +1408,35 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// Only the XDP packet supplies locale data. A localeSet inside the data is just data.
+fn gregorian_eras(root: XmlNode) -> std::collections::BTreeMap<String, String> {
+    let mut eras = std::collections::BTreeMap::new();
+    if root.tag_name().name() != "xdp" {
+        return eras;
+    }
+    let Some(set) =
+        children(root, "localeSet").find(|n| n.tag_name().namespace().is_some_and(|ns| ns.starts_with("http://www.xfa.org/schema/xfa-locale-set/")))
+    else {
+        return eras;
+    };
+    let local = |n: &XmlNode| n.tag_name().namespace() == set.tag_name().namespace();
+    for locale in children(set, "locale").filter(local) {
+        let Some(name) = locale.attribute("name").filter(|s| !s.is_empty() && s.len() <= 64) else { continue };
+        let Some(calendar) = children(locale, "calendarSymbols").filter(local).find(|c| c.attribute("name") == Some("gregorian")) else { continue };
+        let Some(names) = children(calendar, "eraNames").find(local) else { continue };
+        // The second name is AD (XFA 3.3, p. 167). Bound the text repeated on each date.
+        let mut pair = children(names, "era").filter(local);
+        if let (Some(_), Some(ad), None) = (pair.next(), pair.next(), pair.next()) {
+            let text = text_of(ad);
+            let text = text.trim();
+            if !text.is_empty() && text.len() <= 64 {
+                eras.insert(name.to_string(), text.to_string());
+            }
+        }
+    }
+    eras
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1479,6 +1508,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
         root: root_sf,
+        gregorian_eras: gregorian_eras(root),
         page_roles,
         embedded,
         embedded_paths: Default::default(),

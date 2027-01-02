@@ -2132,6 +2132,29 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
 }
 
 #[test]
+fn the_date_and_its_embed_use_the_era_of_the_named_gregorian_calendar() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="due" id="due" access="nonInteractive" w="4in" h="0.3in"><ui><dateTimeEdit/></ui>
+<value><date>20261018</date></value><format><picture>date(fr_FR){DD/MM/YYYY G}</picture></format></field>
+<draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Due <span xfa:embed="#due"/></p></body></exData></value></draw>
+</subform></template>
+<xfa:datasets><xfa:data><form><due>2025-03-19</due></form></xfa:data></xfa:datasets>
+<localeSet xmlns="http://www.xfa.org/schema/xfa-locale-set/2.7/">
+<locale name="en_US"><calendarSymbols name="gregorian"><eraNames><era>BC</era><era>AD</era></eraNames></calendarSymbols></locale>
+<locale name="fr_FR"><calendarSymbols name="other"><eraNames><era>B</era><era>A</era></eraNames></calendarSymbols>
+<calendarSymbols name="gregorian"><eraNames><era>avant</era><era>ap. J.-C.</era></eraNames></calendarSymbols></locale>
+</localeSet></xdp:xdp>"##;
+    let drawn = |xml: &str| texts(&layout_xml(xml).unwrap().pages[0]).concat();
+    assert_eq!(drawn(xdp), "19/03/2025 ap. J.-C.Due 19/03/2025 ap. J.-C.");
+    assert_eq!(drawn(&xdp.replace("<due>2025-03-19</due>", "")), "18/10/2026 ap. J.-C.Due 18/10/2026 ap. J.-C.");
+    assert_eq!(drawn(&xdp.replace("2025-03-19", "pending")), "pendingDue pending");
+    assert_eq!(drawn(&xdp.replace("<era>avant</era>", "")), "2025-03-19Due 2025-03-19");
+}
+
+#[test]
 fn non_interactive_date_defaults_follow_the_display_picture() {
     let shown = |date: &str, display: &str, bind: &str| {
         let field = format!(
