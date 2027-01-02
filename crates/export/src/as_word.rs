@@ -457,7 +457,7 @@ fn positioned_page<'a>(b: &mut Builder<'a>, page: &'a Page) {
 /// The pages as a Word document: a page that can't flow ([`positioned`]) keeps its layout as
 /// positioned text boxes and pictures, and the others flow as paragraphs, tables and pictures.
 /// Each page is a section of its own size, and its headings are told from its own body size.
-pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
+pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> (Document, Vec<usize>) {
     let mut b = Builder::new(pages, meta, None);
     let mut last = SectionProps::default();
     for (i, page) in pages.iter().enumerate() {
@@ -476,5 +476,6 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
             last = sec;
         }
     }
-    b.finish(last)
+    let omitted = std::mem::take(&mut b.omitted);
+    (b.finish(last), omitted)
 }

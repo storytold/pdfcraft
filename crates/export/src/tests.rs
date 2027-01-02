@@ -1927,3 +1927,26 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
     assert!(output.contains("Surviving last-page text"));
     assert_eq!(output, crate::rtf_with_title(&pages, "Partial"));
 }
+
+#[test]
+fn empty_pictures_do_not_report_a_writer_limit() {
+    let mut p = page();
+    p.images[0].bytes = [].as_slice().into();
+    let pages = &[p];
+    assert!(docx_with_language_checked(pages, "", None).1.is_empty());
+    assert!(pptx_checked(pages, "").1.is_empty());
+    for simple in [false, true] {
+        assert!(html_with_mode_checked(pages, "", simple, None).1.is_empty());
+    }
+}
+
+#[test]
+fn picture_byte_limit_counts_bytes_even_when_there_is_room_for_more_pictures() {
+    // Exercise the actual 512 MiB boundary with references to a single MiB.
+    let mut im = page().images.remove(0);
+    im.bytes = vec![0; 1 << 20].into();
+    let mut media = vec![(String::new(), &im); 511];
+    assert!(as_docx::room_for(&media, &im));
+    media.push((String::new(), &im));
+    assert!(!as_docx::room_for(&media, &im));
+}
