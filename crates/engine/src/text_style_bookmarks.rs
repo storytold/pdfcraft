@@ -60,6 +60,10 @@ const MAX_STYLES: usize = 200;
 pub(crate) struct Line {
     pub(crate) page: usize,
     pub(crate) text: String,
+    /// Whether the source line started or ended with an explicit ideographic space (U+3000)
+    /// before whitespace normalization stripped it.
+    pub(crate) leading_ideographic_space: bool,
+    pub(crate) trailing_ideographic_space: bool,
     pub(crate) style: TextStyle,
     /// Top, bottom, left and right of its box as displayed (after the page's `/Rotate`, y up), so
     /// reading order and the join of a heading's lines are right on a turned page. Only
@@ -126,6 +130,9 @@ pub(crate) fn read_lines(doc: &Document) -> (Vec<Line>, usize) {
         let mut on_page: Vec<Line> = found
             .into_iter()
             .filter_map(|l| {
+                let edge_trimmed = l.text.trim_matches(|c: char| c.is_whitespace() && c != '\u{3000}');
+                let leading_ideographic_space = edge_trimmed.starts_with('\u{3000}');
+                let trailing_ideographic_space = edge_trimmed.ends_with('\u{3000}');
                 let text = l.text.split_whitespace().collect::<Vec<_>>().join(" ");
                 // `size` is the size the line is shown at in user space (the `Tf` size times the
                 // text rendering matrix), so `1 Tf` with a 14× text matrix is 14.
@@ -136,6 +143,8 @@ pub(crate) fn read_lines(doc: &Document) -> (Vec<Line>, usize) {
                 ok.then(|| Line {
                     page,
                     text,
+                    leading_ideographic_space,
+                    trailing_ideographic_space,
                     style: TextStyle {
                         font: without_subset_tag(&l.base_font).to_string(),
                         size: (size * 10.0).round() / 10.0,
@@ -197,28 +206,66 @@ pub fn styles(doc: &Document) -> Vec<TextStyleUse> {
     uses
 }
 
+/// Appends a wrapped line `next` onto `title`, bounded by `max_chars` characters. Inserts a word
+/// space when `force_space` is set (e.g. an explicit U+3000 ideographic space sat at the wrap) or
+/// when the boundary needs one (omitted between unspaced Chinese and Japanese characters),
+/// provided `title` is non-empty, no whitespace already sits at the boundary, and at least one
+/// character of `next` also fits. Sets `*capped` once a continuation is truncated or dropped at
+/// `max_chars`, so later wrapped lines cannot skip a dropped line and fill remaining room.
+pub(crate) fn append_wrapped_line(title: &mut String, capped: &mut bool, next: &str, max_chars: usize, force_space: bool) {
+    if *capped || next.is_empty() {
+        return;
+    }
+    let mut room = max_chars.saturating_sub(title.chars().count());
+    if room == 0 {
+        *capped = true;
+        return;
+    }
+    let need_space = if force_space {
+        !title.is_empty() && !title.ends_with(char::is_whitespace) && !next.starts_with(char::is_whitespace)
+    } else {
+        pdfcraft_a11y::join_needs_space(title, next)
+    };
+    if need_space {
+        if room <= 1 {
+            *capped = true;
+            return;
+        }
+        title.push(' ');
+        room -= 1;
+    }
+    let mut chars = next.chars();
+    for c in chars.by_ref().take(room) {
+        title.push(c);
+    }
+    if chars.next().is_some() {
+        *capped = true;
+    }
+}
+
 /// The bookmarks for the lines in `levels`' styles: a line in `levels[0]`'s style is a level-1
 /// bookmark, `levels[1]`'s a level-2 one under the level-1 bookmark before it, and so on. A
 /// heading set on several lines (one after another in the same style, close below each other)
 /// is one bookmark. Each goes to the top of its heading as displayed, also on a turned page.
 pub fn headings(doc: &Document, levels: &[TextStyle]) -> Vec<OutlineEntry> {
     let mut entries: Vec<OutlineEntry> = Vec::new();
-    // The heading the previous line belonged to: its level and its last line.
-    let mut open: Option<(usize, Line)> = None;
+    // The heading the previous line belonged to: its level, its last line, and whether its title
+    // has already hit `MAX_TITLE_CHARS`.
+    let mut open: Option<(usize, Line, bool)> = None;
     for line in lines(doc) {
         let Some(level) = levels.iter().position(|s| s.matches(&line.style)) else {
             open = None;
             continue;
         };
-        let continues = open.as_ref().is_some_and(|(l, above)| *l == level && line.continues(above));
-        if continues {
-            if let Some(e) = entries.last_mut()
-                && e.title.chars().count() < MAX_TITLE_CHARS
-            {
-                e.title.push(' ');
-                e.title.push_str(&line.text);
-                e.title = e.title.chars().take(MAX_TITLE_CHARS).collect();
+        let continuation = open
+            .as_ref()
+            .filter(|(l, above, _)| *l == level && line.continues(above))
+            .map(|(_, above, capped)| (above.trailing_ideographic_space || line.leading_ideographic_space, *capped));
+        let capped = if let Some((force_space, mut capped)) = continuation {
+            if let Some(e) = entries.last_mut() {
+                append_wrapped_line(&mut e.title, &mut capped, &line.text, MAX_TITLE_CHARS, force_space);
             }
+            capped
         } else {
             if entries.len() >= MAX_BOOKMARKS {
                 break;
@@ -227,9 +274,13 @@ pub fn headings(doc: &Document, levels: &[TextStyle]) -> Vec<OutlineEntry> {
             // caller keeps small (a few levels), so it fits a u8.
             let level = u8::try_from(level.saturating_add(1)).unwrap_or(u8::MAX);
             let [left, top] = line.anchor;
-            entries.push(OutlineEntry { level, title: line.text.chars().take(MAX_TITLE_CHARS).collect(), page: line.page, element: None, left, top });
-        }
-        open = Some((level, line));
+            let mut chars = line.text.chars();
+            let title: String = chars.by_ref().take(MAX_TITLE_CHARS).collect();
+            let capped = chars.next().is_some();
+            entries.push(OutlineEntry { level, title, page: line.page, element: None, left, top });
+            capped
+        };
+        open = Some((level, line, capped));
     }
     entries
 }
@@ -255,5 +306,105 @@ mod tests {
         assert!(!s(12.0).matches(&s(11.7)));
         assert!(!s(12.0).matches(&TextStyle { bold: false, ..s(12.0) }));
         assert!(!s(12.0).matches(&TextStyle { font: "Times".into(), ..s(12.0) }));
+    }
+
+    #[test]
+    fn wrapped_cjk_headings_join_without_a_space_while_latin_and_mixed_keep_one() {
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+            11 beginbfchar <01> <7B2C> <02> <4E00> <03> <7AE0> <04> <5F15> <05> <8A00> <06> <306F> <07> <3058> <08> <3081> <09> <306B> <0A> <8A2D> <0B> <5B9A> endbfchar \
+            1 beginbfrange <20> <7E> <0020> endbfrange endcmap end end";
+        let near_cap = "a".repeat(MAX_TITLE_CHARS - 1);
+        let page = format!(
+            "BT /F1 18 Tf 72 740 Td <010203> Tj ET BT /F1 18 Tf 72 720 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 660 Td <06070809> Tj ET BT /F1 18 Tf 72 640 Td <0A0B> Tj ET \
+             BT /F1 18 Tf 72 580 Td (Getting started) Tj ET BT /F1 18 Tf 72 560 Td (with the toolkit) Tj ET \
+             BT /F1 18 Tf 72 500 Td (Chapter 1) Tj ET BT /F1 18 Tf 72 480 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 420 Td <013103> Tj ET BT /F1 18 Tf 72 400 Td (Overview) Tj ET \
+             BT /F1 18 Tf 72 340 Td ({near_cap}) Tj ET BT /F1 18 Tf 72 320 Td (word) Tj ET"
+        );
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding \
+            /FirstChar 1 /LastChar 11 /Widths [1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000] \
+            /FontDescriptor << /MissingWidth 500 >> /ToUnicode 6 0 R >>";
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 4000 792] /Resources << /Font << /F1 5 0 R >> >> >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+            .stream("", &page)
+            .obj(font)
+            .stream("", cmap)
+            .build();
+        let doc = Document::open(std::sync::Arc::new(bytes)).unwrap();
+        let style = styles(&doc)[0].style.clone();
+        let found = headings(&doc, &[style]);
+        let titles: Vec<&str> = found.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["第一章引言", "はじめに設定", "Getting started with the toolkit", "Chapter 1 引言", "第1章 Overview", near_cap.as_str()]);
+    }
+
+    #[test]
+    fn wrapped_cjk_headings_keep_explicit_ideographic_space_but_drop_ordinary_space() {
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+            6 beginbfchar <01> <7B2C> <02> <4E00> <03> <7AE0> <04> <5F15> <05> <8A00> <06> <3000> endbfchar \
+            1 beginbfrange <20> <7E> <0020> endbfrange endcmap end end";
+        let page = "BT /F1 18 Tf 72 740 Td <01020306> Tj ET BT /F1 18 Tf 72 720 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 660 Td <010203> Tj ET BT /F1 18 Tf 72 640 Td <060405> Tj ET \
+             BT /F1 18 Tf 72 580 Td <0102030620> Tj ET BT /F1 18 Tf 72 560 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 500 Td <01020320> Tj ET BT /F1 18 Tf 72 480 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 420 Td <010203> Tj ET BT /F1 18 Tf 72 400 Td <0405> Tj ET";
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding \
+            /FirstChar 1 /LastChar 6 /Widths [1000 1000 1000 1000 1000 1000] \
+            /FontDescriptor << /MissingWidth 500 >> /ToUnicode 6 0 R >>";
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+            .stream("", page)
+            .obj(font)
+            .stream("", cmap)
+            .build();
+        let doc = Document::open(std::sync::Arc::new(bytes)).unwrap();
+        let style = styles(&doc)[0].style.clone();
+        let found = headings(&doc, &[style]);
+        let titles: Vec<&str> = found.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["第一章 引言", "第一章 引言", "第一章 引言", "第一章引言", "第一章引言"]);
+    }
+
+    #[test]
+    fn capped_wrapped_heading_does_not_skip_a_line_and_append_later_text() {
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+            6 beginbfchar <01> <7AE0> <02> <5F15> <03> <8A00> <04> <8A2D> <05> <5B9A> <06> <3000> endbfchar \
+            endcmap end end";
+        // Line 1: 299 × 章 + U+3000 (room == 1 after trimming trailing whitespace).
+        // Line 2: 引言 (needs a forced space, so room <= 1 drops it).
+        // Line 3: 設定 (no forced space, must NOT skip line 2 and append 設).
+        let line1 = format!("<{}06>", "01".repeat(MAX_TITLE_CHARS - 1));
+        let page = format!(
+            "BT /F1 18 Tf 72 740 Td {line1} Tj ET \
+             BT /F1 18 Tf 72 720 Td <0203> Tj ET \
+             BT /F1 18 Tf 72 700 Td <0405> Tj ET"
+        );
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding \
+            /FirstChar 1 /LastChar 6 /Widths [1000 1000 1000 1000 1000 1000] \
+            /FontDescriptor << /MissingWidth 500 >> /ToUnicode 6 0 R >>";
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 6000 792] /Resources << /Font << /F1 5 0 R >> >> >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+            .stream("", &page)
+            .obj(font)
+            .stream("", cmap)
+            .build();
+        let doc = Document::open(std::sync::Arc::new(bytes)).unwrap();
+        let style = styles(&doc)[0].style.clone();
+        let expected = "章".repeat(MAX_TITLE_CHARS - 1);
+        let found = headings(&doc, &[style]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, expected);
+
+        let mut title = expected.clone();
+        let mut capped = false;
+        append_wrapped_line(&mut title, &mut capped, "引言", MAX_TITLE_CHARS, true);
+        assert!(capped);
+        append_wrapped_line(&mut title, &mut capped, "設定", MAX_TITLE_CHARS, false);
+        assert_eq!(title, expected);
     }
 }

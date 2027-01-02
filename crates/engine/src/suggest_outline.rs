@@ -13,7 +13,7 @@ use pdfcraft_a11y::TextBlock;
 use pdfcraft_cos::Document;
 use pdfcraft_organize::{OutlineEntry, OutlineNode};
 
-use crate::text_style_bookmarks::{Line, MAX_BOOKMARKS, MAX_TITLE_CHARS, SIZE_TOLERANCE, read_lines};
+use crate::text_style_bookmarks::{Line, MAX_BOOKMARKS, MAX_TITLE_CHARS, SIZE_TOLERANCE, append_wrapped_line, read_lines};
 
 /// Blocks looked back over for one a line continues: a heading's next line can come after lines
 /// of other columns on the same row.
@@ -113,6 +113,7 @@ struct Block {
     first: Line,
     last: Line,
     title: String,
+    capped: bool,
     lines: usize,
     chars: usize,
     letters: bool,
@@ -122,26 +123,23 @@ struct Block {
 
 impl Block {
     fn new(line: Line, inline: bool) -> Block {
-        let mut b = Block { first: line.clone(), last: line, title: String::new(), lines: 0, chars: 0, letters: false, inline };
-        b.count(&b.first.text.clone());
+        let mut b = Block { first: line.clone(), last: line, title: String::new(), capped: false, lines: 0, chars: 0, letters: false, inline };
+        b.count(&b.first.text.clone(), false);
         b
     }
 
     fn add(&mut self, line: Line, inline: bool) {
         self.inline |= inline;
-        if self.title.chars().count() < MAX_TITLE_CHARS {
-            self.title.push(' ');
-        }
-        self.count(&line.text);
+        let force_space = self.last.trailing_ideographic_space || line.leading_ideographic_space;
+        self.count(&line.text, force_space);
         self.last = line;
     }
 
-    fn count(&mut self, text: &str) {
+    fn count(&mut self, text: &str, force_space: bool) {
         self.lines = self.lines.saturating_add(1);
         self.chars = self.chars.saturating_add(text.chars().filter(|c| !c.is_whitespace()).count());
         self.letters |= text.chars().any(char::is_alphabetic);
-        let room = MAX_TITLE_CHARS.saturating_sub(self.title.chars().count());
-        self.title.extend(text.chars().take(room));
+        append_wrapped_line(&mut self.title, &mut self.capped, text, MAX_TITLE_CHARS, force_space);
     }
 
     /// What the heading rules see. A block set inside a sentence still counts toward the body
@@ -248,7 +246,18 @@ mod tests {
     /// A line at `top` (its box 0.8 of its size tall) from x 72 to 400.
     fn line(page: usize, top: f64, size: f64, bold: bool, text: &str) -> Line {
         let style = TextStyle { font: if bold { "Helvetica-Bold" } else { "Helvetica" }.into(), size, bold, italic: false };
-        Line { page, text: text.into(), style, top, bottom: top - size * 0.8, left: 72.0, right: 400.0, anchor: [None, Some(top)] }
+        Line {
+            page,
+            text: text.into(),
+            leading_ideographic_space: false,
+            trailing_ideographic_space: false,
+            style,
+            top,
+            bottom: top - size * 0.8,
+            left: 72.0,
+            right: 400.0,
+            anchor: [None, Some(top)],
+        }
     }
 
     fn body(page: usize, top: f64) -> Line {
@@ -506,5 +515,73 @@ mod tests {
             at = &n.children;
         }
         assert_eq!(depth, MAX_DEPTH);
+    }
+
+    #[test]
+    fn wrapped_cjk_headings_join_without_a_space_while_latin_and_mixed_keep_one() {
+        let lines = vec![
+            line(0, 760.0, 20.0, true, "第一章"),
+            line(0, 738.0, 20.0, true, "引言"),
+            body(0, 700.0),
+            body(0, 686.0),
+            line(0, 650.0, 20.0, true, "はじめに"),
+            line(0, 628.0, 20.0, true, "設定"),
+            body(0, 590.0),
+            body(0, 576.0),
+            line(0, 540.0, 20.0, true, "Getting started"),
+            line(0, 518.0, 20.0, true, "with the toolkit"),
+            body(0, 480.0),
+            body(0, 466.0),
+            line(0, 430.0, 20.0, true, "Chapter 1"),
+            line(0, 408.0, 20.0, true, "引言"),
+            body(0, 370.0),
+            body(0, 356.0),
+            line(0, 320.0, 20.0, true, "第1章"),
+            line(0, 298.0, 20.0, true, "Overview"),
+            body(0, 260.0),
+            body(0, 246.0),
+        ];
+        assert_eq!(
+            titles(&inferred(lines).0),
+            [
+                (1, "第一章引言", 0),
+                (1, "はじめに設定", 0),
+                (1, "Getting started with the toolkit", 0),
+                (1, "Chapter 1 引言", 0),
+                (1, "第1章 Overview", 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn wrapped_cjk_headings_keep_explicit_ideographic_space_through_read_lines() {
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+            6 beginbfchar <01> <7B2C> <02> <4E00> <03> <7AE0> <04> <5F15> <05> <8A00> <06> <3000> endbfchar \
+            1 beginbfrange <20> <7E> <0020> endbfrange endcmap end end";
+        let page = "BT /F1 18 Tf 72 740 Td <01020306> Tj ET BT /F1 18 Tf 72 720 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 660 Td <010203> Tj ET BT /F1 18 Tf 72 640 Td <060405> Tj ET \
+             BT /F1 18 Tf 72 580 Td <01020320> Tj ET BT /F1 18 Tf 72 560 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 500 Td <010203> Tj ET BT /F1 18 Tf 72 480 Td <0405> Tj ET \
+             BT /F2 11 Tf 72 420 Td (Body text that runs on for a good many characters across the page.) Tj ET \
+             BT /F2 11 Tf 72 406 Td (More body text that runs on for a good many characters across the page.) Tj ET \
+             BT /F2 11 Tf 72 392 Td (Even more body text that runs on for a good many characters across the page.) Tj ET \
+             BT /F2 11 Tf 72 378 Td (Final body text that runs on for a good many characters across the page.) Tj ET";
+        let heading_font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding \
+            /FirstChar 1 /LastChar 6 /Widths [1000 1000 1000 1000 1000 1000] \
+            /FontDescriptor << /MissingWidth 500 >> /ToUnicode 7 0 R >>";
+        let body_font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+            .stream("", page)
+            .obj(heading_font)
+            .obj(body_font)
+            .stream("", cmap)
+            .build();
+        let doc = Document::open(std::sync::Arc::new(bytes)).unwrap();
+        let suggested = suggest(&doc);
+        assert_eq!(suggested.source, OutlineSource::Layout);
+        assert_eq!(titles(&suggested.entries), [(1, "第一章 引言", 0), (1, "第一章 引言", 0), (1, "第一章引言", 0), (1, "第一章引言", 0)]);
     }
 }

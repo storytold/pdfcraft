@@ -1978,6 +1978,182 @@ fn a_heading_with_a_tj_surplus_array_reads_the_one_the_page_draws() {
     assert_eq!(titles, ["LASTARR"]);
 }
 
+/// #12071: wrapped Chinese and Japanese headings join without inserting a space, both across line
+/// breaks inside one marked-content sequence and across separate marked-content sequences, while
+/// wrapped English headings, mixed CJK/Latin boundaries, and intentional same-line horizontal gaps
+/// keep their space.
+#[test]
+fn wrapped_cjk_headings_join_without_a_space_while_latin_mixed_and_same_line_gaps_keep_one() {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+        12 beginbfchar <01> <7B2C> <02> <4E00> <03> <7AE0> <04> <5F15> <05> <8A00> <06> <306F> <07> <3058> <08> <3081> <09> <306B> <0A> <8A2D> <0B> <5B9A> <0C> <0031> endbfchar \
+        endcmap end end";
+    let mcids = [
+        // Single-MCID wrapped lines.
+        "BT /F2 18 Tf 72 700 Td <010203> Tj 0 -22 Td <0405> Tj ET",
+        "BT /F2 18 Tf 72 640 Td <06070809> Tj 0 -22 Td <0A0B> Tj ET",
+        "BT /F1 18 Tf 72 580 Td (Getting started) Tj 0 -22 Td (with the toolkit) Tj ET",
+        "BT /F1 18 Tf 72 520 Td (Chapter 1) Tj /F2 18 Tf 0 -22 Td <0405> Tj ET",
+        "BT /F2 18 Tf 72 460 Td <010C03> Tj /F1 18 Tf 0 -22 Td (Overview) Tj ET",
+        // Intentional same-line horizontal gap in a Chinese heading.
+        "BT /F2 18 Tf 72 400 Td [<010203> -1000 <0405>] TJ ET",
+        // Multi-MCID wrapped lines (one MCID per line).
+        "BT /F2 18 Tf 72 340 Td <010203> Tj ET",
+        "BT /F2 18 Tf 72 318 Td <0405> Tj ET",
+        "BT /F2 18 Tf 72 280 Td <06070809> Tj ET",
+        "BT /F2 18 Tf 72 258 Td <0A0B> Tj ET",
+        "BT /F1 18 Tf 72 220 Td (Getting started) Tj ET",
+        "BT /F1 18 Tf 72 198 Td (with the toolkit) Tj ET",
+        "BT /F1 18 Tf 72 160 Td (Chapter 1) Tj ET",
+        "BT /F2 18 Tf 72 138 Td <0405> Tj ET",
+        "BT /F2 18 Tf 72 100 Td <010C03> Tj ET",
+        "BT /F1 18 Tf 72 78 Td (Overview) Tj ET",
+    ];
+    let marked: Vec<String> = mcids.iter().enumerate().map(|(i, c)| format!("/H1 << /MCID {i} >> BDC {c} EMC")).collect();
+    let heading_kids = ["0", "1", "2", "3", "4", "5", "[6 7]", "[8 9]", "[10 11]", "[12 13]", "[14 15]"];
+    let root_kids: Vec<String> = (0..heading_kids.len()).map(|i| format!("{} 0 R", 9 + i)).collect();
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 6 0 R /F2 7 0 R >> >> >>".into(),
+        stream(&marked.join("\n")),
+        format!("<< /Type /StructTreeRoot /K [{}] >>", root_kids.join(" ")),
+        FONT.into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /CustomCJK /FirstChar 1 /LastChar 12 /Widths [1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000] /ToUnicode 8 0 R >>"
+            .into(),
+        stream(cmap),
+    ];
+    objs.extend(heading_kids.iter().map(|k| format!("<< /S /H1 /Pg 3 0 R /K {k} >>")));
+    let titles: Vec<String> = headings(&pdf(&objs, "")).into_iter().map(|h| h.title).collect();
+    assert_eq!(
+        titles,
+        [
+            "第一章引言",
+            "はじめに設定",
+            "Getting started with the toolkit",
+            "Chapter 1 引言",
+            "第1章 Overview",
+            "第一章 引言",
+            "第一章引言",
+            "はじめに設定",
+            "Getting started with the toolkit",
+            "Chapter 1 引言",
+            "第1章 Overview",
+        ]
+    );
+}
+
+/// Same-line horizontal gaps across separate MCIDs preserve a word space, while wrapped lines
+/// across separate MCIDs omit the space between CJK scripts and adjacent same-line MCIDs stay
+/// joined.
+#[test]
+fn multi_mcid_same_line_gaps_keep_a_space_while_wrapped_cjk_mcids_omit_it() {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+        5 beginbfchar <01> <7B2C> <02> <4E00> <03> <7AE0> <04> <5F15> <05> <8A00> endbfchar \
+        endcmap end end";
+    let mcids = [
+        // Same baseline with a wide horizontal gap across two MCIDs (126 -> 162, 2 em gap).
+        "BT /F2 18 Tf 72 700 Td <010203> Tj ET",
+        "BT /F2 18 Tf 162 700 Td <0405> Tj ET",
+        // Wrapped across two MCIDs onto the next line.
+        "BT /F2 18 Tf 72 640 Td <010203> Tj ET",
+        "BT /F2 18 Tf 72 618 Td <0405> Tj ET",
+        // Directly adjacent on the same baseline across two MCIDs (no gap).
+        "BT /F2 18 Tf 72 560 Td <0102> Tj ET",
+        "BT /F2 18 Tf 108 560 Td <03> Tj ET",
+        // Same baseline with a horizontal gap in Latin across two MCIDs.
+        "BT /F1 18 Tf 72 500 Td (Part) Tj ET",
+        "BT /F1 18 Tf 120 500 Td (One) Tj ET",
+        // Wrapped Latin across two MCIDs.
+        "BT /F1 18 Tf 72 440 Td (Part) Tj ET",
+        "BT /F1 18 Tf 72 418 Td (Two) Tj ET",
+    ];
+    let marked: Vec<String> = mcids.iter().enumerate().map(|(i, c)| format!("/H1 << /MCID {i} >> BDC {c} EMC")).collect();
+    let heading_kids = ["[0 1]", "[2 3]", "[4 5]", "[6 7]", "[8 9]"];
+    let root_kids: Vec<String> = (0..heading_kids.len()).map(|i| format!("{} 0 R", 9 + i)).collect();
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 6 0 R /F2 7 0 R >> >> >>".into(),
+        stream(&marked.join("\n")),
+        format!("<< /Type /StructTreeRoot /K [{}] >>", root_kids.join(" ")),
+        FONT.into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /CustomCJK /FirstChar 1 /LastChar 5 /Widths [1000 1000 1000 1000 1000] /ToUnicode 8 0 R >>".into(),
+        stream(cmap),
+    ];
+    objs.extend(heading_kids.iter().map(|k| format!("<< /S /H1 /Pg 3 0 R /K {k} >>")));
+    let titles: Vec<String> = headings(&pdf(&objs, "")).into_iter().map(|h| h.title).collect();
+    assert_eq!(titles, ["第一章 引言", "第一章引言", "第一章", "Part One", "Part Two"]);
+}
+
+/// Fullwidth Latin letters and digits are wide-set Latin text whose words keep a space across line
+/// wraps, while fullwidth punctuation next to CJK still joins without one.
+#[test]
+fn wrapped_fullwidth_latin_and_digits_keep_a_space_while_fullwidth_punctuation_omits_it() {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+        5 beginbfchar <01> <7B2C> <02> <4E00> <03> <7AE0> <04> <5F15> <05> <8A00> endbfchar \
+        1 beginbfrange <21> <7E> <FF01> endbfrange endcmap end end";
+    let mcids = [
+        // Single-MCID wrapped fullwidth uppercase Latin.
+        "BT /F1 18 Tf 72 700 Td (GETTING) Tj 0 -22 Td (STARTED) Tj ET",
+        // Multi-MCID wrapped fullwidth lowercase Latin.
+        "BT /F1 18 Tf 72 640 Td (ab) Tj ET",
+        "BT /F1 18 Tf 72 618 Td (cd) Tj ET",
+        // Single-MCID wrapped fullwidth digits.
+        "BT /F1 18 Tf 72 560 Td (12) Tj 0 -22 Td (34) Tj ET",
+        // Single-MCID wrapped CJK ending in fullwidth colon (U+FF1A).
+        "BT /F1 18 Tf 72 500 Td <0102033A> Tj 0 -22 Td <0405> Tj ET",
+    ];
+    let marked: Vec<String> = mcids.iter().enumerate().map(|(i, c)| format!("/H1 << /MCID {i} >> BDC {c} EMC")).collect();
+    let heading_kids = ["0", "[1 2]", "3", "4"];
+    let root_kids: Vec<String> = (0..heading_kids.len()).map(|i| format!("{} 0 R", 8 + i)).collect();
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> >> >>".into(),
+        stream(&marked.join("\n")),
+        format!("<< /Type /StructTreeRoot /K [{}] >>", root_kids.join(" ")),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /CustomFW /FontDescriptor << /MissingWidth 1000 >> /ToUnicode 7 0 R >>".into(),
+        stream(cmap),
+    ];
+    objs.extend(heading_kids.iter().map(|k| format!("<< /S /H1 /Pg 3 0 R /K {k} >>")));
+    let titles: Vec<String> = headings(&pdf(&objs, "")).into_iter().map(|h| h.title).collect();
+    assert_eq!(titles, ["ＧＥＴＴＩＮＧ ＳＴＡＲＴＥＤ", "ａｂ ｃｄ", "１２ ３４", "第一章：引言"]);
+}
+
+/// A glyph whose ToUnicode entry produces no text at the start of a wrapped line (or after a
+/// same-line gap) must not drop the break before the following visible glyph.
+#[test]
+fn empty_tounicode_glyph_at_wrap_start_preserves_line_space() {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+        6 beginbfchar <01> <7B2C> <02> <4E00> <03> <7AE0> <04> <5F15> <05> <> <06> <8A00> endbfchar \
+        1 beginbfrange <20> <7E> <0020> endbfrange endcmap end end";
+    let mcids = [
+        // Wrapped Latin whose new line starts with the empty-ToUnicode glyph <05>.
+        "BT /F1 18 Tf 72 700 Td (abc) Tj 0 -22 Td <05> Tj (x) Tj ET",
+        // Wrapped CJK whose new line starts with <05> still omits the space.
+        "BT /F1 18 Tf 72 640 Td <010203> Tj 0 -22 Td <050406> Tj ET",
+        // Same-line CJK horizontal gap before <05> preserves the space.
+        "BT /F1 18 Tf 72 580 Td [<010203> -1000 <050406>] TJ ET",
+        // Same-line adjacent <05> mid-word does not insert a space.
+        "BT /F1 18 Tf 72 520 Td (ab) Tj <05> Tj (c) Tj ET",
+    ];
+    let marked: Vec<String> = mcids.iter().enumerate().map(|(i, c)| format!("/H1 << /MCID {i} >> BDC {c} EMC")).collect();
+    let heading_kids = ["0", "1", "2", "3"];
+    let root_kids: Vec<String> = (0..heading_kids.len()).map(|i| format!("{} 0 R", 8 + i)).collect();
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> >> >>".into(),
+        stream(&marked.join("\n")),
+        format!("<< /Type /StructTreeRoot /K [{}] >>", root_kids.join(" ")),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /CustomEmpty /FontDescriptor << /MissingWidth 500 >> /ToUnicode 7 0 R >>".into(),
+        stream(cmap),
+    ];
+    objs.extend(heading_kids.iter().map(|k| format!("<< /S /H1 /Pg 3 0 R /K {k} >>")));
+    let titles: Vec<String> = headings(&pdf(&objs, "")).into_iter().map(|h| h.title).collect();
+    assert_eq!(titles, ["abc x", "第一章引言", "第一章 引言", "abc"]);
+}
+
 /// The text of every `"…"` literal with a space in it, outside comments and byte strings.
 fn sentences(source: &str) -> Vec<String> {
     let b = source.as_bytes();
