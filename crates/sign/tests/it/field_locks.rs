@@ -332,7 +332,28 @@ fn a_locking_signature_keeps_an_earlier_certification_valid() {
     trust.certs.push(id.certificate.clone());
     for s in signatures(&open(&bytes), &bytes, &trust) {
         assert_eq!(s.status, Status::Valid, "{}: {:?}", s.field, s.details);
+        // The lock object is part of the second signature: no field was filled.
+        if s.modification != Modification::None {
+            assert_eq!(s.modification, Modification::Allowed(vec![kind::SIGNATURE]), "{}", s.field);
+        }
     }
+    let lists_a_fill = |bytes: &[u8]| {
+        let all = signatures(&open(bytes), bytes, &trust);
+        let certification = all.iter().find(|s| s.field != "Approval").unwrap();
+        matches!(&certification.modification, Modification::Allowed(k) | Modification::Disallowed(k) if k.contains(&kind::FORM_FILL))
+    };
+    assert!(!lists_a_fill(&bytes));
+    // The `/Type` alone makes no object part of a signature: not one that is no field's lock, nor
+    // a lock that holds something else.
+    let lock =
+        open(&bytes).scan_objects().find_map(|(r, o)| o.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"SigFieldLock")).then_some(r)).unwrap();
+    let stray = edit_after(&bytes, |doc| {
+        let copy = (*doc.get(lock)).clone();
+        doc.add(copy);
+    });
+    assert!(lists_a_fill(&stray), "a lock no field uses");
+    let padded = edit_after(&bytes, |doc| doc.update_dict(lock, |d| d.set(b"Extra".to_vec(), Object::Int(1))).unwrap());
+    assert!(lists_a_fill(&padded), "a lock with another entry");
 }
 
 #[test]

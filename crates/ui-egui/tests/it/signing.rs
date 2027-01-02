@@ -671,8 +671,10 @@ fn signing_an_xfa_box_runs_its_signing_scripts_in_the_app() {
     h.run_steps(3);
     h.get_by_label_contains("PdfCraft can't lock XFA forms yet");
     assert!(!dir.join("contract_signed.pdf").exists());
-    h.state_mut().sign_draft.as_mut().unwrap().lock_document = false;
+    h.get_by_label("Lock document after signing").click();
     h.run_steps(2);
+    assert!(!h.state().sign_draft.as_ref().unwrap().lock_document);
+    assert!(h.query_by_label_contains("PdfCraft can't lock XFA forms yet").is_none(), "the refusal goes with the option");
     support::outside_menus(&h, "Sign").click();
     h.run_steps(6);
     // The signed file holds the preSign script's value; the postSign one waits to be saved.

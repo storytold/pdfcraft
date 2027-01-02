@@ -1,3 +1,4 @@
+use super::listing::sig_fields;
 use super::types::{Modification, kind};
 use super::{Arc, Dict, Document, HashMap, HashSet, ObjRef, Object};
 use std::cell::{Cell, OnceCell};
@@ -91,6 +92,7 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
     // Every reference the signed revision makes, read only when a slot's generations narrowed.
     let signed_references = OnceCell::new();
     let dss = dss_parts(doc, &old);
+    let locks = lock_parts(doc, &old);
     // Stored at the same place in both (and not edited since): the same bytes, unchanged.
     let same_place = |num: u32| -> bool {
         use pdfcraft_cos::XrefEntry;
@@ -140,6 +142,7 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
         signed_resources: &signed_resources,
         old_info,
         dss: &dss,
+        locks: &locks,
     };
     for num in doc.object_numbers() {
         if same_place(num) {
@@ -293,6 +296,36 @@ fn only_invisible_timestamps_added(doc: &Document, old: &Document) -> bool {
     true
 }
 
+/// The lock objects written by signatures added since the signed revision `old`: new objects that
+/// are the `/Lock` of a signature field whose value is a new signature (not a timestamp), and that
+/// hold nothing but a lock's own entries. The `/Type` alone makes no object part of a signature.
+fn lock_parts(doc: &Document, old: &Document) -> HashSet<u32> {
+    let added = |r: &ObjRef| old.try_get(r.num).ok().is_none_or(|o| matches!(*o, Object::Null));
+    let signs = |v: &Object| {
+        v.as_ref().is_some_and(|r| added(&r))
+            && doc.resolve(v).as_dict().is_some_and(|d| d.contains(b"ByteRange") && !super::validate::is_doc_timestamp(d))
+    };
+    sig_fields(doc)
+        .iter()
+        .filter(|f| f.dict.get(b"V").is_some_and(signs))
+        .filter_map(|f| f.dict.get(b"Lock").and_then(Object::as_ref))
+        .filter(|r| added(r) && matches!(&*doc.get(*r), Object::Dict(d) if is_lock_dict(doc, d)))
+        .map(|r| r.num)
+        .collect()
+}
+
+/// Whether `d` is a signature field lock dictionary and nothing more (ISO 32000-2 Table 236).
+fn is_lock_dict(doc: &Document, d: &Dict) -> bool {
+    d.name(b"Type") == Some(b"SigFieldLock")
+        && matches!(d.name(b"Action"), Some(b"All" | b"Include" | b"Exclude"))
+        && d.iter().all(|(k, v)| match k.as_slice() {
+            b"Type" | b"Action" => true,
+            b"Fields" => doc.resolve(v).as_array().is_some_and(|a| a.iter().all(|name| name.as_string().is_some())),
+            b"P" => matches!(v, Object::Int(1..=3)),
+            _ => false,
+        })
+}
+
 struct ChangedObjectClassifier<'a> {
     doc: &'a Document,
     old: &'a Document,
@@ -309,6 +342,7 @@ struct ChangedObjectClassifier<'a> {
     old_info: Option<u32>,
     old_form: Option<u32>,
     dss: &'a HashSet<u32>,
+    locks: &'a HashSet<u32>,
 }
 
 impl ChangedObjectClassifier<'_> {
@@ -318,6 +352,9 @@ impl ChangedObjectClassifier<'_> {
         }
         if self.dss.contains(&r.num) {
             return Some(kind::SECURITY_STORE);
+        }
+        if self.locks.contains(&r.num) {
+            return Some(kind::SIGNATURE);
         }
         match new {
             // A signed page-tree node's /Kids array of its own lists the pages.
@@ -1145,6 +1182,7 @@ mod tests {
             old_info: None,
             old_form: None,
             dss: &none,
+            locks: &none,
         };
         classifier.page_change_kind(d, before)
     }
