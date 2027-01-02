@@ -150,3 +150,36 @@ fn marks_that_cannot_fit_fail_before_will_print() {
     assert_eq!(log(&mut a, doc), "print;");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A full recording printer refuses the job before Will Print runs, so the refused print leaves no
+/// field change behind.
+#[test]
+fn a_full_recording_printer_refuses_before_will_print() {
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AA << /WP 6 0 R >> /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 72 72] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [2 2 70 20] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /S /JavaScript /JS (getField\\('log'\\).value += 'p';) >>".into(),
+    ]);
+    let dir = std::env::temp_dir().join(format!("pdfcraft-full-recorder-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("small.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = tool(&mut a, "doc_open", json!({ "path": "small.pdf" }))["doc"].as_u64().unwrap();
+    // The recorder keeps 256 jobs.
+    for _ in 0..256 {
+        tool(&mut a, "doc_print", json!({ "doc": doc, "record": true }));
+    }
+    let before = log(&mut a, doc);
+    assert_eq!(before.as_str().unwrap().len(), 256);
+    let refused = a.call("doc_print", &json!({ "doc": doc, "record": true }));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(log(&mut a, doc), before, "Will Print didn't run for the refused job");
+    // Cleared, the recorder takes the next job and Will Print runs again.
+    tool(&mut a, "print_recordings", json!({ "clear": true }));
+    tool(&mut a, "doc_print", json!({ "doc": doc, "record": true }));
+    assert_eq!(log(&mut a, doc).as_str().unwrap().len(), 257);
+    let _ = std::fs::remove_dir_all(dir);
+}
