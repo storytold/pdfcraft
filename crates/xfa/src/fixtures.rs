@@ -182,6 +182,49 @@ pub fn static_shell(data: &str) -> Vec<u8> {
     assemble(objs)
 }
 
+/// A static XFA form of global fields as public forms have them: in an unnamed subform a text
+/// field `client` and two check boxes named `sex`, with these `items` and the `on` one on, and in
+/// the next one a read-only copy of `client` and an ordinary check box `agree` (item `Y`). Its
+/// datasets hold `data`.
+pub fn static_global_shell(data: &str, sex: &str, items: [&str; 2], on: Option<usize>) -> Vec<u8> {
+    let bind = r#"<bind match="global"/>"#;
+    let text = |access: &str| format!(r#"<field name="client"{access}><ui><textEdit/></ui>{bind}</field>"#);
+    let check = |on: &str| format!(r#"<field name="{sex}"><ui><checkButton/></ui><items><text>{on}</text><text/></items>{bind}</field>"#);
+    let xdp = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1"><subform>{}{}{}</subform><subform>{}<field name="agree"><ui><checkButton/></ui><items><text>Y</text></items></field></subform></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>{data}</xfa:data></xfa:datasets></xdp:xdp>"#,
+        text(""),
+        check(items[0]),
+        check(items[1]),
+        text(r#" access="readOnly""#)
+    );
+    let widget = |inside: &str, y: u32| {
+        format!("<< /Type /Annot /Subtype /Widget {inside} /Rect [72 {y} 200 {}] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>", y + 14).into_bytes()
+    };
+    // A field name writes a dot inside a name `\.`, and a PDF string writes that `\\.`.
+    let sex = sex.replace('.', r"\\.");
+    let button = |name: &str, parent: u32, on: &str, state: &str| {
+        format!("/FT /Btn /T ({name}) /Parent {parent} 0 R /V /{state} /AS /{state} /AP << /N << /{on} 13 0 R /Off 13 0 R >> >>")
+    };
+    let sex_box = |n: usize| button(&format!("{sex}[{n}]"), 7, items[n], if on == Some(n) { items[n] } else { "Off" });
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 5 0 R /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [9 0 R 10 0 R 11 0 R 12 0 R 14 0 R] >>".to_vec(),
+        b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+        format!("<< /Length {} >>\nstream\n{xdp}\nendstream", xdp.len()).into_bytes(),
+        b"<< /T (form1[0]) /Kids [7 0 R 8 0 R] >>".to_vec(),
+        b"<< /T (#subform[0]) /Parent 6 0 R /Kids [9 0 R 10 0 R 11 0 R] >>".to_vec(),
+        b"<< /T (#subform[1]) /Parent 6 0 R /Kids [12 0 R 14 0 R] >>".to_vec(),
+        widget("/FT /Tx /T (client[0]) /Parent 7 0 R", 700),
+        widget(&sex_box(0), 660),
+        widget(&sex_box(1), 640),
+        widget("/FT /Tx /Ff 1 /T (client[1]) /Parent 8 0 R", 600),
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 12 12] /Length 0 >>\nstream\n\nendstream".to_vec(),
+        widget(&button("agree[0]", 8, "Y", "Off"), 560),
+    ];
+    assemble(objs)
+}
+
 /// A static XFA form with one exclusion group `form1[0].page1[0].lang[0]` (items `1` English,
 /// `2` French) bound to the data by name, laid out as an AcroForm radio group whose `/Opt` holds
 /// the items and whose on states are the buttons' positions `/0` and `/1` (ISO 32000-2 Table 230),

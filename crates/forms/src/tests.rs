@@ -3790,6 +3790,26 @@ fn a_radio_choice_by_the_name_is_refused_when_a_field_of_the_name_is_read_only()
     }
 }
 
+/// A read-only radio group takes the value of the data it is bound to, and is emptied with it; a
+/// script's own choice is refused, as a user's is.
+#[test]
+fn a_read_only_radio_group_takes_the_value_of_its_data() {
+    let mut doc = radio_group_form();
+    let size = ObjRef::new(5, 0);
+    doc.update_dict(size, |d| d.set(b"Ff".to_vec(), pdfcraft_cos::Object::Int(49153))).unwrap();
+    let set = |doc: &mut Document, value: Vec<String>, bound: bool| {
+        let change = FieldChange { name: "size".into(), object: Some(size), value: Some(value), bound, ..Default::default() };
+        apply_script_changes_each(doc, &[change], &mut NoScripts).unwrap().remove(0)
+    };
+    assert!(matches!(set(&mut doc, vec!["M".into()], false), Err(FormError::ReadOnly(_))));
+    for (value, shown) in [(vec!["M".to_string()], vec!["M"]), (Vec::new(), Vec::new())] {
+        set(&mut doc, value, true).unwrap();
+        let all = fields(&doc);
+        assert_eq!(field(&all, "size").value, shown);
+        assert!(field(&all, "size").read_only());
+    }
+}
+
 /// A nameless widget listed in `/Fields` that the field before it already claimed is not read a
 /// second time as a nameless field with no buttons.
 #[test]

@@ -40,14 +40,15 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
 
 /// The template for sharing values among copies of a field: the one the edit or the document
 /// already has (`known`), else the unfiltered one, parsed once and kept in `kept` only if a field
-/// shares a data node.
+/// shares a data node or an earlier version may have saved one elsewhere.
 fn sharing_template(
     known: Option<std::sync::Arc<pdfcraft_xfa::model::Template>>,
     kept: &mut Option<Option<std::sync::Arc<pdfcraft_xfa::model::Template>>>,
     next: &pdfcraft_cos::Document,
 ) -> Option<std::sync::Arc<pdfcraft_xfa::model::Template>> {
     known.or_else(|| {
-        kept.get_or_insert_with(|| pdfcraft_xfa::template_of(next).ok().filter(pdfcraft_xfa::has_shared_bindings).map(std::sync::Arc::new)).clone()
+        let needed = |t: &pdfcraft_xfa::model::Template| pdfcraft_xfa::has_shared_bindings(t) || !t.bound_names.is_empty();
+        kept.get_or_insert_with(|| pdfcraft_xfa::template_of(next).ok().filter(needed).map(std::sync::Arc::new)).clone()
     })
 }
 
@@ -342,7 +343,18 @@ impl Session {
         // follows it. Without the permission to comment (or change the document), the comments
         // are taken now and checked once the last layout is done, before the edit is kept.
         let comments_before = if imports_data(&edit) { comments_without_permission(cx.permissions.as_ref(), &editor.cos) } else { None };
-        let next = editor.cos.clone();
+        let mut next = editor.cos.clone();
+        // An edit that writes the form's data first brings it up to date with an earlier version's.
+        if is_xfa && matches!(scope, Scope::Form | Scope::Full | Scope::Content) {
+            let known = cx.xfa.clone().or_else(|| doc.xfa_template.clone());
+            if let Some(tpl) = sharing_template(known, &mut doc.xfa_shared_template, &next) {
+                let update = guard(|| crate::xfa_form::xfa_update_earlier_data(&mut next, &tpl))
+                    .unwrap_or_else(|m| Err(format!("reading the XFA data failed unexpectedly ({m})")))
+                    .map_err(EditError::Write)?;
+                cx.xfa_datasets = update.stream;
+                cx.xfa_update_notes = update.warnings;
+            }
+        }
         if !js_off && uses_scripts(&edit) {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
             runner.runtime = doc.js_runtime.clone();
@@ -651,6 +663,7 @@ impl Session {
             note_warnings(&mut doc.xfa_warnings, &removed);
             note_warnings(&mut doc.info.warnings, &removed);
         }
+        note_warnings(&mut doc.xfa_warnings, &cx.xfa_update_notes);
         note_warnings(&mut doc.xfa_warnings, &xfa_notes);
         let notes = doc.xfa_warnings.clone();
         note_warnings(&mut doc.info.warnings, &notes);

@@ -279,8 +279,8 @@ impl Emitter<'_> {
         g.set(b"V".to_vec(), Object::name("Off"));
         g.set(b"DA".to_vec(), Object::String(PdfString::literal(Self::da(&w.face))));
         g.set(b"Kids".to_vec(), Object::Array(Vec::new()));
-        let group_som = w.som.rsplit_once('.').map(|(g, _)| g.to_string()).unwrap_or_else(|| w.som.clone());
-        g.set(SOM_KEY.to_vec(), Object::String(PdfString::text(&group_som)));
+        let group_som = crate::data::som_parent(&w.som).unwrap_or(&w.som);
+        g.set(SOM_KEY.to_vec(), Object::String(PdfString::text(group_som)));
         let p = self.doc.add(Object::Dict(g));
         self.radio_groups.insert(group.to_string(), (p, Vec::new()));
         self.fields.push(p);

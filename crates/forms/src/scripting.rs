@@ -261,11 +261,15 @@ pub(crate) fn formatted_in_english(doc: &Document, f: &Field, value: &str, scrip
 }
 
 /// Write the value change `c` gives field `f` as a script sets it: past the field's own Keystroke
-/// and Validate scripts and NoToggleToOff, and past its length limit too when `c.bound`.
+/// and Validate scripts and NoToggleToOff, and past its length limit and read-only buttons too when
+/// `c.bound`.
 fn write_changed_value(doc: &mut Document, f: &Field, c: &FieldChange, value: &FieldValue) -> Result<(), FormError> {
     let mut tmp = f.clone();
     tmp.flags &= !flags::NO_TOGGLE_TO_OFF;
     tmp.actions = Default::default();
+    if c.bound {
+        tmp.widgets.iter_mut().for_each(|w| w.read_only = false);
+    }
     // Only past the limit: within it, a comb field still draws its cells.
     if c.bound && matches!((value, tmp.max_len), (FieldValue::Text(t), Some(max)) if t.chars().count() > max) {
         tmp.max_len = None;

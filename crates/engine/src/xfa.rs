@@ -427,7 +427,7 @@ fn count_instances(root: &FormNode, parent_som: &str, name: &str) -> usize {
 fn split_instance(tpl: &Template, som: &str) -> Option<(pdfcraft_xfa::DataPath, String, String, usize)> {
     let mut path = pdfcraft_xfa::data_path(tpl, som);
     let (name, index) = path.pop()?;
-    let parent_som = som.rsplit_once('.').map(|(p, _)| p).unwrap_or("").to_string();
+    let parent_som = pdfcraft_xfa::som_parent(som).unwrap_or_default().to_string();
     Some((path, parent_som, name, index))
 }
 
@@ -529,6 +529,8 @@ impl ResetTargets {
 /// A generated field as the runner tracks it: kind, value and on state.
 #[derive(Clone)]
 struct FieldInfo {
+    /// Its place among the fields of the form.
+    position: usize,
     kind: pdfcraft_forms::FieldKind,
     value: Vec<String>,
     on_state: String,
@@ -548,7 +550,8 @@ fn field_infos(doc: &pdfcraft_cos::Document) -> HashMap<String, FieldInfo> {
     };
     pdfcraft_forms::fields(doc)
         .into_iter()
-        .map(|f| {
+        .enumerate()
+        .map(|(position, f)| {
             let on_state = f.widgets.first().and_then(|w| w.on_state.clone()).unwrap_or_else(|| "1".into());
             let multi = f.kind == pdfcraft_forms::FieldKind::List && f.has(pdfcraft_forms::flags::MULTI_SELECT);
             let buttons = if f.kind == pdfcraft_forms::FieldKind::Radio {
@@ -556,9 +559,32 @@ fn field_infos(doc: &pdfcraft_cos::Document) -> HashMap<String, FieldInfo> {
             } else {
                 Vec::new()
             };
-            (f.name, FieldInfo { kind: f.kind, value: f.value, on_state, multi, buttons })
+            (f.name, FieldInfo { position, kind: f.kind, value: f.value, on_state, multi, buttons })
         })
         .collect()
+}
+
+/// The default each data node goes back to in a reset, with the object it comes from: the first
+/// that isn't blank, for the copies that share a node.
+#[derive(Default)]
+struct ResetDefaults {
+    values: Vec<(pdfcraft_xfa::DataPath, String, String)>,
+    by_path: HashMap<pdfcraft_xfa::DataPath, usize>,
+}
+
+impl ResetDefaults {
+    fn add(&mut self, path: pdfcraft_xfa::DataPath, som: &str, default: String) {
+        match self.by_path.get(&path).map(|&at| &mut self.values[at]) {
+            None => {
+                self.by_path.insert(path.clone(), self.values.len());
+                self.values.push((path, som.to_string(), default));
+            }
+            Some((_, first_som, first)) if first.trim().is_empty() && !default.trim().is_empty() => {
+                (*first_som, *first) = (som.to_string(), default);
+            }
+            Some(_) => {}
+        }
+    }
 }
 
 /// The data text of a field's value.
@@ -609,7 +635,7 @@ struct Runner<'a, 'b> {
     by_som: Option<HashMap<String, String>>,
     objects_by_som: HashMap<String, pdfcraft_cos::ObjRef>,
     focus_requests: Vec<(usize, Option<String>)>,
-    /// Widget names by the data node they bind to (built with `by_som`).
+    /// Widget names by the data node they bind to; dropped when a write may bind one elsewhere.
     by_path: Option<HashMap<pdfcraft_xfa::DataPath, Vec<String>>>,
     fields: Option<HashMap<String, FieldInfo>>,
     /// The live form as last built; dropped when a script changed the form.
@@ -700,9 +726,13 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// in place, as the tree builder would set it; a value changes nothing else, so the tree
     /// is not rebuilt for it).
     fn value_op(&mut self, som: &str, path: pdfcraft_xfa::DataPath, text: String) {
-        let op = pdfcraft_xfa::DataOp::Value { path, text };
+        let op = pdfcraft_xfa::DataOp::Value { path: path.clone(), text };
         self.data.get_or_insert_with(Default::default).apply(&op);
         self.pending.push(op);
+        // Emptying a value an earlier version kept elsewhere binds the object to its own node.
+        if pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som) != path {
+            self.by_path = None;
+        }
         // The value changes in the live form below: the scripts' copy is made again.
         self.js_root = None;
         let refreshed = match self.cached.as_mut() {
@@ -738,22 +768,22 @@ impl<'a, 'b> Runner<'a, 'b> {
                 self.objects_by_som.insert(som.clone(), object);
                 by_som.insert(som, name);
             }
-            let mut by_path: HashMap<pdfcraft_xfa::DataPath, Vec<String>> = HashMap::new();
-            for (som, name) in &by_som {
-                by_path.entry(pdfcraft_xfa::data_path(self.tpl, som)).or_default().push(name.clone());
-            }
-            for names in by_path.values_mut() {
-                names.sort();
-            }
-            self.by_path = Some(by_path);
             self.by_som = Some(by_som);
+            self.by_path = None;
         }
         self.by_som.get_or_insert_with(Default::default)
     }
 
     /// The widgets bound to the data node at `path`, in name order.
     fn widgets_at(&mut self, path: &pdfcraft_xfa::DataPath) -> Vec<String> {
-        self.by_som();
+        if self.by_path.is_none() {
+            let mut by_path: HashMap<pdfcraft_xfa::DataPath, Vec<String>> = HashMap::new();
+            for (som, name) in self.by_som().clone() {
+                by_path.entry(pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), &som)).or_default().push(name);
+            }
+            by_path.values_mut().for_each(|names| names.sort());
+            self.by_path = Some(by_path);
+        }
         self.by_path.as_ref().and_then(|m| m.get(path)).cloned().unwrap_or_default()
     }
 
@@ -804,8 +834,13 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// that data node (each valued by its own kind: a check box by its on state, a list box by
     /// lines). Returns whether anything changed.
     fn set_value(&mut self, som: &str, value: &str) -> bool {
+        let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
+        self.set_value_at(path, som, value)
+    }
+
+    /// [`Self::set_value`] for the data node at `path`, one of those the object at `som` shows.
+    fn set_value_at(&mut self, path: pdfcraft_xfa::DataPath, som: &str, value: &str) -> bool {
         use pdfcraft_forms::FieldKind as K;
-        let path = pdfcraft_xfa::data_path(self.tpl, som);
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
         // A bound non-interactive field draws its data as text, with no widget to update: a new
@@ -814,8 +849,15 @@ impl<'a, 'b> Runner<'a, 'b> {
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
-        let primary = self.by_som().get(som).cloned().or_else(|| names.first().cloned());
+        let own_widget = self.by_som().get(som).cloned();
+        let has_own_widget = own_widget.is_some();
+        let primary = own_widget.or_else(|| names.first().cloned());
         let mut text = value.to_string();
+        // The box of a choice the value turns on, when it isn't the one at `som`.
+        let mut chosen_box: Option<String> = None;
+        // Whether an object that is no check box shows the value: the one at `som` itself, if it
+        // has no widget, or a copy.
+        let mut is_shown_as_text = !has_own_widget;
         let mut changed = false;
         for name in &names {
             let Some(info) = self.fields().get(name).cloned() else { continue };
@@ -844,8 +886,12 @@ impl<'a, 'b> Runner<'a, 'b> {
                 _ => info.value.first().map_or(value.is_empty(), |v| v == value),
             };
             let updated = FieldInfo { value: new_value.clone(), ..info };
+            is_shown_as_text |= updated.kind != K::CheckBox;
             if primary.as_deref() == Some(name.as_str()) {
                 text = data_text(&updated);
+            }
+            if updated.kind == K::CheckBox && !updated.value.is_empty() {
+                chosen_box.get_or_insert_with(|| updated.on_state.clone());
             }
             if same {
                 continue;
@@ -854,15 +900,32 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.field_changes.insert(name.clone(), new_value);
             changed = true;
         }
-        if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
-            self.value_op(som, path, text);
+        if text.is_empty() {
+            // A check box that is off doesn't say what the others show.
+            text = chosen_box.unwrap_or_else(|| if is_shown_as_text { value.to_string() } else { String::new() });
+        }
+        // A multi-select list's picks are compared as its lines, as in `reset_data`.
+        if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
+            let is_new = self.is_new_global(&path);
+            self.value_op(som, path.clone(), text);
             changed = true;
+            // The copies now bound to the new node, unless it could not be made.
+            if is_new && !self.is_new_global(&path) {
+                self.by_path = None;
+                self.set_value_at(path, som, value);
+            }
         }
         if changed {
             self.changes.values += 1;
             self.embedded_changed |= embedded;
         }
         changed
+    }
+
+    /// Whether a write at `path` makes a global value's node: copies that showed one outside the
+    /// form's data then bind to it.
+    fn is_new_global(&self, path: &pdfcraft_xfa::DataPath) -> bool {
+        pdfcraft_xfa::is_global_node(self.tpl, path) && self.data.as_ref().is_none_or(|d| d.get(path).is_none())
     }
 
     /// Write what the scripts changed so far: the data as one rewrite, the field values, the
@@ -947,7 +1010,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // Fields and exclusion groups of the live form with no widget yet (a row an opening
         // script added, before the form is laid out again): their data goes back to the
         // template's default too, or the value would stay and be laid out and saved.
-        let unshown: Vec<String> = {
+        let mut unshown: Vec<String> = {
             let live = self.live();
             let mut out = Vec::new();
             let mut stack: Vec<&pdfcraft_xfa::FormNode> = vec![&live.root];
@@ -958,20 +1021,10 @@ impl<'a, 'b> Runner<'a, 'b> {
                 {
                     out.push(n.som.clone());
                 }
-                stack.extend(n.children.iter());
+                stack.extend(n.children.iter().rev());
             }
             out
         };
-        for som in unshown {
-            // A floating field rich text embeds goes back to its default with every row that
-            // holds it (below).
-            if pdfcraft_xfa::field_is_embedded(self.tpl, &som) {
-                continue;
-            }
-            let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
-            let path = pdfcraft_xfa::data_path(self.tpl, &som);
-            self.reset_data(path, text);
-        }
         // Names no widget answers to may still name a floating field (below).
         let widgets = !listed.as_ref().is_some_and(Vec::is_empty);
         if widgets {
@@ -980,7 +1033,12 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.fields = None;
         let infos = self.fields().clone();
         let listed: Option<HashSet<&String>> = listed.as_ref().map(|l| l.iter().collect());
-        for (som, name) in by_som.iter().filter(|_| widgets) {
+        // What each value goes back to: widgets first, then the copies without one, then the
+        // floating fields.
+        let mut defaults = ResetDefaults::default();
+        let mut widget_soms: Vec<(&String, &String)> = by_som.iter().filter(|_| widgets).collect();
+        widget_soms.sort_by_key(|(som, name)| (infos.get(*name).map(|info| info.position), *som));
+        for (som, name) in widget_soms {
             if listed.as_ref().is_some_and(|l| !l.contains(name)) {
                 continue;
             }
@@ -988,26 +1046,48 @@ impl<'a, 'b> Runner<'a, 'b> {
             if matches!(info.kind, pdfcraft_forms::FieldKind::PushButton | pdfcraft_forms::FieldKind::Signature) {
                 continue;
             }
-            let path = pdfcraft_xfa::data_path(self.tpl, som);
-            self.reset_data(path, data_text(info));
+            let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
+            defaults.add(path, som, data_text(info));
         }
-        // A floating field without a widget (a hidden one, as forms place them) goes back to
-        // its default too, and the text that embeds it shows that.
+        let has_node = |path: &pdfcraft_xfa::DataPath| self.data.as_ref().is_some_and(|d| d.get(path).is_some());
+        // The fields rich text embeds come last, and make no node: the text shows their default.
+        unshown.sort_by_cached_key(|som| pdfcraft_xfa::field_is_embedded(self.tpl, som));
+        for som in &unshown {
+            let Some(default) = pdfcraft_xfa::reset_default(self.tpl, som) else { continue };
+            let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
+            if has_node(&path) || !pdfcraft_xfa::field_is_embedded(self.tpl, som) {
+                defaults.add(path, som, default);
+            }
+        }
+        // The live form leaves some of them out, such as those of a page area.
         for (som, default) in pdfcraft_xfa::embedded_fields(self.tpl) {
             if by_som.contains_key(&som) || !wanted(&som) {
                 continue;
             }
             // Every row that holds it, not only the first.
             let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
-            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
-            for path in paths {
-                if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
-                    self.embedded_changed = true;
-                    self.data_op(pdfcraft_xfa::DataOp::Value { path, text: default.clone() });
-                    self.changes.values += 1;
-                }
+            let mut paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            // The global value it shows without a node of its own.
+            paths.extend(
+                Some(pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), &som))
+                    .filter(|path| pdfcraft_xfa::is_global_node(self.tpl, path) && has_node(path)),
+            );
+            paths.into_iter().for_each(|path| defaults.add(path, &som, default.clone()));
+        }
+        for (path, som, default) in defaults.values {
+            // The widgets that show the value before it changes, those not named here too.
+            let is_shown = !self.widgets_at(&path).is_empty();
+            let is_new = self.is_new_global(&path);
+            self.reset_data(path.clone(), default.clone());
+            if is_new {
+                self.by_path = None;
+            }
+            if is_shown || is_new {
+                self.set_value_at(path, &som, &default);
             }
         }
+        // An emptied value may bind its field elsewhere, as in `value_op`.
+        self.by_path = None;
         self.invalidate();
         Ok(())
     }
@@ -1415,10 +1495,12 @@ pub(crate) fn relayout_changed_text(
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
         None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(current).map_err(|e| e.to_string())?),
     };
+    let data = crate::xfa_form::global_data(current, &template);
     let reflow = changed.any(|som| {
+        let path = pdfcraft_xfa::bound_path(&template, data.as_ref(), &som);
         pdfcraft_xfa::field_grows_with_text(&template, &som)
-            || pdfcraft_xfa::field_is_embedded(&template, &som)
-            || pdfcraft_xfa::path_is_drawn(&template, &pdfcraft_xfa::data_path(&template, &som))
+            || pdfcraft_xfa::path_is_embedded(&template, &path)
+            || pdfcraft_xfa::path_is_drawn(&template, &path)
     });
     drop(changed);
     if !reflow {

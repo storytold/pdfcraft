@@ -318,6 +318,16 @@ fn an_embedded_sheet_number_counts_the_pages() {
     }
 }
 
+/// A list's picks beside text of their own are left as they are in the scripts' copy of the data,
+/// as the packet writer leaves them.
+#[test]
+fn a_value_for_picks_mixed_with_text_is_not_taken() {
+    let data = crate::parse_datasets("<datasets><data><form><tags>text<value>A</value></tags></form></data></datasets>").unwrap();
+    let mut changed = data.clone();
+    changed.apply(&crate::DataOp::Value { path: crate::som_to_path("form[0].tags[0]"), text: String::new() });
+    assert_eq!(changed, data);
+}
+
 /// A FormCalc script names the field `$`, and a field may have a ready script that does
 /// something else before the one that gives the sheet number: both still play the role.
 #[test]
@@ -5513,10 +5523,10 @@ fn imported_data_is_written_with_the_packets_own_prefix_and_never_leaves_it_unre
     assert!(!r.written && r.warnings.iter().any(|w| w.contains("structured")), "{r:?}");
     assert!(crate::read_packets(&doc3).unwrap().unwrap().xdp.contains("<note>keep me</note>"));
     // A field name XML can't hold is written under the same cleaned name the values use.
-    let odd = fields_template("").replace("name=\"photo\"", "name=\"Foto_Straße\"");
+    let odd = fields_template("").replace("name=\"photo\"", "name=\"Foto Straße\"");
     let mut doc4 = Document::open(Arc::new(shell(&odd))).unwrap();
     render_into(&mut doc4).unwrap();
-    let r = write_data_image(&mut doc4, &som_to_path("form[0].page1[0].Foto_Straße[0]"), "image/gif", TINY_GIF, None).unwrap();
+    let r = write_data_image(&mut doc4, &som_to_path("form[0].page1[0].Foto Straße[0]"), "image/gif", TINY_GIF, None).unwrap();
     assert!(r.written, "{r:?}");
     let xdp = crate::read_packets(&doc4).unwrap().unwrap().xdp;
     assert_eq!(xdp.matches("<Foto_Stra_e").count(), 1, "{xdp}");
@@ -9663,4 +9673,156 @@ fn refreshing_a_value_charges_the_picture_output_to_the_live_form_allowance() {
     let events_only = crate::form_events_paged(&tpl, Some(&early), &Overrides::default(), &Default::default());
     assert!(events_only.root.children[0].display_picture.is_none());
     assert_eq!(events_only.events, roomy.events);
+}
+
+/// Where fields and groups named `x` bind in the data: a global one to its own node when the data
+/// has it, else to the value under the record, else to one beside the record, and with none to
+/// the node under the record that a first value makes. Never to a node of another subform, nor to
+/// a data group.
+#[test]
+fn global_objects_bind_to_their_own_node_or_the_global_value() {
+    use crate::data::{bound_path, som_to_path};
+    let field = |bind: &str| format!(r#"<field name="x">{bind}</field>"#);
+    let global = r#"<bind match="global"/>"#;
+    let form = |inside: &str| {
+        format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="f"><pageSet><pageArea name="p"><contentArea/>{g}</pageArea><pageArea><contentArea/></pageArea></pageSet>
+<subform name="a">{g}</subform><subform name="g"><exclGroup name="x">{global}<field name="b"/></exclGroup></subform>
+<area name="z">{g}</area><subform name="r"><occur max="-1"/>{g}</subform>{inside}</subform></template>"#,
+            g = field(global)
+        )
+    };
+    let bound = |inside: &str, data: &str, som: &str| {
+        let (tpl, _) = parse(&form(inside)).unwrap();
+        let data = parse_datasets(&format!(r#"<d:datasets xmlns:d="http://www.xfa.org/schema/xfa-data/1.0/"><d:data>{data}</d:data></d:datasets>"#));
+        bound_path(&tpl, data.as_ref(), som)
+    };
+    let plain = format!(r#"<subform name="o">{}</subform>"#, field(""));
+    let by_ref = format!(r#"<subform name="o">{}</subform>"#, field(r#"<bind match="dataRef" ref="$record.y"/>"#));
+    let group = format!(r#"<subform name="x">{}</subform>"#, field(global));
+    for (inside, data, som, node) in [
+        // Every kind of global object: a field, a group, one in an area and one on a master page.
+        ("", "<f><x>1</x></f>", "f[0].a[0].x[0]", "f.x"),
+        ("", "<f><x>1</x></f>", "f[0].g[0].x[0]", "f.x"),
+        ("", "<f><x>1</x></f>", "f[0].z[0].x[0]", "f.x"),
+        ("", "<f><x>1</x></f>", "p[0].x[0]", "f.x"),
+        ("", "<f><x>1</x></f>", "p[3].x[0]", "f.x"),
+        // No data at all, or none for it.
+        ("", "", "f[0].a[0].x[0]", "f.x"),
+        ("", "<f><a/></f>", "p[2].x[0]", "f.x"),
+        // Its own node wins, empty too; another subform's or row's is not global.
+        ("", "<f><a><x>2</x></a><x>1</x></f>", "f[0].a[0].x[0]", "f.a.x"),
+        ("", "<f><a><x/></a><x>1</x></f>", "f[0].a[0].x[0]", "f.a.x"),
+        ("", "<f><a><x>2</x></a></f>", "f[0].g[0].x[0]", "f.x"),
+        ("", "<p><x>2</x></p><f><x>1</x></f>", "p[3].x[0]", "p.x"),
+        ("", "<f><r><x>2</x></r><r/><x>1</x></f>", "f[0].r[0].x[0]", "f.r.x"),
+        ("", "<f><r><x>2</x></r><r/><x>1</x></f>", "f[0].r[1].x[0]", "f.x"),
+        // Beside the record only when the record has none.
+        ("", "<x>3</x><f/>", "f[0].a[0].x[0]", "x"),
+        ("", "<x>3</x><f><x>1</x></f>", "f[0].a[0].x[0]", "f.x"),
+        // A data group of the name holds no value.
+        ("", "<f><x><y>1</y></x></f>", "f[0].a[0].x[0]", "f.a.x"),
+        (&group, "<f/>", "f[0].a[0].x[0]", "f.a.x"),
+        // Same-named objects with another bind keep their own node.
+        (&plain, "<f><x>1</x></f>", "f[0].o[0].x[0]", "f.o.x"),
+        (&plain, "<f><x>1</x></f>", "f[0].a[0].x[0]", "f.x"),
+        (&by_ref, "<f><x>1</x></f>", "f[0].o[0].x[0]", "f.o.x"),
+    ] {
+        assert_eq!(bound(inside, data, som), som_to_path(node), "{som} in {data} with {inside}");
+    }
+}
+
+/// A dot inside a name is part of it, in the paths the layout makes (where a segment ends at its
+/// index) and in a static form's field names (which escape it).
+#[test]
+fn a_dot_inside_a_name_does_not_end_a_som_segment() {
+    use crate::data::{som_parent, som_to_path};
+    let path = |steps: &[(&str, usize)]| steps.iter().map(|(name, index)| (name.to_string(), *index)).collect::<Vec<_>>();
+    for (som, steps, parent) in [
+        ("f[0].a[2]", &[("f", 0), ("a", 2)][..], Some("f[0]")),
+        ("f[0].a.b[2]", &[("f", 0), ("a.b", 2)], Some("f[0]")),
+        ("f[0].a.[1]", &[("f", 0), ("a.", 1)], Some("f[0]")),
+        ("f[0].a..b.[1].c.d[0]", &[("f", 0), ("a..b.", 1), ("c.d", 0)], Some("f[0].a..b.[1]")),
+        (r"f[0].#subform[3].a\.b\.[1]", &[("f", 0), ("a.b.", 1)], Some("f[0].#subform[3]")),
+        ("f.a.b", &[("f", 0), ("a", 0), ("b", 0)], Some("f.a")),
+        (r"f.a\.b", &[("f", 0), ("a.b", 0)], Some("f")),
+        ("a.b[0]", &[("a.b", 0)], None),
+        ("", &[], None),
+    ] {
+        assert_eq!((som_to_path(som), som_parent(som)), (path(steps), parent), "{som}");
+    }
+}
+
+/// The values an earlier version saved elsewhere are looked for in the row of each field, not in
+/// all rows: four times the rows take four times the work.
+#[test]
+fn values_saved_elsewhere_are_looked_for_in_their_own_row() {
+    let work = |rows: usize| {
+        let data: String = (0..rows).map(|n| format!("<r><Größe/><Gr__e>{n}x</Gr__e></r>")).collect();
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="m"><occur max="-1"/><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+<subform name="r" layout="tb"><occur min="1" max="-1"/><field name="Größe" w="99pt" h="14pt"><ui><textEdit/></ui></field></subform></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>{data}</form></xfa:data></xfa:datasets></xdp:xdp>"#
+        );
+        let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+        render_into(&mut doc).unwrap();
+        let tpl = crate::template_of(&doc).unwrap();
+        let som = |n: usize| format!("form[0].r[{n}].Größe[0]");
+        let objects = crate::field_objects_by_som(&doc);
+        let field = |n: usize| {
+            let (name, obj) = objects[&som(n)].clone();
+            FieldDatum { obj, name, data: FieldData::Text(format!("{n}x")) }
+        };
+        let fields: Vec<FieldDatum> = (0..rows).map(field).collect();
+        crate::data::VISITED.with(|n| n.set(0));
+        crate::update_earlier_data(&mut doc, &tpl, |_| fields.clone()).unwrap();
+        let data = crate::data_of(&doc).unwrap();
+        for (n, f) in fields.iter().enumerate() {
+            assert_eq!(FieldData::Text(data.text_at(&crate::som_to_path(&som(n))).unwrap().into()), f.data);
+        }
+        crate::data::VISITED.with(std::cell::Cell::get)
+    };
+    let few = work(20);
+    assert!(few > 0 && work(80) <= 4 * few, "{few}");
+}
+
+/// Names whose objects can't share one global value are not global: a field that takes no part in
+/// binding never becomes a copy, and a password's value never shows in another field. Copies of an
+/// exclusion group on master pages still share, whatever the record holds under their name.
+#[test]
+fn some_names_have_no_global_value() {
+    use crate::data::{has_shared_bindings, is_global_node, shared_bind_at, som_to_path};
+    let field = |ui: &str, bind: &str| format!(r#"<field name="x"><ui><{ui}/></ui><bind match="{bind}"/></field>"#);
+    let parsed = |head: &str, inside: &str| {
+        let form = format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="f"><pageSet><pageArea name="p"><contentArea/>{head}</pageArea></pageSet>{inside}</subform></template>"#
+        );
+        parse(&form).unwrap().0
+    };
+    let sub = |inside: &str| format!(r#"<subform name="a">{inside}</subform>"#);
+    let (global, password) = (field("textEdit", "global"), field("passwordEdit", "global"));
+    let node = som_to_path("f[0].x[0]");
+    for (inside, shared) in [
+        (field("textEdit", "once") + &sub(&global), true),
+        (field("textEdit", "none") + &sub(&global), false),
+        (format!("<subform>{}</subform>", field("textEdit", "none")) + &sub(&global), false),
+        (sub(&field("textEdit", "none")) + &format!(r#"<subform name="b">{global}</subform>"#), true),
+        (password.clone() + &sub(&global), false),
+        (sub(&global) + &format!(r#"<subform name="b">{}</subform>"#, field("passwordEdit", "once")), true),
+        (password.clone() + &sub(&password), true),
+        (r#"<field name="x"><bind match="dataRef" ref="$.y"/></field>"#.to_string() + &sub(&global), false),
+        (sub(&global) + r#"<subform><area><subform name="x"/></area></subform>"#, false),
+        (sub(&global) + r#"<subform><field name="x"/></subform><subform><subform name="x"/></subform>"#, true),
+        (sub(&(global.clone() + r#"<subform name="x"/>"#)), true),
+    ] {
+        let tpl = parsed("", &inside);
+        assert_eq!(is_global_node(&tpl, &node), shared, "{inside}");
+        if inside.contains("none") {
+            assert_eq!(shared_bind_at(&tpl, "f[0].x[0]", &node).is_some(), shared, "{inside}");
+        }
+    }
+    let group = r#"<exclGroup name="x"><bind match="global"/><field name="b"/></exclGroup>"#;
+    assert!(has_shared_bindings(&parsed(group, r#"<subform name="x"/>"#)));
+    assert!(!has_shared_bindings(&parsed(&group.replace("global", "once"), "")));
 }
