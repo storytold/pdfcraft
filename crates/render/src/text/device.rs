@@ -1,4 +1,5 @@
 use super::layout::{Flow, along_baseline, arrange_flow, compatible, continues, from_upright, to_upright, union, unrolled};
+use super::order::is_nonspacing_mark;
 use super::{
     Affine, BezPath, BlendMode, ClipPath, Context, Device, Glyph, GlyphDrawMode, HashMap, Image, InterpreterCache, InterpreterSettings,
     InterpreterWarning, PageText, Paint, PathDrawMode, Pdf, Rect, Shape, SoftMask, TextFilter, TextGlyph, TransformExt, interpret_page,
@@ -604,6 +605,10 @@ impl<'a> Device<'a> for TextDevice {
             let kind = if matches!(glyph, Glyph::Type3(_)) { "t3" } else { "ol" };
             eprintln!("{kind} {text:?} transform={:?} glyph_transform={:?}", transform.as_coeffs(), glyph_transform.as_coeffs());
         }
+        let upright = matches!(glyph, Glyph::Outline(g) if g.is_vertical());
+        // A nonspacing mark can have ink but no advance. Widening it to the fallback width
+        // can put its right edge at the next word, hiding the gap after its base (#12122).
+        let usable = |&a: &f32| a.is_finite() && (a > 0.0 || (a == 0.0 && !upright && is_nonspacing_mark(&text)));
         let advance = match glyph {
             // A vertical font's advance runs down the column; across it, the glyph is as wide as
             // its horizontal width w0, centred on the column by default (ISO 32000-2 §9.7.4.3). Taking
@@ -613,14 +618,13 @@ impl<'a> Device<'a> for TextDevice {
             Glyph::Outline(g) => g
                 .vertical_glyph_width()
                 .or_else(|| g.advance_width())
-                .filter(|a| a.is_finite() && *a > 0.0)
+                .filter(usable)
                 .map(f64::from)
                 .unwrap_or_else(|| g.outline().bounding_box().width().max(500.0)),
-            Glyph::Type3(g) => g.advance_width().filter(|a| a.is_finite() && *a > 0.0).map(f64::from).unwrap_or(600.0),
+            Glyph::Type3(g) => g.advance_width().filter(usable).map(f64::from).unwrap_or(600.0),
         };
         // The baseline direction in view space (y down).
         let coefficients = t.as_coeffs();
-        let upright = matches!(glyph, Glyph::Outline(g) if g.is_vertical());
         let (dx, dy) = if upright {
             // PDF vertical fonts advance along negative glyph-space y (WMode 1), while
             // keeping the glyph outline upright. Its x axis is not the writing direction.
@@ -639,7 +643,14 @@ impl<'a> Device<'a> for TextDevice {
         let b = corners.iter().fold(Rect::new(f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |b, p| {
             Rect::new(b.x0.min(p.x), b.y0.min(p.y), b.x1.max(p.x), b.y1.max(p.y))
         });
-        let outside_crop = b.x0.max(self.page.x0) >= b.x1.min(self.page.x1) || b.y0.max(self.page.y0) >= b.y1.min(self.page.y1);
+        // A zero-advance mark inside the crop can be a line, but a point has no visible extent.
+        // Keep excluding glyphs that only touch the crop from outside.
+        let outside_crop = b.x1 <= self.page.x0
+            || b.x0 >= self.page.x1
+            || b.y1 <= self.page.y0
+            || b.y0 >= self.page.y1
+            || (b.x0 == b.x1 && b.y0 == b.y1)
+            || (advance > 0.0 && (b.x0 == b.x1 || b.y0 == b.y1));
         if !(b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite())
             || b.width() > MAX_GLYPH_EXTENT
             || b.height() > MAX_GLYPH_EXTENT
