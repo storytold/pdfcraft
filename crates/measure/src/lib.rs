@@ -809,13 +809,14 @@ thread_local! {
     pub(crate) static PAGE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Last containing viewport wins, using the first point of the measurement (ISO 32000-2 §12.9).
-/// Outside every viewport the page measures true size in inches.
+/// Last containing viewport with a `/Measure` dictionary wins, using the first point of the
+/// measurement (ISO 32000-2 §12.9). Outside every such viewport the page measures true size in
+/// inches.
 pub fn scale_at(doc: &Document, page_index: usize, at: Point) -> Result<Scale> {
     scale_at_or(doc, page_index, at, 1.0 / 72.0, "in")
 }
-/// [`scale_at`], but outside every viewport the page measures true size in `unit`, of which there
-/// are `per_point` in a PDF point (25.4 / 72 for millimetres).
+/// [`scale_at`], but outside every viewport with a `/Measure` dictionary the page measures true
+/// size in `unit`, of which there are `per_point` in a PDF point (25.4 / 72 for millimetres).
 pub fn scale_at_or(doc: &Document, page_index: usize, at: Point, per_point: f64, unit: &str) -> Result<Scale> {
     check_points(&[at])?;
     scale_on(doc, &page(doc, page_index)?, at, per_point, unit)
@@ -842,7 +843,13 @@ fn scale_on(doc: &Document, p: &pdfcraft_model::Page, at: Point, per_point: f64,
                     && at[1] >= b[1].min(b[3])
                     && at[1] <= b[1].max(b[3])
                 {
-                    return Scale::read(doc, d.get(b"Measure").ok_or_else(|| invalid("viewport has no measurement scale"))?);
+                    // `/Measure` is optional in a viewport dictionary (ISO 32000-1 Table 260);
+                    // a `null` value is equivalent to omitting the entry (§7.3.9).
+                    let Some(measure) = d.get(b"Measure") else { continue };
+                    if matches!(*doc.resolve(measure), Object::Null) {
+                        continue;
+                    }
+                    return Scale::read(doc, measure);
                 }
             }
         }
