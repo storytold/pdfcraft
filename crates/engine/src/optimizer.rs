@@ -163,6 +163,9 @@ impl OptimizeJob {
         // Like every file written, without the values of Password-flag fields (#3926, #3944).
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values_with(&mut cos, xfa_bindings.as_deref()).map_err(|e| EditError::Write(e.to_string()))?;
+        if let Some(tpl) = xfa_bindings.as_deref() {
+            pdfcraft_xfa::persist_binding_context(&mut cos, tpl).map_err(|e| EditError::Write(e.to_string()))?;
+        }
         let mut step = |stage| if progress(stage) { Ok(()) } else { Err(EditError::Cancelled) };
         let unembedded_fonts = if unembed_fonts {
             step(OptimizeStage::Fonts)?;

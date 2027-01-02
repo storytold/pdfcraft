@@ -263,6 +263,9 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
         }
         _ => return Ok(report),
     }
+    if ops.iter().any(|op| matches!(op, Op::ReplaceData(_))) {
+        acro.remove(super::BINDINGS_KEY);
+    }
     match acro_ref {
         Some(ar) => doc.set(ar, Object::Dict(acro)),
         None => doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro)))?,

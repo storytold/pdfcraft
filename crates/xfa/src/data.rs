@@ -16,6 +16,7 @@ use crate::XfaError;
 use crate::model::{Field, Node, SomIndices, Template, Ui};
 use crate::packets::{Encoding, encode};
 
+mod bindings;
 mod build;
 mod dates;
 mod import;
@@ -26,6 +27,8 @@ mod times;
 mod values;
 mod write;
 
+pub use bindings::persist_binding_context;
+pub(crate) use bindings::{BINDINGS_KEY, saved_bindings};
 use build::MAX_INDEX;
 pub use build::build_data;
 #[cfg(test)]
@@ -36,8 +39,8 @@ pub use dates::{iso_to_pattern, pattern_to_iso};
 pub(crate) use import::MAX_IMPORT_BYTES;
 pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
 pub use passwords::{clear_password_values, clear_password_values_with, has_password_values, has_password_values_with};
-pub use path::{binds_shared_data, data_path, has_shared_bindings, parse_datasets, shared_bind, som_to_path};
-pub(crate) use path::{fields_with_ids, fields_with_som, resolve_data_refs, template_field, template_object};
+pub use path::{binds_shared_data, data_path, has_shared_bindings, parse_datasets, remove_instance_bindings, shared_bind, som_to_path};
+pub(crate) use path::{fields_with_ids, refresh_binding_paths, resolve_data_refs, resolve_data_refs_for, template_field, template_object};
 pub(crate) use times::{
     canonical_to_pattern, is_time_field, pattern_to_canonical, time_display_picture, time_letters, time_pattern, time_pattern_is_ambiguous,
 };

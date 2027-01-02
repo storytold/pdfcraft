@@ -168,6 +168,11 @@ impl Session {
             .into_iter()
             .find_map(|k| pdfcraft_cos::Document::open_with_password(base.clone(), k.reopen.as_deref()).ok().map(|c| (c, k)))
             .ok_or_else(|| EditError::Reopen("the saved file can't be opened".into()))?;
+        doc.xfa_bindings = pdfcraft_xfa::template_of(&cos).ok().map(Arc::new);
+        doc.xfa_template = doc
+            .xfa_bindings
+            .clone()
+            .filter(|t| !doc.xfa_scripts_off && pdfcraft_xfa::existing_layout(&cos).is_some() && pdfcraft_xfa::has_scripts(t));
         editor.cos = cos;
         editor.keys = keys;
         editor.redaction_lineage = editor.saved_redaction_lineage.clone();

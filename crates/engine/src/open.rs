@@ -218,7 +218,7 @@ impl Session {
         // Acrobat; what they change is one more revision, still nothing to save.
         let mut script_output = js::JsOutput::default();
         let mut ran_away = false;
-        let xfa_bindings = match &cos {
+        let mut xfa_bindings = match &cos {
             Ok(Ok(c)) if xfa.is_some() || info.xfa.is_some() => pdfcraft_xfa::template_of(c).ok().map(Arc::new),
             _ => None,
         };
@@ -228,6 +228,7 @@ impl Session {
                 Some(tpl) => {
                     let mut work = cos.clone();
                     let pages = info.pages.len();
+                    let mut binding_update = None;
                     let ran = guard(|| {
                         let mut run = xfa::XfaRun {
                             page_count: pages,
@@ -239,8 +240,10 @@ impl Session {
                             answers: Default::default(),
                             relaid: false,
                             instances_removed: &mut Vec::new(),
+                            binding_update: None,
                         };
                         let changes = xfa::on_open(&mut work, &tpl, &mut run);
+                        binding_update = run.binding_update;
                         if run.ran_away {
                             ran_away = true;
                         }
@@ -250,6 +253,9 @@ impl Session {
                     match ran {
                         Ok(changes) if work.is_modified() => match rebase(&work) {
                             Ok((b, mut i, c)) => {
+                                if let Some(tpl) = binding_update {
+                                    xfa_bindings = Some(tpl);
+                                }
                                 // The file as saved differs from what opening shows: say so.
                                 if !changes.is_empty() {
                                     i.warnings.push(format!(
@@ -305,7 +311,7 @@ impl Session {
             DocumentOpenData { name, path, bytes, file, info, structure: cos, render_password, password, xfa, as_opened },
         );
         // A script that ran away on open turns the form's scripts off for this document.
-        document.xfa_template = if ran_away { None } else { xfa_template };
+        document.xfa_template = if ran_away || xfa_template.is_none() { None } else { xfa_bindings.clone() };
         document.xfa_bindings = xfa_bindings;
         document.js_output.append(script_output);
         if ran_away {

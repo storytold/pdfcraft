@@ -94,7 +94,7 @@ pub(crate) fn writable<'a>(
 ) -> Result<std::borrow::Cow<'a, pdfcraft_cos::Document>, EditError> {
     let has_form_pw = pdfcraft_forms::has_password_values(cos);
     let has_xfa_pw = pdfcraft_xfa::has_password_values_with(cos, tpl);
-    if !has_form_pw && !has_xfa_pw {
+    if !has_form_pw && !has_xfa_pw && tpl.is_none() {
         return Ok(std::borrow::Cow::Borrowed(cos));
     }
     let mut copy = cos.clone();
@@ -103,6 +103,13 @@ pub(crate) fn writable<'a>(
     }
     if has_xfa_pw {
         pdfcraft_xfa::clear_password_values_with(&mut copy, tpl).map_err(|e| EditError::Write(e.to_string()))?;
+    }
+    let binding_changed = match tpl {
+        Some(tpl) => pdfcraft_xfa::persist_binding_context(&mut copy, tpl).map_err(|e| EditError::Write(e.to_string()))?,
+        None => false,
+    };
+    if !has_form_pw && !has_xfa_pw && !binding_changed {
+        return Ok(std::borrow::Cow::Borrowed(cos));
     }
     Ok(std::borrow::Cow::Owned(copy))
 }

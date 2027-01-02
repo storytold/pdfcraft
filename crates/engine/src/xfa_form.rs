@@ -268,10 +268,12 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
             answers: Default::default(),
             relaid: false,
             instances_removed: &mut cx.xfa_instances_removed,
+            binding_update: None,
         };
         let r = guard(|| xfa::on_data_replaced(doc, &tpl, calculate, &mut run))
             .unwrap_or_else(|m| Err(format!("laying the form out again failed unexpectedly ({m})")));
         cx.xfa_datasets = run.datasets;
+        xfa::adopt_binding_update(&mut cx.xfa_bindings, &mut cx.xfa, run.binding_update.take(), run.relaid, r.is_ok())?;
         cx.xfa_ran_away |= run.ran_away;
         // The next XFA run of a batch starts from the page count this one left.
         cx.pages = run.page_count;

@@ -2587,6 +2587,66 @@ fn explicit_reference_stops_at_the_nearest_existing_data_scope() {
     assert_eq!(data.text_at(&som_to_path("data.Target")), Some("outer"));
 }
 
+#[test]
+fn persisted_binding_context_checks_the_packets_and_is_reset_by_import() {
+    let template =
+        r#"<field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field><field name="Other"><ui><textEdit/></ui></field>"#;
+    let mut doc = data_ref_form(template, "<Target>old</Target>");
+    let tpl = crate::template_of(&doc).unwrap();
+    assert!(crate::write_datasets_with(&mut doc, Some(&tpl), &demo_field("Other", "scope-created"), None).unwrap().written);
+    assert!(crate::persist_binding_context(&mut doc, &tpl).unwrap());
+    assert_eq!(crate::template_of(&doc).unwrap().data_refs, tpl.data_refs);
+    assert!(!crate::persist_binding_context(&mut doc, &tpl).unwrap(), "same context is not rewritten");
+    // A forged private record cannot give Alias an unrelated target, even with the
+    // fingerprint of this exact packet. The document's own explicit reference is required.
+    let mut forged = doc.clone();
+    let (acro_ref, mut acro) = crate::script::acroform(&forged).unwrap();
+    let mut record = forged.resolve(acro.get(crate::data::BINDINGS_KEY).unwrap()).as_dict().unwrap().clone();
+    let mut entries = record.get(b"Paths").unwrap().as_array().unwrap().clone();
+    let mut pair = entries[0].as_array().unwrap().clone();
+    pair[1] = Object::Array(vec![
+        Object::String(pdfcraft_cos::PdfString::text("data")),
+        Object::Int(0),
+        Object::String(pdfcraft_cos::PdfString::text("DemoPage")),
+        Object::Int(0),
+        Object::String(pdfcraft_cos::PdfString::text("Other")),
+        Object::Int(0),
+    ]);
+    entries[0] = Object::Array(pair);
+    record.set(b"Paths".to_vec(), Object::Array(entries));
+    acro.set(crate::data::BINDINGS_KEY.to_vec(), Object::Dict(record));
+    if let Some(r) = acro_ref {
+        forged.set(r, Object::Dict(acro));
+    } else {
+        forged.update_dict(forged.root().unwrap(), |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+    }
+    assert!(read_values(&forged, &demo_field("Alias", "")).is_empty());
+    // A changed packet from another writer is resolved from its own nearest scope.
+    let mut changed = doc.clone();
+    crate::write_data_value(&mut changed, &som_to_path("data.DemoPage.Target"), "local").unwrap();
+    let local = read_values(&changed, &demo_field("Alias", ""));
+    assert_eq!(local[0].1, FieldData::Text("local".into()));
+    // Even an import of the exact exported contents establishes a fresh context.
+    let xml = crate::export_data(&doc, false, "form.pdf").unwrap();
+    crate::import_data(&mut doc, &xml, Some("data"), None).unwrap();
+    assert!(!crate::script::acroform(&doc).unwrap().1.contains(crate::data::BINDINGS_KEY));
+    assert!(read_values(&doc, &demo_field("Alias", "")).is_empty());
+}
+
+#[test]
+fn explicit_reference_cannot_consume_a_bound_lists_pick() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="data"><field name="Choices"><ui><choiceList open="multiSelect"/></ui></field><subform name="Page"><field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Choices.value"/></field></subform></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><data><Choices><value>A</value><value>B</value></Choices></data></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    let field = |v: &str| {
+        vec![FieldDatum { obj: pdfcraft_cos::ObjRef::new(9000, 0), name: "data[0].Page[0].Alias[0]".into(), data: FieldData::Text(v.into()) }]
+    };
+    assert!(read_values(&doc, &field("")).is_empty());
+    assert!(write_datasets(&mut doc, &field("C")).unwrap().written);
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.value_at(&som_to_path("data.Choices")).as_deref(), Some("A\nB"));
+    assert_eq!(data.text_at(&som_to_path("data.Page.Alias")), Some("C"));
+}
+
 /// Each repeated scope must be resolved independently, not using the first row's association.
 #[test]
 fn explicit_reference_is_specific_to_each_existing_repeated_scope() {

@@ -256,7 +256,7 @@ pub fn strip_with(doc: &mut Document, tpl: Option<&crate::model::Template>) -> R
         _ => {}
     }
     acro.remove(b"XFA");
-    for key in [b"NeedsRendering".as_slice(), LAYOUT_KEY, crate::script::OVERRIDES_KEY] {
+    for key in [b"NeedsRendering".as_slice(), LAYOUT_KEY, crate::script::OVERRIDES_KEY, crate::data::BINDINGS_KEY] {
         acro.remove(key);
     }
     // The private keys on every field and widget, down the tree (each dictionary once).

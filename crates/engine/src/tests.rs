@@ -8996,6 +8996,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         answers: Default::default(),
         relaid: false,
         instances_removed: &mut Vec::new(),
+        binding_update: None,
     };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut stopped, &mut exited).unwrap();
     assert!(exited.is_empty(), "no exit ran: {exited:?}");
@@ -9010,6 +9011,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         answers: Default::default(),
         relaid: false,
         instances_removed: &mut Vec::new(),
+        binding_update: None,
     };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut running, &mut exited).unwrap();
     assert_eq!(exited.len(), 1, "the exit ran: {exited:?}");
@@ -9905,6 +9907,31 @@ fn xfa_data_exports_imports_and_pictures_round_trip_through_the_session() {
     assert_eq!(d2.page_images(0).len(), 2);
 }
 
+/// Actually open each saved file before any import; ordinary writes must not retarget Alias.
+fn check_xfa_pre_import_roundtrip(bytes: Arc<Vec<u8>>, scripts_enabled: bool) {
+    let path = pdfcraft_xfa::som_to_path;
+    let mut reopened = Session::new();
+    reopened.set_javascript(scripts_enabled);
+    let fresh = reopened.open("before-import.pdf", None, bytes, None).unwrap();
+    let field = |s: &Session| s.get(fresh).unwrap().form.iter().find(|f| f.name == "Alias" || f.name.ends_with(".Alias[0]")).unwrap().clone();
+    assert_eq!(field(&reopened).value, ["before"]);
+    let name = field(&reopened).name;
+    reopened.apply(fresh, Edit::SetFieldValue { name: name.clone(), value: FieldValue::Text("reopened-edit".into()) }).unwrap();
+    let data = pdfcraft_xfa::data_of(&reopened.get(fresh).unwrap().editor.as_ref().unwrap().cos).unwrap();
+    assert_eq!(data.text_at(&path("form.Target")), Some("reopened-edit"));
+    assert!(data.get(&path("form.Page.Target")).is_none());
+    assert!(data.get(&path("form.Page.Alias")).is_none());
+    let replacement = b"<form><Page><Target>changed-scope</Target><Secret/></Page></form>";
+    reopened.apply(fresh, Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(replacement.to_vec()) }).unwrap();
+    assert_eq!(field(&reopened).value, ["changed-scope"]);
+    reopened.revert(fresh).unwrap();
+    assert_eq!(field(&reopened).value, ["before"]);
+    reopened.apply(fresh, Edit::SetFieldValue { name, value: FieldValue::Text("after-revert".into()) }).unwrap();
+    let data = pdfcraft_xfa::data_of(&reopened.get(fresh).unwrap().editor.as_ref().unwrap().cos).unwrap();
+    assert_eq!(data.text_at(&path("form.Target")), Some("after-revert"));
+    assert!(data.get(&path("form.Page.Target")).is_none());
+}
+
 /// Import replaces the context of explicit data references; a normal write keeps the context.
 #[test]
 fn xfa_explicit_data_reference_rebinds_after_import_and_history() {
@@ -9955,6 +9982,16 @@ fn xfa_explicit_data_reference_rebinds_after_import_and_history() {
             assert_eq!(pdfcraft_xfa::data_of(&saved).unwrap().text_at(&path("form.Secret")), Some(""));
         }
         assert_eq!(data(&s).text_at(&path("form.Secret")), Some("synthetic-password"));
+        // Actually open each saved file in a fresh session before any import. The ordinary
+        // write created Page.Other, which must not retarget Alias on a fresh open.
+        for bytes in [
+            s.save_bytes(id).unwrap(),
+            s.save_full_bytes(id).unwrap(),
+            s.recovery_snapshot(id).unwrap().bytes,
+            s.optimized_bytes(id, &optimize::Settings::default(), &[]).unwrap().0,
+        ] {
+            check_xfa_pre_import_roundtrip(bytes, scripts_enabled);
+        }
         let imported = "<form><Page><Target>imported</Target><Secret/></Page></form>";
         s.apply(id, Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(imported.as_bytes().to_vec()) }).unwrap();
         assert_eq!(value(&s, "Alias"), "imported");
@@ -9981,6 +10018,59 @@ fn xfa_explicit_data_reference_rebinds_after_import_and_history() {
         set(&mut s, "Alias", "restored");
         assert_eq!(data(&s).text_at(&path("form.Target")), Some("restored"));
         assert!(data(&s).get(&path("form.Page.Target")).is_none());
+    }
+}
+
+/// Removing a row must reindex both sides of the binding; password cleanup follows the survivor.
+#[test]
+fn xfa_removed_row_preserves_surviving_bindings_and_clears_passwords() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="table" layout="tb">
+  <subform name="Row" layout="tb"><occur min="1" max="-1"/><field name="Pin" w="3in" h="0.3in"><ui><passwordEdit/></ui><bind match="dataRef" ref="$.Target"/></field></subform>
+ </subform>
+ <field name="removeRow" w="2in" h="0.3in"><ui><button/></ui><caption><value><text>Remove</text></value></caption><event activity="click"><script contentType="application/x-javascript">table._Row.removeInstance(0);</script></event></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><table><Row><Target/></Row><Row><Pin/></Row><Row><Target/></Row></table></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let path = pdfcraft_xfa::som_to_path;
+    let field = |s: &Session, row: usize| {
+        let doc = s.get(id).unwrap();
+        let fields = pdfcraft_xfa::fields_by_som(&doc.editor.as_ref().unwrap().cos);
+        fields.get(&format!("form[0].table[0].Row[{row}].Pin[0]")).unwrap().clone()
+    };
+    let data = |s: &Session| pdfcraft_xfa::data_of(&s.get(id).unwrap().editor.as_ref().unwrap().cos).unwrap();
+    for (row, value) in [(1, "synthetic-second"), (2, "synthetic-third")] {
+        let name = field(&s, row);
+        s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text(value.into()) }).unwrap();
+    }
+    assert_eq!(data(&s).text_at(&path("form.table.Row[1].Pin")), Some("synthetic-second"));
+    assert_eq!(data(&s).text_at(&path("form.table.Row[2].Target")), Some("synthetic-third"));
+    s.run_javascript(id, "", Some("removeRow")).unwrap();
+    assert_eq!(data(&s).count(&path("form.table"), "Row"), 2);
+    assert_eq!(data(&s).text_at(&path("form.table.Row[0].Pin")), Some("synthetic-second"));
+    assert_eq!(data(&s).text_at(&path("form.table.Row[1].Target")), Some("synthetic-third"));
+    s.undo(id).unwrap();
+    assert_eq!(data(&s).count(&path("form.table"), "Row"), 3);
+    s.redo(id).unwrap();
+    assert_eq!(data(&s).count(&path("form.table"), "Row"), 2);
+    let name = field(&s, 0);
+    s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text("synthetic-survivor".into()) }).unwrap();
+    assert_eq!(data(&s).text_at(&path("form.table.Row[0].Pin")), Some("synthetic-survivor"));
+    assert!(data(&s).get(&path("form.table.Row[0].Target")).is_none());
+    for bytes in [
+        s.save_bytes(id).unwrap(),
+        s.save_full_bytes(id).unwrap(),
+        s.recovery_snapshot(id).unwrap().bytes,
+        s.optimized_bytes(id, &optimize::Settings::default(), &[]).unwrap().0,
+    ] {
+        let cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        let saved = pdfcraft_xfa::data_of(&cos).unwrap();
+        assert_eq!(saved.text_at(&path("form.table.Row[0].Pin")), Some(""));
+        assert_eq!(saved.text_at(&path("form.table.Row[1].Target")), Some(""));
     }
 }
 

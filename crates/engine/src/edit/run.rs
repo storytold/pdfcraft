@@ -407,7 +407,7 @@ impl EditCtx {
     /// Import starts a new binding context. Do not retain paths into the old data,
     /// or reactivate scripts that were disabled for this document.
     fn rebind_xfa(&mut self, doc: &pdfcraft_cos::Document) -> Result<(), EditError> {
-        self.xfa_bindings = match pdfcraft_xfa::template_of(doc) {
+        self.xfa_bindings = match pdfcraft_xfa::template_of_fresh(doc) {
             Ok(tpl) => Some(Arc::new(tpl)),
             Err(e) if self.xfa_bindings.is_some() => return Err(EditError::Write(e.to_string())),
             Err(_) => None,
@@ -1001,6 +1001,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 answers: std::mem::take(&mut cx.xfa_answers),
                 relaid: false,
                 instances_removed: &mut cx.xfa_instances_removed,
+                binding_update: None,
             };
             let ran = if matches!(activity.as_str(), "enter" | "exit") {
                 xfa::on_focus(doc, &tpl, som, activity, &mut run).map(|changes| changes.is_empty())
@@ -1008,6 +1009,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 xfa::on_event(doc, &tpl, som, activity, &mut run).map(|()| false)
             };
             cx.xfa_datasets = run.datasets;
+            xfa::adopt_binding_update(&mut cx.xfa_bindings, &mut cx.xfa, run.binding_update.take(), run.relaid, ran.is_ok())?;
             cx.xfa_ran_away |= run.ran_away;
             // The next XFA run of a batch starts from the page count this one left.
             cx.pages = run.page_count;
