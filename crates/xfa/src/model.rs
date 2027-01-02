@@ -940,6 +940,8 @@ pub struct Template {
     pub drawn_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
+    /// Gregorian morning and afternoon markers from the XDP locale set.
+    pub meridiems: std::collections::BTreeMap<String, std::sync::Arc<[String; 2]>>,
 }
 
 /// Room for one value a user of a template keeps alongside it for as long as the template

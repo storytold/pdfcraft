@@ -1408,6 +1408,32 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// XFA 3.3 pp. 957–958. A pair must be complete and short enough to
+/// substitute into a picture repeated throughout a form.
+fn meridiems(root: XmlNode) -> std::collections::BTreeMap<String, std::sync::Arc<[String; 2]>> {
+    let mut out = std::collections::BTreeMap::new();
+    if root.tag_name().name() != "xdp" {
+        return out;
+    }
+    let Some(set) = child(root, "localeSet") else { return out };
+    for locale in children(set, "locale") {
+        let Some(code) = locale.attribute("name") else { continue };
+        let Some(names) = children(locale, "calendarSymbols")
+            .find(|c| c.attribute("name").unwrap_or("gregorian") == "gregorian")
+            .and_then(|c| child(c, "meridiemNames"))
+        else {
+            continue;
+        };
+        let mut pair = children(names, "meridiem").map(|m| m.text().unwrap_or("").trim());
+        if let (Some(am), Some(pm), None) = (pair.next(), pair.next(), pair.next())
+            && [am, pm].iter().all(|s| !s.is_empty() && s.len() <= 64)
+        {
+            out.insert(code.to_owned(), std::sync::Arc::new([am.to_owned(), pm.to_owned()]));
+        }
+    }
+    out
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1479,6 +1505,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
         root: root_sf,
+        meridiems: meridiems(root),
         page_roles,
         embedded,
         embedded_paths: Default::default(),

@@ -2086,6 +2086,34 @@ fn time_fields_without_a_display_picture_give_scripts_their_edit_picture() {
     assert_eq!(crate::formatted_value(pictures[3].unwrap(), "140529").as_deref(), Some("14:05:29"));
 }
 
+#[test]
+fn explicit_time_locales_draw_the_forms_meridiem_names() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r##"
+        <field name="am" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/></ui>
+            <value><time>00:05:00</time></value><format><picture>time(es_ES){h:MM A}</picture></format></field>
+        <field name="pm" id="pm" presence="hidden"><ui><dateTimeEdit/></ui>
+            <value><time/></value><format><picture>time(es_ES){h:MM A}</picture></format></field>
+        <draw w="3in" h="0.3in"><value><exData contentType="text/html">
+            <body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+            <p>End <span xfa:embed="#pm"/></p></body></exData></value></draw>"##,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<localeSet xmlns="http://www.xfa.org/schema/xfa-locale-set/2.7/">
+          <locale name="es_ES"><calendarSymbols name="gregorian"><meridiemNames>
+          <meridiem>a.m.</meridiem><meridiem>p.m.</meridiem></meridiemNames></calendarSymbols></locale></localeSet>
+          <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+          <form><pm>12:45:00</pm></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let drawn = |xml: &str| texts(&layout_xml(xml).unwrap().pages[0]).concat();
+    let shown = drawn(&xml);
+    assert!(shown.contains("12:05 a.m.") && shown.contains("End 12:45 p.m."), "{shown}");
+    assert!(drawn(&xml.replace("12:45:00", "later")).contains("End later"));
+    assert!(drawn(&xml.replace("<meridiem>p.m.</meridiem>", "")).contains("End 12:45:00"));
+}
+
 /// A non-interactive time field is drawn as text, in the display picture its widget would show
 /// (and scripts read), from the data or else the template's default.
 #[test]
