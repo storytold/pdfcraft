@@ -60,6 +60,34 @@ fn value(h: &Harness<'static, PdfCraftApp>, name: &str) -> Vec<String> {
 }
 
 #[test]
+fn script_fit_commands_apply_to_the_source_view_and_respect_later_zoom() {
+    use craft::pages::Fit;
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let id = app.views[0].id;
+    app.open_bytes(&ctx, "second.pdf", None, form()).unwrap();
+    let second = app.active_ids().unwrap();
+    assert_ne!(second.1, id);
+    app.views[second.0].view.fit = Fit::None;
+    app.views[0].view.fit = Fit::None;
+    for (script, expected) in [
+        ("app.execMenuItem('FitWidth')", Fit::Width),
+        ("app.execMenuItem('FitPage')", Fit::Page),
+        ("app.execMenuItem('FitVisible'); this.zoom = 125", Fit::None),
+    ] {
+        let out = app.session.run_javascript(id, script, Some("hello")).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        let output = pdfcraft_engine::js::JsOutput { requests: out.requests, ..Default::default() };
+        app.handle_js(&ctx, id, output);
+        assert_eq!(app.views[0].view.fit, expected, "{script}");
+        assert_eq!(app.active_ids(), Some(second));
+        assert_eq!(app.views[second.0].view.fit, Fit::None);
+    }
+    assert!(app.views[0].view.zoom > 1.0);
+}
+
+#[test]
 fn console_runs_scripts_against_the_document() {
     let mut h = harness();
     assert!(h.execute("tools.js_console"));
