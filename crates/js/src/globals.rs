@@ -477,6 +477,42 @@ fn js_number(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{v}") }
 }
 
+/// Mirror the native forms range rule in a mixed Validate script. Only a failure
+/// changes rc, so a previous rejection cannot accidentally be cleared.
+/// As in the native forms parser (`parse_validate`), an enabled bound that fails to convert
+/// to a finite number deliberately raises an error instead of counting as missing.
+fn af_range_validate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let bound = |flag, position, ctx: &mut Context| -> JsResult<Option<f64>> {
+        if !arg(args, flag).to_boolean() {
+            return Ok(None);
+        }
+        let n = arg(args, position).to_number(ctx)?;
+        if !n.is_finite() {
+            return Err(error("AFRange_Validate requires finite bounds"));
+        }
+        Ok(Some(n))
+    };
+    let min = bound(0, 1, ctx)?;
+    let max = bound(2, 3, ctx)?;
+    let event = ctx.global_object().get(js_string!("event"), ctx)?.as_object().ok_or_else(|| error("AFRange_Validate needs an event"))?;
+    let raw = event.get(js_string!("value"), ctx)?;
+    let value = super::host::text_with_budget(&raw, ctx, super::xfa::MAX_PAYLOAD, "validation value too long")?;
+    if let Some(n) = make_number(&value)
+        && (min.is_some_and(|m| n < m) || max.is_some_and(|m| n > m))
+    {
+        let mut limits = Vec::new();
+        if let Some(low) = min {
+            limits.push(format!("greater than or equal to {}", js_number(low)));
+        }
+        if let Some(high) = max {
+            limits.push(format!("less than or equal to {}", js_number(high)));
+        }
+        event.set(js_string!("rc"), false, true, ctx)?;
+        host(ctx)?.borrow_mut().alert(Message::plain(format!("Invalid value: must be {}.", limits.join(" and "))));
+    }
+    Ok(JsValue::undefined())
+}
+
 /// The `color` object: each named color (`transparent`, `black`, `red`, `cyan`, `gray`, …) as
 /// an array of its color space (`T`, `G`, `RGB` or `CMYK`) followed by its components.
 fn color_object(ctx: &mut Context) -> JsObject {
@@ -562,6 +598,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("exportDataObject", 4, NativeFunction::from_fn_ptr(export_data_object)),
         ("getOCGs", 1, NativeFunction::from_fn_ptr(crate::ocg::get_ocgs)),
     ];
+    ctx.register_global_callable(js_string!("AFRange_Validate"), 4, NativeFunction::from_fn_ptr(af_range_validate))?;
     for (name, len, f) in globals {
         ctx.register_global_callable(JsString::from(name), len, f)?;
     }
@@ -660,6 +697,41 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     Ok(())
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn platform() -> &'static str {
+    // A calculation can read $host.platform in a loop. Cross into the browser once
+    // per thread and keep only the family exposed to forms.
+    thread_local! {
+        static FAMILY: &'static str = {
+            let reported = js_sys::Reflect::get(&js_sys::global(), &"navigator".into())
+                .and_then(|navigator| js_sys::Reflect::get(&navigator, &"platform".into()))
+                .ok()
+                .and_then(|v| v.as_string());
+            browser_platform(reported.as_deref())
+        };
+    }
+    FAMILY.with(|family| *family)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn browser_platform(reported: Option<&str>) -> &'static str {
+    match reported {
+        Some(p) if p.starts_with("Win") => "WIN",
+        Some(p) if p.starts_with("Mac") => "MAC",
+        _ => "UNIX",
+    }
+}
+
+#[test]
+fn browser_scripts_get_the_platform_family_without_the_architecture() {
+    assert_eq!(browser_platform(Some("Win32")), "WIN");
+    assert_eq!(browser_platform(Some("MacIntel")), "MAC");
+    assert_eq!(browser_platform(Some("Linux x86_64")), "UNIX");
+    assert_eq!(browser_platform(Some("Unknown")), "UNIX");
+    assert_eq!(browser_platform(None), "UNIX");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn platform() -> &'static str {
     if cfg!(target_os = "macos") {
         "MAC"

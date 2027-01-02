@@ -373,7 +373,13 @@ impl PdfCraftApp {
         let target = self.pick_target(Some(id));
         self.pick_file(request, target, move |app, ctx, picked| {
             if let Some(path) = picked.paths().into_iter().next() {
-                app.run_optimize(ctx, id, Reduce, &settings, &[], Some(path.to_string_lossy().into_owned()));
+                app.run_optimize(
+                    ctx,
+                    id,
+                    Reduce,
+                    &crate::optimize_ui::OptimizeDraft { settings, ..Default::default() },
+                    Some(path.to_string_lossy().into_owned()),
+                );
             }
         });
     }
@@ -641,7 +647,11 @@ mod tests {
         h.state_mut().reduce_file_size(&ctx);
         h.run_steps(2);
         h.get_by_role_and_label(Role::RadioButton, "Print").click();
-        h.state_mut().start_optimize(&ctx, OptimizeKind::Advanced, &ReduceQuality::Screen.settings(), &[]);
+        h.state_mut().start_optimize(
+            &ctx,
+            OptimizeKind::Advanced,
+            &crate::optimize_ui::OptimizeDraft { settings: ReduceQuality::Screen.settings(), ..Default::default() },
+        );
         assert!(h.state().optimize_run.is_some());
         confirm_reduction(&mut h);
         assert_eq!(h.state().reduce_quality, ReduceQuality::Print);
@@ -761,7 +771,7 @@ mod tests {
         let ctx_h = h.ctx.clone();
         h.state_mut().reduce_file_size(&ctx_h);
         // The live region announces the notice only in the frame that first shows it.
-        h.step();
+        h.run_steps(2);
         h.get_by_role_and_label(egui::accesskit::Role::Status, "Optimization is already running");
         h.step();
         assert!(h.state().reduce_target.is_none(), "no second quality chooser");
