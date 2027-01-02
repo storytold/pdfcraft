@@ -8553,6 +8553,34 @@ fn a_table_cell_near_the_page_centre_keeps_its_left_edge_and_its_row() {
     }
 }
 
+/// A centred title in two colours stays centred when its first word alone gets another style.
+#[test]
+fn a_centred_title_keeps_its_centre_when_its_first_word_is_restyled() {
+    let src = "BT /F1 12 Tf 1 0 0 1 267 740 Tm (Chapter ) Tj 1 0 0 rg (one) Tj ET\n\
+               BT /F1 12 Tf 1 0 0 1 72 640 Tm (Body text of the first chapter) Tj ET\n\
+               BT /F1 12 Tf 1 0 0 1 72 580 Tm (Body text of the next one) Tj ET";
+    let mut doc = text_page(src);
+    let before = text::text_blocks(&doc, 0).unwrap()[0].rect;
+    let range = text::RangeStyle {
+        range: 0..7,
+        family: None,
+        bold: None,
+        italic: None,
+        resource: None,
+        size: Some(18.0),
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
+    let after = text::text_blocks(&reopen(&doc), 0).unwrap().into_iter().find(|b| b.text.starts_with("Chapter")).expect("the title").rect;
+    let centre = |r: [f64; 4]| (r[0] + r[2]) / 2.0;
+    assert!(after[2] - after[0] > before[2] - before[0] + 10.0, "the title is wider: {before:?} → {after:?}");
+    assert!((centre(after) - centre(before)).abs() < 1.0, "centre {} → {}", centre(before), centre(after));
+}
+
 /// Two centred rows of the same width start at the same place, and that makes neither of them left-aligned, not even
 /// when a change of colour splits the other row into two runs.
 #[test]
