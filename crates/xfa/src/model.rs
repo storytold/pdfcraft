@@ -142,6 +142,8 @@ pub struct Border {
     pub edges: [Edge; 4],
     pub corners: [Corner; 4],
     pub fill: Option<Color>,
+    /// Omit the edge where this border continues across a layout break.
+    pub open_on_split: bool,
 }
 
 impl Border {
