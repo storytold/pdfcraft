@@ -50,6 +50,9 @@ pub struct FieldState {
     pub default_known: bool,
     pub readonly: bool,
     pub required: bool,
+    pub multiline: bool,
+    /// False for text fields with a comb or file picker.
+    pub allows_multiline: bool,
     pub display: i32,
     /// Choice options (export value, display text); check boxes and radios: their export
     /// values, one per widget.
@@ -94,6 +97,8 @@ impl FieldState {
             default_known: true,
             readonly: false,
             required: false,
+            multiline: false,
+            allows_multiline: kind == FieldType::Text,
             display: DISPLAY_VISIBLE,
             options: Vec::new(),
             char_limit: None,

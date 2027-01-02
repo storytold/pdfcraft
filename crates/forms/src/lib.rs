@@ -198,6 +198,12 @@ impl Field {
         self.flags & flag != 0
     }
 
+    /// Only plain or rich text fields can wrap. Comb and file selection exclude
+    /// the Multiline flag (ISO 32000-2, §12.7.5.3).
+    pub fn allows_multiline(&self) -> bool {
+        self.kind == FieldKind::Text && !self.has(flags::COMB | flags::FILE_SELECT)
+    }
+
     /// A comb field: the Comb flag set with a `/MaxLen`, neither multiline nor password (ISO
     /// 32000-2 Table 228). Each cell holds one character.
     pub fn is_comb(&self) -> bool {
