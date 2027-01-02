@@ -288,6 +288,26 @@ impl Emitter<'_> {
         Ok(p)
     }
 
+    /// Text field flags and the optional mask used with the password flag.
+    fn text_flags(w: &Widget, d: &mut Dict) -> i64 {
+        let mut ff = 0;
+        if w.multiline {
+            ff |= 1 << 12;
+        }
+        if w.kind == WidgetKind::Password {
+            ff |= 1 << 13;
+            // Store the scalar, so the forms layer can regenerate the same mask on edits.
+            if let Some(mask) = w.password_char {
+                d.set(b"PCXfaPasswordChar".to_vec(), Object::Int(mask as i64));
+            }
+        }
+        // DoNotScroll (ISO 32000-2 Table 228): the field takes no more than it shows.
+        if w.no_scroll {
+            ff |= 1 << 23;
+        }
+        ff
+    }
+
     /// Fill in widget `w`'s field by its kind (field type, flags, value, appearance states, items,
     /// action) in `d` and `mk`. Returns its field flags, whether it is a top-level field (not a kid
     /// of its radio group's field, nor a signature field under the fields generated for its SOM
@@ -306,16 +326,7 @@ impl Emitter<'_> {
         match &w.kind {
             WidgetKind::Text | WidgetKind::Date(_) | WidgetKind::Time(_) | WidgetKind::Password => {
                 d.set(b"FT".to_vec(), Object::name("Tx"));
-                if w.multiline {
-                    ff |= 1 << 12;
-                }
-                if w.kind == WidgetKind::Password {
-                    ff |= 1 << 13;
-                }
-                // DoNotScroll (ISO 32000-2 Table 228): the field takes no more than it shows.
-                if w.no_scroll {
-                    ff |= 1 << 23;
-                }
+                ff |= Self::text_flags(w, d);
                 if let Some(m) = w.max_chars {
                     d.set(b"MaxLen".to_vec(), Object::Int(m.min(100_000) as i64));
                 }

@@ -102,9 +102,22 @@ pub struct TextBox {
     /// The `/DA` size; `None` for an automatic (`0 Tf`) size, which shrinks to fit.
     size: Option<f64>,
     multiline: bool,
-    password: bool,
+    password_mask: Option<char>,
     /// A comb field: its cells, not its width, bound it (`/MaxLen`).
     comb: bool,
+}
+
+/// A generated XFA widget may specify its own mask. Every password field
+/// stays masked, including when a PDF gives a blank or unusable character.
+fn password_mask(f: &Field, widget: &Dict) -> Option<char> {
+    f.has(flags::PASSWORD).then(|| {
+        widget
+            .int(b"PCXfaPasswordChar")
+            .and_then(|code| u32::try_from(code).ok())
+            .and_then(char::from_u32)
+            .filter(|c| !c.is_control() && !c.is_whitespace() && pdfcraft_fonts::win_ansi_encodable(*c))
+            .unwrap_or('*')
+    })
 }
 
 /// The [`TextBox`] widget `w` of text field `f` lays its value out in.
@@ -122,7 +135,7 @@ pub fn text_box(doc: &Document, f: &Field, w: &Widget) -> TextBox {
         inner_h: place.layout_h - 2.0 * pad,
         size: (da.size > 0.0 && da.size.is_finite()).then_some(da.size),
         multiline,
-        password: f.has(flags::PASSWORD),
+        password_mask: password_mask(f, &wd),
         comb: f.is_comb(),
     }
 }
@@ -136,7 +149,7 @@ impl TextBox {
         if self.comb || text.is_empty() {
             return true;
         }
-        let shown: String = if self.password { "*".repeat(text.chars().count()) } else { text.to_string() };
+        let shown: String = if let Some(mask) = self.password_mask { mask.to_string().repeat(text.chars().count()) } else { text.to_string() };
         // The font the appearance would choose for this text, and whether the bundled Inter face
         // draws what neither it nor Helvetica holds (as `field_appearance_fit` chooses).
         let holds = |enc: &FontText, s: &str, skip_latin: bool| {
@@ -211,7 +224,7 @@ impl TextBox {
     /// (between `prefix` and `suffix`) first includes a character the form's own font can't show,
     /// when everything around it can be shown in that font. `None` when the font never changes.
     fn font_switch(&self, prefix: &[char], inserted: &[char], suffix: &[char]) -> Option<usize> {
-        let enc = self.font.as_ref().filter(|_| !self.password)?;
+        let enc = self.font.as_ref().filter(|_| self.password_mask.is_none())?;
         // As `fits` decides: a multi-line value is checked line by line, its breaks aside.
         let shows = |c: &char| (self.multiline && matches!(c, '\n' | '\r')) || enc.can_encode(&c.to_string());
         if !prefix.iter().chain(suffix).all(shows) {
@@ -841,7 +854,7 @@ fn draws(doc: &Document, f: &Field, wd: &Dict, text: &str) -> bool {
 
 /// Why text field `f` can't take `text`: it has Thai that a widget's font can't hold and this
 /// build can't draw (it has no Thai face, or the face lacks a character), which would come out
-/// as `?`. `None` for text it can draw, and for a password field, which shows `*`.
+/// as `?`. `None` for text it can draw, and for a password field, which shows only its mask.
 pub(crate) fn thai_refusal(doc: &Document, f: &Field, text: &str) -> Option<String> {
     if f.has(flags::PASSWORD) || !text.chars().any(shaped_text::is_thai) {
         return None;
@@ -884,7 +897,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     } else {
         values.first().cloned().unwrap_or_default()
     };
-    let text = if f.has(flags::PASSWORD) { "*".repeat(text.chars().count()) } else { text };
+    let text = if let Some(mask) = password_mask(f, &wd) { mask.to_string().repeat(text.chars().count()) } else { text };
     // Whether `enc` holds what is shown; with `skip_latin`, leaving out what the bundled face draws.
     let can_show = |enc: &FontText, text: &str, skip_latin: bool| {
         let holds = |s: &str| {
