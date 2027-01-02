@@ -68,6 +68,28 @@ fn printer_marks_rerun_keeps_trim() {
     assert_eq!(page_box(&doc, b"TrimBox"), Some(vec![0.0, 0.0, 612.0, 792.0]));
 }
 
+/// Marks and their room are in points: a page whose boxes count in units of two points gets the
+/// same marks and the same size as that page with boxes in points.
+#[test]
+fn printer_marks_are_as_large_on_a_page_with_a_user_unit() {
+    let marked = |unit: f64| {
+        let boxes =
+            [(&b"MediaBox"[..], [0.0, 0.0, 1224.0, 1584.0]), (b"TrimBox", [60.0, 60.0, 1164.0, 1524.0]), (b"BleedBox", [20.0, 20.0, 1204.0, 1564.0])];
+        let mut doc = page_with(&boxes.map(|(key, r)| (key, r.map(|v| v / unit))));
+        let page = pdfcraft_model::pages(&doc).swap_remove(0).obj;
+        doc.update_dict(page, |d| d.set(b"UserUnit".to_vec(), Object::Real(unit))).unwrap();
+        add_printer_marks(&mut doc, &[0], &PrinterMarks::default(), false).unwrap();
+        let shown = [&b"MediaBox"[..], b"CropBox", b"TrimBox"].map(|key| page_box(&doc, key).unwrap().iter().map(|v| v * unit).collect::<Vec<_>>());
+        (shown, spaces_and_content(&doc).1)
+    };
+    let (points, in_points) = marked(1.0);
+    let (units, in_units) = marked(2.0);
+    assert!(points[0][2] > 1224.0, "made room: {points:?}");
+    assert_eq!(units, points);
+    assert!(in_units.contains("0.5 0 0 0.5 0 0 cm"), "{in_units}");
+    assert_eq!(in_units.replace("0.5 0 0 0.5 0 0 cm", "1 0 0 1 0 0 cm"), in_points);
+}
+
 /// A trim box past the media box is clipped to it. Widening the media box must not let it
 /// grow to what was written.
 #[test]

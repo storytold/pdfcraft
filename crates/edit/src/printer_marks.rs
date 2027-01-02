@@ -313,12 +313,15 @@ pub fn add_printer_marks(doc: &mut Document, pages: &[usize], marks: &PrinterMar
     let mut widened = Vec::new();
     for &i in pages {
         let [media, crop, bleed, trim, art] = pdfcraft_organize_boxes(doc, i)?;
-        let side = side_reach(marks, trim, bleed);
+        // The marks and their room are in points, the boxes in units of `/UserUnit` points.
+        let unit = all[i].user_unit(doc);
+        let in_points = |b: [f64; 4]| b.map(|v| v * unit);
+        let side = side_reach(marks, in_points(trim), in_points(bleed)).map(|s| s / unit);
         let needed = [trim[0] - side[0], trim[1] - side[1], trim[2] + side[2], trim[3] + side[3]];
         let within = |b: [f64; 4]| b[0] <= needed[0] && b[1] <= needed[1] && b[2] >= needed[2] && b[3] >= needed[3];
         // The crop box is what shows, so the marks need room inside it, not only inside the media box.
         if !within(crop)
-            && let Some(room) = marks.make_room
+            && let Some(room) = marks.make_room.map(|room| room / unit)
         {
             let new_media = if within(media) {
                 None
@@ -365,8 +368,8 @@ pub fn add_printer_marks(doc: &mut Document, pages: &[usize], marks: &PrinterMar
         let space = registration_name(doc, &color_spaces(doc, &page));
         let fonts = page_fonts(doc, &page);
         let font = free_font_name(doc, &fonts, INFO_FONT, INFO_FACE);
-        let content = marks.content_in(&space, &font, trim, bleed, i + 1, count);
-        let body = format!("{}{}{}", begin(MarkKind::PrinterMarks, "PrinterMarks", [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), content, END);
+        let content = marks.content_in(&space, &font, in_points(trim), in_points(bleed), i + 1, count);
+        let body = format!("{}{}{}", begin(MarkKind::PrinterMarks, "PrinterMarks", [1.0 / unit, 0.0, 0.0, 1.0 / unit, 0.0, 0.0]), content, END);
         // A name already there is that very font (see `free_font_name`): left as it is.
         if marks.page_info && !fonts.contains(font.as_bytes()) {
             add_page_resources(doc, &page, None, &[(font.into_bytes(), INFO_FACE)])?;
