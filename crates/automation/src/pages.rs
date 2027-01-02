@@ -15,7 +15,7 @@ pub(crate) const FIND_FIRST_BATCH: usize = 8;
 
 const FIND_MAX_BATCH: usize = 128;
 
-type PageTexts = Vec<(usize, std::result::Result<Arc<PageText>, String>)>;
+pub(super) type PageTexts = Vec<(usize, std::result::Result<Arc<PageText>, String>)>;
 
 pub(crate) const FIND_MAX_WARNINGS: usize = 100;
 

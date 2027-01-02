@@ -84,6 +84,13 @@ that reaches the end with warnings therefore has `complete: false` **without** `
 should follow `next` when present and separately inspect warnings. A capped search can return
 both. The existing `query`, `count`, `matches` and rectangle semantics are unchanged.
 
+`text_find_all` searches the working revisions of the documents already open in the session.
+It returns results in session, page and match order, with a document ID and 1-based page for each
+match. Set `case_sensitive` or `whole_words` to refine the match. Pass `next` as the arguments to
+continue a capped search. Changing the query, options or open document revisions invalidates the
+cursor. Page failures make the result incomplete, and documents that allow copying include
+surrounding text for each hit.
+
 That lookahead means a search with exactly `limit` matches reads on to the end of the document to
 learn that no further match exists. `stop_at_limit: true` skips it: the search ends at the
 `limit`th match. It reads one page first, then batches of 2, 4, … up to 128 pages, so nothing past

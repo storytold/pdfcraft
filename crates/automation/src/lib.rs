@@ -40,6 +40,7 @@ mod reading;
 mod redact;
 mod region;
 mod rename_ink;
+mod search;
 mod signing;
 mod spots_to_process;
 mod text_cache;
@@ -98,6 +99,8 @@ pub struct Automation {
     renderers: HashMap<DocId, (Arc<Vec<u8>>, PageRenderer)>,
     /// Extracted page text, under one memory budget across all open documents.
     texts: TextCache,
+    all_find: Option<search::Continuation>,
+    all_find_serial: u64,
     /// The paragraphs of the last `text_paragraphs` listing of each page, so a paragraph number
     /// keeps naming that paragraph after edits regroup the page (#2516).
     listed: HashMap<(DocId, usize), Vec<BlockKey>>,
@@ -129,6 +132,8 @@ impl Automation {
             roots: None,
             renderers: HashMap::new(),
             texts: TextCache::default(),
+            all_find: None,
+            all_find_serial: 0,
             listed: HashMap::new(),
             evicted: HashSet::new(),
             ocr_reviews: HashMap::new(),

@@ -225,3 +225,5 @@ mod measurement_group_tests;
 mod scale_shared_tests;
 #[cfg(test)]
 mod tests;
+
+pub mod search;

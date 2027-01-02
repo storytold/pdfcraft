@@ -186,6 +186,21 @@ impl PageText {
         search::find(self, needle, case_sensitive, whole_words, limit)
     }
 
+    /// Return a window of matches in the same order as the page's ordinary search.
+    pub fn find_opts_skipping(
+        &self,
+        needle: &str,
+        case_sensitive: bool,
+        whole_words: bool,
+        limit: usize,
+        skip: usize,
+    ) -> Vec<std::ops::Range<usize>> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        self.find_opts_limited(needle, case_sensitive, whole_words, skip.saturating_add(limit)).into_iter().skip(skip).collect()
+    }
+
     /// Glyph ranges of the matches a character matcher finds in the page text (words and lines
     /// separated by one space, original case). Used for pattern search (Search & Redact).
     pub fn find_with(&self, matcher: impl Fn(&[char]) -> Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {

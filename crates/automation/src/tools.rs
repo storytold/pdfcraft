@@ -320,6 +320,8 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "find", "replace"],
             )),
+        t("text_find_all", "Find text in all open documents", "Search only the working revisions of documents already open in this session, in session/page/text order. Uses text_find's matcher and bounded cache. Returns stable doc ids, names, 1-based pages, glyph ranges, bounded text/context and rectangles. limit is 1–2000 (default 500). Pass next as the next call's arguments; session or query changes invalidate it. complete is false for more matches or failed pages; warnings are capped at 100 entries and 1024 UTF-8 bytes each. Empty queries return no matches. Context and matched text are capped at 512 UTF-8 bytes each; text_truncated identifies shortened matched text. Context is provided for documents that allow copying.")
+            .ro().cmd("edit.advanced_search").with(schema(json!({"query": {"type": "string", "maxLength": 4096}, "case_sensitive": {"type": "boolean"}, "whole_words": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 2000}, "continuation": {"type": "object", "description": "Opaque cursor returned in next; do not edit."}}), &["query"])),
         t("page_rotate", "Rotate pages", "Rotate pages by a multiple of 90 degrees (positive is clockwise): the listed pages (default all), filtered like Acrobat's Rotate Pages by subset (all, even, odd page numbers) and orientation (all, landscape, portrait). Undoable.")
             .cmd("page.rotate")
             .with(schema(

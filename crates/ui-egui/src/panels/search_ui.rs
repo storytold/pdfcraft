@@ -6,8 +6,11 @@ use std::collections::HashMap;
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::theme::variant::Tone;
+use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{
+    ActivateOn, Bind, CollectionEvent, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
@@ -16,6 +19,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::style::Span;
 use craft::ui::text::TextField;
+use pdfcraft_engine::search::{Options, Scan, Snapshot};
 use pdfcraft_render::PageInfo;
 
 use super::right::PanelResult;
@@ -68,6 +72,12 @@ fn limit_notice(ui: &mut egui::Ui, found: usize) {
 
 /// Draw the Search panel with its query, options, progress and clickable result excerpts.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
+    Checkbox::new(Bind::bound(&mut app.global_search.all)).label(tl!("All open documents")).show(ui);
+    if app.global_search.all {
+        show_global(app, ui);
+        return PanelResult::default();
+    }
+    app.global_search.clear();
     let result = PanelResult::default();
     let Some((index, id)) = app.active_ids() else { return result };
     let page_info: &[PageInfo] = app.session.get(id).map_or(&[], |d| &d.info.pages);
@@ -199,4 +209,110 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         view.go_to_match(i);
     }
     result
+}
+
+#[derive(Default)]
+pub(crate) struct GlobalSearch {
+    all: bool,
+    options: Options,
+    scan: Scan,
+}
+
+impl GlobalSearch {
+    pub(crate) fn clear(&mut self) {
+        if !self.scan.documents.is_empty() {
+            self.scan.reset(Vec::new(), Options::default());
+        }
+    }
+}
+
+fn show_global(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let state = &mut app.global_search;
+    TextField::search(tl!("Search"), Bind::bound(&mut state.options.query)).show(ui);
+    Row::new().show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut state.options.whole_words)).label(tl!("Whole words only")).show(ui);
+        Checkbox::new(Bind::bound(&mut state.options.case_sensitive)).label(tl!("Case-sensitive")).show(ui);
+    });
+    let documents = app.session.docs().iter().map(Snapshot::new).collect::<Vec<_>>();
+    if !state.scan.unchanged(&documents, &state.options) {
+        state.scan.reset(documents, state.options.clone());
+    }
+    if state.options.query.trim().is_empty() {
+        return;
+    }
+    state.scan.poll(None);
+    let status = if !state.scan.finished {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+        if Button::new(tl!("Cancel")).show(ui).clicked() {
+            state.scan.cancel();
+        }
+        crate::i18n::fmt(tl!("Searching… {s} of {p} pages"), &[("s", &state.scan.searched.to_string()), ("p", &state.scan.total_pages().to_string())])
+    } else if state.scan.cancelled {
+        if Button::new(tl!("Search")).show(ui).clicked() {
+            state.scan.reset(state.scan.documents.clone(), state.options.clone());
+            ui.ctx().request_repaint();
+        }
+        tl!("Cancelled").to_owned()
+    } else {
+        crate::i18n::fmt(tl!("Results shown: {n}"), &[("n", &state.scan.results.len().to_string())])
+    };
+    Text::new(status).show(ui);
+    if state.scan.truncated {
+        Notice::new(Tone::Warn, tl!("Showing the first 2,000 results — more matches may exist."))
+            .layout(NoticeLayout::Inline)
+            .announce(Politeness::Polite)
+            .show(ui);
+    }
+    if state.scan.warning_count > 0 {
+        Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Search could not read {n} pages."), &[("n", &state.scan.warning_count.to_string())]))
+            .layout(NoticeLayout::Inline)
+            .announce(Politeness::Polite)
+            .show(ui);
+    }
+
+    let rows = Results {
+        rows: (0..state.scan.results.len()).map(Hit::Match).collect(),
+        at: (0..state.scan.results.len()).map(|i| (Hit::Match(i), i)).collect(),
+    };
+    let out =
+        List::<Hit>::new(tl!("Search results")).select(SelectMode::Single).activate(ActivateOn::Click).show_items(ui, &rows, &mut |key, icx| {
+            let Hit::Match(index) = key else { return ListRow::new("") };
+            let Some(hit) = state.scan.results.get(*index) else { return ListRow::new("") };
+            let name = state.scan.documents.iter().find(|doc| doc.id == hit.doc).map_or("", |doc| doc.name.as_str());
+            ListRow::new(format!("{}{}{}", hit.before, hit.text, hit.after)).state(icx.row.clone()).trailing(format!("{} · {}", name, hit.page + 1))
+        });
+    if let Some(index) = out.events.into_iter().find_map(|event| match event {
+        CollectionEvent::Activate(Hit::Match(index)) => Some(index),
+        _ => None,
+    }) {
+        select_global_hit(app, index);
+    }
+}
+
+fn select_global_hit(app: &mut PdfCraftApp, index: usize) {
+    let state = &app.global_search;
+    let Some(hit) = state.scan.results.get(index) else { return };
+    let Some(doc) = app.session.get(hit.doc) else { return };
+    if state.options != state.scan.options || !state.scan.documents.iter().any(|snapshot| snapshot.id == hit.doc && snapshot.current(doc)) {
+        return;
+    }
+    let Some(index) = app.views.iter().position(|view| view.id == hit.doc) else { return };
+    let Some(view) = app.views.get_mut(index) else { return };
+    let mut find = crate::canvas::Find {
+        query: state.options.query.clone(),
+        case_query: state.options.query.clone(),
+        options: craft::text::find::FindOptions {
+            match_case: state.options.case_sensitive,
+            whole_word: state.options.whole_words,
+            ..Default::default()
+        },
+        matches: craft::text::find::FindMatches::new(hit.page),
+        in_panel: true,
+        ..Default::default()
+    };
+    find.matches.set_page(hit.page, vec![hit.range.clone()]);
+    view.find = Some(find);
+    view.go_to_match(0);
+    app.active = Some(index);
+    app.combine_tab.focused = false;
 }

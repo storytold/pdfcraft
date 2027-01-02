@@ -306,6 +306,7 @@ impl PdfCraftApp {
             rename_returned: rename_ui::Returned::default(),
             active: None,
             last_frame_active: None,
+            global_search: Default::default(),
             typing_refused: false,
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
@@ -873,6 +874,9 @@ impl eframe::App for PdfCraftApp {
 
 impl PdfCraftApp {
     fn logic_unguarded(&mut self, ctx: &egui::Context) {
+        if self.right() != Some(RightPanel::Search) {
+            self.global_search.clear();
+        }
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
         // Files the operating system asked to open reach the intake before this frame opens it.

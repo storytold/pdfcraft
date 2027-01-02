@@ -235,6 +235,7 @@ struct OpeningNotice {
 }
 
 pub struct PdfCraftApp {
+    pub(crate) global_search: panels::search_ui::GlobalSearch,
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     host_date_language: Option<String>,
