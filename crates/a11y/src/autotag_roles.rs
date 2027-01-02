@@ -116,6 +116,9 @@ struct State {
     /// Text render mode 3 or 7: shown text that paints nothing, such as an OCR layer or a
     /// clip-only object.
     invisible: bool,
+    /// The current clip encloses no area (`0 0 0 0 re W n` and the like). Text inside it is
+    /// not shown (#8212).
+    clip_empty: bool,
     metrics: Option<Rc<Metrics>>,
     /// The font writes vertically, which the extents do not measure.
     vertical: bool,
@@ -170,7 +173,8 @@ impl Shown {
         // A vertical font's glyphs advance down the page, invisible or not, so the text after
         // them is placed where the extents do not follow.
         self.unbounded |= state.vertical;
-        let Some(metrics) = state.metrics.as_ref().filter(|_| !state.invisible) else {
+        // Text inside an empty clip is not shown, so it is not heading evidence (#8212).
+        let Some(metrics) = state.metrics.as_ref().filter(|_| !state.invisible && !state.clip_empty) else {
             self.unbounded |= state.metrics.is_none();
             return;
         };
@@ -387,10 +391,13 @@ pub(crate) fn evidence(doc: &Document, fonts: &mut Fonts, resources: &Dict, ops:
         rise: 0.0,
         spacing: [0.0, 0.0, 1.0],
         invisible: false,
+        clip_empty: false,
         metrics: None,
         vertical: false,
     };
     let (mut saved, mut unsaved) = (Vec::new(), 0usize);
+    // The path is not part of the graphics state, so `q`/`Q` do not keep it.
+    let mut path_empty = None;
     let mut out = Vec::with_capacity(spans.len());
     let mut spans = spans.iter().peekable();
     let mut current: Option<(usize, Shown)> = None;
@@ -423,6 +430,27 @@ pub(crate) fn evidence(doc: &Document, fonts: &mut Fonts, resources: &Dict, ops:
                         .or_insert_with(|| (font().and_then(|f| fonts.get(doc, f)), font().is_some_and(|f| vertical(doc, f))))
                         .clone()
                 });
+            }
+            b"re" => {
+                // The path before `W` is every subpath since the last painting operator. One
+                // rectangle with area keeps it; a later zero-area `re` must not replace it (#8212).
+                if path_empty != Some(false) {
+                    path_empty = op.nums::<4>().map(|[_, _, w, h]| {
+                        let [a, b, c, d, _, _] = state.ctm.0;
+                        (a * d - b * c).abs() * w.abs() * h.abs() == 0.0
+                    });
+                }
+            }
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" => path_empty = Some(false),
+            // Painting ends the path. The next clip is only what is built after it.
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => path_empty = None,
+            // A path that encloses nothing replaces the clip with nothing. A later path is
+            // intersected with that, so the clip stays empty.
+            b"W" | b"W*" => {
+                if state.clip_empty || path_empty == Some(true) {
+                    state.clip_empty = true;
+                }
+                path_empty = None;
             }
             _ => text_op(&mut state, object, op),
         }
@@ -654,5 +682,29 @@ mod tests {
         let found = walk_type0(format!("BT /V 12 Tf 72 760 Td {glyphs} Tj ET BT /H 12 Tf 72 760 Td {glyphs} Tj ET").as_bytes());
         assert_eq!((found[0].chars, found[0].extent), (30, None));
         assert_eq!(rounded(found[1].extent), Some([72.0, 760.0, 432.0, 772.0]));
+    }
+
+    /// Text inside a clip that encloses no area is not evidence. It must not become a heading
+    /// or pull the other headings down a level (#8212).
+    #[test]
+    fn text_inside_a_zero_area_clip_is_not_counted() {
+        let found = walk(b"BT /F1 10 Tf (body) Tj ET q 0 0 0 0 re W n BT /F1 30 Tf (HIDDEN) Tj ET Q BT /F1 10 Tf (more) Tj ET");
+        assert_eq!(found[0].chars, 4);
+        assert_eq!(found[1], Evidence::default());
+        assert_eq!(found[2].chars, 4);
+        assert_eq!(roles(&found), ["P", "P", "P"]);
+    }
+
+    /// The clip path is the union of every subpath since the last painting operator. A zero-area
+    /// rectangle after a rectangle or line that has area is not an empty clip, and a zero-area
+    /// rectangle after a painted path still is (#8212).
+    #[test]
+    fn a_zero_area_rectangle_does_not_erase_an_earlier_subpath() {
+        let area_then_zero = walk(b"BT /F1 10 Tf (body) Tj ET q 10 10 100 100 re 0 0 0 0 re W n BT /F1 30 Tf (SHOWN) Tj ET Q");
+        assert_eq!(area_then_zero[1].chars, 5, "a later zero rectangle does not empty the clip");
+        let line_then_zero = walk(b"BT /F1 10 Tf (body) Tj ET q 10 10 m 110 110 l 0 0 0 0 re W n BT /F1 30 Tf (SHOWN) Tj ET Q");
+        assert_eq!(line_then_zero[1].chars, 5, "a line subpath keeps the clip from being empty");
+        let painted_then_zero = walk(b"BT /F1 10 Tf (body) Tj ET q 10 10 100 100 re S 0 0 0 0 re W n BT /F1 30 Tf (HIDDEN) Tj ET Q");
+        assert_eq!(painted_then_zero[1], Evidence::default(), "a painted path is not part of the next clip");
     }
 }
