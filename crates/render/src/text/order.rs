@@ -765,9 +765,9 @@ pub(super) fn collide(glyphs: &[&TextGlyph], height: &dyn Fn(usize) -> f32, h: f
             let script = (is_script_on(&glyphs[i].rect, hi, &glyphs[j].rect, hj) && may_kern(i, rj))
                 || (is_script_on(&glyphs[j].rect, hj, &glyphs[i].rect, hi) && may_kern(j, ri));
             let overlap = x1.min(glyphs[j].rect[2]) - x0(j);
-            // A value drawn over a leader (#5641): each run has ink on both sides of the other's glyph, and the two glyphs
-            // share half the width of the narrower one.
-            let within = |i: usize, r: usize| sc.ends[r].0 < x0(i) && x0(i) < sc.ends[r].1;
+            // A value drawn over a leader (#5641): each glyph starts between the first and the last ink glyph of the other
+            // run, those included, and the two glyphs share half the width of the narrower one.
+            let within = |i: usize, r: usize| sc.ends[r].0 <= x0(i) && x0(i) <= sc.ends[r].1;
             let half = 0.5 * (x1 - x0(i)).min(glyphs[j].rect[2] - x0(j));
             let ink = [i, j].iter().all(|&i| !glyphs[i].text.trim().is_empty());
             let crossed = ink && overlap > half && within(i, rj) && within(j, ri);

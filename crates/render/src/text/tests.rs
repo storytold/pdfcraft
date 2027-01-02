@@ -2752,6 +2752,23 @@ fn a_value_over_a_leader_stays_whole_in_turned_and_right_to_left_text() {
     }
 }
 
+/// #5641: a value whose first and last glyphs start exactly where a dot of the leader starts is still one piece.
+#[test]
+fn a_value_on_the_same_grid_as_its_leader_stays_whole() {
+    let boxed = |t: &str, x: f32, y0: f32, h: f32| TextGlyph {
+        text: t.into(),
+        rect: [x, y0, x + 1.0, y0 + h],
+        quad: [[x, y0], [x + 1.0, y0], [x + 1.0, y0 + h], [x, y0 + h]],
+        direction: [1.0, 0.0],
+    };
+    for (first, count) in [(20.0, 2), (20.0, 3), (19.0, 2)] {
+        let mut v: Vec<TextGlyph> = (0..30).map(|i| boxed(".", 10.0 + i as f32, 10.0, 10.0)).collect();
+        v.extend((0..count).map(|k| boxed("i", first + k as f32, 10.5, 8.0)));
+        let text = layout(v).plain_text();
+        assert!(text.contains(&"i".repeat(count)), "{count} at {first}: {text:?}");
+    }
+}
+
 /// A raised or lowered reference beside or over punctuation, a letter's edge or a space stays by its word (#5641 must
 /// not take it for a value drawn over a leader).
 #[test]
