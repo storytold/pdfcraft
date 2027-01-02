@@ -79,7 +79,19 @@ pub(crate) fn text_direction(doc: &Document, data: &[u8], res: &Dict, base: Matr
                 if !budget.enter_form() {
                     continue;
                 }
-                let m = form.dict.get(b"Matrix").and_then(|m| doc.resolve(m).as_array().and_then(|a| Matrix::from_operands(a))).unwrap_or_default();
+                let m = form
+                    .dict
+                    .get(b"Matrix")
+                    .and_then(|m| {
+                        let matrix = doc.resolve(m);
+                        let a = matrix.as_array()?.as_slice();
+                        if a.len() != 6 {
+                            return None;
+                        }
+                        let numbers: Vec<Object> = a.iter().map(|n| doc.resolve(n).as_f64().map(Object::Real)).collect::<Option<_>>()?;
+                        Matrix::from_operands(&numbers)
+                    })
+                    .unwrap_or_default();
                 let own = form.dict.get(b"Resources").map(|r| doc.resolve(r));
                 let inner = own.as_deref().and_then(Object::as_dict).unwrap_or(res);
                 if let Ok(body) = budget.decode(form) {

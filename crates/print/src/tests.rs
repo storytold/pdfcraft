@@ -1999,3 +1999,35 @@ fn texts_read_up_answers_many_pages_from_one_walk() {
     assert!(up.iter().all(|u| !u), "upright text, and no page 3000");
     assert_eq!(up[1], text_reads_up(&doc, 1));
 }
+
+/// Original synthetic label form: rotating its coordinate system rotates the text it draws.
+#[test]
+fn label_text_direction_resolves_indirect_form_matrix_numbers() {
+    for (matrix, up) in [([0, 1, -1, 0, 100, 0], true), ([0, -1, 1, 0, 0, 100], false), ([1, 0, 0, 1, 0, 0], false)] {
+        for indirect in [false, true] {
+            let mut doc = fixture(1);
+            let page = pdfcraft_model::pages(&doc)[0].obj;
+            let mut resources = doc.get(page).as_dict().unwrap().get(b"Resources").unwrap().as_dict().unwrap().clone();
+            let nums: Vec<Object> =
+                matrix.into_iter().map(|n| if indirect { Object::Ref(doc.add(Object::Int(n))) } else { Object::Int(n) }).collect();
+            let mut form = Dict::new();
+            form.set(b"Type".to_vec(), Object::name("XObject"));
+            form.set(b"Subtype".to_vec(), Object::name("Form"));
+            form.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 100.into(), 50.into()]));
+            form.set(b"Matrix".to_vec(), Object::Array(nums));
+            form.set(b"Resources".to_vec(), Object::Dict(resources.clone()));
+            let form = doc.add(Object::Stream(Stream::from_raw(form, b"BT /F1 12 Tf (Label) Tj ET".to_vec())));
+            let mut xo = Dict::new();
+            xo.set(b"X".to_vec(), Object::Ref(form));
+            resources.set(b"XObject".to_vec(), Object::Dict(xo));
+            let contents = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"q /X Do Q".to_vec())));
+            doc.update_dict(page, |p| {
+                p.set(b"Resources".to_vec(), Object::Dict(resources));
+                p.set(b"Contents".to_vec(), Object::Ref(contents));
+            })
+            .unwrap();
+            let doc = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+            assert_eq!(text_reads_up(&doc, 0), up, "matrix={matrix:?} indirect={indirect}");
+        }
+    }
+}
