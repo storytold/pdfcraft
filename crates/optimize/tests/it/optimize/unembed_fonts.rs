@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
+use pdfcraft_optimize::OptimizeError;
 use pdfcraft_optimize::unembed::{Outcome, Refusal, Request, plan, unembed};
 
 /// A page whose resources list `fonts`, drawing a line of text in each.
@@ -125,7 +126,12 @@ fn fonts_a_substitute_cannot_stand_in_for_keep_their_programs() {
         // A Type 1 font without an /Encoding uses its program's built-in encoding.
         ("Type1", 32, None, true, Outcome::Refused(Refusal::ImplicitBaseEncoding)),
         ("Type1", 4, Some("WinAnsiEncoding"), true, Outcome::Unembed),
-        ("TrueType", 32, None, true, Outcome::Unembed),
+        // Without an /Encoding a TrueType font reads its program's cmap too, and accented text maps differently.
+        ("TrueType", 32, None, true, Outcome::Refused(Refusal::ImplicitBaseEncoding)),
+        // A TrueType descriptor that doesn't say non-symbolic is read as symbolic.
+        ("TrueType", 0, Some("WinAnsiEncoding"), true, Outcome::Refused(Refusal::SymbolicTrueType)),
+        // A substitute lacks most MacExpert glyphs.
+        ("Type1", 32, Some("MacExpertEncoding"), true, Outcome::Refused(Refusal::ImplicitBaseEncoding)),
     ];
     let mut fonts = Vec::new();
     for (i, (subtype, flags, encoding, widths, want)) in cases.into_iter().enumerate() {
@@ -347,9 +353,77 @@ fn a_composite_font_reports_its_descendant_program_size() {
     assert_eq!(size(stray), Some((Outcome::Refused(Refusal::Composite), 0)));
 }
 
-/// A name that isn't UTF-8 (a Latin-1 byte after the tag) loses its tag and nothing else.
 #[test]
 fn a_subset_tag_comes_off_a_name_that_is_not_utf8_without_damaging_the_rest() {
+    let mut doc = Document::new_empty();
+    let (f, fd) = simple(&mut doc, "Plain", 2000);
+    let raw = [b"ABCDEF+".as_slice(), &[0xCB, 0xCE, 0xCC, 0xE5]].concat();
+    for r in [f, fd] {
+        let key: &[u8] = if r == f { b"BaseFont" } else { b"FontName" };
+        doc.update_dict(r, |d| d.set(key.to_vec(), Object::Name(raw.clone()))).unwrap();
+    }
+    text_page(&mut doc, &[("F1", f)]);
+    assert_eq!(unembed(&mut doc, &Request::default()).unwrap().unembedded(), 1);
+    for (r, key) in [(f, &b"BaseFont"[..]), (fd, b"FontName")] {
+        assert_eq!(dict(&doc, r).name(key), Some(&raw[7..]), "the name's own bytes changed");
+    }
+}
+
+/// A simple font whose `/BaseFont` and `/FontName` are `name`, bytes that need not be text.
+fn simple_named(doc: &mut Document, name: &[u8], len: usize) -> (ObjRef, ObjRef) {
+    let (f, fd) = simple(doc, "Placeholder", len);
+    doc.update_dict(f, |d| d.set(b"BaseFont".to_vec(), Object::Name(name.to_vec()))).unwrap();
+    doc.update_dict(fd, |d| d.set(b"FontName".to_vec(), Object::Name(name.to_vec()))).unwrap();
+    (f, fd)
+}
+
+/// Two fonts whose names differ in one byte that is not UTF-8 read as the same text. Naming that
+/// text must not unembed either, however the request is made, and nothing is changed. A name that
+/// fits one font only still selects it.
+#[test]
+fn a_name_two_fonts_share_as_text_changes_neither_font() {
+    let mut doc = Document::new_empty();
+    let (a, fa) = simple_named(&mut doc, b"Foo\xFF", 2000);
+    let (b, fb) = simple_named(&mut doc, b"Foo\xFE", 2000);
+    let (c, fc) = simple_named(&mut doc, b"Bar\xFF", 2000);
+    text_page(&mut doc, &[("F1", a), ("F2", b), ("F3", c)]);
+    let before = saved(&doc);
+    let both = Request { fonts: Some(vec![String::from_utf8_lossy(b"Foo\xFF").into_owned()]), keep_subset_tag: false };
+    let preview = plan(&doc, &both);
+    assert_eq!(preview.ambiguous, vec!["Foo\u{FFFD}".to_string()]);
+    assert!(!preview.applicable());
+    assert_eq!((preview.unembedded(), preview.bytes_freed), (0, 0), "a refused selection reports an effect");
+    assert_eq!(preview.candidates(), 2);
+    assert!(preview.candidate_bytes_freed > 0);
+    assert!(matches!(unembed(&mut doc, &both), Err(OptimizeError::AmbiguousFontName(n)) if n == "Foo\u{FFFD}"));
+    assert_eq!(saved(&doc), before, "a refused selection changed the document");
+    assert!(dict(&doc, fa).contains(b"FontFile2") && dict(&doc, fb).contains(b"FontFile2"));
+
+    let (da, db) = (dict(&doc, a), dict(&doc, b));
+    let (dfa, dfb) = (dict(&doc, fa), dict(&doc, fb));
+    let one = Request { fonts: Some(vec!["Bar\u{FFFD}".into()]), keep_subset_tag: false };
+    assert!(plan(&doc, &one).ambiguous.is_empty());
+    assert_eq!(unembed(&mut doc, &one).unwrap().unembedded(), 1);
+    assert!(!dict(&doc, fc).contains(b"FontFile2"));
+    assert!(dict(&doc, fa).contains(b"FontFile2") && dict(&doc, fb).contains(b"FontFile2"), "the unselected fonts lost their programs");
+    assert!(dict(&doc, a) == da && dict(&doc, b) == db && dict(&doc, fa) == dfa && dict(&doc, fb) == dfb, "an unselected font changed");
+}
+
+/// The same name on two subset copies of one font is one font, not an ambiguity.
+#[test]
+fn one_name_on_two_subsets_of_a_font_still_selects_both() {
+    let mut doc = Document::new_empty();
+    let (a, _) = simple_named(&mut doc, b"ABCDEF+Sansish", 2000);
+    let (b, _) = simple_named(&mut doc, b"GHIJKL+Sansish", 2000);
+    text_page(&mut doc, &[("F1", a), ("F2", b)]);
+    let request = Request { fonts: Some(vec!["Sansish".into()]), keep_subset_tag: false };
+    assert!(plan(&doc, &request).ambiguous.is_empty());
+    assert_eq!(unembed(&mut doc, &request).unwrap().unembedded(), 2);
+}
+
+/// A name that isn't UTF-8 (a Latin-1 byte after the tag) loses its tag and nothing else.
+#[test]
+fn a_subset_tag_comes_off_a_name_that_is_not_utf8_latin1_without_damaging_the_rest() {
     let mut doc = Document::new_empty();
     let (f, fd) = simple(&mut doc, "ABCDEF+Placeholder", 2000);
     let tagged = b"ABCDEF+Caf\xE9".to_vec();

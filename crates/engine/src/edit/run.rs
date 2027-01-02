@@ -678,7 +678,8 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
     }
 }
 
-/// Unembed fonts; an error when a name matches no font or nothing can be unembedded. The programs
+/// Unembed fonts; an error when a name matches no font, a name fits fonts whose names differ in bytes that are not
+/// text, or nothing can be unembedded. The programs
 /// go only on a full rewrite, so the document asks for one.
 fn unembed_fonts(
     doc: &mut pdfcraft_cos::Document,

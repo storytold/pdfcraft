@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Adapted from pdfcer (MIT, same author) at commit f7b2cac55732a8424506b1eb8cf546827e45978d,
 //! `crates/pdfcer-core/src/font_unembed.rs` and `crates/pdfcer-fonts/src/fontinfo.rs`.
 //!
@@ -8,9 +10,9 @@
 //! encoding is unembedded. Every other font is listed with the reason it stays:
 //! - Type 3 fonts draw with content streams, and composite fonts reach glyphs by CID, which no
 //!   installed font is guaranteed to share;
-//! - a symbolic font without a standard encoding, and a Type 1 font without one, use the
+//! - a symbolic font without a standard encoding, and any font without one, use the
 //!   program's own built-in encoding, which leaves with the program;
-//! - a symbolic TrueType font reaches glyphs through the program's `cmap` whatever its
+//! - a TrueType font not marked non-symbolic, or marked symbolic, reaches glyphs through the program's `cmap` whatever its
 //!   `/Encoding` says (§9.6.6.4);
 //! - a font whose `/Differences` names a glyph outside the standard Latin character set
 //!   (Annex D) has codes only its program can resolve;
@@ -40,16 +42,20 @@ use crate::OptimizeError;
 const PROGRAM_KEYS: [&[u8]; 3] = [b"FontFile", b"FontFile2", b"FontFile3"];
 
 /// Encodings a substitute font maps codes through without the program (Annex D).
-const STANDARD_ENCODINGS: [&[u8]; 4] = [b"WinAnsiEncoding", b"MacRomanEncoding", b"MacExpertEncoding", b"StandardEncoding"];
+const STANDARD_ENCODINGS: [&[u8]; 3] = [b"WinAnsiEncoding", b"MacRomanEncoding", b"StandardEncoding"];
 
 /// The descriptor flag for a font whose glyphs are outside the standard Latin set (§9.8.2).
 const SYMBOLIC: i64 = 1 << 2;
+
+/// The descriptor flag for a font whose glyphs are all in the standard Latin set (§9.8.2).
+const NONSYMBOLIC: i64 = 1 << 5;
 
 /// Which fonts to unembed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Request {
     /// The fonts by `/BaseFont`, with or without its subset tag (case-sensitive); `None` for every
-    /// font that can be unembedded.
+    /// font that can be unembedded. A name that fits fonts whose names differ in bytes that are not
+    /// text is refused (see [`Plan::ambiguous`]).
     pub fonts: Option<Vec<String>>,
     /// Leave subset tags on the names.
     pub keep_subset_tag: bool,
@@ -99,7 +105,9 @@ impl Refusal {
             Self::Type3 => "a Type 3 font draws its glyphs with content in the file",
             Self::Composite => "a composite font reaches its glyphs by CID, which a substitute need not share",
             Self::SymbolicEncoding => "a symbolic font without a standard encoding uses the program's own encoding",
-            Self::SymbolicTrueType => "a symbolic TrueType font draws through its program's own character map, whatever its /Encoding",
+            Self::SymbolicTrueType => {
+                "a TrueType font not marked non-symbolic, or marked symbolic, draws through its program's own character map, whatever its /Encoding"
+            }
             Self::ImplicitBaseEncoding => {
                 "it names no standard encoding, as /Encoding or its /BaseEncoding, so its codes start from the program's own"
             }
@@ -150,13 +158,30 @@ pub struct Plan {
     pub fonts: Vec<FontPlan>,
     /// Requested names no font has.
     pub unmatched: Vec<String>,
-    /// The stored size of the programs a full save drops, each counted once.
+    /// Requested names that, read as text, fit fonts whose names are different bytes (a name that
+    /// is not UTF-8 reads as `U+FFFD` in its place). [`unembed`] refuses them before it changes anything.
+    pub ambiguous: Vec<String>,
+    /// The stored size of the programs a full save drops, each counted once; 0 when the selection
+    /// is refused ([`Plan::applicable`]), since nothing is dropped then.
     pub bytes_freed: u64,
+    /// What `bytes_freed` would be if the selection were not refused.
+    pub candidate_bytes_freed: u64,
 }
 
 impl Plan {
-    /// How many fonts are unembedded.
+    /// Whether [`unembed`] can run on this selection: false when a requested name is ambiguous,
+    /// which refuses the whole selection.
+    pub fn applicable(&self) -> bool {
+        self.ambiguous.is_empty()
+    }
+
+    /// How many fonts are unembedded: 0 when the selection is refused.
     pub fn unembedded(&self) -> usize {
+        if self.applicable() { self.candidates() } else { 0 }
+    }
+
+    /// How many fonts are marked [`Outcome::Unembed`], whether or not the selection is refused.
+    pub fn candidates(&self) -> usize {
         self.fonts.iter().filter(|f| f.outcome == Outcome::Unembed).count()
     }
 }
@@ -186,6 +211,9 @@ pub fn plan(doc: &Document, request: &Request) -> Plan {
 /// are reported, not an error.
 pub fn unembed(doc: &mut Document, request: &Request) -> Result<Plan, OptimizeError> {
     let (plan, edits) = build(doc, request);
+    if let Some(name) = plan.ambiguous.first() {
+        return Err(OptimizeError::AmbiguousFontName(name.clone()));
+    }
     for e in &edits {
         if let Some(name) = &e.rename {
             doc.update_dict(e.font, |d| d.set(b"BaseFont".to_vec(), Object::Name(name.clone())))?;
@@ -435,20 +463,20 @@ fn classify(doc: &Document, reader: &mut Reader, font: &Dict) -> Result<Candidat
         return refused(why);
     }
     let symbolic = fd.get(b"Flags").map(|f| doc.resolve(f)).and_then(|f| f.as_int()).is_some_and(|f| f & SYMBOLIC != 0);
+    let nonsymbolic = fd.get(b"Flags").map(|f| doc.resolve(f)).and_then(|f| f.as_int()).is_some_and(|f| f & NONSYMBOLIC != 0);
     // Without a standard base, an /Encoding dictionary's codes start from the program's own
     // encoding while it is embedded and from the standard one once it is gone (§9.6.6.1).
-    // A Type 1 font without one uses its program's built-in encoding (§9.6.6.2).
+    // A font without one uses its program's built-in encoding (§9.6.6.2).
     let encoding = font.get(b"Encoding");
     let truetype = font.name(b"Subtype") == Some(&b"TrueType"[..]);
     if !standard_encoding(doc, encoding) {
         if symbolic {
             return refused(Refusal::SymbolicEncoding);
         }
-        if encoding.is_some() || !truetype {
-            return refused(Refusal::ImplicitBaseEncoding);
-        }
+        return refused(Refusal::ImplicitBaseEncoding);
     }
-    if symbolic && truetype {
+    // A TrueType font draws through its program's cmap unless it declares itself non-symbolic.
+    if truetype && (symbolic || !nonsymbolic) {
         return refused(Refusal::SymbolicTrueType);
     }
     // Last, since it decodes: a program that doesn't decode can't be shown to be one a substitute
@@ -546,6 +574,22 @@ fn freed(doc: &Document, from: Option<&Referrers>, descriptors: &HashMap<u32, Ob
     from.is_some_and(|from| from.iter().all(|(h, n)| h.and_then(|h| descriptors.get(&h)).is_some_and(|d| program_edges(doc, *d, program) == *n)))
 }
 
+/// The requested names that fit fonts whose `/BaseFont` bytes differ once the subset tag is off:
+/// a name selects fonts by its text, and different bytes that are not UTF-8 read as the same text.
+fn ambiguous_names(doc: &Document, c: &Census, request: &Request) -> Vec<String> {
+    let mut raws: Vec<Vec<u8>> = c.fonts.iter().filter_map(|r| doc.get(*r).as_dict().and_then(|d| d.name(b"BaseFont").map(<[u8]>::to_vec))).collect();
+    raws.extend(c.direct.iter().filter_map(|d| d.name(b"BaseFont").map(<[u8]>::to_vec)));
+    let fits = |raw: &[u8], n: &str| selected(&String::from_utf8_lossy(raw), &Request { fonts: Some(vec![n.to_string()]), keep_subset_tag: false });
+    let mut out: Vec<String> = Vec::new();
+    for n in request.fonts.iter().flatten() {
+        let ids: HashSet<&[u8]> = raws.iter().filter(|raw| fits(raw, n)).map(|raw| untagged(raw)).collect();
+        if ids.len() > 1 && !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
+    out
+}
+
 fn build(doc: &Document, request: &Request) -> (Plan, Vec<Change>) {
     build_within(doc, request, MAX_DECODED)
 }
@@ -617,7 +661,10 @@ fn build_within(doc: &Document, request: &Request, budget: usize) -> (Plan, Vec<
     }));
     let all: Vec<&str> = fonts.iter().map(|f| f.name.as_str()).collect();
     let unmatched = request.fonts.iter().flatten().filter(|n| !all.iter().any(|a| a == n || strip_subset_tag(a) == n.as_str())).cloned().collect();
-    (Plan { fonts, unmatched, bytes_freed }, changes)
+    let ambiguous = ambiguous_names(doc, &c, request);
+    let candidate_bytes_freed = bytes_freed;
+    let bytes_freed = if ambiguous.is_empty() { bytes_freed } else { 0 };
+    (Plan { fonts, unmatched, ambiguous, bytes_freed, candidate_bytes_freed }, changes)
 }
 
 #[cfg(test)]

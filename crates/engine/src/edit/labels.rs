@@ -177,6 +177,7 @@ pub const EDIT_LABELS: &[&str] = &[
     "Flatten form fields",
     "Flatten",
     "Flatten Fill & Sign",
+    "Unembed fonts",
     "Protect with password",
     "Remove security",
 ];
