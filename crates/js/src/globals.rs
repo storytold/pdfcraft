@@ -635,6 +635,9 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));
         global.define_property_or_throw(JsString::from(name), PropertyDescriptor::builder().get(getter).configurable(true), ctx)?;
     }
+    // Scripts only run on an opened document. Its permissions are resolved even
+    // when they prohibit an operation. There is no partially downloaded state.
+    ctx.register_global_property(js_string!("permStatusReady"), true, Attribute::READONLY)?;
     // `this.templates`: every page template, as Template objects (#1429).
     let names: Vec<String> = host(ctx)?.borrow().doc.templates.iter().map(|(n, _)| n.clone()).collect();
     let templates: Vec<JsValue> = names.iter().map(|n| template_object(ctx, n).into()).collect();
