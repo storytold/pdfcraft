@@ -46,6 +46,7 @@ pub struct FormNode {
     pub numeric: bool,
     pub presence: String,
     pub access: String,
+    pub col_span: Option<usize>,
     pub repeatable: bool,
     pub occur_min: usize,
     pub occur_max: Option<usize>,
@@ -94,11 +95,16 @@ pub struct LiveForm {
 pub struct Overrides {
     pub presence: BTreeMap<String, String>,
     pub access: BTreeMap<String, String>,
+    pub col_span: BTreeMap<String, String>,
 }
 
 impl Overrides {
     pub fn is_empty(&self) -> bool {
-        self.presence.is_empty() && self.access.is_empty()
+        self.presence.is_empty() && self.access.is_empty() && self.col_span.is_empty()
+    }
+
+    pub(crate) fn field_span(&self, som: &str, default: usize) -> usize {
+        self.col_span.get(som).and_then(|v| v.parse().ok()).filter(|n| (1..=64).contains(n)).unwrap_or(default)
     }
 }
 
@@ -134,7 +140,7 @@ pub fn overrides(doc: &Document) -> Overrides {
     let Some((_, acro)) = acroform(doc) else { return out };
     let Some(o) = acro.get(OVERRIDES_KEY).map(|o| doc.resolve(o)) else { return out };
     let Some(d) = o.as_dict() else { return out };
-    for (which, map) in [(&b"Presence"[..], &mut out.presence), (&b"Access"[..], &mut out.access)] {
+    for (which, map) in [(&b"Presence"[..], &mut out.presence), (&b"Access"[..], &mut out.access), (&b"ColSpan"[..], &mut out.col_span)] {
         if let Some(m) = d.get(which).map(|m| doc.resolve(m))
             && let Some(m) = m.as_dict()
         {
@@ -156,7 +162,7 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
         acro.remove(OVERRIDES_KEY);
     } else {
         let mut d = Dict::new();
-        for (which, map) in [("Presence", &ov.presence), ("Access", &ov.access)] {
+        for (which, map) in [("Presence", &ov.presence), ("Access", &ov.access), ("ColSpan", &ov.col_span)] {
             if map.is_empty() {
                 continue;
             }
@@ -175,7 +181,7 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
     Ok(())
 }
 
-fn child_som(parent: &str, name: Option<&str>, index: usize) -> String {
+pub(crate) fn child_som(parent: &str, name: Option<&str>, index: usize) -> String {
     match name {
         Some(n) if !parent.is_empty() => format!("{parent}.{n}[{index}]"),
         Some(n) => format!("{n}[{index}]"),
@@ -300,6 +306,7 @@ impl<'a> Walker<'a> {
             numeric: f.numeric,
             presence: self.presence(Some("field"), &som, f.common.presence),
             access: self.access(&som, f.access),
+            col_span: radio.is_none().then(|| self.ov.field_span(&som, f.common.col_span)),
             repeatable: false,
             occur_min: 1,
             occur_max: Some(1),
@@ -402,6 +409,7 @@ impl<'a> Walker<'a> {
                             numeric: false,
                             presence: self.presence(sf.common.name.as_deref(), &som, sf.common.presence),
                             access: "open".into(),
+                            col_span: None,
                             repeatable: sf.occur.max != Some(1),
                             occur_min: sf.occur.min,
                             occur_max: sf.occur.max,

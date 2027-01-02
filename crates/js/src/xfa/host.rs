@@ -18,6 +18,7 @@ pub(crate) struct HNode {
     pub(crate) numeric: bool,
     pub(crate) presence: Arc<str>,
     pub(crate) access: Arc<str>,
+    pub(crate) col_span: Option<usize>,
     pub(crate) repeatable: bool,
     pub(crate) occur_min: usize,
     pub(crate) occur_max: Option<usize>,
@@ -60,6 +61,7 @@ fn flattened(root: &XfaNode) -> Vec<HNode> {
         numeric: false,
         presence: "visible".into(),
         access: "open".into(),
+        col_span: None,
         repeatable: false,
         occur_min: 0,
         occur_max: None,
@@ -227,8 +229,17 @@ impl XHost {
         self.room(bytes)
     }
 
-    /// Set the presence or access of node `i` to what `e` (a [`XfaEffect::SetPresence`] or
-    /// [`XfaEffect::SetAccess`]) says, in the snapshot only when the effect is kept.
+    /// Both script languages use the same positive spans as the table layout.
+    pub(crate) fn set_col_span(&mut self, i: usize, value: &str) {
+        let Some(n) = self.nodes.get(i) else { return };
+        let Some(old) = n.col_span else { return };
+        let Ok(span) = value.trim().parse::<usize>() else { return };
+        if (1..=64).contains(&span) && span != old {
+            self.set_state(i, XfaEffect::SetColSpan { som: n.som.to_string(), span });
+        }
+    }
+
+    /// Update the snapshot only when the property change is kept.
     pub(crate) fn set_state(&mut self, i: usize, e: XfaEffect) {
         if !self.reserve(&e, payload(&e)) {
             return;
@@ -237,6 +248,7 @@ impl XHost {
             match &e {
                 XfaEffect::SetPresence { presence, .. } => n.presence = presence.as_str().into(),
                 XfaEffect::SetAccess { access, .. } => n.access = access.as_str().into(),
+                XfaEffect::SetColSpan { span, .. } => n.col_span = Some(*span),
                 _ => {}
             }
         }
@@ -394,6 +406,7 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
         value: n.value.clone(),
         numeric: n.numeric,
         presence: if n.presence.is_empty() { "visible".into() } else { n.presence.as_str().into() },
+        col_span: n.col_span,
         access: if n.access.is_empty() { "open".into() } else { n.access.as_str().into() },
         repeatable: n.repeatable,
         occur_min: n.occur_min,

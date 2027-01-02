@@ -40,6 +40,8 @@ pub struct XfaNode {
     pub presence: String,
     /// `open`, `readOnly`, `protected` or `nonInteractive`.
     pub access: String,
+    /// A field’s positive column span, where supported.
+    pub col_span: Option<usize>,
     /// Subforms: may have several instances (`occur max` other than 1).
     pub repeatable: bool,
     pub occur_min: usize,
@@ -105,6 +107,10 @@ pub enum XfaEffect {
     SetAccess {
         som: String,
         access: String,
+    },
+    SetColSpan {
+        som: String,
+        span: usize,
     },
     /// A new instance of a repeating subform, named by its own SOM (`…row[3]`).
     AddInstance {
@@ -231,6 +237,7 @@ pub(super) fn effect_key(e: &XfaEffect) -> Option<(u8, String)> {
         XfaEffect::SetValue { som, .. } => Some((0, som.clone())),
         XfaEffect::SetPresence { som, .. } => Some((1, som.clone())),
         XfaEffect::SetAccess { som, .. } => Some((2, som.clone())),
+        XfaEffect::SetColSpan { som, .. } => Some((3, som.clone())),
         _ => None,
     }
 }
@@ -241,7 +248,7 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         XfaEffect::SetValue { som, value: s } | XfaEffect::SetPresence { som, presence: s } | XfaEffect::SetAccess { som, access: s } => {
             som.len().saturating_add(s.len())
         }
-        XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => som.len(),
+        XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } | XfaEffect::SetColSpan { som, .. } => som.len(),
         XfaEffect::OpenAttachment { name, .. } => name.len(),
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),

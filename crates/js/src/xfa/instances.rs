@@ -164,6 +164,7 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
                 numeric: n.numeric,
                 presence: n.presence.clone(),
                 access: n.access.clone(),
+                col_span: n.col_span,
                 repeatable: n.repeatable,
                 occur_min: n.occur_min,
                 occur_max: n.occur_max,

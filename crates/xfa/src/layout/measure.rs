@@ -24,9 +24,9 @@ impl Layouter<'_> {
         }
         let own = ctx.with_som(c, index);
         // Only containers recurse; their addresses are stable for the whole layout (the
-        // template is borrowed, the root and page areas are held by the layouter). Without data
-        // every instance is alike, so one measurement serves them all.
-        let som = || if self.data.is_some() { own.som.clone() } else { String::new() };
+        // template is borrowed, the root and page areas are held by the layouter). A script can
+        // give a cell in just one instance a different width, even without bound data.
+        let som = || if self.data.is_some() || self.overrides.is_some_and(|ov| !ov.col_span.is_empty()) { own.som.clone() } else { String::new() };
         let key = match node {
             Node::Subform(s) => Some((&**s as *const Subform as usize, avail_w.to_bits(), depth, som())),
             Node::Area(a) => Some((&**a as *const Area as usize, avail_w.to_bits(), depth, som())),
@@ -476,7 +476,17 @@ impl Layouter<'_> {
             if !k.common().presence.occupies() {
                 continue;
             }
+            // A repeated row shares its template with the others. Resolve a field's span
+            // here, when the instance and sibling indices are both known.
             let span = k.common().col_span.max(1);
+            let span = if let Node::Field(f) = k
+                && let Some(ov) = self.overrides.filter(|ov| !ov.col_span.is_empty())
+            {
+                let som = crate::script::child_som(&ctx.som, f.common.name.as_deref().or(Some("field")), sibs.at(i));
+                ov.field_span(&som, span)
+            } else {
+                span
+            };
             let w = if col < cols.len() { cols.iter().skip(col).take(span).sum::<f64>() } else { k.common().w.unwrap_or((inner_w - x).max(1.0)) };
             let (_, ch) = self.size_at(k, w, &ctx, depth + 1, sibs.at(i));
             // A flowed subform in a cell is as tall as its content even when it gives a height:
