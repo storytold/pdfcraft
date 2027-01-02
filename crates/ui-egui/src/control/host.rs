@@ -140,6 +140,7 @@ impl crate::PdfCraftApp {
             "home": self.active.is_none(),
             "mode": format!("{:?}", self.mode),
             "default_mode": self.default_mode,
+            "default_tool": self.default_tool,
             "show_form_field_reminder": self.show_form_field_reminder,
             "hotbar": { "tools": self.hotbar.tools },
             "comment_tool_pinned": self.comment_prefs.pinned,
@@ -195,7 +196,21 @@ impl crate::PdfCraftApp {
 
     /// `ui.set`: a named view option, as [`Self::set_option`] takes it.
     pub(crate) fn set(&mut self, ctx: &egui::Context, key: &str, value: &str) -> Result<Value, String> {
-        self.set_option(ctx, key, value).map(|()| json!({ "set": key, "value": value }))
+        let before = self.mode;
+        self.set_option(ctx, key, value)?;
+        // Read mode entered from here puts the tool down to the default tool, as the Read mode
+        // command does (#6235); the right panel stays as it is, as it always has from here.
+        // Leaving Read from here brings back a panel the Read mode command put away. Other
+        // workspace changes stay as they were (`ui.set mode=edit` picks no editing tool). Only
+        // here: at launch, `--mode` leaves the tool to `--quick`.
+        if key == "mode" && (before == crate::Mode::Read) != (self.mode == crate::Mode::Read) {
+            if self.mode == crate::Mode::Read {
+                self.enter_mode(ctx, crate::Mode::Read);
+            } else {
+                self.bring_back_right_panel();
+            }
+        }
+        Ok(json!({ "set": key, "value": value }))
     }
 
     /// `ui.open`: opens a file as the user would; a failure replies with its error.

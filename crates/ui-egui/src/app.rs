@@ -1,4 +1,6 @@
-use super::state::{DocumentCopyJob, LeftPanel, LinkOrigin, Mode, PasswordPrompt, PendingLink, QuickTool, RecentFile, RightPanel, UnlockPrompt};
+use super::state::{
+    DefaultTool, DocumentCopyJob, LeftPanel, LinkOrigin, Mode, PasswordPrompt, PendingLink, QuickTool, RecentFile, RightPanel, UnlockPrompt,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use super::state::{OpenOutcome, OpenRequest, PendingRemoteLink};
 #[cfg(not(target_arch = "wasm32"))]
@@ -309,6 +311,7 @@ impl PdfCraftApp {
             typing_refused: false,
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
+            default_tool: DefaultTool::Select,
             view_defaults: Default::default(),
             show_form_field_reminder: true,
             highlight_fields: true,
