@@ -9,7 +9,7 @@ use crate::support::AppHarness as _;
 use crate::support::RecordingClipboard;
 
 /// One 300×200 page with two lines of Helvetica text.
-fn two_lines() -> Vec<u8> {
+pub(crate) fn two_lines() -> Vec<u8> {
     text_pdf("BT /F1 14 Tf 20 150 Td (The quick brown fox) Tj 0 -24 Td (jumps over the dog) Tj ET")
 }
 
@@ -42,7 +42,7 @@ fn harness_with(pdf: Vec<u8>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) ->
 }
 
 /// `harness_with` on the injected `clipboard`, whose recorded writes a test reads.
-fn harness_clip(
+pub(crate) fn harness_clip(
     pdf: Vec<u8>,
     clipboard: RecordingClipboard,
     setup: impl FnOnce(&mut PdfCraftApp) + 'static,
@@ -77,7 +77,7 @@ fn app_on(clipboard: RecordingClipboard) -> PdfCraftApp {
 }
 
 // Keep the word under test clear of the floating quick toolbar.
-fn readable_zoom(app: &mut PdfCraftApp) {
+pub(crate) fn readable_zoom(app: &mut PdfCraftApp) {
     app.set_option(&egui::Context::default(), "zoom", "100%").unwrap();
 }
 

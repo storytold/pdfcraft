@@ -602,3 +602,19 @@ pub(crate) fn extract_parallel(bytes: &Arc<Vec<u8>>, password: Option<Arc<str>>,
     out.sort_by_key(|(p, _)| *p);
     out
 }
+
+/// Translate text with a model on this computer. The address is held to loopback: an agent chooses it, and text
+/// from a document must not leave through it.
+pub(crate) fn text_translate(a: &Args) -> Result<Value> {
+    use pdfcraft_engine::translate::{Backend, Destination, Request, Settings, language, translate};
+    let to = a.str("to")?;
+    let target = language(to).ok_or_else(|| ToolError::InvalidArgs(format!("to must be a language code such as bn or en, not {to:?}")))?;
+    let settings =
+        Settings { address: a.str("address")?.to_string(), models: [(Backend::Local, a.str("model")?.to_string())].into(), ..Settings::default() };
+    if settings.destination() != Some(Destination::ThisComputer) {
+        return Err(ToolError::InvalidArgs("address must be a web address on this computer, such as http://127.0.0.1:9931".into()));
+    }
+    let request = Request { text: a.str("text")?.to_string(), target: Some(target), native: target };
+    let done = translate(&settings, &request, &|| false).map_err(failed)?;
+    Ok(json!({ "source": done.source.map(|l| l.code), "to": done.target.code, "text": done.text, "truncated": done.cut }))
+}

@@ -15,7 +15,7 @@ pub use extract::{ExtractedImage, ImageExport, Masks, extract_images, image_file
 pub use upright_image::jpeg_exif_orientation;
 mod office;
 #[cfg(not(target_arch = "wasm32"))]
-pub use office::libreoffice;
+pub use office::{Captured, libreoffice, run_captured};
 pub use office::{OFFICE_EXTENSIONS, is_office, office_to_pdf};
 use pdfcraft_fonts::wrap_with;
 use text_font::TextFont;

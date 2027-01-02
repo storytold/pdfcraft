@@ -97,6 +97,8 @@ pub struct Behavior {
     pub right_panel_closed: Option<bool>,
     /// JSON text: the Scan & OCR choices.
     pub ocr: Option<String>,
+    /// JSON text: the translator, its address and models, and the language to translate into.
+    pub translate: Option<String>,
     /// The last confirmed Reduce File Size quality.
     pub reduce_quality: Option<String>,
     pub default_zoom: Option<String>,
@@ -698,6 +700,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             comments_panel_closed: r.bool("comments_panel_closed"),
             right_panel_closed: r.bool("right_panel_closed"),
             ocr: r.text("ocr"),
+            translate: r.text("translate"),
             reduce_quality: r.string("reduce_quality"),
             default_zoom: r.string("default_zoom"),
             language: r.string("language"),

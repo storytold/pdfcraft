@@ -498,6 +498,15 @@ enum SelectionAction {
     Markup(comments::CommentTool),
     Replace,
     Copy,
+    /// At this point on the screen, under the end of the words.
+    Translate(Pos2),
+}
+
+/// What the bar leaves to the app, once the session borrow ends.
+#[derive(Clone, Copy)]
+pub(super) enum BarPick {
+    Copy,
+    Translate(Pos2),
 }
 
 /// Edits that each add a page's part of something marked on a text selection, as one undo step:
@@ -535,9 +544,9 @@ pub(super) fn bar_anchor(selection: &TextSelection, texts: &dyn PageTexts) -> Op
     })
 }
 
-/// Actions on an existing text selection, next to the selected words. Returns whether Copy was chosen; the caller
-/// copies once the session borrow ends. It works on the page session, as the page body does, and takes the view's
-/// `rotation` for where the words are shown.
+/// Actions on an existing text selection, next to the selected words. Returns Copy or Translate when
+/// chosen; the caller does it once the session borrow ends. It works on the page session, as the page body does, and
+/// takes the view's `rotation` for where the words are shown.
 // PLAN: pdf-canvas-w8's body calls `selection_bar(ui, body, session, info, prefs, may_mark, can_copy)`; `rotation`
 // (`cx.rotation`) goes after `info`.
 #[allow(clippy::too_many_arguments)]
@@ -550,32 +559,32 @@ pub(super) fn selection_bar(
     prefs: &comments::CommentPrefs,
     can_comment: bool,
     can_copy: bool,
-) -> bool {
+) -> Option<BarPick> {
     // An inline note draft may stay open after focus returns to the page.
     if body.pass.is_some_and(|p| p.press.phase.button_down()) || ui.ctx().text_edit_focused() || session.comments.composer.is_some() {
-        return false;
+        return None;
     }
     let Some(selection) = session.text.selection else {
         session.actions_dismissed = None;
-        return false;
+        return None;
     };
     if session.actions_dismissed == Some(selection) {
-        return false;
+        return None;
     }
     let sizes = page_sizes(info);
-    let anchor = {
+    let (anchor, below) = {
         let texts = session.doc_texts(rotation, &sizes);
         if selection.text(&texts).is_none_or(|t| t.is_empty()) {
-            return false;
+            return None;
         }
-        let Some((page, last)) = bar_anchor(&selection, &texts) else { return false };
-        let Some(placed) = body.pages.iter().find(|p| p.page == page) else { return false };
+        let (page, last) = bar_anchor(&selection, &texts)?;
+        let placed = body.pages.iter().find(|p| p.page == page)?;
         let corners = [Point::new(last.x0, last.y0), Point::new(last.x1, last.y0), Point::new(last.x1, last.y1), Point::new(last.x0, last.y1)];
         let screen = corners.map(|c| placed.to_screen(c));
         if !body.rect.intersects(egui::Rect::from_points(&screen)) {
-            return false;
+            return None;
         }
-        screen.map(|p| body.view.to_doc(p)).to_vec()
+        (screen.map(|p| body.view.to_doc(p)).to_vec(), egui::Rect::from_points(&screen).left_bottom())
     };
     // A comment or a replacement sits on one page: across pages, only markup and Copy.
     let across_pages = selection.pages().start() != selection.pages().end();
@@ -597,21 +606,31 @@ pub(super) fn selection_bar(
         if IconButton::new(IconId::new("copy")).label(tl!("Copy")).enabled(can_copy).show(ui).clicked() {
             chosen = Some(SelectionAction::Copy);
         }
+        if pdfcraft_engine::translate::AVAILABLE
+            && IconButton::new(IconId::new("languages")).label(tl!("Translate")).enabled(can_copy).show(ui).clicked()
+        {
+            chosen = Some(SelectionAction::Translate(below));
+        }
     });
-    let Some(action) = chosen else { return false };
-    if let SelectionAction::Copy = action {
-        // Copying closes the bar but keeps the words selected, for ⌘C or a second action.
+    let action = chosen?;
+    let left_to_app = match action {
+        SelectionAction::Copy => Some(BarPick::Copy),
+        SelectionAction::Translate(at) => Some(BarPick::Translate(at)),
+        _ => None,
+    };
+    if left_to_app.is_some() {
+        // Copying or translating closes the bar but keeps the words selected, for ⌘C or a second action.
         session.actions_dismissed = Some(selection);
-        return true;
+        return left_to_app;
     }
     let marks = session.selection_quads(info, rotation);
     if marks.is_empty() {
-        return false;
+        return None;
     }
     match action {
         SelectionAction::Note | SelectionAction::Replace => {
             // Disabled across pages (above).
-            let Ok([(page, quads)]) = <[_; 1]>::try_from(marks) else { return false };
+            let Ok([(page, quads)]) = <[_; 1]>::try_from(marks) else { return None };
             let last = quads.last().copied().unwrap_or_default();
             let at = [last[2].max(last[6]), last[1].max(last[3])];
             session.clear_selection();
@@ -625,7 +644,7 @@ pub(super) fn selection_bar(
         }
         SelectionAction::Markup(tool) => {
             // Every markup button carries a markup tool; anything else adds nothing.
-            let Some(kind) = tool.markup() else { return false };
+            let kind = tool.markup()?;
             session.clear_selection();
             let edits = marks.into_iter().map(|(page, quads)| {
                 Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
@@ -638,10 +657,10 @@ pub(super) fn selection_bar(
             });
             session.pending_edit = session.selection_marks_edit(edits.collect(), head_page_of(&selection));
         }
-        // Copy is dispatched through the app after the view borrow ends.
-        SelectionAction::Copy => {}
+        // Dispatched through the app after the view borrow ends.
+        SelectionAction::Copy | SelectionAction::Translate(_) => {}
     }
-    false
+    None
 }
 
 #[cfg(test)]

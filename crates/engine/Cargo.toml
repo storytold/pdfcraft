@@ -40,6 +40,7 @@ pdfcraft-create = { workspace = true }
 pdfcraft-model = { workspace = true }
 pdfcraft-geom = { workspace = true }
 thiserror = { workspace = true }
+serde = { workspace = true }
 # Already in the graph (url and idna through webbrowser, icu_properties through boa): they show
 # the host of a document's link the way the browser reads it (links::display_host).
 url = "2.5"
@@ -53,6 +54,9 @@ icu_segmenter = { version = "2.3", default-features = false, features = ["compil
 # Already in the graph through lopdf; used only for the local UTC offset ("today"). The workspace
 # entry is std-only; this target adds `clock` for `chrono::Local::now`.
 chrono = { workspace = true, features = ["clock"] }
+# The client for a local model's OpenAI-compatible server (translate).
+craft-ai = { workspace = true }
+ureq = { workspace = true }
 getrandom = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -64,6 +68,7 @@ rustix = { version = "1", features = ["fs"] }
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 # Synthetic printer profiles for the app-managed print colour tests.
 craft-cms = { workspace = true }
 craft-tiff = { workspace = true }

@@ -18934,3 +18934,18 @@ fn extract_delete_requires_a_destination_and_preserves_its_output() {
         assert_eq!(page_text(&mut a, extracted), ["Page 2"]);
     }
 }
+
+/// The address is the agent's to give, so it must not carry a document's text off this computer.
+#[test]
+fn translating_text_takes_only_an_address_on_this_computer() {
+    let mut a = Automation::new();
+    let mut call = |address: &str, to: &str| {
+        a.call("text_translate", &json!({ "text": "By the river", "to": to, "address": address, "model": "m" })).unwrap_err().to_string()
+    };
+    for away in ["http://example.com", "http://127.0.0.1@example.com", "http://192.168.1.5:9931", "file:///etc/passwd", ""] {
+        assert!(call(away, "bn").contains("on this computer"), "{away}");
+    }
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    assert!(call(&format!("http://{closed}"), "klingon").contains("language code"));
+    assert!(call(&format!("http://{closed}"), "bn").contains("doesn't answer"));
+}
