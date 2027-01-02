@@ -567,9 +567,11 @@ impl PdfCraftApp {
             (Ok(bytes), true) if looks_like_pdf(&bytes) => {
                 // The tab name later names files written from the tab (Split, Extract pages).
                 let name = safe_file_name(&att.name, "attachment");
-                // Already open: the tab opened from this attachment of this document (its bytes
-                // may have grown since, as a form laid out on open appends its layout).
-                let origin = (doc, att.name.clone());
+                // Already open: the tab opened from this attachment of this document. A replacement can
+                // have the same name, and the tab's own bytes change (a form laid out on open, an edit,
+                // a save), so what is compared is the digest of the file as embedded.
+                let digest = pdfcraft_engine::sign::keys::DigestAlg::Sha256.digest(&[&bytes]);
+                let origin = (doc, att.name.clone(), digest);
                 let open_in = self.views.iter().position(|v| v.from_attachment.as_ref() == Some(&origin) && self.session.get(v.id).is_some());
                 if let Some(i) = open_in {
                     self.active = Some(i);

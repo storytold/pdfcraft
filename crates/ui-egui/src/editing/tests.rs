@@ -138,6 +138,65 @@ fn host_save_of_an_attachment_tab_asks_where_to_go() {
     assert_eq!(*asked.lock().unwrap(), [true, true, false]);
 }
 
+/// #11347: Save As gives an attachment's tab a file of its own. Opening the unchanged attachment
+/// again still goes back to that tab.
+#[test]
+fn save_as_keeps_the_tab_of_the_original_attachment() {
+    use pdfcraft_engine::Edit;
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "parent.pdf", None, one_page_pdf()).unwrap();
+    let parent = app.views[0].id;
+    let mime = Some("application/pdf".to_string());
+    assert!(app.apply_edit(&ctx, Edit::AddAttachment { name: "sheet.pdf".into(), bytes: one_page_pdf(), description: None, mime }));
+    app.attachment_action(&ctx, parent, 0, true);
+    let sheet = app.views[1].id;
+    assert!(app.apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.host_save = Some(Box::new(|_, _, _| Ok(())));
+    assert_eq!(app.save_to_host(&ctx, sheet, "rotated.pdf", SaveTarget::As), Some(true));
+    assert!(*app.session.get(sheet).unwrap().file_bytes() != one_page_pdf(), "the tab's file is the saved one now");
+
+    app.active = Some(0);
+    app.attachment_action(&ctx, parent, 0, true);
+    assert_eq!((app.active_ids(), app.views.len()), (Some((1, sheet)), 2));
+}
+
+/// #11347: the PDF of a page comment shares a tab with the same file attached to the document, but
+/// not with another PDF of the same name.
+#[test]
+fn a_page_comments_attachment_shares_a_tab_only_with_the_same_file() {
+    use pdfcraft_engine::{AttachIcon, Edit, NewAnnotation, Shape, Style};
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "parent.pdf", None, one_page_pdf()).unwrap();
+    let parent = app.views[0].id;
+    let comment = |data: Vec<u8>| {
+        let shape = Shape::Attachment { at: [20.0, 200.0], icon: AttachIcon::Paperclip, file: "sheet.pdf".into(), data };
+        Edit::AddAnnotation(NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: String::new() })
+    };
+    // Open on the comment's row, or on the document's own: which document that brings to the front.
+    let open = |app: &mut crate::PdfCraftApp, on_page: bool| {
+        app.active = Some(0);
+        let rows = &app.session.get(parent).unwrap().info.attachments;
+        let row = rows.iter().position(|a| matches!(a.source, pdfcraft_render::AttachmentSource::Annotation { .. }) == on_page).unwrap();
+        app.attachment_action(&ctx, parent, row, true);
+        app.active_ids().unwrap().1
+    };
+    let mime = Some("application/pdf".to_string());
+    assert!(app.apply_edit(&ctx, Edit::AddAttachment { name: "sheet.pdf".into(), bytes: one_page_pdf(), description: None, mime }));
+    assert!(app.apply_edit(&ctx, comment(one_page_pdf())));
+    let sheet = open(&mut app, true);
+    assert_eq!(open(&mut app, false), sheet, "the document's own attachment is the same file");
+
+    app.active = Some(0);
+    assert!(app.apply_edit(&ctx, Edit::DeleteAnnotation { page: 0, index: 0 }));
+    let landscape = String::from_utf8(one_page_pdf()).unwrap().replace("[0 0 200 300]", "[0 0 300 200]").into_bytes();
+    assert!(app.apply_edit(&ctx, comment(landscape)));
+    let replaced = open(&mut app, true);
+    let page = &app.session.get(replaced).unwrap().info.pages[0];
+    assert!(page.width > page.height, "Open shows the comment's new file, not the old tab");
+}
+
 /// `one_page_pdf`, opening without a password, whose permissions refuse changes.
 fn no_changes_pdf() -> Vec<u8> {
     let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(one_page_pdf())).unwrap();
