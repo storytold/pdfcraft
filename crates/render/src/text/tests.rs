@@ -2536,6 +2536,100 @@ fn rtl_line_with_number_and_punctuation_reads_in_logical_order() {
     assert_eq!(line(&["Total", "םולש", "price"]), "Total שלום price");
 }
 
+/// #10684: the first letter read in a Hebrew word is the one furthest to the right.
+/// Highlighting it with the preceding English word must not mark the rest of the Hebrew word.
+#[test]
+fn highlights_do_not_bridge_unselected_letters_in_a_bidirectional_line() {
+    let mut v = Vec::new();
+    word(&mut v, "Total", 10.0, 10.0, 6.0);
+    word(&mut v, "םולש", 46.0, 10.0, 6.0);
+    word(&mut v, "price", 76.0, 10.0, 6.0);
+    let text = layout(v);
+    assert_eq!(text.plain_text(), "Total שלום price");
+    for phrase in ["Total ש", "ם price", "Total שלו", "ום price"] {
+        let hit = text.find(phrase).pop().expect("a match across the change of direction");
+        let rects = text.line_rects(hit.clone());
+        for (i, g) in text.glyphs.iter().enumerate() {
+            let x = g.rect[0].midpoint(g.rect[2]);
+            let marked = rects.iter().any(|r| r[0] <= x && x <= r[2]);
+            assert_eq!(marked, hit.contains(&i), "{phrase}: {} in {rects:?}", g.text);
+        }
+    }
+    assert_eq!(text.line_rects(0..text.glyphs.len()).len(), 1, "the whole line is contiguous");
+}
+
+#[test]
+fn highlights_do_not_bridge_letters_past_a_hebrew_point() {
+    // Reading order in "is אָּטח". Both points are drawn on the alef. Neither
+    // one's centre can tell us that the other two letters are in the gap.
+    let text = PageText {
+        glyphs: vec![
+            g("i", 0.0, 10.0, 6.0),
+            g("s", 6.0, 10.0, 12.0),
+            g("א", 30.0, 10.0, 36.0),
+            g("\u{5b8}", 32.0, 10.0, 32.0),
+            g("\u{5bc}", 33.0, 10.0, 33.0),
+            g("ט", 24.0, 10.0, 30.0),
+            g("ח", 18.0, 10.0, 24.0),
+        ],
+        line_of: vec![0; 7],
+        space_before: vec![false, false, true, false, false, false, false],
+        truncated: false,
+    };
+    for phrase in ["is א", "is א\u{5b8}", "is א\u{5b8}\u{5bc}"] {
+        let hit = text.find(phrase).pop().expect("a partial match");
+        assert_eq!(text.text_of(hit.clone()), phrase);
+        let rects = text.line_rects(hit);
+        for glyph in &text.glyphs {
+            let x = glyph.rect[0].midpoint(glyph.rect[2]);
+            let in_gap = matches!(glyph.text.as_str(), "ט" | "ח");
+            assert_eq!(rects.iter().any(|r| r[0] <= x && x <= r[2]), !in_gap, "{phrase}: {} in {rects:?}", glyph.text);
+        }
+    }
+    assert_eq!(text.line_rects(0..text.glyphs.len()).len(), 1);
+}
+
+#[test]
+fn highlights_do_not_bridge_a_letter_beyond_the_mark_scan() {
+    let mut glyphs = vec![g("1", 0.0, 10.0, 6.0), g("א", 18.0, 10.0, 24.0)];
+    glyphs.extend(std::iter::repeat_n(g("\u{5b8}", 21.0, 10.0, 21.0), 9));
+    glyphs.push(g("ט", 12.0, 10.0, 18.0));
+    let n = glyphs.len();
+    let text = PageText { glyphs, line_of: vec![0; n], space_before: vec![false; n], truncated: false };
+    assert_eq!(text.line_rects(0..2), [text.glyphs[0].rect, text.glyphs[1].rect]);
+    assert_eq!(text.line_rects(0..n).len(), 1);
+}
+
+#[test]
+fn highlights_do_not_bridge_a_base_letter_when_its_point_is_above_the_line() {
+    // At the other end of a match, a raised Arabic mark can sit outside the
+    // highlight's vertical bounds. Its base still lies between the two words.
+    let text = PageText {
+        glyphs: vec![g("ب", 6.0, 10.0, 12.0), g("\u{64e}", 8.0, 0.0, 8.0), g("ت", 0.0, 10.0, 6.0), g("1", 18.0, 10.0, 24.0)],
+        line_of: vec![0; 4],
+        space_before: vec![false, false, false, true],
+        truncated: false,
+    };
+    let rects = text.glyph_rects(&[2, 3]);
+    assert_eq!(rects, [text.glyphs[2].rect, text.glyphs[3].rect]);
+}
+
+#[test]
+fn highlights_do_not_bridge_unselected_digits_in_a_right_to_left_sentence() {
+    let mut v = Vec::new();
+    word(&mut v, "םילקש", 10.0, 10.0, 6.0);
+    word(&mut v, "120", 46.0, 10.0, 6.0);
+    word(&mut v, "ריחמ", 70.0, 10.0, 6.0);
+    let text = layout(v);
+    assert_eq!(text.plain_text(), "מחיר 120 שקלים");
+    for phrase in ["מחיר 1", "0 שקלים"] {
+        let hit = text.find(phrase).pop().expect("a match ending or starting within the number");
+        let rects = text.glyph_rects(&hit.collect::<Vec<_>>());
+        let two = text.glyphs.iter().find(|g| g.text == "2").unwrap();
+        assert!(rects.iter().all(|r| r[2] <= two.rect[0] || r[0] >= two.rect[2]), "{phrase}: {rects:?}");
+    }
+}
+
 /// Two lines, "ab cd" and "e fg": words stop at blank glyphs, word gaps and line ends.
 #[test]
 fn words_and_lines_around_a_glyph() {

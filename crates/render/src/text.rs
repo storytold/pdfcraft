@@ -341,7 +341,7 @@ impl PageText {
         Some((first, last))
     }
 
-    /// Merge the boxes of `range` into one rectangle per line (for highlighting).
+    /// Merge the boxes of `range` into contiguous parts of each line (for highlighting).
     pub fn line_rects(&self, range: std::ops::Range<usize>) -> Vec<[f32; 4]> {
         self.merged_rects(range)
     }
@@ -355,26 +355,81 @@ impl PageText {
         self.merged_rects(indices.filter(|&i| self.glyphs[i].above(bottom)))
     }
 
-    /// One rectangle per run of consecutive glyphs on one line, for glyph indices in ascending
-    /// order (a reading-order range, or [`Self::glyphs_in`]). A run stops at a skipped glyph, so
-    /// the rectangle never covers text that is not selected.
+    /// Highlight rectangles for glyph indices in reading order. A skipped glyph
+    /// ends a run, as does a visual gap over an unselected letter on the same line.
     pub fn glyph_rects(&self, glyphs: &[usize]) -> Vec<[f32; 4]> {
         self.merged_rects(glyphs.iter().copied())
     }
 
     fn merged_rects(&self, glyphs: impl IntoIterator<Item = usize>) -> Vec<[f32; 4]> {
-        let mut out: Vec<(u32, usize, [f32; 4])> = Vec::new();
-        for i in glyphs {
-            let (Some(g), Some(&line)) = (self.glyphs.get(i), self.line_of.get(i)) else { break };
-            match out.last_mut() {
-                Some((l, last, r)) if *l == line && last.checked_add(1) == Some(i) => {
-                    *last = i;
-                    union(r, &g.rect);
-                }
-                _ => out.push((line, i, g.rect)),
+        let mut out = Vec::new();
+        let mut indices = glyphs.into_iter().peekable();
+        while let Some(first) = indices.next() {
+            let Some(&line) = self.line_of.get(first) else { break };
+            let mut end = first + 1;
+            while indices.next_if(|&i| i == end && self.line_of.get(i) == Some(&line)).is_some() {
+                end += 1;
             }
+            let Some((start, rest)) = self.glyphs.get(first..end).and_then(|run| run.split_first()) else { break };
+            if rest.is_empty() {
+                out.push(start.rect);
+                continue;
+            }
+            // Reading order can jump over unselected letters at either end of a run
+            // (#10684). The adjacent glyph may be a point on a selected letter, so
+            // check its centre and the next base glyph's. Bound the lookaround for
+            // many short matches on a line of combining marks.
+            const MAX_MARKS: isize = 8;
+            let neighbours = |edge: usize, step: isize| {
+                let mut centres = [None; 2];
+                for distance in 1..=MAX_MARKS + 1 {
+                    let Some(i) = edge.checked_add_signed(step * distance) else { break };
+                    if self.line_of.get(i) != Some(&line) {
+                        break;
+                    }
+                    let Some(g) = self.glyphs.get(i) else { break };
+                    let [x0, y0, x1, y1] = g.rect;
+                    let centre = Some((x0.midpoint(x1), y0.midpoint(y1)));
+                    let mark = order::is_nonspacing_mark(&g.text);
+                    if distance == 1 {
+                        centres[0] = centre;
+                    } else if !mark {
+                        centres[1] = centre;
+                    }
+                    if !mark {
+                        break;
+                    }
+                    if distance > MAX_MARKS && i.checked_add_signed(step).and_then(|j| self.line_of.get(j)) == Some(&line) {
+                        return None;
+                    }
+                }
+                Some(centres)
+            };
+            let (Some(before), Some(after)) = (neighbours(first, -1), neighbours(end - 1, 1)) else {
+                // The next letter could be anywhere inside a merged box. Keep the
+                // original boxes for this run instead of scanning an unbounded tail.
+                out.extend(self.glyphs[first..end].iter().map(|g| g.rect));
+                continue;
+            };
+            let outside = [before, after];
+            let mut rect = start.rect;
+            for g in rest {
+                let mut joined = rect;
+                union(&mut joined, &g.rect);
+                let covers_neighbour = outside.iter().flatten().flatten().any(|&(x, y)| {
+                    let covers = |r: [f32; 4]| r[0] <= x && x <= r[2] && r[1] <= y && y <= r[3];
+                    covers(joined) && !covers(rect) && !covers(g.rect)
+                });
+                if covers_neighbour {
+                    out.push(rect);
+                    rect = g.rect;
+                } else {
+                    rect = joined;
+                }
+            }
+            out.push(rect);
         }
-        out.into_iter().map(|(_, _, r)| r).collect()
+        out
     }
 
     /// The anchor and head for [`Self::visual_between`] that take two units (words or lines, each
