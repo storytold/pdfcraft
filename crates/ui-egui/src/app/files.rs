@@ -288,11 +288,10 @@ impl PdfCraftApp {
                             self.attach_tab_to_target_group(idx, pending.target_group);
                         }
                         // A launch layout applies to the converted document as to a PDF.
-                        if let Some((layout, continuous)) = pending.display_override
-                            && let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
+                        if let Some(launch) = pending.display_override
+                            && let Some(id) = self.active.and_then(|i| self.views.get(i)).map(|view| view.id)
                         {
-                            (view.view.display, view.view.continuous) = (layout, continuous);
-                            self.launch_display_target = Some(view.id);
+                            self.apply_launch(id, launch);
                         }
                         if let Some(note) = report.as_ref().and_then(|report| crate::office_note(&pending.name, report)) {
                             self.notify(note);
