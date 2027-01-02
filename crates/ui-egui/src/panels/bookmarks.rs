@@ -1,7 +1,7 @@
 use super::right::PanelResult;
 use super::{Nav, PdfCraftApp};
 use craft::behavior::IconId;
-use craft::behavior::{DisplayOrder, GesturePhase, ItemSource, Mixed, Selection};
+use craft::behavior::{DisplayOrder, Flow, GesturePhase, ItemSource, Selection};
 use craft::keymap::CommandRef;
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
@@ -10,6 +10,7 @@ use craft::ui::list::{HueTarget, List, ListRow, OpenSet};
 use craft::ui::menu::{Menu, MenuItem, PanelRow};
 use craft::ui::notices::Notice;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
 use pdfcraft_render::OutlineItem;
@@ -210,6 +211,29 @@ impl DisplayOrder<Vec<usize>> for Rows<'_> {
 
 impl ItemSource<Vec<usize>> for Rows<'_> {}
 
+/// The search row fills the panel, leaving a separate clear target at the reading-order end.
+fn search_row(ui: &mut egui::Ui, doc: pdfcraft_engine::DocId) -> String {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let height = env.tokens.size.control.md;
+    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    let (button, field) = Flow::new(row, env.direction.is_rtl()).take_end(height);
+    let id = ui.make_persistent_id(("bookmark-search", doc.0));
+    let value_id = id.with("query");
+    let mut query = ui.data(|d| d.get_temp::<String>(value_id)).unwrap_or_default();
+    // A normal field keeps the separate Clear button in the tab order even
+    // when the query is empty. Escape clears a nonempty filter.
+    let had_query = !query.is_empty();
+    let edit = TextField::new(tl!("Search"), Bind::bound(&mut query)).id_salt(id).placeholder(tl!("Search")).limit(None).show_at(ui, field.rect());
+    let clear = IconButton::new(IconId::new("close")).id_salt(id.with("clear")).label(tl!("Clear")).show_at(ui, button);
+    if clear.clicks > 0 || (edit.escaped && had_query) {
+        query.clear();
+        focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
+        craft::ui::runtime::frame::discard_pass(ui.ctx(), "the bookmark filter was cleared after drawing its field");
+    }
+    ui.data_mut(|d| d.insert_temp(value_id, query.clone()));
+    query
+}
+
 /// The Bookmarks panel body: the search field, then the outline as a tree. Navigation goes in `nav`, the actions in
 /// `bookmark`.
 pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
@@ -234,16 +258,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         return result;
     }
 
-    // The query is the search field's kept value, inside the document's id scope so each document keeps its own.
-    let query = ui
-        .push_id(view.id.0, |ui| {
-            // A kept binding raises no event: the shown value after the pass is the query.
-            match TextField::search(tl!("Search"), Bind::<String>::kept()).show(ui).shown {
-                Some(Mixed::Same(text)) => text.as_str().to_owned(),
-                _ => String::new(),
-            }
-        })
-        .inner;
+    let query = search_row(ui, view.id);
     let searching = !query.trim().is_empty();
 
     // While searching every group lists open without writing the outline's open state, so the filter sees every
