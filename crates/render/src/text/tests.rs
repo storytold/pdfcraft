@@ -1813,6 +1813,443 @@ fn runs_on_one_baseline_read_as_one_line_in_any_drawing_order() {
     assert_eq!(layout(v).plain_text().lines().count(), 2);
 }
 
+/// A justified line with a word gap of three heights or more (a `TJ` adjustment, or a new text matrix) keeps the words
+/// after the gap on its line, in a paragraph of several lines: they are not read after the whole paragraph.
+#[test]
+fn a_wide_word_gap_in_a_justified_paragraph_keeps_the_line_whole() {
+    for gap in [30, 40, 60, 75] {
+        let page = format!(
+            "BT /F1 10 Tf 24 250 Td (Die Rechtschreibreform ist nicht neu) Tj ET\n\
+             BT /F1 10 Tf 24 238 Td [(veraenderte) {} (zahlreiche Silbentrennungen)] TJ ET\n\
+             BT /F1 10 Tf 24 226 Td (Beim Wort Testlauf wird) Tj ET\n\
+             BT /F1 10 Tf 24 214 Td (der Rest gelesen) Tj ET\n",
+            -gap * 100
+        );
+        let text = marked_text(&marked_pages(&[&page]), 0).plain_text();
+        let line = text.lines().position(|l| l.contains("veraenderte"));
+        assert_eq!(line, text.lines().position(|l| l.contains("zahlreiche")), "{gap} pt gap:\n{text}");
+        assert_eq!(text.lines().count(), 4, "{gap} pt gap:\n{text}");
+    }
+    // A second piece placed by a new text matrix.
+    for gap in [40.0, 45.0] {
+        let page = format!(
+            "BT /F1 10 Tf 24 238 Td (veraenderte) Tj 1 0 0 1 {} 238 Tm (zahlreiche Silbentrennungen) Tj ET\nBT /F1 10 Tf 24 226 Td (Beim Wort Testlauf wird nun) Tj ET\n",
+            24.0 + 46.7 + gap
+        );
+        let text = marked_text(&marked_pages(&[&page]), 0).plain_text();
+        assert_eq!(text.lines().next(), Some("veraenderte zahlreiche Silbentrennungen"), "{gap} pt gap:\n{text}");
+    }
+    // Single-letter cells drawn that far apart are still two words.
+    let page = "BT /F1 10 Tf 24 250 Td (Die Rechtschreibreform ist nicht neu) Tj ET\n\
+                BT /F1 10 Tf 24 238 Td (A) Tj ET\nBT /F1 10 Tf 62 238 Td (B) Tj ET\n\
+                BT /F1 10 Tf 24 226 Td (Beim Wort Testlauf wird) Tj ET\n";
+    assert_eq!(marked_text(&marked_pages(&[page]), 0).plain_text().lines().nth(1), Some("A B"));
+}
+
+/// Two columns of several lines with a gutter of four heights, drawn row by row or one after the other, read one
+/// column after the other: the gutter is not a word gap, though the lines of a row share a baseline.
+#[test]
+fn a_gutter_between_two_columns_is_not_a_word_gap() {
+    let rows = ["one alpha beta", "two gamma delta", "three epsilon zeta", "four eta theta"];
+    let draw = |x: f32, y: f32, s: &str| format!("BT /F1 10 Tf {x} {y} Td ({s}) Tj ET\n");
+    let (left, right) = (24.0, 24.0 + 90.0 + 40.0);
+    let by_row: String = rows
+        .iter()
+        .enumerate()
+        .map(|(k, r)| draw(left, 250.0 - 12.0 * k as f32, &format!("L{r}")) + &draw(right, 250.0 - 12.0 * k as f32, &format!("R{r}")))
+        .collect();
+    let by_column: String = ["L", "R"]
+        .iter()
+        .flat_map(|c| rows.iter().enumerate().map(move |(k, r)| (c, k, r)))
+        .map(|(c, k, r)| draw(if *c == "L" { left } else { right }, 250.0 - 12.0 * k as f32, &format!("{c}{r}")))
+        .collect();
+    for (order, page) in [("by row", by_row), ("by column", by_column)] {
+        let text = marked_text(&marked_pages(&[&page]), 0).plain_text();
+        assert_eq!(text.lines().count(), 8, "{order}:\n{text}");
+        assert!(text.lines().all(|l| !(l.contains('L') && l.contains('R'))), "{order}:\n{text}");
+    }
+}
+
+/// Two columns of text lines, 14 units apart, with a full-width line a little above the first row or below the last one
+/// (a centred heading, the last line of an abstract): the line reads on its own, and each column reads whole after
+/// the other. The gutter of the first row (or the last) is not a word gap because the neighbouring row of the columns
+/// shows it empty.
+fn columns_with_full_width_line(line_gap: f32, rows: usize, above: bool) -> String {
+    let mut v = Vec::new();
+    let mut put = |s: &str, x: f32, top: f32| {
+        for (i, c) in s.chars().enumerate() {
+            let x0 = x + i as f32 * 6.0;
+            v.push(em_box(&c.to_string(), x0, top, x0 + 6.0, top + 10.0));
+        }
+    };
+    // Rows start at y 10; a line above them ends `line_gap` over the first row, one below starts `line_gap` under the last.
+    let first = 10.0;
+    let last = first + 14.0 * (rows - 1) as f32;
+    for r in 0..rows {
+        put(&format!("l{r:02} lorem ipsum dolor sit amet x"), 10.0, first + 14.0 * r as f32);
+        put(&format!("r{r:02} lorem ipsum dolor sit amet x"), 240.0, first + 14.0 * r as f32);
+    }
+    let top = if above { first - line_gap - 10.0 } else { last + 10.0 + line_gap };
+    put("Full width line over both columns of text", 100.0, top);
+    layout(v).plain_text()
+}
+
+/// The reading order the columns keep, as before the justified-line check existed: the full-width line first when it is
+/// above the columns, then the whole left column and the whole right one. A line below them is a line of its own, and
+/// where it reads between the columns depends on its distance, which the check does not change; so only its place
+/// among the columns' lines is left out of the comparison.
+fn assert_columns_read_whole(text: &str, rows: usize, above: bool, what: &str) {
+    const FULL: &str = "Full width line over both columns of text";
+    let mut expected: Vec<String> = Vec::new();
+    if above {
+        expected.push(FULL.into());
+    }
+    expected.extend((0..rows).map(|r| format!("l{r:02} lorem ipsum dolor sit amet x")));
+    expected.extend((0..rows).map(|r| format!("r{r:02} lorem ipsum dolor sit amet x")));
+    let mut lines: Vec<&str> = text.lines().collect();
+    if !above {
+        assert_eq!(lines.iter().filter(|l| **l == FULL).count(), 1, "{what}:\n{text}");
+        lines.retain(|l| *l != FULL);
+    }
+    assert_eq!(lines, expected, "{what}:\n{text}");
+}
+
+/// A centred heading within a line height above two columns does not join their first row across the gutter (review
+/// on #10443): the row below it shows the gutter empty.
+#[test]
+fn a_heading_above_two_columns_does_not_join_their_first_row() {
+    for gap in [6.0, 5.0, 2.0, 8.0, 11.0] {
+        assert_columns_read_whole(&columns_with_full_width_line(gap, 6, true), 6, true, &format!("heading {gap} above"));
+    }
+}
+
+/// The same for the last row of the columns above a full-width line, as under an abstract's last line.
+#[test]
+fn a_full_width_line_below_two_columns_does_not_join_their_last_row() {
+    for gap in [6.0, 5.0, 2.0, 8.0, 11.0] {
+        assert_columns_read_whole(&columns_with_full_width_line(gap, 6, false), 6, false, &format!("line {gap} below"));
+    }
+}
+
+/// Two rows of columns are enough to show the gutter; with one row there is no neighbour that does, and the row joins
+/// the line next to it (the known limit of the check).
+#[test]
+fn two_rows_of_columns_show_the_gutter_to_a_line_next_to_them() {
+    assert_columns_read_whole(&columns_with_full_width_line(6.0, 2, true), 2, true, "two rows under a heading");
+    assert_columns_read_whole(&columns_with_full_width_line(6.0, 2, false), 2, false, "two rows over a line");
+}
+
+/// Fifteen letters `c` of 6 pt, as one piece of a line: `x0..x0 + 90`, from `top` to `top + 10`.
+fn piece(v: &mut Vec<TextGlyph>, c: &str, x0: f32, top: f32) {
+    for i in 0..15 {
+        let x = x0 + i as f32 * 6.0;
+        v.push(em_box(c, x, top, x + 6.0, top + 10.0));
+    }
+}
+
+/// A line of the target pieces `a` (0..90) and `b` (130..220) crossed by a continuous line under them. One line above
+/// has text only left of the gap and another only right of it, on different baselines: no line shows a gutter, and the
+/// pair is a justified line (review on #10443: the evidence must come from one neighbouring baseline).
+#[test]
+fn fragments_of_different_lines_do_not_make_a_gutter() {
+    let mut v = Vec::new();
+    piece(&mut v, "L", 0.0, 80.0);
+    piece(&mut v, "R", 130.0, 90.0);
+    piece(&mut v, "a", 0.0, 100.0);
+    piece(&mut v, "b", 130.0, 100.0);
+    for i in 0..37 {
+        v.push(em_box("c", i as f32 * 6.0, 112.0, i as f32 * 6.0 + 6.0, 122.0));
+    }
+    let text = layout(v).plain_text();
+    assert!(text.lines().any(|l| l.contains('a') && l.contains('b')), "the justified line is split:\n{text}");
+}
+
+/// The same pieces with a real gutter on one neighbouring line (text under each piece, nothing across the gap) keep
+/// their reading order: the pair is not joined.
+#[test]
+fn a_gutter_on_one_neighbouring_line_still_keeps_the_pieces_apart() {
+    let mut v = Vec::new();
+    piece(&mut v, "L", 0.0, 86.0);
+    piece(&mut v, "R", 130.0, 86.0);
+    piece(&mut v, "a", 0.0, 100.0);
+    piece(&mut v, "b", 130.0, 100.0);
+    for i in 0..37 {
+        v.push(em_box("c", i as f32 * 6.0, 112.0, i as f32 * 6.0 + 6.0, 122.0));
+    }
+    let text = layout(v).plain_text();
+    assert!(text.lines().all(|l| !(l.contains('a') && l.contains('b'))), "the gutter is joined:\n{text}");
+}
+
+/// Two columns of 6 pt letters at 10 pt, drawn one after the other, with a gutter of 8 pt: narrow enough that two full
+/// rows already read as one line, so those rows cross the gap of any other row. Rows 2 and 5 of the left column are
+/// short, which leaves a gap of 58 pt to the line beside them: they keep their columns apart, as the pieces are not
+/// drawn one after the other (review on #10443).
+#[test]
+fn a_short_row_is_not_joined_to_the_column_beside_it() {
+    let mut v = Vec::new();
+    for (column, x) in [("abcdefgh", 0.0), ("ABCDEFGH", 206.0)] {
+        for (r, c) in column.chars().enumerate() {
+            let top = 10.0 + 14.0 * r as f32;
+            for i in 0..if c == 'c' || c == 'f' { 25 } else { 33 } {
+                let x0 = x + i as f32 * 6.0;
+                v.push(em_box(&c.to_string(), x0, top, x0 + 6.0, top + 10.0));
+            }
+        }
+    }
+    let text = layout(v).plain_text();
+    for (l, r) in [('c', 'C'), ('f', 'F')] {
+        assert!(text.lines().all(|line| !(line.contains(l) && line.contains(r))), "row {l} is joined:\n{text}");
+    }
+}
+
+/// A justified line with its right piece drawn first, as right-to-left text can be, still reads as one line.
+#[test]
+fn a_justified_line_drawn_right_piece_first_keeps_the_line_whole() {
+    let mut v = Vec::new();
+    piece(&mut v, "a", 0.0, 86.0);
+    piece(&mut v, "a", 90.0, 86.0);
+    piece(&mut v, "c", 130.0, 100.0);
+    piece(&mut v, "b", 0.0, 100.0);
+    piece(&mut v, "d", 0.0, 114.0);
+    piece(&mut v, "d", 90.0, 114.0);
+    let text = layout(v).plain_text();
+    assert!(text.lines().any(|l| l.contains('b') && l.contains('c')), "the justified line is split:\n{text}");
+}
+
+#[test]
+fn middle_ink_on_a_neighbouring_row_does_not_veto_a_crossing() {
+    use super::order::{CROSSING_WORK, Run, Seg, gap_is_crossed};
+    let glyphs = [
+        g("a", 0.0, 100.0, 90.0),
+        g("b", 130.0, 100.0, 220.0),
+        g("c", 0.0, 112.0, 220.0),
+        g("L", 0.0, 86.0, 50.0),
+        g("R", 170.0, 86.0, 220.0),
+        // Only part of this piece is in the middle half (100..120).
+        g("M", 97.0, 86.0, 102.0),
+    ];
+    let segs: Vec<_> = glyphs.iter().enumerate().map(|(i, g)| Seg::new(Run { start: i, end: i + 1 }, g.rect, 10.0, g.rect[2])).collect();
+    let refs: Vec<_> = glyphs.iter().collect();
+    let mut work = CROSSING_WORK;
+    assert!(!gap_is_crossed(&segs[..5], &refs, 0, 1, &mut work), "the row above shows a gutter without its middle piece");
+    let mut work = CROSSING_WORK;
+    assert!(gap_is_crossed(&segs, &refs, 0, 1, &mut work), "the middle piece lets the crossing below count");
+}
+
+#[test]
+fn spaces_on_a_neighbouring_row_are_not_text_there() {
+    use super::order::{CROSSING_WORK, Run, Seg, gap_is_crossed};
+    // Whether `b` is joined to `a` across 90..130, with the crossing line `c` below and `above` as one row's segments.
+    let joined = |above: &[&[TextGlyph]]| {
+        let mut glyphs = vec![g("a", 0.0, 100.0, 90.0), g("b", 130.0, 100.0, 220.0), g("c", 0.0, 112.0, 220.0)];
+        let mut segs: Vec<_> = glyphs.iter().enumerate().map(|(i, g)| Seg::new(Run { start: i, end: i + 1 }, g.rect, 10.0, g.rect[2])).collect();
+        for &pieces in above {
+            let start = glyphs.len();
+            glyphs.extend_from_slice(pieces);
+            let mut bbox = pieces[0].rect;
+            bbox[2] = pieces[pieces.len() - 1].rect[2];
+            segs.push(Seg::new(Run { start, end: glyphs.len() }, bbox, 10.0, bbox[2]));
+        }
+        let refs: Vec<_> = glyphs.iter().collect();
+        let mut work = CROSSING_WORK;
+        gap_is_crossed(&segs, &refs, 0, 1, &mut work)
+    };
+    let piece = |t: &str, x0: f32, x1: f32| g(t, x0, 86.0, x1);
+    let (l, r) = ([piece("L", 0.0, 50.0)], [piece("R", 170.0, 220.0)]);
+    assert!(!joined(&[&l, &r]), "the row shows a gutter");
+    assert!(joined(&[&l, &[piece("M", 97.0, 102.0)], &r]), "ink in the middle of the gap");
+    assert!(!joined(&[&l, &[piece(" ", 97.0, 102.0)], &r]), "a space in the middle of the gap");
+    assert!(!joined(&[&[piece("L", 0.0, 50.0), piece(" ", 50.0, 105.0)], &r]), "trailing spaces reach into the gap");
+    assert!(!joined(&[&l, &[piece(" ", 115.0, 170.0), piece("R", 170.0, 220.0)]]), "leading spaces reach into the gap");
+    assert!(!joined(&[&[piece("L", 0.0, 50.0), piece(" ", 50.0, 170.0), piece("R", 170.0, 220.0)]]), "spaces span the gap");
+    assert!(joined(&[&[piece(" ", 0.0, 50.0)], &r]), "a space before the gap is not text before it");
+    assert!(joined(&[&l, &[piece(" ", 170.0, 220.0)]]), "a space after the gap is not text after it");
+}
+
+#[test]
+fn glyph_layout_advances_past_a_non_finite_neighbour_baseline() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let glyphs = vec![
+            g("a", 0.0, 100.0, 90.0),
+            g("b", 130.0, 100.0, 220.0),
+            g("c", 0.0, 112.0, 220.0),
+            // Finite endpoints, but their difference overflows and the derived baseline is infinite.
+            em_box("x", 80.0, -f32::MAX, 140.0, f32::MAX),
+        ];
+        tx.send(layout(glyphs).plain_text()).unwrap();
+    });
+    let text = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("glyph layout finishes");
+    assert!(text.lines().any(|l| l.contains('a') && l.contains('b')), "the justified line is split:\n{text}");
+    assert!(text.contains('x'), "the glyph with the non-finite baseline is kept");
+}
+
+/// The work [`gap_is_crossed`] spends is counted, and the check gives up (false, as before it existed) when the page's
+/// budget is gone: a long line over thousands of words that are far apart must not make every pair of the row scan it.
+#[test]
+fn crossing_check_work_is_bounded_on_hostile_pages() {
+    use super::order::{CROSSING_WORK, Run, Seg, gap_is_crossed};
+    let seg = |start: usize, g: &TextGlyph| Seg::new(Run { start, end: start + 1 }, g.rect, 10.0, g.rect[2]);
+    let glyphs = [g("x", 0.0, 114.0, 1000.0), g("a", 100.0, 100.0, 105.0), g("b", 160.0, 100.0, 165.0)];
+    let segs: Vec<Seg> = glyphs.iter().enumerate().map(|(i, g)| seg(i, g)).collect();
+    let refs: Vec<&TextGlyph> = glyphs.iter().collect();
+    let mut work = CROSSING_WORK;
+    assert!(gap_is_crossed(&segs, &refs, 1, 2, &mut work), "the long line above is drawn across the gap");
+    assert!(work < CROSSING_WORK, "the scan is counted");
+    let mut work = segs.len() - 1;
+    assert!(!gap_is_crossed(&segs, &refs, 1, 2, &mut work), "no budget left: the old behaviour");
+    assert_eq!(work, segs.len() - 1, "nothing is spent past the budget");
+
+    // A long line of 35,000 glyphs over 3,000 words 70 pt apart: each pair would sum the whole line.
+    const WORDS: usize = 3000;
+    let mut v: Vec<TextGlyph> = (0..WORDS * 70 / 6).map(|i| g("x", i as f32 * 6.0, 114.0, i as f32 * 6.0 + 5.0)).collect();
+    v.extend((0..WORDS).map(|i| g("a", 10.0 + i as f32 * 70.0, 100.0, 15.0 + i as f32 * 70.0)));
+    let started = std::time::Instant::now();
+    let text = layout(v).plain_text();
+    assert!(started.elapsed() < std::time::Duration::from_secs(30), "took {:?}", started.elapsed());
+    assert_eq!(text.matches('a').count(), WORDS, "every word is kept");
+}
+
+/// What the crossing check reads of a glyph's text is bounded whatever its length (review on #10443): a replacement text
+/// (`/ActualText`) arrives as one glyph, and the budget meters glyphs, not the text of each. A long text is looked at
+/// for [`BLANK_PROBE`] characters only, and costs the check what a short one does.
+#[test]
+fn crossing_check_reads_a_bounded_text_of_each_glyph() {
+    use super::order::{BLANK_PROBE, CROSSING_WORK, Run, Seg, blank_probe, gap_is_crossed};
+    let huge = format!("{}x", " ".repeat(1 << 20));
+    assert_eq!(blank_probe(""), (true, 0));
+    assert_eq!(blank_probe(" \t\n"), (true, 3));
+    assert_eq!(blank_probe(" x"), (false, 2));
+    assert_eq!(blank_probe(&" ".repeat(BLANK_PROBE)), (true, BLANK_PROBE));
+    // However long, a text is read for the probe and one more character at most.
+    assert_eq!(blank_probe(&huge), (false, BLANK_PROBE));
+    assert_eq!(blank_probe(&" ".repeat(1 << 20)), (false, BLANK_PROBE));
+
+    let seg = |start: usize, g: &TextGlyph| Seg::new(Run { start, end: start + 1 }, g.rect, 10.0, g.rect[2]);
+    let spent = |text: &str| {
+        let mut line = g(text, 0.0, 114.0, 1000.0);
+        line.text = text.into();
+        let glyphs = [line, g("a", 100.0, 100.0, 105.0), g("b", 160.0, 100.0, 165.0)];
+        let segs: Vec<Seg> = glyphs.iter().enumerate().map(|(i, g)| seg(i, g)).collect();
+        let refs: Vec<&TextGlyph> = glyphs.iter().collect();
+        let mut work = CROSSING_WORK;
+        let crossed = gap_is_crossed(&segs, &refs, 1, 2, &mut work);
+        (crossed, CROSSING_WORK - work)
+    };
+    let short = spent("x");
+    assert!(short.0, "a line over the gap crosses it");
+    assert_eq!(spent(&huge), short, "a long text of the line costs what a short one does");
+}
+
+/// One huge replacement text on the line above thousands of wide-gap words: every word is kept, and each of the checks
+/// that look at the text reads a bounded part of it.
+#[test]
+fn one_huge_replacement_text_next_to_many_wide_gaps_is_bounded() {
+    const WORDS: usize = 3000;
+    let mut line = g("x", 0.0, 114.0, WORDS as f32 * 70.0);
+    line.text = format!("{}x", " ".repeat(1 << 20));
+    let mut v = vec![line];
+    v.extend((0..WORDS).map(|i| g("a", 10.0 + i as f32 * 70.0, 100.0, 15.0 + i as f32 * 70.0)));
+    let text = layout(v).plain_text();
+    assert_eq!(text.matches('a').count(), WORDS, "every word is kept");
+}
+
+/// The crossing check's cost is counted whatever it walks: the runs of a line and the scripts they are looked up in are
+/// paid for before the walk, and a check that cannot pay spends the rest of the budget, so no later call starts.
+#[test]
+fn crossing_check_is_charged_before_it_walks_a_line() {
+    use super::order::{Run, Seg, gap_is_crossed};
+    let seg = |start: usize, g: &TextGlyph| Seg::new(Run { start, end: start + 1 }, g.rect, 10.0, g.rect[2]);
+    // A line of four runs over the gap, with a script attached to the last: 5 runs, 1 script, 5 glyphs.
+    let glyphs = [
+        g("x", 0.0, 114.0, 250.0),
+        g("x", 250.0, 114.0, 500.0),
+        g("x", 500.0, 114.0, 750.0),
+        g("x", 750.0, 114.0, 1000.0),
+        g("2", 990.0, 118.0, 995.0),
+        g("a", 100.0, 100.0, 105.0),
+        g("b", 160.0, 100.0, 165.0),
+    ];
+    let mut line = seg(0, &glyphs[0]);
+    for (i, g) in glyphs.iter().enumerate().take(4).skip(1) {
+        line.merge(seg(i, g));
+    }
+    line.attach(seg(4, &glyphs[4]));
+    let segs = vec![line, seg(5, &glyphs[5]), seg(6, &glyphs[6])];
+    let refs: Vec<&TextGlyph> = glyphs.iter().collect();
+    // The scan of the segments (3), the runs looked up in the scripts (5 * (1 + 1)), the glyphs summed (5), the scan of
+    // the segments for a gutter next to the line that crosses the gap (3), and that line walked again for ink in the
+    // middle of the gap (5 * (1 + 1) + 5).
+    let walk = 5 * 2 + 5;
+    let cost = 3 + walk + 3 + walk;
+    let mut work = cost;
+    assert!(gap_is_crossed(&segs, &refs, 1, 2, &mut work));
+    assert_eq!(work, 0, "every walk is counted");
+    // One unit short of the gutter walk, of the gutter scan, and of the glyph sum: refused, and nothing is left for the
+    // next call.
+    for short in [cost - 1, cost - walk - 1, cost - walk - 3 - 1] {
+        let mut work = short;
+        assert!(!gap_is_crossed(&segs, &refs, 1, 2, &mut work));
+        assert_eq!(work, 0, "a refused check spends the rest");
+    }
+    // Short of the run walk: refused before it starts.
+    let mut work = 3 + 5 * 2 - 1;
+    assert!(!gap_is_crossed(&segs, &refs, 1, 2, &mut work));
+    assert_eq!(work, 0);
+}
+
+/// Two columns of 500 lines, justified and plain in turn, with a gutter between them: every crossing join is made.
+/// The gutter's pairs fail the check, and must not spend the budget again for each join.
+#[test]
+fn many_crossing_joins_on_one_page_are_all_made() {
+    const ROWS: usize = 500;
+    let mut v = Vec::new();
+    let mut put = |s: &str, x: f32, base: f32| {
+        for (i, c) in s.chars().enumerate() {
+            let x0 = x + i as f32 * 6.0;
+            v.push(em_box(&c.to_string(), x0, base - 8.0, x0 + 6.0, base + 2.0));
+        }
+    };
+    for (col, x) in [("l", 0.0), ("r", 250.0)] {
+        for r in 0..ROWS {
+            let base = 20.0 + r as f32 * 12.0;
+            if r % 2 == 0 {
+                put(&format!("{col}{r:03} plain line of ordinary text"), x, base);
+            } else {
+                // Ten glyphs, a gap of 40 pt (four heights), sixteen more.
+                put(&format!("{col}{r:03} alpha"), x, base);
+                put("beta gamma delta", x + 60.0 + 40.0, base);
+            }
+        }
+    }
+    let text = layout(v).plain_text();
+    assert_eq!(text.lines().count(), 2 * ROWS, "{text}");
+    assert!(text.lines().all(|l| !l.contains("alpha") || l.ends_with("alpha beta gamma delta")), "a justified line is split:\n{text}");
+}
+
+/// 300 justified lines, each with one wide word gap, at three places in turn: the lines above and below a gap have
+/// words there or a gap of their own elsewhere, never two columns of text, and every line stays whole.
+#[test]
+fn justified_lines_with_gaps_at_different_places_all_join() {
+    const ROWS: usize = 300;
+    let mut v = Vec::new();
+    let mut put = |s: &str, x: f32, base: f32| {
+        for (i, c) in s.chars().enumerate() {
+            let x0 = x + i as f32 * 6.0;
+            v.push(em_box(&c.to_string(), x0, base - 8.0, x0 + 6.0, base + 2.0));
+        }
+    };
+    for r in 0..ROWS {
+        let base = 20.0 + r as f32 * 12.0;
+        let head = 10 + 10 * (r % 3);
+        put(&format!("{r:03}{}", "h".repeat(head - 3)), 0.0, base);
+        put("tail words of the line", head as f32 * 6.0 + 40.0, base);
+    }
+    let text = layout(v).plain_text();
+    assert_eq!(text.lines().count(), ROWS, "{text}");
+    assert!(text.lines().all(|l| l.ends_with("tail words of the line")), "{text}");
+}
+
 /// A page of fourteen labelled rows, each a case of text copy: a `/fi` glyph by name, a ToUnicode map, an
 /// `/ActualText` span, word gaps by `TJ` and `Td`, a hyphen at a line end, two columns, words drawn out of order,
 /// fake bold, invisible text, letter spacing and a line turned upwards.
