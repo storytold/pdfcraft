@@ -811,8 +811,7 @@ pub fn show_printer_properties(printer: &str, parent: Option<isize>) -> Result<O
 
 /// The PPD language codes (`*cupsLanguages`, the `ll` of `*ll.Translation`) to try for a UI
 /// language code, most specific first: `pt-br` → `pt_BR`, `pt`; `zh-hans` → `zh_CN`, `zh`.
-// Read only by the CUPS path; the tests exercise it everywhere.
-#[cfg_attr(not(all(unix, not(target_arch = "wasm32"))), allow(dead_code))]
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 fn ppd_languages(lang: &str) -> Vec<String> {
     let lang = lang.to_ascii_lowercase();
     let mut parts = lang.split(['-', '_']).filter(|p| !p.is_empty());
@@ -828,12 +827,67 @@ fn ppd_languages(lang: &str) -> Vec<String> {
     region.map(|r| format!("{primary}_{r}")).into_iter().chain(std::iter::once(primary.to_string())).collect()
 }
 
+/// Return the `MainKeyword [OptionKeyword/Label]` head before a PPD line's `: value`
+/// delimiter. Strips a trailing `: "..."` quoted value first so colons inside either the
+/// label or the quoted value do not split the line early, then falls back to the first `:`
+/// so unclosed multi-line or unquoted values containing colons do not bleed into the label.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn strip_ppd_value(rest: &str) -> Option<&str> {
+    let trimmed = rest.trim_end();
+    if let Some(before_close) = trimmed.strip_suffix('"')
+        && let Some((before_open, _)) = before_close.rsplit_once('"')
+        && let Some(head) = before_open.trim_end().strip_suffix(':')
+    {
+        return Some(head);
+    }
+    trimmed.split_once(':').map(|(head, _)| head)
+}
+
+/// Record an `*OpenGroup:` line's default label → keyword mapping so `localize` can match an
+/// option's group label back to its PPD keyword. Plain `*OpenGroup: General` (without `/Label`)
+/// uses the keyword itself as its label, matching `craft_print::parse_ppd`.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn record_open_group(groups: &mut std::collections::HashMap<String, String>, rest: &[u8], ppd_is_utf8: bool) {
+    let rest = rest.strip_suffix(b"\r").unwrap_or(rest);
+    let mut insert = |decoded: &str| {
+        let (key, label) = match decoded.split_once('/') {
+            Some((k, l)) if !l.trim().is_empty() => (k.trim(), l.trim()),
+            Some((k, _)) => (k.trim(), k.trim()),
+            None => (decoded.trim(), decoded.trim()),
+        };
+        if !key.is_empty() {
+            groups.insert(label.to_string(), key.to_string());
+        }
+    };
+    let decoded = ppd_text(rest);
+    insert(&decoded);
+    if !ppd_is_utf8 && !rest.is_ascii() && std::str::from_utf8(rest).is_ok() {
+        let latin1: String = rest.iter().map(|&b| char::from(b)).collect();
+        insert(&latin1);
+    }
+}
+
+/// Parse a UTF-8 localization line (`*ll.Translation Key/Label: ""` or
+/// `*ll.MainKeyword Choice/Label: ""`) into `(main, key, label)`.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn parse_localization_line<'a>(line: &'a [u8], prefix: &str) -> Option<(&'a str, &'a str, &'a str)> {
+    let text = std::str::from_utf8(line).ok()?.trim_end_matches('\r');
+    let rest = text.strip_prefix(prefix)?;
+    let head = strip_ppd_value(rest)?;
+    let (main, spec) = head.split_once(char::is_whitespace)?;
+    let (key, label) = spec.trim_start().split_once('/')?;
+    let (key, label) = (key.trim(), label.trim());
+    if main.is_empty() || key.is_empty() || label.is_empty() {
+        return None;
+    }
+    Some((main, key, label))
+}
+
 /// Give `options` the driver's own names in `lang` from the PPD's localization lines
 /// (`*ll.Translation Key/Label: ""` for options and groups, `*ll.Key choice/Label: ""` for
-/// choices). Each line is read as UTF-8 on its own: drivers write them so in files whose other
-/// text is Latin-1. Names with no translation, or an empty one, stay as they are.
-// Read only by the CUPS path; the tests exercise it everywhere.
-#[cfg_attr(not(all(unix, not(target_arch = "wasm32"))), allow(dead_code))]
+/// choices). Each localization line is read as UTF-8 on its own: drivers write them so in files
+/// whose other text is Latin-1. Names with no translation, or an empty one, stay as they are.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 pub(crate) fn localize(options: &mut [PrinterOption], ppd: &[u8], lang: &str) {
     use std::collections::HashMap;
     let Some(code) = ppd_languages(lang).into_iter().find(|code| {
@@ -845,55 +899,33 @@ pub(crate) fn localize(options: &mut [PrinterOption], ppd: &[u8], lang: &str) {
     if code == "en" {
         return;
     }
+    let ppd_is_utf8 = std::str::from_utf8(ppd).is_ok();
     let prefix = format!("*{code}.");
     let mut names: HashMap<String, String> = HashMap::new();
     let mut choices: HashMap<(String, String), String> = HashMap::new();
     let mut groups: HashMap<String, String> = HashMap::new();
     for line in ppd.split(|b| *b == b'\n') {
-        let Some(text) = std::str::from_utf8(line).ok() else {
-            continue;
-        };
-        let text = text.trim_end_matches('\r');
-        if let Some(rest) = text.strip_prefix("*OpenGroup:") {
+        if let Some(rest) = line.strip_prefix(b"*OpenGroup:") {
             // Group label → keyword, since options carry their group's label.
-            let rest = rest.trim();
-            if let Some((key, label)) = rest.split_once('/') {
-                groups.insert(label.trim().to_string(), key.trim().to_string());
+            record_open_group(&mut groups, rest, ppd_is_utf8);
+        } else if let Some((main, key, label)) = parse_localization_line(line, &prefix) {
+            if main == "Translation" {
+                names.insert(key.to_string(), label.to_string());
+            } else {
+                choices.insert((main.to_string(), key.to_string()), label.to_string());
             }
-            continue;
-        }
-        let Some(rest) = text.strip_prefix(prefix.as_str()) else {
-            continue;
-        };
-        let Some((head, _)) = rest.split_once(':') else {
-            continue;
-        };
-        let Some((main, spec)) = head.split_once(' ') else {
-            continue;
-        };
-        let Some((key, label)) = spec.split_once('/') else {
-            continue;
-        };
-        let label = label.trim();
-        if label.is_empty() {
-            continue;
-        }
-        if main == "Translation" {
-            names.insert(key.trim().to_string(), label.to_string());
-        } else {
-            choices.insert((main.to_string(), key.trim().to_string()), label.to_string());
         }
     }
     for o in options.iter_mut() {
         if let Some(label) = names.get(&o.key) {
-            o.label = label.clone();
+            o.label.clone_from(label);
         }
         if let Some(label) = groups.get(&o.group).and_then(|key| names.get(key)) {
-            o.group = label.clone();
+            o.group.clone_from(label);
         }
         for (choice, label) in o.choices.iter_mut() {
             if let Some(t) = choices.get(&(o.key.clone(), choice.clone())) {
-                *label = t.clone();
+                label.clone_from(t);
             }
         }
     }

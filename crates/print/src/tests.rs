@@ -1629,6 +1629,131 @@ fn driver_options_take_the_ppds_own_names_in_the_ui_language() {
     }
 }
 
+/// #12092: localized option and choice labels may contain colons (French typography, ratios,
+/// times); stripping a trailing `: "..."` quoted value preserves them (including when the quoted
+/// value holds a colon or when tabs separate the keyword from the translation), while falling
+/// back to the first `:` keeps unclosed multi-line or unquoted values containing colons out of
+/// the label.
+#[test]
+fn localized_ppd_labels_and_choices_keep_colons() {
+    use crate::spool::{localize, parse_ppd, ppd_text};
+
+    let fr_ppd = b"*cupsLanguages: \"fr\"\n\
+*OpenUI *KMDuplex/Print Type: PickOne\n\
+*DefaultKMDuplex: LongEdge\n\
+*KMDuplex LongEdge/Long Edge: \"\"\n\
+*CloseUI: *KMDuplex\n\
+*fr.Translation KMDuplex/Recto : verso: \"\"\n\
+*fr.KMDuplex LongEdge/Bord long : reliure: \"\"\n";
+    let mut fr = parse_ppd(&ppd_text(fr_ppd));
+    assert_eq!(fr.len(), 1);
+    localize(&mut fr, fr_ppd, "fr");
+    assert_eq!(fr[0].label, "Recto : verso");
+    assert_eq!(fr[0].choices, [("LongEdge".to_string(), "Bord long : reliure".to_string())]);
+
+    let de_ppd = "*cupsLanguages: \"de\"\n\
+*OpenUI *AspectRatio/Aspect Ratio: PickOne\n\
+*DefaultAspectRatio: Ratio16x9\n\
+*AspectRatio Ratio16x9/Widescreen: \"\"\n\
+*AspectRatio Photo/Photo: \"\"\n\
+*CloseUI: *AspectRatio\n\
+*OpenUI *TimeStamp/Time Stamp: PickOne\n\
+*DefaultTimeStamp: Noon\n\
+*TimeStamp Noon/Noon: \"\"\n\
+*CloseUI: *TimeStamp\n\
+*OpenUI *MultiLine/Multi Line: PickOne\n\
+*DefaultMultiLine: A\n\
+*MultiLine A/A: \"\"\n\
+*CloseUI: *MultiLine\n\
+*OpenUI *Unquoted/Unquoted: PickOne\n\
+*DefaultUnquoted: A\n\
+*Unquoted A/A: \"\"\n\
+*CloseUI: *Unquoted\n\
+*OpenUI *Untranslated/Untranslated: PickOne\n\
+*DefaultUntranslated: A\n\
+*Untranslated A/A: \"\"\n\
+*CloseUI: *Untranslated\n\
+*de.Translation AspectRatio/Seitenverhältnis : Format: \"\"\n\
+*de.AspectRatio Ratio16x9/16:9 Breitbild: \"\"\n\
+*de.AspectRatio Photo/4\" x 6\" : Randlos: \"\"\n\
+*de.Translation\tTimeStamp/Zeit : 12:00: \"meta:value\"\n\
+*de.TimeStamp\tNoon/12:00 Uhr: \"\"\n\
+*de.Translation MultiLine/Mehrzeilig: \"Teil 1: mehr\n\
+Teil 2\"\n\
+*de.Translation Unquoted/Zeitangabe: 12:00\n\
+*de.Translation Untranslated/MissingColon\n\
+*de.Translation /Bogus: \"\"\n"
+        .as_bytes();
+    let mut de = parse_ppd(&ppd_text(de_ppd));
+    assert_eq!(de.len(), 5);
+    localize(&mut de, de_ppd, "de");
+
+    assert_eq!(de[0].label, "Seitenverhältnis : Format");
+    assert_eq!(de[0].choices, [("Ratio16x9".to_string(), "16:9 Breitbild".to_string()), ("Photo".to_string(), "4\" x 6\" : Randlos".to_string())]);
+    assert_eq!(de[1].label, "Zeit : 12:00");
+    assert_eq!(de[1].choices, [("Noon".to_string(), "12:00 Uhr".to_string())]);
+    assert_eq!(de[2].label, "Mehrzeilig", "an unclosed multi-line quoted value with a colon does not bleed into the label");
+    assert_eq!(de[3].label, "Zeitangabe", "an unquoted value with a colon does not bleed into the label");
+    assert_eq!(de[4].label, "Untranslated", "a malformed line without a colon delimiter is ignored");
+    assert_eq!(de[4].group, "", "an empty translation key never rewrites ungrouped options");
+}
+
+/// #12092: `*OpenGroup: General` without `/Label` uses the keyword itself as its default heading,
+/// a Latin-1 `*OpenGroup:` label still maps back to its keyword when localization lines are UTF-8,
+/// and an unmapped group label is never looked up directly as a `*ll.Translation` key.
+#[test]
+fn plain_and_latin1_open_groups_are_localized() {
+    use crate::spool::{PrinterOption, localize, parse_ppd, ppd_text};
+
+    let mut ppd = b"*PPD-Adobe: \"4.3\"\n\
+*LanguageEncoding: ISOLatin1\n\
+*cupsLanguages: \"de\"\n\
+*OpenGroup: General\n\
+*OpenUI *PrintMode/Print Mode: PickOne\n\
+*DefaultPrintMode: Standard\n\
+*PrintMode Standard/Standard: \"\"\n\
+*CloseUI: *PrintMode\n\
+*CloseGroup: General\n\
+*OpenGroup: Quality/Qualit"
+        .to_vec();
+    ppd.push(0xE9);
+    ppd.extend_from_slice(
+        "\n\
+*OpenUI *PrintQuality/Print Quality: PickOne\n\
+*DefaultPrintQuality: Normal\n\
+*PrintQuality Normal/Normal: \"\"\n\
+*CloseUI: *PrintQuality\n\
+*CloseGroup: Quality\n\
+*de.Translation General/Allgemein: \"\"\n\
+*de.Translation Quality/Qualität: \"\"\n"
+            .as_bytes(),
+    );
+
+    let mut options = parse_ppd(&ppd_text(&ppd));
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[0].group, "General");
+    assert_eq!(options[1].group, "Qualité");
+
+    localize(&mut options, &ppd, "de");
+    assert_eq!(options[0].group, "Allgemein", "plain *OpenGroup without /Label is translated");
+    assert_eq!(options[1].group, "Qualität", "Latin-1 *OpenGroup label maps back to its keyword");
+
+    // An unmapped group label (for example from `*OpenGroup: /Label` with an empty keyword) must
+    // not be looked up as a `*ll.Translation` key directly.
+    let mut unmapped = [PrinterOption {
+        key: "Extra".into(),
+        label: "Extra".into(),
+        group: "UnmappedGroup".into(),
+        choices: vec![("On".into(), "On".into())],
+        default: "On".into(),
+    }];
+    let unmapped_ppd = b"*cupsLanguages: \"de\"\n\
+*OpenGroup: /UnmappedGroup\n\
+*de.Translation UnmappedGroup/Falsch: \"\"\n";
+    localize(&mut unmapped, unmapped_ppd, "de");
+    assert_eq!(unmapped[0].group, "UnmappedGroup", "an unmapped group label is never misused as a translation key");
+}
+
 mod appearances;
 mod font_names;
 mod optional_content;
