@@ -32,7 +32,7 @@ pub(crate) fn field_object_by_id(ctx: &mut Context, name: &str, id: Option<u64>)
     if let Some(object) = host(ctx).ok().and_then(|h| h.borrow().objects.get(&key).cloned()) {
         return object;
     }
-    let object = field_object_new(ctx, name, id, token);
+    let object = field_object_new(ctx, name, id, token, None);
     if let Ok(h) = host(ctx)
         && h.borrow().field_keys.contains(&key)
     {
@@ -40,8 +40,31 @@ pub(crate) fn field_object_by_id(ctx: &mut Context, name: &str, id: Option<u64>)
     }
     object
 }
+/// A parent keeps the first child's ordinary accessors, but its flag writes
+/// apply to the entire section. Never cache it as the terminal child.
+type FlagTarget = (FieldKey, Option<JsString>);
+
+fn write_flag(ctx: &Context, target: &FlagTarget, change: impl Fn(&mut crate::FieldState)) -> JsResult<()> {
+    let Some(parent) = &target.1 else { return write(ctx, &target.0, change) };
+    // Reject a retired or renamed anchor before changing any descendants.
+    let anchor = super::host::field_index(ctx, &target.0)?;
+    let prefix = format!("{}.", parent.to_std_string_escaped());
+    let mut h = host(ctx)?.borrow_mut();
+    let super::host::Host { fields, changed, .. } = &mut *h;
+    if !fields[anchor].name.starts_with(&prefix) {
+        return Err(error("the parent field is no longer available"));
+    }
+    for (i, field) in std::sync::Arc::make_mut(fields).iter_mut().enumerate() {
+        if field.name.starts_with(&prefix) {
+            change(field);
+            changed.insert(i);
+        }
+    }
+    Ok(())
+}
+
 /// Construct live accessors whose identity survives host snapshot refreshes.
-fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) -> JsObject {
+fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64, parent: Option<JsString>) -> JsObject {
     let n = (JsString::from(name), id, token);
     let value_get = getter!(ctx, n, |f, c| value_of(&f, c));
     let value_set = {
@@ -59,42 +82,48 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     }));
     let default = getter!(ctx, n, |f, _c| s(&f.default.first().cloned().unwrap_or_default()));
     let kind = getter!(ctx, n, |f, _c| s(f.kind.name()));
-    let fname = getter!(ctx, n, |f, _c| s(&f.name));
+    let fname = match &parent {
+        Some(name) => {
+            function(ctx, NativeFunction::from_copy_closure_with_captures(|_, _, name: &JsString, _| Ok(name.clone().into()), name.clone()))
+        }
+        None => getter!(ctx, n, |f, _c| s(&f.name)),
+    };
+    let flags = (n.clone(), parent);
     let readonly_get = getter!(ctx, n, |f, _c| JsValue::from(f.readonly));
     let readonly_set = {
-        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        fn set(_: &JsValue, args: &[JsValue], name: &FlagTarget, c: &mut Context) -> JsResult<JsValue> {
             let on = arg(args, 0).to_boolean();
-            write(c, name, |f| f.readonly = on)?;
+            write_flag(c, name, |f| f.readonly = on)?;
             Ok(JsValue::undefined())
         }
-        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, flags.clone()))
     };
     let required_get = getter!(ctx, n, |f, _c| JsValue::from(f.required));
     let required_set = {
-        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        fn set(_: &JsValue, args: &[JsValue], name: &FlagTarget, c: &mut Context) -> JsResult<JsValue> {
             let on = arg(args, 0).to_boolean();
-            write(c, name, |f| f.required = on)?;
+            write_flag(c, name, |f| f.required = on)?;
             Ok(JsValue::undefined())
         }
-        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, flags.clone()))
     };
     let display_get = getter!(ctx, n, |f, _c| JsValue::from(f.display));
     let display_set = {
-        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        fn set(_: &JsValue, args: &[JsValue], name: &FlagTarget, c: &mut Context) -> JsResult<JsValue> {
             let d = arg(args, 0).to_number(c)? as i32;
-            write(c, name, |f| f.display = d.clamp(0, 3))?;
+            write_flag(c, name, |f| f.display = d.clamp(0, 3))?;
             Ok(JsValue::undefined())
         }
-        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, flags.clone()))
     };
     let hidden_get = getter!(ctx, n, |f, _c| JsValue::from(f.display == DISPLAY_HIDDEN));
     let hidden_set = {
-        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        fn set(_: &JsValue, args: &[JsValue], name: &FlagTarget, c: &mut Context) -> JsResult<JsValue> {
             let on = arg(args, 0).to_boolean();
-            write(c, name, |f| f.display = if on { DISPLAY_HIDDEN } else { DISPLAY_VISIBLE })?;
+            write_flag(c, name, |f| f.display = if on { DISPLAY_HIDDEN } else { DISPLAY_VISIBLE })?;
             Ok(JsValue::undefined())
         }
-        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, flags.clone()))
     };
     let num_items = getter!(ctx, n, |f, _c| JsValue::from(f.options.len() as f64));
     let char_limit = getter!(ctx, n, |f, _c| JsValue::from(f.char_limit.unwrap_or(0) as f64));
@@ -425,10 +454,9 @@ pub(crate) fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
     if exists {
         return Ok(field_object(ctx, &name).into());
     }
-    // A parent name (e.g. "total" for "total.0"): its first kid stands in, as for groups.
     let prefix = format!("{name}.");
-    let kid = host(ctx)?.borrow().fields.iter().find(|f| f.name.starts_with(&prefix)).map(|f| f.name.clone());
-    Ok(kid.map_or(JsValue::null(), |k| field_object(ctx, &k).into()))
+    let kid = host(ctx)?.borrow().fields.iter().find(|f| f.name.starts_with(&prefix)).map(|f| (f.name.clone(), f.object_id, f.instance_id));
+    Ok(kid.map_or(JsValue::null(), |(child, id, token)| field_object_new(ctx, &child, id, token, Some(JsString::from(name.as_str()))).into()))
 }
 
 pub(crate) fn get_nth_field_name(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

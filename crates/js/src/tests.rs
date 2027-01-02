@@ -213,6 +213,29 @@ fn keystroke_scripts_see_the_change() {
 }
 
 #[test]
+fn parent_field_flags_reach_nested_children_without_matching_prefixes() {
+    let fields = ["Row.a", "Row.inner.b", "Row2.c", "Row.a.extra"].map(|n| FieldState::new(n, FieldType::Text, vec![]));
+    let out = run(
+        r#"var group = getField("Row");
+        group.display = display.hidden;
+        group.readonly = true;
+        group.required = true;
+        getField("Row.a").hidden = false;
+        [group.name, getField("Row.inner.b").hidden, getField("Row.a.extra").hidden, getField("Row2.c").readonly].join("|")"#,
+        &Event::doc("Open"),
+        &doc(),
+        &fields,
+        &[],
+        Limits::default(),
+    );
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("Row|true|true|false"));
+    assert_eq!(out.changed.len(), 3);
+    assert!(out.changed.iter().all(|f| f.required && f.readonly && f.name.starts_with("Row.")));
+    assert_eq!(out.changed.iter().find(|f| f.name == "Row.a").unwrap().display, DISPLAY_VISIBLE);
+}
+
+#[test]
 fn scripts_change_other_fields_and_their_properties() {
     let o = go(
         "var t = getField('total'); t.value = 99; t.readonly = true; t.display = display.hidden; \
