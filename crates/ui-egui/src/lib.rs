@@ -821,6 +821,10 @@ pub struct PdfCraftApp {
     /// Bookmarks copied or cut in the Bookmarks panel, with their subtrees, ready to paste into
     /// any document. Destinations are page indices.
     pub bookmark_clipboard: Option<Vec<pdfcraft_engine::OutlineNode>>,
+    /// The attachment copied or cut in the Attachments panel, ready to paste into any open document.
+    pub(crate) attachment_clipboard: Option<editing::attachment_clip::AttachmentClipboard>,
+    /// The Attachments list's keyboard owner and selected row, as the panel last drew it.
+    pub(crate) attachments_keys: Option<editing::attachment_clip::AttachmentsKeys>,
     /// Word Count's options, kept between showings.
     pub(crate) word_count_options: word_count_ui::WordCountOptions,
     pub printer_marks_draft: printer_marks_ui::PrinterMarksDraft,

@@ -16,6 +16,8 @@ pub(crate) struct PanelResult {
     pub field_properties: Option<(String, usize)>,
     /// An attachment and whether to open it instead of saving it.
     pub attachment: Option<(usize, bool)>,
+    /// A copy, cut or paste of an attachment.
+    pub attachment_clip: Option<crate::editing::attachment_clip::AttachmentClipAction>,
     /// A layer and its new visibility.
     pub layer: Option<(usize, bool)>,
     /// A command to run, by id.
@@ -154,6 +156,9 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
     }
     if let Some((ai, open)) = result.attachment {
         app.attachment_action(ui.ctx(), id, ai, open);
+    }
+    if let Some(action) = result.attachment_clip {
+        app.attachment_clip_action(ui.ctx(), id, action);
     }
     if let Some((layer, visible)) = result.layer
         && app.session.set_layer_visible(id, layer, visible)

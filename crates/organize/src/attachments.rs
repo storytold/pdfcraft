@@ -34,19 +34,7 @@ pub fn add_attachment(
     }
     let mut all = entries(doc);
     let taken: Vec<String> = all.iter().map(|(k, _)| PdfString::literal(k.clone()).to_text()).collect();
-    let mut key = name.clone();
-    let mut n = 2;
-    while taken.contains(&key) {
-        // The Attachments panel offers Open only when the displayed name ends in .pdf.
-        key = match name.rsplit_once('.') {
-            Some((stem, ext)) if ext.eq_ignore_ascii_case("pdf") => {
-                let space = if stem.is_empty() { "" } else { " " };
-                format!("{stem}{space}({n}).{ext}")
-            }
-            _ => format!("{name} ({n})"),
-        };
-        n += 1;
-    }
+    let key = free_attachment_key(&taken, &name);
 
     let mut params = Dict::new();
     params.set(b"Size".to_vec(), Object::Int(bytes.len() as i64));
@@ -171,6 +159,26 @@ fn clear_embedded_files(doc: &mut Document) -> Result<(), OrganizeError> {
 
 /// The last path component of `name`, trimmed: a dragged-in path or a folder part never becomes
 /// the attachment's name.
+/// The key [`add_attachment`] gives a file called `name` when `taken` are the keys already in the
+/// tree: the file name, made unique with " (2)", " (3)"…
+pub fn free_attachment_key(taken: &[String], name: &str) -> String {
+    let name = file_name(name);
+    let mut key = name.clone();
+    let mut n = 2;
+    while taken.contains(&key) {
+        // The Attachments panel offers Open only when the displayed name ends in .pdf.
+        key = match name.rsplit_once('.') {
+            Some((stem, ext)) if ext.eq_ignore_ascii_case("pdf") => {
+                let space = if stem.is_empty() { "" } else { " " };
+                format!("{stem}{space}({n}).{ext}")
+            }
+            _ => format!("{name} ({n})"),
+        };
+        n += 1;
+    }
+    key
+}
+
 fn file_name(name: &str) -> String {
     name.rsplit(['/', '\\']).next().unwrap_or(name).trim().to_string()
 }

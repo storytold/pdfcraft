@@ -543,6 +543,8 @@ impl PdfCraftApp {
             agent_input: None,
             retired_agent_command_guard: None,
             bookmark_clipboard: None,
+            attachment_clipboard: None,
+            attachments_keys: None,
             word_count_options: Default::default(),
             printer_marks_draft: Default::default(),
             convert_colours_draft: Default::default(),

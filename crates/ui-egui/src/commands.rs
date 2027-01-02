@@ -104,6 +104,12 @@ impl PdfCraftApp {
             self.offer_clip_content(pasted);
         }
         let id = fired.command.id.as_str();
+        // With the Attachments list focused, Copy, Cut and Paste are the attachment clipboard's, ahead of the
+        // pasted content and the page and Organize meanings of the same keys. Through `execute`, which guards it.
+        if matches!(id, "edit.copy" | crate::menus::CUT | crate::menus::PASTE) && self.attachment_command(ctx, id).is_some() {
+            self.execute(ctx, id);
+            return;
+        }
         // A Save shortcut pressed on one frame fires at the start of the next frame; if another
         // document became active meanwhile, the shortcut belongs to the first document, not the new one.
         if fired.source == craft::ui::runtime::commands::FireSource::Key
@@ -178,8 +184,11 @@ impl PdfCraftApp {
     /// Answers a key press whose command only the app's own state disabled: the user is told
     /// why, as a menu row's disabled reason says. Previous and next view stay silent when there
     /// is no view to visit, as the page view's own keys are.
-    pub(crate) fn run_declined(&mut self, fired: &Fired) {
+    pub(crate) fn run_declined(&mut self, ctx: &egui::Context, fired: &Fired) {
         let id = fired.command.id.as_str();
+        if self.declined_attachment_key(ctx, id) {
+            return;
+        }
         if matches!(id, "view.previous_view" | "view.next_view") {
             return;
         }
@@ -480,9 +489,23 @@ impl PdfCraftApp {
         }
     }
 
+    /// Runs Copy, Cut or Paste (`id`) as the attachment clipboard's when the Attachments list has the keyboard.
+    /// `false` when it doesn't, and the command is the page's.
+    fn run_attachment_clip(&mut self, ctx: &egui::Context, id: &str) -> bool {
+        if !matches!(id, "edit.copy" | crate::menus::CUT | crate::menus::PASTE) {
+            return false;
+        }
+        let (Some(action), Some((_, doc))) = (self.attachment_command(ctx, id), self.active_ids()) else { return false };
+        self.attachment_clip_action(ctx, doc, action);
+        true
+    }
+
     fn execute_unguarded(&mut self, ctx: &egui::Context, id: &str) -> bool {
         // Paste is the framework's clipboard command, not a registered one: the pages take what
         // the clipboard holds (objects, a picture or comment text).
+        if self.run_attachment_clip(ctx, id) {
+            return true;
+        }
         if id == crate::menus::PASTE {
             let Some(i) = self.active.filter(|&i| i < self.views.len()) else { return false };
             if self.views[i].session.forms.focus.is_some() {
