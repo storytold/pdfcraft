@@ -11196,6 +11196,30 @@ fn hostile_xfa_scripts_cannot_hang_or_bloat_the_document() {
 }
 
 #[test]
+fn xfa_row_index_changes_run_before_calculation_and_undo_with_the_click() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            r#"<subform name="row" layout="row">"#,
+            r#"<subform name="row" layout="row">
+            <event activity="indexChange"><script contentType="application/x-javascript">
+            console.println("row" + this.index); this.amount.rawValue = this.index + 1;
+            </script></event>"#,
+        )
+        .replace("table._row.addInstance(1);", "table._row.setInstances(3);")
+        .replace("table._row.removeInstance(table._row.count - 1);", "table._row.removeInstance(0);");
+    let mut s = Session::new();
+    let id = s.open("indices.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    let added = s.run_javascript(id, "", Some("addRow")).unwrap();
+    assert_eq!(added.console, ["row1", "row2"], "{added:?}");
+    assert_eq!(field_text(&s, id, "grand"), "5");
+    let removed = s.run_javascript(id, "", Some("removeRow")).unwrap();
+    assert_eq!(removed.console, ["row0", "row1"], "{removed:?}");
+    assert_eq!(field_text(&s, id, "grand"), "3");
+    s.undo(id).unwrap();
+    assert_eq!(field_text(&s, id, "grand"), "5");
+}
+
+#[test]
 fn xfa_focus_follows_the_surviving_row_after_removal() {
     let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
         r#"if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }"#,
