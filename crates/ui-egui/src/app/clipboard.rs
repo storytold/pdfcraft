@@ -108,7 +108,11 @@ impl PdfCraftApp {
     /// Writes `text` to the clipboard; says why when it can't. Silent when automation's input is
     /// fenced off from the user's clipboard.
     pub(crate) fn put_text(&mut self, text: &str) -> bool {
-        self.put_flavors(&[Flavor::text(text)])
+        self.write_text(text).is_some()
+    }
+
+    fn write_text(&mut self, text: &str) -> Option<Written> {
+        self.write_flavors(&[Flavor::text(text)])
     }
 
     /// Only a write that reached the system clipboard replaces the remembered comment copy.
@@ -133,9 +137,13 @@ impl PdfCraftApp {
 
     /// Writes `flavors` as one copy; says why when it can't.
     pub(super) fn put_flavors(&mut self, flavors: &[Flavor]) -> bool {
+        self.write_flavors(flavors).is_some()
+    }
+
+    fn write_flavors(&mut self, flavors: &[Flavor]) -> Option<Written> {
         let written = self.clipboard.write(flavors);
         match self.wrote_to_clipboard(written) {
-            Ok(_) => true,
+            Ok(written) => Some(written),
             Err(e) => {
                 let why = match e.text() {
                     Some(text) => crate::i18n::platform_text(text),
@@ -143,8 +151,18 @@ impl PdfCraftApp {
                     None => crate::i18n::fmt(&crate::i18n::platform_text(CLIPBOARD_FAILED), &[("error", &e.to_string())]),
                 };
                 self.notify(why);
-                false
+                None
             }
+        }
+    }
+
+    /// A note or marked-text write supersedes pending text only when it actually lands.
+    fn put_text_superseding(&mut self, text: &str) -> bool {
+        if matches!(self.write_text(text), Some(Written::Written)) {
+            self.cancel_text_copies();
+            true
+        } else {
+            false
         }
     }
 

@@ -801,21 +801,26 @@ fn fox_pdf(annots: &[&str]) -> Vec<u8> {
 
 /// [`fox_pdf`] with `body` as the first two pages' content.
 fn fox_pdf_of(body: &str, annots: &[&str]) -> Vec<u8> {
-    fox_pdf_with(body, annots, false)
+    fox_pdf_with(body, annots, false, false)
 }
 
 /// [`fox_pdf`] whose first page has a second content stream that ends before its data does, so its text layer comes
 /// back cut short.
 fn fox_cut_pdf(annots: &[&str]) -> Vec<u8> {
-    fox_pdf_with("BT /F1 14 Tf 20 150 Td (fox) Tj ET", annots, true)
+    fox_pdf_with("BT /F1 14 Tf 20 150 Td (fox) Tj ET", annots, true, false)
 }
 
-fn fox_pdf_with(body: &str, annots: &[&str], cut: bool) -> Vec<u8> {
+fn fox_pdf_with(body: &str, annots: &[&str], cut: bool, layered: bool) -> Vec<u8> {
+    let layer = 8 + annots.len() + usize::from(cut);
+    let properties = if layered { format!("/Properties << /Layer {layer} 0 R >>") } else { String::new() };
+    let oc = if layered { format!("/OCProperties << /OCGs [{layer} 0 R] /D << /Order [{layer} 0 R] >> >>") } else { String::new() };
     let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
-    let page = |contents: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] {contents}/Resources << /Font << /F1 7 0 R >> >> >>");
+    let page = |contents: &str| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] {contents}/Resources << /Font << /F1 7 0 R >> {properties} >> >>")
+    };
     let refs: String = (0..annots.len()).map(|k| format!("{} 0 R ", 8 + k)).collect();
     let mut objects = vec![
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Catalog /Pages 2 0 R {oc} >>"),
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_string(),
         page(&{
             let contents = if cut { format!("/Contents [6 0 R {} 0 R] ", 8 + annots.len()) } else { "/Contents 6 0 R ".to_string() };
@@ -829,6 +834,9 @@ fn fox_pdf_with(body: &str, annots: &[&str], cut: bool) -> Vec<u8> {
     objects.extend(annots.iter().map(|a| format!("<< /Type /Annot /F 4 /C [1 1 0] {a} >>")));
     if cut {
         objects.push("<< /Length 4 /Filter /FlateDecode >>\nstream\nabcd\nendstream".to_string());
+    }
+    if layered {
+        objects.push("<< /Type /OCG /Name (Fox layer) >>".to_string());
     }
     let mut bytes = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -1061,6 +1069,83 @@ fn a_later_copy_replaces_marked_text_still_being_read() {
     assert_eq!(copied.lock().unwrap().as_slice(), ["Note"]);
 }
 
+/// Refusing a cached blank mark or a missing annotation does not discard the accepted document copy.
+#[test]
+fn refused_mark_does_not_cancel_pending_document_copy() {
+    for index in [0, 999] {
+        let (mut app, copied) = web_copy_app_of(fox_pdf(&[BLANK_MARK]));
+        app.views[0].want_text(&app.session, &[0], &[], true);
+        app.views[0].session.all_text = true;
+        assert!(app.execute(&egui::Context::default(), "edit.copy"));
+        assert!(copied.lock().unwrap().is_empty(), "the document copy is queued");
+        app.copy_comment_text(0, 0, index);
+        drain_passes(&mut app);
+        assert_eq!(copied.lock().unwrap().as_slice(), ["fox\nfox"], "refused mark index {index}");
+    }
+}
+
+/// A note whose new write fails must not cancel an older accepted copy.
+#[test]
+fn failed_mark_note_does_not_cancel_pending_document_copy() {
+    use craft::platform::clipboard::{Clipboard, ClipboardError, EventClipboard, TEXT};
+    let (mut app, copied) = web_copy_app_of(fox_pdf(&[NOTE]));
+    let record = copied.clone();
+    app.clipboard = Clipboard::new(EventClipboard::new(
+        || 0,
+        move |flavors| {
+            let text = flavors.iter().find(|f| f.mime == TEXT).map(|f| String::from_utf8_lossy(&f.data).into_owned());
+            if text.as_deref() == Some("Note") {
+                return Err(ClipboardError::Unavailable);
+            }
+            record.lock().unwrap().extend(text);
+            Ok(0)
+        },
+    ));
+    app.views[0].session.all_text = true;
+    assert!(app.execute(&egui::Context::default(), "edit.copy"));
+    app.copy_comment_text(0, 0, 0);
+    drain_passes(&mut app);
+    assert_eq!(copied.lock().unwrap().as_slice(), ["fox\nfox"]);
+}
+
+/// A fenced note write is not a newer clipboard copy.
+#[test]
+fn fenced_mark_note_does_not_cancel_pending_document_copy() {
+    let (mut app, copied) = web_copy_app_of(fox_pdf(&[NOTE]));
+    app.views[0].session.all_text = true;
+    assert!(app.execute(&egui::Context::default(), "edit.copy"));
+    app.clipboard.set_synthetic(true);
+    app.copy_comment_text(0, 0, 0);
+    app.clipboard.set_synthetic(false);
+    assert!(copied.lock().unwrap().is_empty(), "the note was fenced");
+    drain_passes(&mut app);
+    assert_eq!(copied.lock().unwrap().as_slice(), ["fox\nfox"]);
+}
+
+/// A mark's text must not depend on whether the page was already read; keep current layer visibility.
+#[test]
+fn marked_copy_uses_current_layer_visibility_on_unread_pages() {
+    for visible in [false, true] {
+        for read_first in [false, true] {
+            let bytes = fox_pdf_with("/OC /Layer BDC BT /F1 14 Tf 20 150 Td (fox) Tj ET EMC", &[FOX_MARK], false, true);
+            let (mut app, copied) = web_copy_app_of(bytes);
+            let id = app.views[0].id;
+            if !visible {
+                assert!(app.session.set_layer_visible(id, 0, false), "the fixture's layer toggles");
+            }
+            if read_first {
+                app.views[0].want_text(&app.session, &[0], &[], true);
+                assert!(app.views[0].has_page_text(0));
+            }
+            app.copy_comment_text(0, 0, 0);
+            drain_passes(&mut app);
+            let text = copied.lock().unwrap();
+            let expected: &[&str] = if visible { &["fox"] } else { &[] };
+            assert_eq!(text.as_slice(), expected, "visible {visible}, read first {read_first}");
+        }
+    }
+}
+
 /// A mark over no text or only blank glyphs, copied from a page read already or one read in the background, leaves
 /// the clipboard as it was and says why.
 #[test]
@@ -1102,10 +1187,11 @@ fn a_background_read_that_is_refused_ends_in_its_reason() {
         Some(CopyStep::Marked(read)) => read,
         _ => panic!("a mark's copy ends in its text or reason"),
     };
-    assert_eq!(run(DocumentCopyJob::of_mark(view, doc, mark(a.quads.clone()))), Ok("fox".to_string()));
-    assert_eq!(run(DocumentCopyJob::of_mark(view, doc, mark(a.quads.clone())).without_file()), Err(CopyText::Unreadable));
+    let config = app.session.render_config(view.id).unwrap();
+    assert_eq!(run(DocumentCopyJob::of_mark(view, doc, mark(a.quads.clone()), config.clone())), Ok("fox".to_string()));
+    assert_eq!(run(DocumentCopyJob::of_mark(view, doc, mark(a.quads.clone()), config.clone()).without_file()), Err(CopyText::Unreadable));
     let many = pdfcraft_render::MAX_MARK_WORK / 3 + 1;
-    assert_eq!(run(DocumentCopyJob::of_mark(view, doc, mark(vec![a.quads[0]; many]))), Err(CopyText::TooLarge));
+    assert_eq!(run(DocumentCopyJob::of_mark(view, doc, mark(vec![a.quads[0]; many]), config)), Err(CopyText::TooLarge));
 }
 
 /// A mark on a page whose text was cut short copies nothing and says the page could not be read, whether the page's
@@ -1140,7 +1226,7 @@ fn a_background_read_of_a_page_cut_short_ends_in_its_reason() {
         let (view, doc) = (&app.views[0], app.session.get(app.views[0].id).unwrap());
         let a = doc.info.annotations.iter().find(|a| a.subtype == "Highlight").unwrap();
         let mark = crate::app::Mark { page: 0, info: doc.info.pages[0].clone(), quads: a.quads.clone() };
-        let job = DocumentCopyJob::of_mark(view, doc, mark);
+        let job = DocumentCopyJob::of_mark(view, doc, mark, app.session.render_config(view.id).unwrap());
         let Some(CopyStep::Marked(read)) = job.run(&craft::host::queue::Cancel::new(), usize::MAX) else {
             panic!("a mark's copy ends in its text or reason")
         };
