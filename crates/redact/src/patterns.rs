@@ -796,8 +796,17 @@ fn take_country_code_above(text: &[char], joined: &[char], found: &mut [Range<us
     }
 }
 
-/// Cards of some makes can have 19 digits. Where the 16 at the end of a line are a valid number by
-/// chance, the match takes the three of the next line too.
+/// How the numbers of Maestro cards begin: they can have any length up to 19 digits.
+const MAESTRO: [&str; 5] = ["50", "56", "57", "58", "6"];
+
+/// Whether `digits` begins as a Mastercard number, which always has 16 digits: 51 to 55, or 2221 to 2720.
+fn is_mastercard(digits: &str) -> bool {
+    let start: u32 = digits.get(..4).and_then(|d| d.parse().ok()).unwrap_or(0);
+    (5100..5600).contains(&start) || (2221..=2720).contains(&start)
+}
+
+/// Cards of most makes can have 19 digits. Where the 16 at the end of a line are a valid number by
+/// chance, the match takes those of the next line too.
 fn lengthen_cards(text: &[char], joined: &[char], found: &mut [Range<usize>]) {
     let all = marked(text.len(), found.iter().cloned());
     let folded = fold_numbers(joined);
@@ -805,8 +814,12 @@ fn lengthen_cards(text: &[char], joined: &[char], found: &mut [Range<usize>]) {
         let Some(len) = credit_card(&folded, r.start) else { continue };
         let long = r.start..r.start + len;
         let digits: String = folded.get(long.clone()).unwrap_or_default().iter().filter(|c| c.is_ascii_digit()).collect();
-        let make = ["4", "6", "35"].iter().any(|make| digits.starts_with(make));
-        if long.end > r.end && digits.len() == 19 && make && !any_marked(&all, &(r.end..long.end)) {
+        let fits = match digits.len() {
+            17 | 18 => MAESTRO.iter().any(|make| digits.starts_with(make)),
+            19 => !is_mastercard(&digits),
+            _ => false,
+        };
+        if long.end > r.end && fits && !any_marked(&all, &(r.end..long.end)) {
             *r = long;
         }
     }
@@ -1099,6 +1112,10 @@ mod tests {
             (Pattern::Phone, "tel. +33 (0)\n2 99 12 34 56", vec!["+33 (0)\n2 99 12 34 56"]),
             (Pattern::Phone, "tel \u{FF10}\u{FF10}33 2 99 12 34\n56", vec!["\u{FF10}\u{FF10}33 2 99 12 34\n56"]),
             (Pattern::CreditCard, "4111 1111 1111 1111\n003", vec!["4111 1111 1111 1111\n003"]),
+            (Pattern::CreditCard, "5018 1234 5678 9014\n001", vec!["5018 1234 5678 9014\n001"]),
+            (Pattern::CreditCard, "2200 1234 5678 9019\n007", vec!["2200 1234 5678 9019\n007"]),
+            (Pattern::CreditCard, "5767 1234 5678 9017\n18", vec!["5767 1234 5678 9017\n18"]),
+            (Pattern::CreditCard, "5555 1234 5678 9013\n004", vec!["5555 1234 5678 9013"]),
             (Pattern::CreditCard, "4111 1111\n1111 1111", vec!["4111 1111\n1111 1111"]),
             (Pattern::CreditCard, "5500 0000 0000 0004\n4111 1111\n1111 1111", vec!["5500 0000 0000 0004", "4111 1111\n1111 1111"]),
             (Pattern::Iban, "FR76 3000 6000\n0112 3456 7890 189", vec!["FR76 3000 6000\n0112 3456 7890 189"]),

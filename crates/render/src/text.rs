@@ -187,7 +187,7 @@ impl PageText {
     }
 
     /// Glyph ranges of the matches a character matcher finds in the page text (words and lines
-    /// separated by one space, original case). Used for pattern search (Search & Redact).
+    /// separated by one space, original case). Pattern search uses [`Self::find_with_breaks`].
     pub fn find_with(&self, matcher: impl Fn(&[char]) -> Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
         self.find_separated(false, matcher)
     }
