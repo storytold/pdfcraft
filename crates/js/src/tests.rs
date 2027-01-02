@@ -230,6 +230,22 @@ fn scripts_change_other_fields_and_their_properties() {
 }
 
 #[test]
+fn unavailable_signature_calls_identify_the_field_method() {
+    let fields = [FieldState::new("sign", FieldType::Signature, vec![])];
+    let invoke = |script: &str| run(script, &Event::field("Mouse Up", "sign", ""), &doc(), &fields, &[], Limits::default());
+    for name in ["signatureSign", "signatureValidate", "signatureInfo", "signatureGetModifications", "signatureSetSeedValue", "setLock"] {
+        let call = format!("event.target.{name}()");
+        let caught = invoke(&format!("try {{ {call} }} catch (e) {{ e.name + '|' + e.message }}"));
+        assert_eq!(caught.error, None);
+        let result = caught.result.as_deref().unwrap_or_default();
+        assert!(result.starts_with("NotSupportedError|") && result.contains(&format!("Field.{name}")), "{result}");
+        assert!(caught.changed.is_empty() && caught.requests.is_empty());
+    }
+    let uncaught = invoke("getField('sign').signatureValidate()");
+    assert!(uncaught.error.as_deref().is_some_and(|e| e.contains("Field.signatureValidate")), "{uncaught:?}");
+}
+
+#[test]
 /// Normal captions read/write correctly; unsupported faces cannot partially mutate a button.
 fn push_button_caption_methods_read_write_and_reject_other_faces() {
     let mut button = FieldState::new("go", FieldType::Button, vec![]);

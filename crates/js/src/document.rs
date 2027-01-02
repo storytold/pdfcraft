@@ -373,7 +373,19 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     // Keep this back-reference non-enumerable so JSON.stringify(field) does not
     // recurse through its document. See the Acrobat API Reference, Field.doc.
     let document = ctx.global_object();
-    ObjectInitializer::new(ctx)
+    let mut field = ObjectInitializer::new(ctx);
+    // Keep unavailable signature operations distinguishable from a failed
+    // signature check. A script can catch this error and choose its fallback.
+    for name in ["signatureSign", "signatureValidate", "signatureInfo", "signatureGetModifications", "signatureSetSeedValue", "setLock"] {
+        let unsupported = NativeFunction::from_copy_closure(move |_, _, ctx| {
+            let message = format!("PdfCraft does not support Field.{name}");
+            let err = super::JsNativeError::error().with_message(message).into_opaque(ctx);
+            err.create_data_property_or_throw(js_string!("name"), js_string!("NotSupportedError"), ctx)?;
+            Err(super::JsError::from_opaque(err.into()))
+        });
+        field.function(unsupported, JsString::from(name), 0);
+    }
+    field
         .property(js_string!("doc"), document, Attribute::READONLY)
         .accessor(js_string!("value"), Some(value_get), Some(value_set), rw)
         .accessor(js_string!("valueAsString"), Some(as_string), None, rw)
