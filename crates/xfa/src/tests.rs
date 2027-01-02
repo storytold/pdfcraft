@@ -1516,6 +1516,19 @@ fn rich_paragraph_breaks_skip_columns_and_coalesce_at_a_shared_boundary() {
 }
 
 #[test]
+fn rich_paragraph_breaks_warn_where_they_are_not_applied() {
+    let body = r#"First</p><p style="page-break-before:always">Second"#;
+    let warned = |xml: &str| layout_xml(xml).unwrap().warnings.iter().any(|w| w.contains("forced page break between paragraphs"));
+    let supported = rich_draw_form("2in", body);
+    assert!(!warned(&supported));
+    assert!(!warned(&rich_draw_form("2in", "First</p><p>Second")));
+    // A fixed height, a rotation and a horizontal flow keep the text together.
+    assert!(warned(&supported.replace("w=\"2in\"", "w=\"2in\" h=\"1in\"")));
+    assert!(warned(&supported.replace("w=\"2in\"", "w=\"2in\" rotate=\"90\"")));
+    assert!(warned(&supported.replace("layout=\"tb\"", "layout=\"lr-tb\"")));
+}
+
+#[test]
 fn rich_text_spaceruns_keep_each_space_and_wrap_like_ordinary_spaces() {
     let lines = |width, body| {
         let form = layout_xml(&rich_draw_form(width, body)).unwrap();
