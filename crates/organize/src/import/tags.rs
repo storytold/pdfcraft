@@ -37,6 +37,13 @@
 //!   `/UserProperties true` when any source said so. No tree is written when no source brought an
 //!   element.
 //!
+//! Extract Pages and Split carry one source's tree the same way into each part ([`Tags::single`]):
+//! its top-level elements stay directly under the new tree root, with no `Document` element
+//! added, so a part's tree is the source's, cut down to the elements with content on its pages.
+//! Split makes many parts of one source, so it first reads which pages each element's content is
+//! on ([`PageIndex`]), once, and each part's walk passes over the elements with nothing on its
+//! pages.
+//!
 //! A source without a structure tree adds untagged pages. A page listed twice is copied twice, but
 //! only its first copy is tagged. PDF/UA-2 is not claimed, though the tags and namespaces of such
 //! sources are carried: it needs a PDF 2.x file and structure destinations in the bookmarks and
@@ -57,6 +64,8 @@
 
 mod runs;
 
+use std::sync::Arc;
+
 use super::{Dict, Document, HashMap, HashSet, ObjRef, Object, OrganizeError};
 use crate::pdfx::UaId;
 use pdfcraft_cos::PdfString;
@@ -74,6 +83,158 @@ const MAX_NODES: usize = 1 << 22;
 const MAX_PARENT_SLOTS: usize = 1 << 22;
 /// How deep an element's other entries (attributes and the like) are copied.
 const MAX_VALUE_DEPTH: usize = 32;
+/// The most pages a [`PageIndex`] lists for one element: one spread wider is walked by every part.
+const MAX_INDEXED_PAGES: usize = 64;
+/// The most page entries a [`PageIndex`] holds in all, beyond which there is none.
+const MAX_INDEX_ENTRIES: usize = 1 << 23;
+
+/// Where an element's content is: on these source pages (sorted), or anywhere (not known).
+#[derive(Clone)]
+enum Reach {
+    Pages(Vec<ObjRef>),
+    Any,
+}
+
+impl Reach {
+    fn join(&mut self, other: &Reach) {
+        match (&mut *self, other) {
+            (Reach::Any, _) => {}
+            (_, Reach::Any) => *self = Reach::Any,
+            (Reach::Pages(mine), Reach::Pages(theirs)) => {
+                mine.extend_from_slice(theirs);
+                mine.sort_unstable();
+                mine.dedup();
+                if mine.len() > MAX_INDEXED_PAGES {
+                    *self = Reach::Any;
+                }
+            }
+        }
+    }
+
+    fn page(&mut self, page: ObjRef) {
+        self.join(&Reach::Pages(vec![page]));
+    }
+}
+
+/// The source pages each of a source's elements has content on (its own and its descendants'),
+/// read once for a Split, so a part's walk passes over the elements with nothing on its pages
+/// instead of reading the whole tree for every part. It only says "nothing here" of an element
+/// whose content it read in full: an element in a cycle, deeper than [`MAX_DEPTH`], spread over
+/// many pages, or naming an object it cannot place, reads as anywhere.
+pub(super) struct PageIndex {
+    reach: HashMap<ObjRef, Reach>,
+}
+
+/// Building a [`PageIndex`]: the elements read so far and those being read.
+struct IndexWalk<'a> {
+    src: &'a Document,
+    /// Annotation → the page that lists it.
+    annots: HashMap<ObjRef, ObjRef>,
+    reach: HashMap<ObjRef, Reach>,
+    open: HashSet<ObjRef>,
+    nodes: usize,
+    entries: usize,
+}
+
+impl PageIndex {
+    /// Read `src`'s structure tree; `None` when it has none or is beyond the index's budget
+    /// (then every part reads the whole tree, as Extract does).
+    pub(super) fn build(src: &Document) -> Option<PageIndex> {
+        let catalog = src.root().and_then(|r| src.get(r).as_dict().cloned())?;
+        let root = catalog.get(b"StructTreeRoot").map(|r| src.resolve(r)).and_then(|r| r.as_dict().cloned())?;
+        let mut annots = HashMap::new();
+        for page in crate::pages(src).ok()? {
+            let held = src.get(page.obj);
+            let Some(listed) = held.as_dict().and_then(|d| d.get(b"Annots")) else { continue };
+            for a in list(src, Some(listed)) {
+                if let Some(a) = a.as_ref() {
+                    annots.entry(a).or_insert(page.obj);
+                }
+            }
+        }
+        let mut walk = IndexWalk { src, annots, reach: HashMap::new(), open: HashSet::new(), nodes: 0, entries: 0 };
+        for kid in list(src, root.get(b"K")) {
+            walk.element(&kid, None, 0)?;
+        }
+        Some(PageIndex { reach: walk.reach })
+    }
+
+    /// Whether the element `r` has no content on any of `pages` (source page → copy).
+    fn misses(&self, r: ObjRef, pages: &HashMap<ObjRef, ObjRef>) -> bool {
+        match self.reach.get(&r) {
+            Some(Reach::Pages(on)) => !on.iter().any(|p| pages.contains_key(p)),
+            Some(Reach::Any) | None => false,
+        }
+    }
+}
+
+impl IndexWalk<'_> {
+    /// Where the element `kid` (with `pg` its inherited page) has content; `None` once the
+    /// budget is spent.
+    fn element(&mut self, kid: &Object, pg: Option<ObjRef>, depth: usize) -> Option<Reach> {
+        self.nodes = self.nodes.saturating_add(1);
+        if self.nodes > MAX_NODES || self.entries > MAX_INDEX_ENTRIES {
+            return None;
+        }
+        if depth >= MAX_DEPTH {
+            return Some(Reach::Any);
+        }
+        let r = kid.as_ref();
+        if let Some(r) = r {
+            if let Some(known) = self.reach.get(&r) {
+                return Some(known.clone());
+            }
+            if !self.open.insert(r) {
+                // A cycle: what it leads to is not read in full.
+                return Some(Reach::Any);
+            }
+        }
+        let resolved = self.src.resolve(kid);
+        let mut reach = Reach::Pages(Vec::new());
+        if let Some(d) = resolved.as_dict().filter(|d| d.contains(b"S")) {
+            let pg = d.get(b"Pg").and_then(Object::as_ref).or(pg);
+            for k in list(self.src, d.get(b"K")) {
+                // A marked-content ID, written as an integer or as a reference to one (ISO
+                // 32000-2 §7.3.10: any object may be indirect).
+                let held = self.src.resolve(&k);
+                if held.as_int().is_some() {
+                    if let Some(p) = pg {
+                        reach.page(p);
+                    }
+                    continue;
+                }
+                let item = held.as_dict().filter(|i| !i.contains(b"S"));
+                if let Some(i) = item.filter(|i| i.contains(b"Obj") || i.name(b"Type") == Some(b"OBJR")) {
+                    // An annotation is on the page that lists it. Another object (an image, a
+                    // form XObject) comes along with any copied page whose resources reach it,
+                    // and a part keeps the reference when its object came along and the page it
+                    // names, if any, was copied (`object_reference`): where it is reads as
+                    // anywhere.
+                    let obj = i.get(b"Obj").and_then(Object::as_ref);
+                    match obj.and_then(|o| self.annots.get(&o).copied()) {
+                        Some(p) => reach.page(p),
+                        None => reach = Reach::Any,
+                    }
+                } else if let Some(i) = item.filter(|i| i.contains(b"MCID") || i.name(b"Type") == Some(b"MCR")) {
+                    if let Some(p) = i.get(b"Pg").and_then(Object::as_ref).or(pg) {
+                        reach.page(p);
+                    }
+                } else {
+                    let child = self.element(&k, pg, depth.saturating_add(1))?;
+                    reach.join(&child);
+                }
+            }
+        }
+        if let Some(r) = r {
+            self.open.remove(&r);
+            if let Reach::Pages(p) = &reach {
+                self.entries = self.entries.saturating_add(p.len());
+            }
+            self.reach.insert(r, reach.clone());
+        }
+        Some(reach)
+    }
+}
 
 /// The structure trees of the sources added so far, and what the combined tree needs from them.
 #[derive(Default)]
@@ -125,6 +286,10 @@ pub(super) struct Tags {
     /// The copied namespaces of every source (each source's own copies), for the root's
     /// `/Namespaces`.
     namespaces: Vec<ObjRef>,
+    /// One source's elements go directly under the tree root, as they were (Extract / Split).
+    single: bool,
+    /// Where the source's elements have content, when Split read it beforehand.
+    index: Option<Arc<PageIndex>>,
 }
 
 /// Marked content of one page or form XObject: its IDs and their elements.
@@ -160,6 +325,8 @@ struct Walk<'a> {
     objr_seen: HashSet<ObjRef>,
     /// Entries read so far, against [`MAX_NODES`].
     nodes: usize,
+    /// Where the source's elements have content, when known beforehand (Split).
+    index: Option<&'a PageIndex>,
     /// Whether anything was left out other than content on pages not copied.
     cut: bool,
     /// The copied namespaces: the source root's `/Namespaces` and the elements' `/NS`, once each.
@@ -176,6 +343,13 @@ struct Walk<'a> {
 }
 
 impl Tags {
+    /// The tree of one source's pages (Extract Pages / Split): its top-level elements stay at the
+    /// top, under the new tree root, rather than going under a `Document` element of their own.
+    /// `index`: where the source's elements have content, read beforehand (Split).
+    pub(super) fn single(index: Option<Arc<PageIndex>>) -> Self {
+        Tags { single: true, index, ..Tags::default() }
+    }
+
     /// Carry `src`'s structure tree into `out`, after its pages were copied (`pages`: source page
     /// → copy; `objects`: source object → copy). `whole`: every page of `src` was copied.
     pub(super) fn add(
@@ -218,12 +392,17 @@ impl Tags {
             None => {
                 let d = out.add(Object::Null);
                 self.document = Some(d);
-                // No source's role map may give the new `Document` another meaning.
-                self.unmapped.insert(b"Document".to_vec());
+                // No source's role map may give the new `Document` another meaning. One source's
+                // tree (Extract / Split) gets none: its own `Document` keeps its own mapping.
+                if !self.single {
+                    self.unmapped.insert(b"Document".to_vec());
+                }
                 d
             }
         };
+        let index = self.index.clone();
         let mut walk = Walk::new(src, pages, objects, self.slots, whole);
+        walk.index = index.as_deref();
         let lang = catalog.get(b"Lang").and_then(|l| src.resolve(l).as_string().map(|s| s.bytes.clone())).filter(|l| !l.is_empty());
         // The document's language is the first tagged source's, when none before it lacked one:
         // otherwise it would be read into the source that has none. Any other language goes on the
@@ -245,7 +424,8 @@ impl Tags {
         for kid in list(src, root.get(b"K")) {
             if let Some(copy) = walk.element(out, &kid, document, None, 0, whole)? {
                 let held = out.get(copy).as_dict().cloned().unwrap_or_default();
-                if held.name(b"S") == Some(b"Document") && !standard_namespace(out, held.get(b"NS")) {
+                let single = self.single;
+                if !single && held.name(b"S") == Some(b"Document") && !standard_namespace(out, held.get(b"NS")) {
                     // `Part` means what it should only in a standard namespace: in another, the
                     // renamed element names something else.
                     self.ua = None;
@@ -254,7 +434,7 @@ impl Tags {
                     self.in_document_lang.push((copy, l.clone()));
                 }
                 out.update_dict(copy, |d| {
-                    if d.name(b"S") == Some(b"Document") {
+                    if !single && d.name(b"S") == Some(b"Document") {
                         d.set(b"S".to_vec(), Object::name("Part"));
                     }
                     if let Some(l) = &own_lang
@@ -388,31 +568,37 @@ impl Tags {
             self.ua = None;
             self.kids = runs::ordered(out, runs, self.kids, &self.spans, &mut self.parents)?;
         }
-        let root = out.add(Object::Null);
-        let mut element = Dict::new();
-        element.set(b"Type".to_vec(), Object::name("StructElem"));
-        element.set(b"S".to_vec(), Object::name("Document"));
-        element.set(b"P".to_vec(), Object::Ref(root));
-        element.set(b"K".to_vec(), Object::Array(self.kids));
         let mut namespaces = self.namespaces;
-        // With namespaces, the new `Document` is in the PDF 2.0 standard structure namespace: the
-        // sources' copy of it, or a new one.
-        if !namespaces.is_empty() {
-            let pdf2 = namespaces.iter().copied().find(|ns| namespace_name(out, *ns).as_deref() == Some(PDF2_NAMESPACE));
-            let pdf2 = match pdf2 {
-                Some(ns) => ns,
-                None => {
-                    let mut ns = Dict::new();
-                    ns.set(b"Type".to_vec(), Object::name("Namespace"));
-                    ns.set(b"NS".to_vec(), Object::String(PdfString { bytes: PDF2_NAMESPACE.to_vec(), hex: false }));
-                    let ns = out.add(Object::Dict(ns));
-                    namespaces.push(ns);
-                    ns
-                }
-            };
-            element.set(b"NS".to_vec(), Object::Ref(pdf2));
-        }
-        out.set(document, Object::Dict(element));
+        // One source's top-level elements name `document` as their parent: it is the root itself.
+        let (root, top) = if self.single {
+            (document, Object::Array(self.kids))
+        } else {
+            let root = out.add(Object::Null);
+            let mut element = Dict::new();
+            element.set(b"Type".to_vec(), Object::name("StructElem"));
+            element.set(b"S".to_vec(), Object::name("Document"));
+            element.set(b"P".to_vec(), Object::Ref(root));
+            element.set(b"K".to_vec(), Object::Array(self.kids));
+            // With namespaces, the new `Document` is in the PDF 2.0 standard structure namespace:
+            // the sources' copy of it, or a new one.
+            if !namespaces.is_empty() {
+                let pdf2 = namespaces.iter().copied().find(|ns| namespace_name(out, *ns).as_deref() == Some(PDF2_NAMESPACE));
+                let pdf2 = match pdf2 {
+                    Some(ns) => ns,
+                    None => {
+                        let mut ns = Dict::new();
+                        ns.set(b"Type".to_vec(), Object::name("Namespace"));
+                        ns.set(b"NS".to_vec(), Object::String(PdfString { bytes: PDF2_NAMESPACE.to_vec(), hex: false }));
+                        let ns = out.add(Object::Dict(ns));
+                        namespaces.push(ns);
+                        ns
+                    }
+                };
+                element.set(b"NS".to_vec(), Object::Ref(pdf2));
+            }
+            out.set(document, Object::Dict(element));
+            (root, Object::Ref(document))
+        };
         let next_key = self.parents.len();
         let mut nums = Vec::with_capacity(self.parents.len().saturating_mul(2));
         for (key, value) in self.parents {
@@ -424,7 +610,7 @@ impl Tags {
         let parent_tree = out.add(Object::Dict(parent_tree));
         let mut tree = Dict::new();
         tree.set(b"Type".to_vec(), Object::name("StructTreeRoot"));
-        tree.set(b"K".to_vec(), Object::Ref(document));
+        tree.set(b"K".to_vec(), top);
         tree.set(b"ParentTree".to_vec(), Object::Ref(parent_tree));
         tree.set(b"ParentTreeNextKey".to_vec(), Object::Int(i64::try_from(next_key).unwrap_or(i64::MAX)));
         if !self.role_map.is_empty() {
@@ -502,6 +688,7 @@ impl<'a> Walk<'a> {
             objr_seen: HashSet::new(),
             objrs: Vec::new(),
             nodes: 0,
+            index: None,
             cut: false,
             namespaces: Vec::new(),
             namespace_seen: HashSet::new(),
@@ -614,6 +801,13 @@ impl Walk<'_> {
     ) -> Result<Option<ObjRef>, OrganizeError> {
         if depth >= MAX_DEPTH {
             self.cut = true;
+            return Ok(None);
+        }
+        // Nothing of it on these pages: what the walk would read and then leave out.
+        if !whole
+            && let (Some(index), Some(r)) = (self.index, kid.as_ref())
+            && index.misses(r, self.pages)
+        {
             return Ok(None);
         }
         if !self.spend() {
@@ -1480,5 +1674,49 @@ mod tests {
         let renamed = tags.class_map.len() - classes;
         let read = (classes - renamed) * LONG;
         assert!(read > 0 && read <= MAX_COMPARED, "{read} values read for {classes} classes");
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    /// A classic-xref PDF from object bodies (object i+1 = `bodies[i]`).
+    fn doc(bodies: &[&str]) -> Document {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, b) in bodies.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{b}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", bodies.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", bodies.len() + 1).as_bytes());
+        Document::open(std::sync::Arc::new(out)).expect("opens")
+    }
+
+    /// Review on #7333: a marked-content ID written as a reference to an integer (`/K [7 0 R]`,
+    /// object 7 being `0`) is content on the element's page, as a direct one is. The index read it
+    /// as an element with nothing in it, and said the paragraph had no content on page 2, so a
+    /// part's walk would pass it over once the walk itself reads such IDs.
+    #[test]
+    fn an_indirect_marked_content_id_places_its_element_on_its_page() {
+        let src = doc(&[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /StructParents 0 >>",
+            "<< /Type /StructTreeRoot /K 6 0 R >>",
+            "<< /Type /StructElem /S /P /P 5 0 R /Pg 4 0 R /K [7 0 R] >>",
+            "0",
+        ]);
+        let index = PageIndex::build(&src).expect("an index");
+        let r = |n| ObjRef::new(n, 0);
+        let on = |page: u32| HashMap::from([(r(page), r(page))]);
+        assert!(!index.misses(r(6), &on(4)), "the paragraph has content on page 2");
+        assert!(index.misses(r(6), &on(3)), "and none on page 1");
     }
 }

@@ -1256,3 +1256,5 @@ fn combine_reads_the_pdfua_declaration_by_its_namespace() {
     let xmp = ua_claim(&combine(&[("a", &two)]).unwrap()).expect("a PDF/UA-1 claim");
     assert!(xmp.contains("<pdfuaid:rev>2014</pdfuaid:rev>"), "{xmp}");
 }
+
+mod split_tags;

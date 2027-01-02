@@ -392,7 +392,9 @@ impl Automation {
     /// file: once pages are deleted, the next ones have their numbers, and the file is their only copy.
     fn extract_separate(&self, id: pdfcraft_engine::DocId, pages: &[usize], out_dir: &str, stem: &str, keep_existing: bool) -> Result<Vec<String>> {
         let Some(&first) = pages.first() else { return Ok(Vec::new()) };
-        let mut first_bytes = Some(self.session.extract(id, &[first]).map_err(failed)?);
+        // The document's tags are read once for all the pages.
+        let extractor = self.session.page_extractor(id).map_err(failed)?;
+        let mut first_bytes = Some(extractor.extract(&[first]).map_err(failed)?);
         let dir = self.resolve(out_dir, true)?;
         let made_dir = !dir.exists();
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
@@ -400,7 +402,7 @@ impl Automation {
         let outcome = pages.iter().try_for_each(|&p| -> Result<()> {
             let bytes = match first_bytes.take() {
                 Some(bytes) => bytes,
-                None => self.session.extract(id, &[p]).map_err(failed)?,
+                None => extractor.extract(&[p]).map_err(failed)?,
             };
             let name = format!("{stem}-page{}", p.saturating_add(1));
             let path = if keep_existing {
