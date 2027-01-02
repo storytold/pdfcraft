@@ -693,7 +693,7 @@ pub(super) fn source_program_completes(doc: &Document, fonts: &Dict, line: &Text
 }
 
 /// The bytes that show typed `text` in this font: in Indic visual order when the font is drawn in it.
-fn encode_typed(metrics: &Metrics, text: &str) -> Option<Vec<u8>> {
+pub(crate) fn encode_typed(metrics: &Metrics, text: &str) -> Option<Vec<u8>> {
     if !metrics.visual_order {
         return metrics.encode(text);
     }
@@ -809,16 +809,23 @@ pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, 
         }
     }
     if out.iter().any(|op| op.is("Tj")) {
-        let logical = crate::bidi::to_logical(text);
-        let mut properties = Dict::new();
-        properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&logical)));
-        if metrics.visual_order {
-            properties.set(VISUAL_ORDER_MARK.to_vec(), Object::Bool(true));
-        }
-        out.insert(0, Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]));
-        out.push(Op::new("EMC", Vec::new()));
+        out = with_actual_text(metrics, text, out);
     }
     Ok(out)
+}
+
+/// `shown` marked with the `text` it reads as, for spaces that are only displacements and fonts
+/// drawn in Indic visual order.
+pub(crate) fn with_actual_text(metrics: &Metrics, text: &str, mut shown: Vec<Op>) -> Vec<Op> {
+    let logical = crate::bidi::to_logical(text);
+    let mut properties = Dict::new();
+    properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&logical)));
+    if metrics.visual_order {
+        properties.set(VISUAL_ORDER_MARK.to_vec(), Object::Bool(true));
+    }
+    shown.insert(0, Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]));
+    shown.push(Op::new("EMC", Vec::new()));
+    shown
 }
 
 /// `text` split into runs of words `metrics` can show (`true`) and words it can't (`false`), in
