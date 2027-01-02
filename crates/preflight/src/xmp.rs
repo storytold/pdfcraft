@@ -246,7 +246,7 @@ fn parse_tz_offset(rest: &str) -> Option<(u32, u32)> {
 
 fn pdf_tz(rest: &str) -> Option<String> {
     match rest {
-        "" | "Z" | "Z00'00'" | "Z00'00" => Some("Z".to_string()),
+        "" | "Z" | "Z00" | "Z00'" | "Z00'00" | "Z00'00'" => Some("Z".to_string()),
         _ => {
             let (sign, rest) = match rest.strip_prefix('+') {
                 Some(r) => ('+', r),
@@ -361,6 +361,9 @@ mod tests {
         assert_eq!(iso_date("D:202402").as_deref(), Some("2024-02-01T00:00:00Z"));
         assert_eq!(iso_date("D:20240105093000-05'30").as_deref(), Some("2024-01-05T09:30:00-05:30"));
         assert_eq!(iso_date("D:20240105120000Z00'00'").as_deref(), Some("2024-01-05T12:00:00Z"));
+        assert_eq!(iso_date("D:20240105120000Z00'00").as_deref(), Some("2024-01-05T12:00:00Z"));
+        assert_eq!(iso_date("D:20240105120000Z00'").as_deref(), Some("2024-01-05T12:00:00Z"));
+        assert_eq!(iso_date("D:20240105120000Z00").as_deref(), Some("2024-01-05T12:00:00Z"));
         for bad in [
             "D:20230229",
             "D:20240230",
@@ -377,6 +380,7 @@ mod tests {
             "D:20240101120000+01'60'",
             "D:20240101120000+1'00'",
             "D:20240101120000+",
+            "D:20240101120000Z01'00'",
             "D:20240101120000Zbad",
             "D:20240101garbage",
         ] {
