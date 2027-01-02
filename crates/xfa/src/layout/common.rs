@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
+use crate::data::{DateTimePicture, canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -15,7 +15,12 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         // a time in a display picture this doesn't read stays as it is.
         // A date display picture stays with the date branch, whatever the edit picture is.
         let date_display = f.display_picture.as_deref().and_then(date_letters).is_some();
-        let picture = if is_time_field(f) && f.data_picture.is_none() && !date_display {
+        let picture = if f.ui == Ui::DateTimeEdit
+            && f.data_picture.is_none()
+            && let Some(combined) = f.display_picture.as_deref().and_then(DateTimePicture::parse)
+        {
+            Some(EmbedPicture::DateTime(combined))
+        } else if is_time_field(f) && f.data_picture.is_none() && !date_display {
             // A bind picture may reorder the components, so only assume canonical data without one.
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(time_letters).map(EmbedPicture::Time)
         } else if f.ui == Ui::DateTimeEdit {
@@ -50,6 +55,7 @@ enum EmbedPicture {
     /// Display pattern and optional data pattern.
     Date(String, Option<String>),
     Time(String),
+    DateTime(DateTimePicture),
 }
 
 /// A list's labelled value as far as one budget took it.
@@ -186,6 +192,10 @@ impl EmbedSource<'_> {
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {
+            (value, Some(EmbedPicture::DateTime(picture))) => {
+                let raw = value.unwrap_or_else(|| self.default.clone());
+                picture.show(&raw).unwrap_or(raw)
+            }
             (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
             (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,
@@ -457,6 +467,9 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
 /// A field's `formattedValue` for scripts: show a canonical date or time through its first
 /// display picture. Keep the raw value when the picture or value is unsupported or unchanged.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
+    if let Some(combined) = DateTimePicture::parse(picture) {
+        return combined.show(raw);
+    }
     if picture.trim_start().starts_with("time") {
         let pattern = crate::data::time_letters(picture)?;
         let shown = crate::data::canonical_to_pattern(raw, &pattern);

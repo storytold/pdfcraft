@@ -133,6 +133,11 @@ impl Layouter<'_> {
             // template's.
             // A list's saved values, one per line, shown as the labels of the items they name.
             let labels = |v: &str| super::common::ChoiceLabels::new(f).lines(v, usize::MAX);
+            let combined = f
+                .display_picture
+                .as_deref()
+                .filter(|_| f.ui == Ui::DateTimeEdit && f.data_picture.is_none())
+                .and_then(crate::data::DateTimePicture::parse);
             // A time's pattern, as its widget would show it: the display picture's, else the one
             // it is typed in.
             let time = crate::data::is_time_field(f)
@@ -143,6 +148,7 @@ impl Layouter<'_> {
                 .flatten()
                 .filter(|t| !t.trim().is_empty())
                 .map(|v| match f.ui {
+                    Ui::DateTimeEdit if let Some(picture) = &combined => Value::Text(picture.show(&v).unwrap_or(v)),
                     Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
@@ -158,6 +164,7 @@ impl Layouter<'_> {
             // so it takes the display picture directly, without the data picture.
             let shown_default = match (&data_value, &f.value) {
                 (None, Value::Text(v)) if f.ui == Ui::ChoiceList => Some(Value::Text(labels(v))),
+                (None, Value::Text(v)) if let Some(picture) = &combined => picture.show(v).map(Value::Text),
                 (None, Value::Text(v)) if let Some(pattern) = &time => Some(Value::Text(crate::data::canonical_to_pattern(v, pattern))),
                 (None, Value::Text(v)) if f.ui == Ui::DateTimeEdit => f
                     .display_picture

@@ -182,6 +182,57 @@ pub(crate) fn canonical_to_pattern(canonical: &str, pattern: &str) -> String {
     out
 }
 
+/// A local date-time displayed using two explicit picture clauses (XFA 3.3, p. 1157).
+/// Keep both parts together: a single date or time pattern would discard half the value.
+pub(crate) struct DateTimePicture {
+    date: String,
+    time: String,
+    between: String,
+    time_first: bool,
+}
+
+impl DateTimePicture {
+    pub(crate) fn parse(picture: &str) -> Option<Self> {
+        let first = picture.split('|').next()?.trim();
+        let (left, rest) = first.split_at(first.find('}')? + 1);
+        let right = rest.trim_start();
+        let time_first = left.starts_with("time");
+        let (date, time) = if time_first { (right, left) } else { (left, right) };
+        let body = date.strip_prefix("date{")?.strip_suffix('}')?;
+        // date_letters maps weekday E to d. It must not become a day of the month.
+        if body.contains(['{', '}', 'E']) || !body.contains(['Y', 'M', 'D']) {
+            return None;
+        }
+        let date = super::date_letters(body)?;
+        if !super::date_tokens(&date)
+            .iter()
+            .all(|t| !t.chars().any(|c| c.is_ascii_alphabetic()) || matches!(t.as_str(), "yyyy" | "yy" | "m" | "mm" | "d" | "dd"))
+        {
+            return None;
+        }
+        Some(Self { date, time: time_letters(time)?, between: rest.strip_suffix(right)?.to_owned(), time_first })
+    }
+
+    /// The canonical input may use basic or extended notation. Do not lose zone
+    /// information or reformat a partial or invalid timestamp as a complete one.
+    pub(crate) fn show(&self, raw: &str) -> Option<String> {
+        let (date, time) = raw.split_once('T')?;
+        let format = match date.len() {
+            8 => "%Y%m%d",
+            10 => "%Y-%m-%d",
+            _ => return None,
+        };
+        let day = chrono::NaiveDate::parse_from_str(date, format).ok()?;
+        if day.format(format).to_string() != date || !time.bytes().all(|b| b.is_ascii_digit() || b == b':') {
+            return None;
+        }
+        read_canonical(time)?;
+        let date = super::iso_to_pattern(&day.to_string(), &self.date);
+        let time = canonical_to_pattern(time, &self.time);
+        Some(if self.time_first { format!("{time}{}{date}", self.between) } else { format!("{date}{}{time}", self.between) })
+    }
+}
+
 /// Whether a time field showing `text` in `pattern` still holds the data value `old`: `old` is a
 /// canonical time and shows as `text`. Then `old` stays in the data as it is, with the seconds,
 /// fraction or zone the pattern doesn't show.
