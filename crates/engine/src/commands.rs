@@ -471,6 +471,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("page.boxes", "Set page boxes…", PAGES, None, Assembly, "square-dashed-mouse-pointer"),
     c("page.scale", "Scale pages…", PAGES, None, ModifyAndAnnotate, "maximize"),
     c("page.insert", "Insert pages from file…", PAGES, None, Assembly, "file-input"),
+    c("page.insert_clipboard", "Insert pages from clipboard", PAGES, None, Assembly, "clipboard-paste"),
     c("page.replace", "Replace pages…", PAGES, None, Assembly, "replace"),
     c("page.extract", "Extract pages…", PAGES, None, PageExtraction, "file-output"),
     c("page.split", "Split document…", PAGES, None, PageExtraction, "scissors"),
