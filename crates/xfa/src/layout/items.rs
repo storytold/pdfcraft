@@ -17,8 +17,12 @@ pub enum Item {
         width: f64,
         color: [f64; 3],
         dashed: bool,
+        /// The top and bottom of the box this line is an edge of, which its stroke may reach
+        /// past: a page break that leaves the box whole leaves the edge with it. `None` for a
+        /// line of its own.
+        of_box: Option<(f64, f64)>,
     },
-    /// A box with rounded (or inverted) corners: its fill, and its edge drawn inside it.
+    /// A box with rounded (or inverted) corners: its fill and its stroke.
     Rounded(Box<Rounded>),
     Text(Span),
     Image {
@@ -54,6 +58,7 @@ pub struct Turned {
 /// A box with rounded corners ([`Item::Rounded`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rounded {
+    pub hand: crate::model::BorderHand,
     pub rect: Rect,
     /// Top-left, top-right, bottom-right and bottom-left radii, each at most half the box's
     /// shorter side.
