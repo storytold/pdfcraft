@@ -1,0 +1,18 @@
+<!-- PdfCraft original drawing for "tool-ai": the AI assistant tool.
+     Drawn for PdfCraft from the glyph conventions observed in Adobe Acrobat's published interface
+     (Adobe Help Center screenshots, 2026-12-18); clean-room per clean-room.md: not traced, sampled
+     or copied from Acrobat, and licensed under the repository's licences (MIT OR Apache-2.0). -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4.5 7.25h10A2 2 0 0 1 16.5 9.25v5A2 2 0 0 1 14.5 16.25H9L5.25 19.5v-3.25H4.5A2 2 0 0 1 2.5 14.25v-5A2 2 0 0 1 4.5 7.25z" />
+  <path d="M19 2.5l1.05 2.45L22.5 6l-2.45 1.05L19 9.5l-1.05-2.45L15.5 6l2.45-1.05z" />
+</svg>

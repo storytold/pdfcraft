@@ -1,5 +1,7 @@
 //! The app's own icon set: the Lucide documents (ISC licence, see assets/icons/LICENSE-lucide.txt) that the
-//! built-in catalogue has no icon for. Names the catalogue serves are drawn by the catalogue, so none of them is
+//! built-in catalogue has no icon for, plus PdfCraft's own drawings of the tool catalogue's icons (`tool-*`),
+//! drawn from the glyph conventions observed in Adobe Acrobat's published interface and recorded as original
+//! work in ATTRIBUTION.toml. Names the catalogue serves are drawn by the catalogue, so none of them is
 //! listed here (`register_app_icons` refuses a clashing name and only logs it).
 
 use craft::ui::primitives::{AppIcons, register_app_icons};
@@ -100,6 +102,30 @@ const ICONS: &[(&str, &[u8])] = &[
     icon!("tag"),
     icon!("text-cursor-input"),
     icon!("text-select"),
+    icon!("tool-accessibility"),
+    icon!("tool-actions"),
+    icon!("tool-ai"),
+    icon!("tool-certificate"),
+    icon!("tool-combine"),
+    icon!("tool-comment"),
+    icon!("tool-compare"),
+    icon!("tool-compress"),
+    icon!("tool-create"),
+    icon!("tool-edit"),
+    icon!("tool-export"),
+    icon!("tool-fill-sign"),
+    icon!("tool-form"),
+    icon!("tool-javascript"),
+    icon!("tool-measure"),
+    icon!("tool-organize"),
+    icon!("tool-print-production"),
+    icon!("tool-protect"),
+    icon!("tool-redact"),
+    icon!("tool-scan"),
+    icon!("tool-search-index"),
+    icon!("tool-select"),
+    icon!("tool-stamp"),
+    icon!("tool-standards"),
     icon!("trash-2"),
     icon!("triangle-alert"),
     icon!("type"),

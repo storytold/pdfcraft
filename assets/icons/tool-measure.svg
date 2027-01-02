@@ -1,0 +1,20 @@
+<!-- PdfCraft original drawing for "tool-measure": the Measure objects tool.
+     Drawn for PdfCraft from the glyph conventions observed in Adobe Acrobat's published interface
+     (Adobe Help Center screenshots, 2026-12-18); clean-room per clean-room.md: not traced, sampled
+     or copied from Acrobat, and licensed under the repository's licences (MIT OR Apache-2.0). -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M16.1 2.6a1.6 1.6 0 0 1 2.26 0l3.04 3.04a1.6 1.6 0 0 1 0 2.26L8.9 20.4a1.6 1.6 0 0 1-2.26 0L3.6 17.36a1.6 1.6 0 0 1 0-2.26z" />
+  <path d="M6.6 12.4l1.9 1.9" />
+  <path d="M9.6 9.4l1.9 1.9" />
+  <path d="M12.6 6.4l1.9 1.9" />
+</svg>

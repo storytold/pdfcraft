@@ -76,7 +76,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "export",
         label: "Export a PDF",
-        icon: "file-output",
+        icon: "tool-export",
         hue: BLUE,
         badge: None,
         availability: Ready,
@@ -98,7 +98,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "fill_sign",
         label: "Fill & Sign",
-        icon: "pen-line",
+        icon: "tool-fill-sign",
         hue: PURPLE,
         badge: None,
         availability: Ready,
@@ -121,7 +121,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "edit",
         label: "Edit a PDF",
-        icon: "file-pen-line",
+        icon: "tool-edit",
         hue: PINK,
         badge: None,
         availability: Planned("M7"),
@@ -155,7 +155,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "create",
         label: "Create a PDF",
-        icon: "file-plus-2",
+        icon: "tool-create",
         hue: RED,
         badge: None,
         availability: Ready,
@@ -174,7 +174,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "combine",
         label: "Combine files",
-        icon: "files",
+        icon: "tool-combine",
         hue: BLUE,
         badge: None,
         availability: Ready,
@@ -183,7 +183,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "organize",
         label: "Organize pages",
-        icon: "layout_grid",
+        icon: "tool-organize",
         hue: GREEN,
         badge: None,
         availability: Ready,
@@ -217,7 +217,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "comment",
         label: "Add comments",
-        icon: "message-square-text",
+        icon: "tool-comment",
         hue: ORANGE,
         badge: None,
         availability: Ready,
@@ -258,7 +258,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "scan",
         label: "Scan & OCR",
-        icon: "scan-text",
+        icon: "tool-scan",
         hue: GREEN,
         badge: None,
         availability: Ready,
@@ -276,7 +276,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "protect",
         label: "Protect a PDF",
-        icon: "shield-check",
+        icon: "tool-protect",
         hue: BLUE,
         badge: None,
         availability: Planned("M8"),
@@ -301,7 +301,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "redact",
         label: "Redact a PDF",
-        icon: "rectangle",
+        icon: "tool-redact",
         hue: RED,
         badge: None,
         availability: Ready,
@@ -319,7 +319,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "compress",
         label: "Compress a PDF",
-        icon: "file-down",
+        icon: "tool-compress",
         hue: RED,
         badge: None,
         availability: Ready,
@@ -335,7 +335,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "form",
         label: "Prepare a form",
-        icon: "text-cursor-input",
+        icon: "tool-form",
         hue: PURPLE,
         badge: None,
         availability: Ready,
@@ -375,7 +375,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "stamp",
         label: "Add a stamp",
-        icon: "stamp",
+        icon: "tool-stamp",
         hue: PURPLE,
         badge: None,
         availability: Ready,
@@ -384,7 +384,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "certificate",
         label: "Use a certificate",
-        icon: "badge-check",
+        icon: "tool-certificate",
         hue: TEAL,
         badge: None,
         availability: Ready,
@@ -402,7 +402,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "print_production",
         label: "Use print production",
-        icon: "printer",
+        icon: "tool-print-production",
         hue: PURPLE,
         badge: None,
         availability: Planned("M11"),
@@ -421,7 +421,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "measure",
         label: "Measure objects",
-        icon: "ruler",
+        icon: "tool-measure",
         hue: PINK,
         badge: None,
         availability: Ready,
@@ -442,7 +442,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "compare",
         label: "Compare files",
-        icon: "git-compare",
+        icon: "tool-compare",
         hue: PINK,
         badge: None,
         availability: Ready,
@@ -451,7 +451,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "actions",
         label: "Use guided actions",
-        icon: "list-checks",
+        icon: "tool-actions",
         hue: PURPLE,
         badge: None,
         availability: Ready,
@@ -469,7 +469,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "accessibility",
         label: "Prepare for accessibility",
-        icon: "accessibility",
+        icon: "tool-accessibility",
         hue: PURPLE,
         badge: None,
         availability: Ready,
@@ -491,7 +491,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "standards",
         label: "Apply PDF standards",
-        icon: "file-check",
+        icon: "tool-standards",
         hue: RED,
         badge: None,
         availability: Ready,
@@ -508,7 +508,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "search_index",
         label: "Add search index",
-        icon: "file-search",
+        icon: "tool-search-index",
         hue: GREEN,
         badge: None,
         availability: Planned("M12"),
@@ -517,7 +517,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "javascript",
         label: "Use JavaScript",
-        icon: "braces",
+        icon: "tool-javascript",
         hue: BLUE,
         badge: None,
         availability: Planned("M6"),
@@ -533,7 +533,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         id: "ai",
         label: "AI assistant",
-        icon: "sparkles",
+        icon: "tool-ai",
         hue: PINK,
         badge: Some("Optional"),
         availability: Provider,
