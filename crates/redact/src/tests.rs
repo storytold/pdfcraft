@@ -560,6 +560,7 @@ fn removed_text_kept_for_the_metadata_check_is_bounded_per_document() {
     let mut applying = Applying {
         keep: None,
         report: Report::default(),
+        whole_point_gaps: true,
         doomed_fields: Vec::new(),
         doomed_xobjects: Vec::new(),
         retired_properties: Vec::new(),
@@ -866,9 +867,10 @@ fn kerning_spacing_scaling_and_line_operators_are_honoured() {
     let r = apply(&mut doc, None).unwrap();
     assert_eq!(r.glyphs, 3, "{r:?}");
     let c = content(&doc, 0);
-    assert!(c.contains("[(AB) -1700 ( D)] TJ"), "{c}");
-    assert!(c.contains("T*\n[(E) -700] TJ"), "{c}");
-    assert!(c.contains("1 Tw\n0 Tc\nT*\n[-500 (H)] TJ"), "{c}");
+    // The gaps are whole points: 8.5, 3.5 and 2.5 pt become 9, 4 and 3.
+    assert!(c.contains("[(AB) -1800 ( D)] TJ"), "{c}");
+    assert!(c.contains("T*\n[(E) -800] TJ"), "{c}");
+    assert!(c.contains("1 Tw\n0 Tc\nT*\n[-600 (H)] TJ"), "{c}");
     // Everything else stays readable where it was.
     assert_eq!(under(&mut doc, 0, &[[20.0, 195.0, 30.0, 210.0]]), 1, "D");
     assert_eq!(under(&mut doc, 0, &[[2.6, 171.0, 6.0, 180.0]]), 1, "H");
@@ -900,7 +902,159 @@ fn rotated_text_and_composite_fonts() {
     let r = apply(&mut doc, None).unwrap();
     assert_eq!(r.glyphs, 2, "CIDs 2 and 3");
     let c = content(&doc, 0);
-    assert!(c.contains("[<0001> -750 <0004>] TJ") || c.contains("[(\\000\\001) -750 (\\000\\004)] TJ"), "{c}");
+    // The 7.5 pt gap is widened to 8.
+    assert!(c.contains("[<0001> -800 <0004>] TJ") || c.contains("[(\\000\\001) -800 (\\000\\004)] TJ"), "{c}");
+}
+
+/// The numbers in the page's `TJ` arrays.
+fn tj_numbers(text: &str) -> Vec<f64> {
+    text.split(']')
+        .filter_map(|part| part.rsplit_once('[').map(|(_, inside)| inside))
+        .flat_map(|inside| inside.split_whitespace().filter_map(|t| t.parse::<f64>().ok()))
+        .collect()
+}
+
+/// The space removed text leaves on its line is whole points of the page, not the removed glyphs'
+/// exact advance: with the font's widths, an exact width narrows down what the text was. The text
+/// after it moves less than a point further from the mark, whichever way the gap runs: forwards,
+/// also when the text matrix scales the text or `-100 Tz` mirrors it, and backwards under `-7 Tc`.
+#[test]
+fn the_space_left_by_removed_text_is_whole_points() {
+    // Each glyph advances 3.5 pt: "Bob Smith" (31.5 pt) runs from x 41 to 72.5, or mirrored or
+    // backwards from x 100, from 47.5 to 79 or from 51 to 82.5.
+    for (set, marked, gap) in [
+        ("/F1 7 Tf 20 250 Td", [41.5, 245.0, 72.0, 260.0], -32.0),
+        ("/F1 1 Tf 7 0 0 7 20 250 Tm", [41.5, 245.0, 72.0, 260.0], -32.0),
+        ("/F1 7 Tf -100 Tz 100 250 Td", [48.0, 245.0, 78.5, 260.0], -32.0),
+        ("/F1 7 Tf -7 Tc 100 250 Td", [51.5, 245.0, 82.0, 260.0], 32.0),
+    ] {
+        let body = format!("BT {set} (Name: Bob Smith is here) Tj ET");
+        let mut doc = one_page(body.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[marked], "");
+        let r = apply(&mut doc, None).unwrap();
+        assert_eq!(r.glyphs, 9, "{set}");
+        let numbers = tj_numbers(&content(&doc, 0));
+        assert!(!numbers.is_empty(), "{set}: {}", content(&doc, 0));
+        for n in numbers {
+            let points = n * 7.0 / 1000.0;
+            assert!((points - gap).abs() < 1e-3, "{set}: a gap of {points} pt for 31.5 pt removed");
+        }
+    }
+}
+
+/// A removed glyph that doesn't move the pen (a space whose width `Tw` cancels) adds no gap, so
+/// the `TJ` number before it keeps its exact value.
+#[test]
+fn a_removal_that_adds_no_space_leaves_the_number_before_it() {
+    // A runs from x 20 to 25, then 0.55 pt, then the space from 25.55 to 30.55, advancing 0.
+    let mut doc = one_page(b"BT /F1 10 Tf -5 Tw 20 250 Td [(A) -55 ( )] TJ ET", "", vec![]);
+    mark(&mut doc, 0, &[[25.7, 245.0, 30.5, 260.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 1);
+    let c = content(&doc, 0);
+    assert!(c.contains("[(A) -55] TJ"), "{c}");
+}
+
+/// Several gaps on one line, in one text operator or in several: each is whole points, and every
+/// surviving glyph ends up less than a point from where it was, never back towards a mark.
+#[test]
+fn the_shift_of_several_gaps_on_a_line_stays_under_a_point() {
+    for body in [&b"BT /F1 7 Tf 20 250 Td (ABCDEF) Tj ET"[..], b"BT /F1 7 Tf 20 250 Td (AB) Tj (CD) Tj (EF) Tj ET"] {
+        let mut doc = one_page(body, "", vec![]);
+        // A, C and E run from x 20, 27 and 34, 3.5 pt each; the marks lie inside them.
+        mark(&mut doc, 0, &[[21.0, 245.0, 22.5, 260.0], [28.0, 245.0, 29.5, 260.0], [35.0, 245.0, 36.5, 260.0]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 3);
+        let (mut moved, mut exact) = (0.0, 0.0);
+        for n in tj_numbers(&content(&doc, 0)) {
+            moved -= n * 7.0 / 1000.0;
+            exact += 3.5;
+            assert!((moved - f64::round(moved)).abs() < 1e-3 && (0.0..1.0).contains(&(moved - exact)), "{moved} pt for {exact}");
+        }
+        assert_eq!(exact, 10.5, "three gaps");
+    }
+}
+
+/// `Q` puts the text matrix back, and with it how far the gaps before the `q` moved the line: the
+/// second gap still counts the first one's widening. `-100 Tz` halfway mirrors the text, not the
+/// side the line has moved to. Either way the text after them is less than a point from its place.
+#[test]
+fn the_shift_of_a_line_survives_a_saved_state_and_a_change_of_scale() {
+    for (body, marks) in [
+        // A runs from x 20 to 25.25, B to 30.5: 0.75 pt more for each would be 1.5 pt.
+        (&b"BT /F1 10.5 Tf 20 250 Td (A) Tj q 1 0 0 1 200 100 Tm Q (B) Tj (C) Tj ET"[..], [[21.0, 245.0, 24.0, 260.0], [26.5, 245.0, 29.5, 260.0]]),
+        // A runs from x 100 to 105.25; the mirrored B from there back to 100, and C on to 94.75.
+        (b"BT /F1 10.5 Tf 100 250 Td (A) Tj -100 Tz (B) Tj (C) Tj ET", [[101.0, 245.0, 104.0, 260.0]; 2]),
+    ] {
+        let mut doc = one_page(body, "", vec![]);
+        mark(&mut doc, 0, &marks, "");
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        let c = content(&doc, 0);
+        // How far the text moved along the line: A's gap, then B's, mirrored in the second body.
+        let mirrored = if c.contains("Tz") { -1.0 } else { 1.0 };
+        let gaps: Vec<f64> = tj_numbers(&c).iter().map(|n| -n * 10.5 / 1000.0).collect();
+        let [a, b] = gaps[..] else { panic!("two gaps in {c}") };
+        assert!((a - 6.0).abs() < 1e-3, "{c}");
+        let moved = (a - 5.25) + (b - 5.25) * mirrored;
+        assert!(moved.abs() < 0.999, "the rest of the line moved {moved} pt: {c}");
+    }
+}
+
+/// Text that ends at the edge of the page stays on it: widening the gap before it would move it
+/// over the edge, so that apply keeps the exact gap. A point further in, the gap is widened.
+#[test]
+fn a_widened_gap_moves_no_text_off_the_page() {
+    // Name runs over 14 pt, "Bob" over 10.5 pt, and " ok" over 10.5 pt, to 35 pt from the start.
+    for (start, gap) in [(264.9, 10.5), (264.0, 11.0), (260.0, 11.0)] {
+        let body = format!("BT /F1 7 Tf {start} 250 Td (NameBob ok) Tj ET");
+        let mut doc = one_page(body.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[start + 14.5, 245.0, start + 24.0, 260.0]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 3);
+        let c = content(&doc, 0);
+        let numbers = tj_numbers(&c);
+        assert!(numbers.iter().any(|n| (n.abs() * 7.0 / 1000.0 - gap).abs() < 1e-3), "from x {start}, a gap of {gap} pt: {numbers:?}");
+    }
+}
+
+/// The content of the form a redaction wrote again: the newest one page 1 lists.
+fn rewritten_form(doc: &Document) -> String {
+    let resources = pdfcraft_model::pages(doc)[0].dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap();
+    let forms = doc.resolve(resources.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
+    let newest = forms.iter().filter_map(|(_, form)| form.as_ref()).max_by_key(|r| r.num).unwrap();
+    let Object::Stream(form) = &*doc.get(newest) else { panic!("not a form") };
+    String::from_utf8_lossy(&form.decoded().unwrap()).into_owned()
+}
+
+/// Text that ends at the edge of the form it is in stays inside it too, also in a form drawn larger.
+#[test]
+fn a_widened_gap_moves_no_text_out_of_its_form() {
+    // The text ends 35 units from its start at x 20, so at 55; the exact gap is 10.5 units.
+    for (right, scale, gap) in [(55.2, 1.0, 10.5), (56.0, 1.0, 11.0), (55.1, 1.5, 10.5), (56.0, 1.5, 16.0 / 1.5)] {
+        let mut doc = one_page(
+            format!("{scale} 0 0 {scale} 0 0 cm /Fm1 Do").as_bytes(),
+            "/XObject << /Fm1 7 0 R >>",
+            vec![stream(
+                &format!("/Type /XObject /Subtype /Form /BBox [0 0 {right} 140] /Resources << /Font << /F1 5 0 R >> >>"),
+                b"BT /F1 7 Tf 20 100 Td (NameBob ok) Tj ET",
+            )],
+        );
+        mark(&mut doc, 0, &[[34.5 * scale, 98.0 * scale, 44.0 * scale, 108.0 * scale]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 3);
+        let numbers = tj_numbers(&rewritten_form(&doc));
+        assert!(numbers.iter().any(|n| (n.abs() * 7.0 / 1000.0 - gap).abs() < 1e-3), "a box to x {right}, a gap of {gap}: {numbers:?}");
+    }
+}
+
+/// Two marks close together on one line: widening the first gap would move the text between them
+/// under the second mark, so that apply keeps the exact gaps and still removes both.
+#[test]
+fn close_marks_on_one_line_still_apply() {
+    let mut doc = one_page(b"BT /F1 7 Tf 20 250 Td (SSN 123-45-6789 is private) Tj ET", "", vec![]);
+    // "123-45-6789" runs from x 34 to 72.5, " is " to 86.5, "private" to 111.
+    mark(&mut doc, 0, &[[34.5, 245.0, 72.0, 260.0]], "");
+    mark(&mut doc, 0, &[[86.2, 245.0, 110.5, 260.0]], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert_eq!(r.glyphs, 18);
+    let numbers = tj_numbers(&content(&doc, 0));
+    assert!(numbers.iter().any(|n| (n.abs() * 7.0 / 1000.0 - 38.5).abs() < 1e-3), "exact gaps: {numbers:?}");
 }
 
 #[test]
@@ -2048,7 +2202,7 @@ fn a_jbig2_image_past_the_runs_allowance_stops_the_run() {
     let dict = "/Type /XObject /Subtype /Image /Width 16 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /JBIG2Decode";
     let mut doc = one_page(b"q 160 0 0 20 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(dict, coded)]);
     mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
-    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0));
+    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0), true);
     assert!(matches!(refused, Err(crate::RedactError::ImagesPastAllowance)), "{refused:?}");
     let mut doc = one_page(
         b"q 160 0 0 20 0 0 cm /Im Do Q",
@@ -2056,7 +2210,7 @@ fn a_jbig2_image_past_the_runs_allowance_stops_the_run() {
         vec![stream(dict, pdfcraft_filters::encode_jbig2_generic(&[0xFF; 4], 16, 2).unwrap())],
     );
     mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
-    assert!(crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(u64::MAX)).is_ok());
+    assert!(crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(u64::MAX), true).is_ok());
 }
 
 /// A Flate image past the run's allowance stops the run as a JBIG2 image does: removed whole, it
@@ -2069,16 +2223,16 @@ fn a_flate_image_past_the_runs_allowance_stops_the_run() {
     let page = || one_page(b"q 160 0 0 20 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(dict, pdfcraft_filters::encode_flate(&[9; 4]))]);
     let mut doc = page();
     mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
-    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0));
+    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0), true);
     assert!(matches!(refused, Err(crate::RedactError::ImagesPastAllowance)), "{refused:?}");
     let mut doc = page();
     mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
-    assert!(crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(u64::MAX)).is_ok());
+    assert!(crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(u64::MAX), true).is_ok());
 
     let dict = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode";
     let mut doc = one_page(b"q 160 0 0 20 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(dict, b"not read")]);
     mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
-    let report = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(u64::MAX)).unwrap();
+    let report = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(u64::MAX), true).unwrap();
     assert_eq!(report.images_removed, 1);
 }
 
@@ -9119,7 +9273,7 @@ fn a_jpeg_image_past_the_runs_allowance_stops_the_run() {
 
     let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(dict, &jpeg)]);
     mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
-    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0));
+    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0), true);
     assert!(matches!(refused, Err(crate::RedactError::ImagesPastAllowance)), "{refused:?}");
 }
 

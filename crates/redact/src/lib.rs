@@ -573,7 +573,16 @@ fn localize_resources(doc: &mut Document, selected: &[usize]) -> Result<(), pdfc
 /// are shared) that replaces `doc` only on success.
 pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, RedactError> {
     let mut work = doc.clone();
-    let report = apply_to(&mut work, pages)?;
+    // The space removed text leaves on its line is widened to whole points. Where that moves the
+    // rest of the line under another mark or over the edge of the page, it is refused, and a page
+    // whose longer numbers pass its decode allowance can't be read back: then the gaps stay exact.
+    let report = match apply_to(&mut work, pages, true) {
+        Err(RedactError::Residue(_) | RedactError::Unreadable(_)) => {
+            work = doc.clone();
+            apply_to(&mut work, pages, false)?
+        }
+        report => report?,
+    };
     *doc = work;
     Ok(report)
 }
@@ -635,19 +644,26 @@ pub fn keep_only(doc: &mut Document, page: usize, area: [f64; 4]) -> Result<(Rep
     let snapshot = Snapshot::capture_marks(doc, &[&mark], Some(area))?;
     let mut work = doc.clone();
     let images = pdfcraft_cos::ImageBudget::new(&work);
-    let report = apply_marks(&mut work, &[&mark], Some(area), images)?;
+    // The gaps stay exact: what is kept must look as it did, and lie where it did.
+    let report = apply_marks(&mut work, &[&mark], Some(area), images, false)?;
     *doc = work;
     Ok((report, snapshot))
 }
 
-/// [`apply`] without the copy: an error can leave `doc` part redacted.
-fn apply_to(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, RedactError> {
+/// [`apply`] without the copy: an error can leave `doc` part redacted. `whole_point_gaps` widens
+/// the space removed text leaves to whole points ([`Scope::whole_point_gaps`]).
+fn apply_to(doc: &mut Document, pages: Option<&[usize]>, whole_point_gaps: bool) -> Result<Report, RedactError> {
     let images = pdfcraft_cos::ImageBudget::new(doc);
-    apply_within(doc, pages, images)
+    apply_within(doc, pages, images, whole_point_gaps)
 }
 
 /// [`apply_to`], its images decoded within `images`.
-fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_cos::ImageBudget) -> Result<Report, RedactError> {
+fn apply_within(
+    doc: &mut Document,
+    pages: Option<&[usize]>,
+    images: pdfcraft_cos::ImageBudget,
+    whole_point_gaps: bool,
+) -> Result<Report, RedactError> {
     let (all_marks, unreadable) = marks_checked(doc);
     // A mark with no readable area is not applied, and applying the others would look complete:
     // refuse before anything changes. Only the pages being applied count.
@@ -659,11 +675,17 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     if chosen.is_empty() {
         return Err(RedactError::NothingToApply);
     }
-    apply_marks(doc, &chosen, None, images)
+    apply_marks(doc, &chosen, None, images, whole_point_gaps)
 }
 
 /// Applies the `chosen` marks; with `keep`, they are the strips around the one area to keep.
-fn apply_marks(doc: &mut Document, chosen: &[&Mark], keep: Option<[f64; 4]>, images: pdfcraft_cos::ImageBudget) -> Result<Report, RedactError> {
+fn apply_marks(
+    doc: &mut Document,
+    chosen: &[&Mark],
+    keep: Option<[f64; 4]>,
+    images: pdfcraft_cos::ImageBudget,
+    whole_point_gaps: bool,
+) -> Result<Report, RedactError> {
     // Overlay text is drawn in Helvetica; applying can't be undone in the file, so text it can't
     // draw (a mark another program made) is refused before anything changes, never burnt in as `?`.
     if let Some((m, c)) = chosen.iter().find_map(|m| pdfcraft_fonts::first_undrawable(&m.overlay).map(|c| (m, c))) {
@@ -704,6 +726,7 @@ fn apply_marks(doc: &mut Document, chosen: &[&Mark], keep: Option<[f64; 4]>, ima
     let marked_pages: HashSet<ObjRef> = by_page.iter().filter_map(|&pi| source_pages.get(pi)).map(|p| p.obj).collect();
     let mut applying = Applying {
         report,
+        whole_point_gaps,
         keep,
         doomed_fields: Vec::new(),
         doomed_xobjects: Vec::new(),
@@ -989,6 +1012,8 @@ fn drop_stale_thumbnails(doc: &mut Document, thumbed: &[(ObjRef, Vec<Object>)], 
 /// What applying the marks collects across pages.
 struct Applying {
     report: Report,
+    /// Widen the space removed text leaves to whole points ([`Scope::whole_point_gaps`]).
+    whole_point_gaps: bool,
     /// The one area to keep, when the marks are the strips around it.
     keep: Option<[f64; 4]>,
     doomed_fields: Vec<ObjRef>,
@@ -1037,14 +1062,17 @@ fn redact_page_content(
     let (list, data) = page_streams_within(doc, &page.dict, pi, &mut budget)?;
     let resources = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     // What the walk leaves of the page's allowance, the cleanups below spend.
-    let (out, mut budget) = {
+    let (out, mut budget, off_page) = {
         let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_removed_room(*removed_room).keeping(keep);
+        scope.whole_point_gaps = applying.whole_point_gaps;
+        scope.page_box = Some(page.crop(doc));
         let out = process(doc, &mut scope, &data, &resources, pdfcraft_content::Matrix::IDENTITY);
         scope.flush();
         removed_text.append(&mut scope.removed_text);
         *removed_cut |= scope.removed_cut;
         *removed_room = scope.removed_room;
-        (out, scope.into_budget())
+        let off_page = scope.off_page;
+        (out, scope.into_budget(), off_page)
     };
     // Fail closed: the interpreter lays vertical-writing text out horizontally, so it cannot
     // tell whether those glyphs lie under a mark. Rather than report success and possibly
@@ -1059,6 +1087,11 @@ fn redact_page_content(
     }
     if out.dropped_codes {
         return Err(RedactError::DroppedCodespace(pi + 1));
+    }
+    // Only with widened gaps, so nobody sees it: `apply` starts again with exact ones, as for text
+    // they moved under another mark.
+    if off_page {
+        return Err(RedactError::Residue(1));
     }
     // An inline image the renderer reads no image for (no `EI` it accepts, or parameters it
     // can't read): where the page's operators resume after it is a guess, so neither removal
