@@ -165,7 +165,7 @@ fn check(h: &Harness<'static, PdfCraftApp>, name: &str, label: &'static str) -> 
 }
 
 /// Every panel, in the order of the rail.
-const ALL: [RightPanel; 12] = [
+const ALL: [RightPanel; 13] = [
     RightPanel::Comments,
     RightPanel::Bookmarks,
     RightPanel::Pages,
@@ -178,12 +178,14 @@ const ALL: [RightPanel; 12] = [
     RightPanel::Search,
     RightPanel::Compare,
     RightPanel::Properties,
+    RightPanel::Tabs,
 ];
 
 /// Opens `p` with something in it and names its snapshot. No wildcard on purpose: a new
 /// `RightPanel` stops this file compiling until it is set up here (and listed in [`ALL`]).
 fn open(p: RightPanel) -> (Harness<'static, PdfCraftApp>, &'static str) {
     let name = match p {
+        RightPanel::Tabs => "tabs",
         RightPanel::Comments => "comments",
         RightPanel::Bookmarks => "bookmarks",
         RightPanel::Pages => "pages",
@@ -239,6 +241,12 @@ fn open(p: RightPanel) -> (Harness<'static, PdfCraftApp>, &'static str) {
     (harness(name), name)
 }
 
+#[test]
+fn document_tabs_expose_the_active_document() {
+    let (h, name) = open(RightPanel::Tabs);
+    check(&h, name, "Document tabs").unwrap();
+}
+
 /// Every panel matches its snapshot. All of them are checked before failing, so one run shows
 /// every panel a change touched.
 #[ignore = "known gap of the egui-to-craft port: see docs/port-known-gaps.md"]
@@ -249,6 +257,7 @@ fn every_panel_matches_its_snapshot() {
         let (h, name) = open(p);
         assert_eq!(crate::support::right(h.state()), Some(p), "{name} opens its own panel");
         let label = match p {
+            RightPanel::Tabs => "Document tabs",
             RightPanel::Comments => "Comments",
             RightPanel::Bookmarks => "Bookmarks",
             RightPanel::Pages => "Page thumbnails",

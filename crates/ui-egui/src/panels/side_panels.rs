@@ -68,10 +68,12 @@ pub enum PanelId {
     Compare,
     /// [`RightPanel::Properties`].
     Properties,
+    /// [`RightPanel::Tabs`].
+    Tabs,
 }
 
 /// The side panels, in the order the rail lists them.
-const SIDE: [PanelId; 12] = [
+const SIDE: [PanelId; 13] = [
     PanelId::Comments,
     PanelId::Bookmarks,
     PanelId::Pages,
@@ -84,6 +86,7 @@ const SIDE: [PanelId; 12] = [
     PanelId::Search,
     PanelId::Compare,
     PanelId::Properties,
+    PanelId::Tabs,
 ];
 
 impl PanelId {
@@ -105,6 +108,7 @@ impl PanelId {
             Self::Search => "search",
             Self::Compare => "compare",
             Self::Properties => "properties",
+            Self::Tabs => "tabs",
         }
     }
 
@@ -128,6 +132,7 @@ impl PanelId {
             Self::Search => RightPanel::Search,
             Self::Compare => RightPanel::Compare,
             Self::Properties => RightPanel::Properties,
+            Self::Tabs => RightPanel::Tabs,
             Self::Tools | Self::Toolbar | Self::Document => return None,
         })
     }
@@ -149,6 +154,7 @@ impl From<RightPanel> for PanelId {
             RightPanel::Search => Self::Search,
             RightPanel::Compare => Self::Compare,
             RightPanel::Properties => Self::Properties,
+            RightPanel::Tabs => Self::Tabs,
         }
     }
 }
@@ -501,6 +507,7 @@ fn side_label(panel: RightPanel) -> String {
         RightPanel::Search => "Search",
         RightPanel::Compare => "Compare",
         RightPanel::Properties => "Properties",
+        RightPanel::Tabs => "Document tabs",
     };
     crate::i18n::t(title).to_owned()
 }
@@ -520,6 +527,7 @@ fn side_icon(panel: RightPanel) -> &'static str {
         RightPanel::Search => "search",
         RightPanel::Compare => "git-compare",
         RightPanel::Properties => "info",
+        RightPanel::Tabs => "rows-3",
     }
 }
 
@@ -869,16 +877,29 @@ pub(crate) fn rail_anchor(app: &PdfCraftApp) -> Option<PanelId> {
     if app.active.is_none() || app.full_screen_document() || app.hidden_interface().window_ui || (app.mode == Mode::AllTools && app.all_tools_full) {
         return None;
     }
+    let listed = listed_panels(app);
+    dock_columns(&app.dock, rail_edge(app.rail_side))
+        .iter()
+        .flat_map(|column| column.panels())
+        .copied()
+        .find(|panel| SIDE.contains(panel) && listed(panel))
+}
+
+pub(crate) fn tabs_visible(app: &PdfCraftApp) -> bool {
+    app.dock.layout().panel_state(&PanelId::Tabs) == PanelState::Front
+}
+
+/// A hidden rail entry cannot host the page and zoom controls.
+fn listed_panels(app: &PdfCraftApp) -> impl Fn(&PanelId) -> bool + use<> {
     let open = open_side(&app.dock);
     let checked = app.active_ids().is_some_and(|(_, id)| app.a11y.report.as_ref().is_some_and(|(d, _)| *d == id));
-    dock_columns(&app.dock, rail_edge(app.rail_side)).iter().flat_map(|column| column.panels()).copied().find(|panel| {
-        SIDE.contains(panel)
-            && match panel {
-                PanelId::Accessibility => checked || open == Some(*panel),
-                PanelId::Search | PanelId::Compare => open == Some(*panel),
-                _ => true,
-            }
-    })
+    let tabs = tabs_visible(app);
+    move |panel| match panel {
+        PanelId::Accessibility => checked || open == Some(*panel),
+        PanelId::Search | PanelId::Compare => open == Some(*panel),
+        PanelId::Tabs => tabs,
+        _ => true,
+    }
 }
 
 /// Draws the dock. Call after the top bars and before the central panel.
@@ -903,15 +924,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         restore_toolbar_steps(app, ui);
     }
     let workspace = Arc::clone(&app.dock);
-    // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while
-    // they show; their commands open them.
-    let open = open_side(&workspace);
-    let checked = app.active_ids().is_some_and(|(_, id)| app.a11y.report.as_ref().is_some_and(|(d, _)| *d == id));
-    let listed = |panel: &PanelId| match panel {
-        PanelId::Accessibility => checked || open == Some(*panel),
-        PanelId::Search | PanelId::Compare => open == Some(*panel),
-        _ => true,
-    };
+    let listed = listed_panels(app);
     let inset = app.notice_inset;
     // The specs leave the app while its panels borrow it, and come back with their revision.
     // Home and Combine have no side panel and no toolbar, and Read mode hides the tools and the quick toolbar, not the

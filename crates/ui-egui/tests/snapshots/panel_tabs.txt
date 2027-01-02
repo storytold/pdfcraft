@@ -1,0 +1,6 @@
+TabPanel "Document tabs"
+  Button "Move tab group"
+  Label "Document tabs"
+  Button "Close Document tabs"
+  Group
+    Button "panels.pdf" [on]

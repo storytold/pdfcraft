@@ -39,6 +39,8 @@ pub enum LeftPanel {
 /// Right-hand panels, opened from the rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum RightPanel {
+    /// Open documents in tab order.
+    Tabs,
     Comments,
     Bookmarks,
     Pages,
