@@ -567,6 +567,8 @@ mod tests {
             "write_atomic",
             "read_input",
             "read_input_bytes",
+            // attachment_add resolves the path first, and read_input_bytes takes a resolved path.
+            "read_input_file",
             "read_model",
             "read_review_sidecar",
             "process",

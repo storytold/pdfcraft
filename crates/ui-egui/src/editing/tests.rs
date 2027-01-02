@@ -118,7 +118,10 @@ fn host_save_of_an_attachment_tab_asks_where_to_go() {
     app.open_bytes(&ctx, "report.pdf", None, one_page_pdf()).unwrap();
     let outer = app.views[0].id;
     let mime = Some("application/pdf".to_string());
-    app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAttachment { name: "report.pdf".into(), bytes: one_page_pdf(), description: None, mime });
+    app.apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddAttachment { modified: None, name: "report.pdf".into(), bytes: one_page_pdf(), description: None, mime },
+    );
     let source = app.session.get(outer).unwrap().info.attachments[0].source.clone();
     let asked = Arc::new(Mutex::new(Vec::<bool>::new()));
     let sink = asked.clone();
@@ -673,7 +676,9 @@ fn a_text_box_is_not_applied_to_an_attachment_the_form_commit_opened() {
         app.open_bytes(&ctx, "form.pdf", None, pdfcraft_xfa::fixtures::shell(OPENS_GUIDE)).unwrap();
         let source = app.views[0].id;
         let mime = Some("application/pdf".to_string());
-        assert!(app.apply_edit(&ctx, Edit::AddAttachment { name: "Guide.pdf".into(), bytes: one_page_pdf(), description: None, mime }));
+        assert!(
+            app.apply_edit(&ctx, Edit::AddAttachment { modified: None, name: "Guide.pdf".into(), bytes: one_page_pdf(), description: None, mime })
+        );
         let more = app.session.get(source).unwrap().form.iter().find(|f| f.name.contains("more")).unwrap().name.clone();
 
         let session = &mut app.views[0].session;

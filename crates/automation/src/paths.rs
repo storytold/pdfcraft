@@ -142,9 +142,15 @@ pub(crate) const MAX_INPUT: u64 = 512 * 1024 * 1024;
 
 /// Read a resolved input file of at most [`MAX_INPUT`] bytes without buffering past the cap.
 pub(crate) fn read_input_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    read_input_file(path).map(|(bytes, _)| bytes)
+}
+
+/// Take the metadata from the same open file as the bytes.
+pub(crate) fn read_input_file(path: &Path) -> std::io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
     use std::io::Read as _;
     let file = std::fs::File::open(path)?;
-    if file.metadata().is_ok_and(|m| m.is_file() && m.len() > MAX_INPUT) {
+    let metadata = file.metadata().ok();
+    if metadata.as_ref().is_some_and(|m| m.is_file() && m.len() > MAX_INPUT) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "input exceeds 512 MiB"));
     }
     let mut bytes = Vec::new();
@@ -152,7 +158,7 @@ pub(crate) fn read_input_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     if bytes.len() as u64 > MAX_INPUT {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "input exceeds 512 MiB"));
     }
-    Ok(bytes)
+    Ok((bytes, metadata))
 }
 
 pub(crate) fn read_input(path: &Path) -> Result<Vec<u8>> {

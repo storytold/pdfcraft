@@ -177,6 +177,31 @@ fn attachment_rows_turn_their_events_into_attachment_actions() {
 }
 
 #[test]
+fn attach_file_keeps_the_files_modification_time() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    std::fs::write(&path, b"notes").unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(946684800)).unwrap();
+    let mut h = harness_with_pdf(INNER.to_vec());
+    let app = h.state_mut();
+    let id = app.views[0].id;
+    app.attach_file(&egui::Context::default(), &path);
+    let saved = pdfcraft_cos::Document::open(app.session.save_bytes(id).unwrap()).unwrap();
+    let file = saved
+        .scan_objects()
+        .find_map(|(_, obj)| {
+            let pdfcraft_cos::Object::Stream(s) = &*obj else { return None };
+            (s.dict.name(b"Type") == Some(b"EmbeddedFile")).then(|| s.dict.clone())
+        })
+        .unwrap();
+    let params = file.get(b"Params").unwrap().as_dict().unwrap();
+    assert_eq!(params.get(b"ModDate").unwrap().as_string().unwrap().to_text(), "D:20000101000000Z");
+    app.session.undo(id).unwrap();
+    assert!(app.session.get(id).unwrap().info.attachments.is_empty());
+}
+
+#[test]
 fn a_numbered_pdf_attachment_opens_its_own_pages() {
     let mut session = pdfcraft_engine::Session::new();
     let parent = session.create_blank(200.0, 300.0, 1).unwrap();
@@ -186,7 +211,7 @@ fn a_numbered_pdf_attachment_opens_its_own_pages() {
     for (name, pages) in [(original, 1), (taken, 3), (original, 2)] {
         let bytes = Arc::unwrap_or_clone(session.create_blank(240.0, 320.0, pages).unwrap());
         let mime = pdfcraft_engine::mime_for_name(name).map(str::to_owned);
-        session.apply(id, pdfcraft_engine::Edit::AddAttachment { name: name.into(), bytes, description: None, mime }).unwrap();
+        session.apply(id, pdfcraft_engine::Edit::AddAttachment { modified: None, name: name.into(), bytes, description: None, mime }).unwrap();
     }
 
     let mut h = harness_with_pdf(Arc::unwrap_or_clone(session.save_bytes(id).unwrap()));
