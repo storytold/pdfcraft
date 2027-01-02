@@ -1757,7 +1757,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Linux hicolor theme icon (packaging/linux/ai.storyteller.pdfcraft.desktop)"
-sha256 = "27745c021830f82c033b0f15f2d8d9f8e099138743297887ff7e2c9e7ed069da"
+sha256 = "094901cb81f76c77e6e9b22ee7845e2f5b14bc7d1ff50b9db31d2f7a88d40312"
 
 [[asset]]
 path = "docs/images/pdfcraft-bookmarks.png"
