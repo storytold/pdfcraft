@@ -3674,6 +3674,27 @@ fn caught_reset_limit_cannot_admit_additional_resets() {
     assert_eq!(out.requests.iter().filter(|r| matches!(r, Request::Reset(_))).count(), 64);
 }
 
+/// The same number reader used for native form calculations is available to custom scripts.
+#[test]
+fn af_make_number_supports_custom_calculations_and_formatted_values() {
+    let outcome = go(
+        "event.value = AFMakeNumber(this.getField('price').value) * AFMakeNumber(this.getField('qty').value);",
+        &Event::field("Calculate", "total", ""),
+    );
+    assert_eq!(outcome.error, None, "{outcome:?}");
+    assert!(outcome.value_set);
+    assert_eq!(outcome.value, "50");
+
+    let outcome = go(
+        r#"[typeof AFMakeNumber(2.5), AFMakeNumber("$1,234.50"), AFMakeNumber("1.234,50 €"),
+            AFMakeNumber("1'234.50"), AFMakeNumber("( 12,5 % )"), AFMakeNumber(""),
+            AFMakeNumber("not a number"), AFMakeNumber(Infinity), AFMakeNumber(null)].join("|")"#,
+        &Event::doc("Console"),
+    );
+    assert_eq!(outcome.error, None, "{outcome:?}");
+    assert_eq!(outcome.result.as_deref(), Some("number|1234.5|1234.5|1234.5|-12.5|0|0|0|0"));
+}
+
 #[test]
 fn af_simple_calculate_expands_groups_and_duplicate_names() {
     let fields = vec![
@@ -3706,6 +3727,21 @@ fn af_simple_calculate_expands_groups_and_duplicate_names() {
         assert!((out.result.unwrap().parse::<f64>().unwrap() - expected).abs() < 1e-10, "{script}");
     }
 }
+#[test]
+fn af_make_number_shares_work_with_selector_lookups() {
+    let fields = vec![FieldState::new("n", FieldType::Text, vec!["1".into()]); 4096];
+    let out = run(
+        "AFSimple_Calculate('SUM', ['x'.repeat(4094)]); AFMakeNumber('1'.repeat(3000)); AFMakeNumber('2'.repeat(3000));",
+        &Event::field("Calculate", "total", ""),
+        &Default::default(),
+        &fields,
+        &[],
+        Default::default(),
+    );
+    assert!(out.calculation_limit_exceeded);
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("AFMakeNumber")), "{:?}", out.error);
+}
+
 #[test]
 fn af_simple_calculate_bounds_selector_work_before_expansion() {
     let fields = vec![FieldState::new("n", FieldType::Text, vec!["1".into()]); 4096];

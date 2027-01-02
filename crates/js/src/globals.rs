@@ -422,15 +422,7 @@ fn af_simple_calculate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     // of how often selectors overlap or duplicate the same field.
     let selector_bytes = names.iter().fold(0usize, |n, s| n.saturating_add(s.len()));
     let work = fields.len().saturating_mul(names.len().saturating_add(selector_bytes));
-    let shared = host(ctx)?;
-    let mut h = shared.borrow_mut();
-    h.calculation_work = h.calculation_work.saturating_add(work);
-    let exhausted = h.calculation_work > 1 << 24;
-    h.calculation_limit_exceeded |= exhausted;
-    drop(h);
-    if exhausted {
-        return Err(error("calculation field lookup exceeds its work limit"));
-    }
+    charge_calculation(ctx, work, "calculation field lookup exceeds its work limit")?;
     let mut values = names
         .iter()
         .flat_map(|name| fields.iter().filter(move |f| f.name == *name || f.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.'))))
@@ -469,6 +461,37 @@ fn make_number(s: &str) -> Option<f64> {
     };
     let v: f64 = normalized.parse().ok()?;
     v.is_finite().then_some(if neg { -v } else { v })
+}
+
+/// Selector lookups and number conversions share one allowance per run.
+fn charge_calculation(ctx: &Context, work: usize, message: &str) -> JsResult<()> {
+    let shared = host(ctx)?;
+    let mut h = shared.borrow_mut();
+    h.calculation_work = h.calculation_work.saturating_add(work);
+    let exhausted = h.calculation_work > 1 << 24;
+    h.calculation_limit_exceeded |= exhausted;
+    drop(h);
+    if exhausted {
+        return Err(error(message));
+    }
+    Ok(())
+}
+
+/// The number reader used by native-style calculations, as a callable JavaScript helper.
+fn af_make_number(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let input = arg(args, 0);
+    if let Some(number) = input.as_number() {
+        return Ok(JsValue::from(if number.is_finite() { number } else { 0.0 }));
+    }
+    const LIMIT: &str = "AFMakeNumber input exceeds the calculation work limit";
+    // Each UTF-16 unit needs at least one byte in the converted text. Charge
+    // that lower bound before copying and any remaining bytes before parsing.
+    let js = input.to_string(ctx)?;
+    let units = js.len();
+    charge_calculation(ctx, units, LIMIT)?;
+    let value = crate::host::text_with_budget(&js.into(), ctx, crate::xfa::MAX_PAYLOAD, "AFMakeNumber input exceeds its byte limit")?;
+    charge_calculation(ctx, value.len().saturating_sub(units), LIMIT)?;
+    Ok(JsValue::from(make_number(&value).unwrap_or(0.0)))
 }
 
 /// A number as JavaScript prints it (integers without a fraction), as the native calculation
@@ -581,7 +604,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -591,6 +614,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
+        ("AFMakeNumber", 1, NativeFunction::from_fn_ptr(af_make_number)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
         ("getTemplate", 1, NativeFunction::from_fn_ptr(get_template)),
