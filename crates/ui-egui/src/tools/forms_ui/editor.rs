@@ -491,6 +491,7 @@ mod tests {
                 caption: None,
                 list: None,
                 round: false,
+                xfa: false,
             }],
             actions: Default::default(),
             button: None,
