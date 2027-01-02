@@ -1987,6 +1987,33 @@ fn reset_puts_back_defaults_that_typing_would_refuse() {
     }
 }
 
+/// A combo box whose `/DV` lists several values is put back as the file gives it, though typing two
+/// values into a combo box is refused, and the fields after it are still cleared.
+#[test]
+fn reset_puts_back_a_combo_default_of_several_values() {
+    let widget = |name: &str, extra: &str| format!("<< /Type /Annot /Subtype /Widget /T ({name}) {extra} /Rect [50 700 250 720] /P 3 0 R >>");
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R] /DA (/Helv 11 Tf 0 g) >>".into(),
+        widget("pick", "/FT /Ch /Ff 131072 /Opt [(A) (B) (C)] /DV [(A) (B)]"),
+        widget("after", "/FT /Tx"),
+    ]);
+    set_value(&mut doc, "pick", &FieldValue::Text("C".into())).unwrap();
+    set_value(&mut doc, "after", &FieldValue::Text("x".into())).unwrap();
+    assert!(set_value(&mut doc, "pick", &FieldValue::Choice(vec!["A".into(), "B".into()])).is_err());
+
+    reset(&mut doc, None).unwrap();
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    let pick = field(&all, "pick");
+    assert_eq!(pick.value, ["A", "B"]);
+    let drawn = ap(&doc, &pick.widgets[0]);
+    assert!(drawn.contains("A, B"), "{drawn}");
+    assert!(field(&all, "after").value.is_empty(), "the field after it is cleared");
+}
+
 /// Check saved values and appearances when the host stops callbacks during calculation or formatting.
 #[test]
 fn reset_redraws_remaining_widgets_after_callbacks_stop() {

@@ -428,7 +428,8 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
                 FieldValue::ChoiceIndices(v) => v.len(),
                 _ => 1,
             };
-            if count > 1 && !(f.kind == FieldKind::List && f.has(flags::MULTI_SELECT)) {
+            // A reset puts back the default the file gives, however many values it lists.
+            if !resetting && count > 1 && !(f.kind == FieldKind::List && f.has(flags::MULTI_SELECT)) {
                 return invalid(format!("{:?} takes a single value", f.name));
             }
             // Each value as its export value and, when it is one of the options, that option's
