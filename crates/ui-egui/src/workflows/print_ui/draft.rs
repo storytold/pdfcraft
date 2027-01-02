@@ -120,6 +120,8 @@ pub struct PrintDraft {
     pub crops: Vec<Option<print::Crop>>,
     /// The pages `crops` were read for, so a changed page selection reads them again.
     pub crop_pages: Option<Vec<usize>>,
+    /// Label: how many pages of the document print; those past `crop_pages` print whole.
+    pub label_pages: usize,
     /// The printer whose options are being read in the background (CUPS runs `lpoptions`,
     /// which a stuck CUPS can hold up; #1818). The panel says so meanwhile.
     pub driver_options_loading: Option<String>,
@@ -188,6 +190,7 @@ impl Default for PrintDraft {
             label_flip: false,
             crops: Vec::new(),
             crop_pages: None,
+            label_pages: 0,
             driver_options_loading: None,
             papers_loading: None,
             two_sided: Default::default(),

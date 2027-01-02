@@ -13,6 +13,7 @@ use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft_ui::runtime::env::{Label, UnitKind};
 use pdfcraft_engine::print::{self, Binding, BookletSubset, Content, Orientation, PageOrder, Subset, spool};
 
+use super::LABEL_CROP_PAGES;
 use super::draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
 use crate::print_paper::CustomPaper;
 use crate::units::Unit;
@@ -361,6 +362,15 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
         "note.label",
         tl!("Cuts each page to its printed area, turns it upright and fits it to the sheet without stretching. One label per sheet."),
     )));
+    if d.label_pages > LABEL_CROP_PAGES {
+        params.push(label(note(
+            "note.label_whole",
+            crate::i18n::fmt(
+                tl!("Only the first {n} of these {total} pages, in document order, are cut to their printed area. The rest print whole. To cut them all, print at most {n} pages at a time."),
+                &[("n", &LABEL_CROP_PAGES.to_string()), ("total", &d.label_pages.to_string())],
+            ),
+        )));
+    }
     params.push(label(check("label_flip", lbl(tl!("Turn upside down (180°)")), d.label_flip)));
 
     params.push(poster(number("poster_scale", row_label(tl!("Tile scale:")), (10.0, 1000.0), d.poster_scale, 1.0, 0, UnitKind::Percent)));
