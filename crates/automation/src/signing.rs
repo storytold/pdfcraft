@@ -266,6 +266,22 @@ impl Automation {
         let location = a.opt_str("location")?.map(str::to_string);
         let contact = a.opt_str("contact")?.map(str::to_string);
         let signing = field.clone();
+        let visible_name = a.opt_str("visible_name")?.map(str::to_string);
+        let opts = SignOptions {
+            field,
+            page,
+            rect,
+            reason,
+            location,
+            contact,
+            certify,
+            appearance,
+            appearance_labels,
+            graphic,
+            visible_name,
+            ..SignOptions::default()
+        };
+        opts.appearance_name(&id.certificate.display_name()).map_err(|e| bad(e.to_string()))?;
         let scripted = signing.as_deref().is_some_and(|f| {
             self.session.sign_event_scripted(doc_id, f, SignEvent::Before) || self.session.sign_event_scripted(doc_id, f, SignEvent::After)
         });
@@ -290,8 +306,6 @@ impl Automation {
         } else {
             Vec::new()
         };
-        let opts =
-            SignOptions { field, page, rect, reason, location, contact, certify, appearance, appearance_labels, graphic, ..SignOptions::default() };
         let signed = self.session.sign(doc_id, &id, opts).map_err(|e| match e {
             // A graphic the signer refuses is the caller's to fix.
             pdfcraft_engine::EditError::Sign(m) if m.starts_with("the signature graphic") => bad(m),
