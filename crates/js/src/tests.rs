@@ -213,6 +213,30 @@ fn keystroke_scripts_see_the_change() {
 }
 
 #[test]
+fn parent_appearance_writes_cover_only_the_named_section() {
+    let mut group = ["Row.left", "Row.inner.right", "Row2.left"].map(|name| FieldState::new(name, FieldType::Text, vec![])).to_vec();
+    group.push(FieldState::new("Row.signed", FieldType::Signature, vec![]));
+    let script = r#"
+        var section = getField("Row");
+        section.lineWidth = 3;
+        section.borderStyle = "dashed";
+        section.textSize = 14;
+        getField("Row.left").lineWidth = 2;
+        [section.name, getField("Row.inner.right").lineWidth, getField("Row.left").lineWidth].join("|")"#;
+    let out = run(script, &Event::doc("Open"), &doc(), &group, &[], Limits::default());
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("Row|3|2"));
+    assert_eq!(out.changed.len(), 2);
+    assert!(out.changed.iter().all(|f| f.name.starts_with("Row.") && f.border_style == "dashed" && f.text_size == 14.0));
+    group[2].name = "Row".into();
+    let exact = run("getField('Row').lineWidth = 3", &Event::doc("Open"), &doc(), &group, &[], Limits::default());
+    assert_eq!(exact.changed.len(), 1);
+    assert_eq!(exact.changed[0].name, "Row");
+    let bad = run("getField('Row.inner').lineWidth = -1", &Event::doc("Open"), &doc(), &group, &[], Limits::default());
+    assert!(bad.error.is_some() && bad.changed.is_empty());
+}
+
+#[test]
 fn scripts_change_other_fields_and_their_properties() {
     let o = go(
         "var t = getField('total'); t.value = 99; t.readonly = true; t.display = display.hidden; \

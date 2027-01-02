@@ -774,6 +774,38 @@ mod tests {
         assert_eq!(refused.timers, set.timers);
     }
     #[test]
+    fn renaming_a_field_releases_its_old_section_but_keeps_the_field() {
+        let mut session = ScriptSession::default();
+        let mut run = |name: &str, script| {
+            let mut j = job(script);
+            let mut field = FieldState::new(name, crate::FieldType::Text, vec![]);
+            field.object_id = Some(10);
+            Arc::make_mut(&mut j.fields).push(field);
+            session.run(j, &[]).result
+        };
+        assert_eq!(run("Row.left", "var oldRow = getField('Row'); getField('Row.left').custom = 42;").as_deref(), Some("42"));
+        assert_eq!(run("Row2.left", "getField('Row2.left').custom").as_deref(), Some("42"));
+        assert_eq!(run("Row.left", "oldRow === getField('Row')").as_deref(), Some("false"));
+    }
+
+    #[test]
+    fn parent_field_properties_follow_the_section_and_backing_field() {
+        let mut session = ScriptSession::default();
+        let mut run = |script, id| {
+            let mut j = job(script);
+            let mut field = FieldState::new("Row.inner.left", crate::FieldType::Text, vec![]);
+            field.object_id = Some(id);
+            Arc::make_mut(&mut j.fields).push(field);
+            session.run(j, &[]).result
+        };
+        assert_eq!(run("var row = getField('Row'); row.custom = 42; row === getField('Row')", 10).as_deref(), Some("true"));
+        assert_eq!(run("getField('Row').custom", 10).as_deref(), Some("42"));
+        assert_eq!(run("row !== getField('Row.inner') && row !== getField('Row.inner.left')", 10).as_deref(), Some("true"));
+        assert_eq!(run("row === getField('Row')", 11).as_deref(), Some("false"));
+        assert_eq!(run("row === getField('Row')", 10).as_deref(), Some("false"));
+    }
+
+    #[test]
     /// Retained Field identity, custom properties and keypad buffers persist locally while separate documents stay isolated.
     fn document_realm_keeps_keypad_state_and_isolates_documents() {
         let mut a = ScriptSession::default();

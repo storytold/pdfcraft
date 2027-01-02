@@ -5,12 +5,16 @@ use super::{
     RefCell, xfa,
 };
 
+type FieldIdentity = (String, Option<u64>, u64);
+// A section and its first field share a backing identity, but have distinct JS properties.
+type ObjectKey = (FieldIdentity, Option<String>);
+
 pub(crate) struct Host {
     pub(crate) event_name: String,
     pub(crate) fields: Arc<Vec<FieldState>>,
     pub(crate) icons: Vec<(super::JsObject, u64)>,
-    pub(crate) objects: std::collections::HashMap<(String, Option<u64>, u64), super::JsObject>,
-    pub(crate) field_keys: std::collections::HashSet<(String, Option<u64>, u64)>,
+    pub(crate) objects: std::collections::HashMap<ObjectKey, super::JsObject>,
+    pub(crate) field_keys: std::collections::HashSet<FieldIdentity>,
     pub(crate) changed: BTreeSet<usize>,
     pub(crate) formatted: BTreeSet<usize>,
     pub(crate) alerts: Vec<Message>,
@@ -244,7 +248,7 @@ pub(crate) fn colour(c: Option<&[String]>, ctx: &mut Context) -> JsValue {
 pub(crate) type FieldKey = (JsString, Option<u64>, u64);
 
 /// PDF identities survive renames; name-only synthetic fields retain name lookup semantics.
-pub(crate) fn field_cache_key(name: &str, id: Option<u64>, token: u64) -> (String, Option<u64>, u64) {
+pub(crate) fn field_cache_key(name: &str, id: Option<u64>, token: u64) -> FieldIdentity {
     (if id.is_some() { String::new() } else { name.to_string() }, id, token)
 }
 
@@ -265,6 +269,27 @@ pub(crate) fn read(ctx: &Context, name: &FieldKey) -> JsResult<FieldState> {
 
 pub(crate) fn write(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<()> {
     write_index(ctx, name, change).map(|_| ())
+}
+
+/// The original field identity and, for a section, its requested parent name.
+pub(crate) type AppearanceTarget = (FieldKey, Option<JsString>);
+
+pub(crate) fn write_appearance(ctx: &Context, (key, parent): &AppearanceTarget, change: impl Fn(&mut FieldState)) -> JsResult<()> {
+    let Some(parent) = parent else { return write(ctx, key, change) };
+    let first = field_index(ctx, key)?;
+    let prefix = format!("{}.", parent.to_std_string_escaped());
+    let mut h = host(ctx)?.borrow_mut();
+    let Host { fields, changed, .. } = &mut *h;
+    if !fields.get(first).is_some_and(|f| f.name.starts_with(&prefix)) {
+        return Err(error("the parent field is no longer available"));
+    }
+    for (i, field) in Arc::make_mut(fields).iter_mut().enumerate() {
+        if field.kind != FieldType::Signature && field.name.starts_with(&prefix) {
+            change(field);
+            changed.insert(i);
+        }
+    }
+    Ok(())
 }
 
 /// [`write`] a new value, which the field shows through its Format script, as it shows a

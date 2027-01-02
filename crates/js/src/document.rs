@@ -28,20 +28,24 @@ pub(crate) fn field_object_by_id(ctx: &mut Context, name: &str, id: Option<u64>)
         .ok()
         .and_then(|h| h.borrow().fields.iter().find(|f| f.object_id == id && (id.is_some() || f.name == name)).map(|f| f.instance_id))
         .unwrap_or(0);
-    let key = crate::host::field_cache_key(name, id, token);
+    cached_field_object(ctx, name, id, token, None)
+}
+
+fn cached_field_object(ctx: &mut Context, name: &str, id: Option<u64>, token: u64, parent: Option<&str>) -> JsObject {
+    let key = (crate::host::field_cache_key(name, id, token), parent.map(str::to_owned));
     if let Some(object) = host(ctx).ok().and_then(|h| h.borrow().objects.get(&key).cloned()) {
         return object;
     }
-    let object = field_object_new(ctx, name, id, token);
+    let object = field_object_new(ctx, name, id, token, parent);
     if let Ok(h) = host(ctx)
-        && h.borrow().field_keys.contains(&key)
+        && h.borrow().field_keys.contains(&key.0)
     {
         h.borrow_mut().objects.insert(key, object.clone());
     }
     object
 }
 /// Construct live accessors whose identity survives host snapshot refreshes.
-fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) -> JsObject {
+fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64, parent: Option<&str>) -> JsObject {
     let n = (JsString::from(name), id, token);
     let value_get = getter!(ctx, n, |f, c| value_of(&f, c));
     let value_set = {
@@ -59,7 +63,11 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     }));
     let default = getter!(ctx, n, |f, _c| s(&f.default.first().cloned().unwrap_or_default()));
     let kind = getter!(ctx, n, |f, _c| s(f.kind.name()));
-    let fname = getter!(ctx, n, |f, _c| s(&f.name));
+    let appearance = (n.clone(), parent.map(JsString::from));
+    let fname = match parent {
+        Some(p) => function(ctx, NativeFunction::from_copy_closure_with_captures(|_, _, p: &JsString, _| Ok(p.clone().into()), JsString::from(p))),
+        None => getter!(ctx, n, |f, _c| s(&f.name)),
+    };
     let readonly_get = getter!(ctx, n, |f, _c| JsValue::from(f.readonly));
     let readonly_set = {
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
@@ -138,41 +146,41 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let text_size_get = getter!(ctx, n, |f, c| JsValue::from(f.text_size));
     let text_size_set = {
         /// Validate a finite text size in 0..=300 points before staging the field appearance change.
-        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        fn set(_: &JsValue, args: &[JsValue], target: &super::host::AppearanceTarget, c: &mut Context) -> JsResult<JsValue> {
             let v = arg(args, 0).to_number(c)?;
             if !v.is_finite() || !(0.0..=300.0).contains(&v) {
                 return Err(error("textSize must be between 0 and 300"));
             }
-            write(c, name, |f| f.text_size = v)?;
+            super::host::write_appearance(c, target, |f| f.text_size = v)?;
             Ok(JsValue::undefined())
         }
-        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, appearance.clone()))
     };
     let line_width_get = getter!(ctx, n, |f, c| JsValue::from(f.line_width));
     let line_width_set = {
         /// Validate a finite border width in 0..=12 points before staging the appearance change.
-        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        fn set(_: &JsValue, args: &[JsValue], target: &super::host::AppearanceTarget, c: &mut Context) -> JsResult<JsValue> {
             let v = arg(args, 0).to_number(c)?;
             if !v.is_finite() || !(0.0..=12.0).contains(&v) {
                 return Err(error("lineWidth must be between 0 and 12"));
             }
-            write(c, name, |f| f.line_width = v)?;
+            super::host::write_appearance(c, target, |f| f.line_width = v)?;
             Ok(JsValue::undefined())
         }
-        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, appearance.clone()))
     };
     let border_style_get = getter!(ctx, n, |f, c| s(&f.border_style));
     let border_style_set = {
         /// Accept only supported border styles and stage the validated value for PDF writeback.
-        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        fn set(_: &JsValue, args: &[JsValue], target: &super::host::AppearanceTarget, c: &mut Context) -> JsResult<JsValue> {
             let v = text(&arg(args, 0), c)?;
             if !["solid", "dashed", "beveled", "inset", "underline"].contains(&v.as_str()) {
                 return Err(error("unsupported borderStyle"));
             }
-            write(c, name, |f| f.border_style = v)?;
+            super::host::write_appearance(c, target, |f| f.border_style.clone_from(&v))?;
             Ok(JsValue::undefined())
         }
-        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, appearance.clone()))
     };
     let user_name_get = getter!(ctx, n, |f, c| s(&f.user_name));
     let user_name_set = {
@@ -425,10 +433,11 @@ pub(crate) fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
     if exists {
         return Ok(field_object(ctx, &name).into());
     }
-    // A parent name (e.g. "total" for "total.0"): its first kid stands in, as for groups.
+    // Parent reads still use the first child. Keep a separate handle so the
+    // parent's appearance setters never change the cached child's scope.
     let prefix = format!("{name}.");
-    let kid = host(ctx)?.borrow().fields.iter().find(|f| f.name.starts_with(&prefix)).map(|f| f.name.clone());
-    Ok(kid.map_or(JsValue::null(), |k| field_object(ctx, &k).into()))
+    let kid = host(ctx)?.borrow().fields.iter().find(|f| f.name.starts_with(&prefix)).map(|f| (f.name.clone(), f.object_id, f.instance_id));
+    Ok(kid.map_or(JsValue::null(), |(k, id, token)| cached_field_object(ctx, &k, id, token, Some(&name)).into()))
 }
 
 pub(crate) fn get_nth_field_name(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
