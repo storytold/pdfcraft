@@ -395,10 +395,19 @@ fn typing_moving_styling_and_deleting_added_content() {
     let a = added(&h);
     let pdfcraft_engine::AddedContent::Image(img) = &a[0].content else { panic!() };
     assert_eq!((img.rotation, img.rect), (3, [140.0, 185.0, 160.0, 215.0]));
-    h.get_by_label("Flip horizontal").click();
-    h.run_steps(3);
-    let pdfcraft_engine::AddedContent::Image(img) = &added(&h)[0].content else { panic!() };
-    assert!(img.flip_h);
+    // The flips follow the page, not the turned picture (#12043): the picture menu's flip, which the
+    // engine checks on the page, undoes the panel's.
+    for (label, horizontal) in [("Flip horizontal", true), ("Flip vertical", false)] {
+        let before = added(&h)[0].content.clone();
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        assert_ne!(added(&h)[0].content, before, "{label}");
+        let id = h.state().views[0].id;
+        let change = pdfcraft_engine::ImageEdit::Flip { horizontal };
+        h.state_mut().session.apply(id, pdfcraft_engine::Edit::EditPageImage { page: 0, index: 0, change }).unwrap();
+        h.run_steps(3);
+        assert_eq!(added(&h)[0].content, before, "{label}");
+    }
 }
 
 /// #2494: ⌘V / Ctrl+V with a picture on the system clipboard (a screenshot, a picture copied in a

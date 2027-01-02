@@ -1697,6 +1697,12 @@ pub(crate) fn image_panel(ui: &mut egui::Ui, img: &pdfcraft_engine::AddedImage) 
                 let (cx, cy, w, h) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0, r[2] - r[0], r[3] - r[1]);
                 i.rect = [cx - h / 2.0, cy - w / 2.0, cx + h / 2.0, cy + w / 2.0];
             };
+            // The picture is flipped before it is turned: on its side, its own two axes swap on the page.
+            let on_its_side = i.rotation % 2 == 1;
+            let flip = |i: &mut pdfcraft_engine::AddedImage, horizontal: bool| {
+                let flag = if horizontal == on_its_side { &mut i.flip_v } else { &mut i.flip_h };
+                *flag = !*flag;
+            };
             let button = |ui: &mut egui::Ui, icon: IconId, label: &str| IconButton::new(icon).label(label.to_string()).show(ui).clicks > 0;
             if button(ui, IconId::new("rotate_ccw"), tl!("Rotate counterclockwise")) {
                 turn(&mut i, 1);
@@ -1707,11 +1713,11 @@ pub(crate) fn image_panel(ui: &mut egui::Ui, img: &pdfcraft_engine::AddedImage) 
                 out = Some(ImageAction::Update(AddedContent::Image(i.clone())));
             }
             if button(ui, IconId::new(FLIP_HORIZONTAL_ICON), tl!("Flip horizontal")) {
-                i.flip_h = !i.flip_h;
+                flip(&mut i, true);
                 out = Some(ImageAction::Update(AddedContent::Image(i.clone())));
             }
             if button(ui, IconId::new(FLIP_VERTICAL_ICON), tl!("Flip vertical")) {
-                i.flip_v = !i.flip_v;
+                flip(&mut i, false);
                 out = Some(ImageAction::Update(AddedContent::Image(i.clone())));
             }
             if button(ui, IconId::new("replace"), tl!("Replace image")) {
