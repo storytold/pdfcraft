@@ -2681,6 +2681,14 @@ fn convert_keeps_what_only_the_earlier_packet_states() {
         .replace("</r:Seq></d:creator>", "</r:Seq></r:value><q:order xmlns:q=\"http://example.org/\">by name</q:order></d:creator>");
     assert_ne!(qualified, packet);
     assert_eq!(xmp::packet(&with_packet(qualified.as_bytes()), Level::A2b), written);
+    // A day the month doesn't have isn't carried over either; the last day of a leap month is.
+    let created = |date: &str| {
+        let packet = packet.replace("2024-01-05T09:30:00Z", date);
+        xmp::value(&xmp::packet(&with_packet(packet.as_bytes()), Level::A2b), "xmp:CreateDate")
+    };
+    assert_eq!(created("2024-02-31T09:30:00Z"), None);
+    assert_eq!(created("2023-02-29"), None);
+    assert_eq!(created("2024-02-29").as_deref(), Some("2024-02-29"));
     let mut doc = with_packet(packet.replace("last week", "2024-02").as_bytes());
     let r = convert(&mut doc, Level::A2b).unwrap();
     assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
