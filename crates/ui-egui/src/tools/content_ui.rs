@@ -36,8 +36,8 @@ use pdfcraft_engine::{Added, AddedContent, AddedText, Document, Edit};
 use pdfcraft_render::DocInfo;
 
 use super::caret_rows;
-use crate::canvas::PageSession;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
+use crate::canvas::{PageSession, PageXform};
 use crate::edit_text_ui::{Typed, TypingHistory};
 
 /// The first character of a draft that can't be drawn, as the engine decides it (it refuses
@@ -143,27 +143,56 @@ pub(crate) struct PageFrame {
     origin: Pos2,
     /// Screen points per page point.
     scale: f64,
-    /// The page's height in page points.
+    /// The page's width and height in page points, before the view turns it.
+    width: f64,
     height: f64,
+    /// How far View ▸ Rotate view turns the page on screen, in degrees clockwise.
+    rotation: u16,
 }
 
 impl PageFrame {
-    fn of(placed: &PlacedPage, info: &DocInfo) -> Option<PageFrame> {
-        let height = f64::from(info.pages.get(placed.page)?.height);
-        Some(PageFrame { page: placed.page, origin: placed.rect.min, scale: placed.scale, height })
+    fn of(placed: &PlacedPage, info: &DocInfo, rotation: u16) -> Option<PageFrame> {
+        let page = info.pages.get(placed.page)?;
+        let (width, height) = (f64::from(page.width), f64::from(page.height));
+        Some(PageFrame { page: placed.page, origin: placed.rect.min, scale: placed.scale, width, height, rotation })
     }
 
     fn screen(&self, display: [f64; 2]) -> Pos2 {
-        Pos2::new(self.origin.x + (display[0] * self.scale) as f32, self.origin.y + ((self.height - display[1]) * self.scale) as f32)
+        // From the page's top left, then from the top left of the page as the view turns it.
+        let (x, y) = (display[0], self.height - display[1]);
+        let (x, y) = match self.rotation {
+            90 => (self.height - y, x),
+            180 => (self.width - x, self.height - y),
+            270 => (y, self.width - x),
+            _ => (x, y),
+        };
+        Pos2::new(self.origin.x + (x * self.scale) as f32, self.origin.y + (y * self.scale) as f32)
     }
 
     fn screen_rect(&self, r: [f64; 4]) -> Rect {
         Rect::from_two_pos(self.screen([r[0], r[1]]), self.screen([r[2], r[3]]))
     }
 
+    /// Where the open box over `r` is on screen. Its text is typed upright, so in a turned view the
+    /// box is not turned: it keeps its own width and starts where the text does.
+    fn editor_rect(&self, r: [f64; 4]) -> Rect {
+        if self.rotation == 0 {
+            return self.screen_rect(r);
+        }
+        let size = egui::vec2(((r[2] - r[0]).abs() * self.scale) as f32, ((r[3] - r[1]).abs() * self.scale) as f32);
+        Rect::from_min_size(self.screen([r[0].min(r[2]), r[1].max(r[3])]), size)
+    }
+
     fn display(&self, p: Pos2) -> [f64; 2] {
         let k = if self.scale > 0.0 { self.scale } else { 1.0 };
-        [f64::from(p.x - self.origin.x) / k, self.height - f64::from(p.y - self.origin.y) / k]
+        let (x, y) = (f64::from(p.x - self.origin.x) / k, f64::from(p.y - self.origin.y) / k);
+        let (x, y) = match self.rotation {
+            90 => (y, self.height - x),
+            180 => (self.width - x, self.height - y),
+            270 => (self.width - y, x),
+            _ => (x, y),
+        };
+        [x, self.height - y]
     }
 
     /// `r` moved by what the pointer travelled from `from` to `to`.
@@ -413,12 +442,12 @@ impl MoveBackground {
     /// The page without the moving item, then the item's own pixels (from its raster alone, so
     /// nothing it covered comes along) at the dragged (`cv`'s preview) or applied position. `draw`
     /// puts the rasters up; `content` is the page control's painter, which the shared draft paint
-    /// and the pixels of the document go through.
-    pub fn paint(&self, draw: &Draw<'_>, content: &ContentPainterCx<'_>, placed: &PlacedPage, info: &DocInfo, cv: &ContentView) {
+    /// and the pixels of the document go through. `xf` maps the page as `placed`, with the view's rotation.
+    pub fn paint(&self, draw: &Draw<'_>, content: &ContentPainterCx<'_>, placed: &PlacedPage, xf: &PageXform, info: &DocInfo, cv: &ContentView) {
         let (Some((_, kp, ki)), Some(background), Some(item), Some(from)) = (self.key, self.texture.as_ref(), self.item.as_ref(), self.from) else {
             return;
         };
-        let Some(frame) = PageFrame::of(placed, info).filter(|f| f.page == kp) else { return };
+        let Some(frame) = PageFrame::of(placed, info, xf.rot).filter(|f| f.page == kp) else { return };
         let r = frame.screen_rect(from);
         let to = if let Some(p) = cv.preview.filter(|p| (p.page, p.index) == (kp, ki)) {
             frame.screen_rect(p.rect)
@@ -439,7 +468,12 @@ impl MoveBackground {
         }
         let page = placed.rect;
         let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        draw.texture(page, background.id, whole);
+        // `Draw::texture` paints an upright rect; a turned page maps the raster's corners instead.
+        if xf.rot == 0 {
+            draw.texture(page, background.id, whole);
+        } else {
+            xf.paint_image(&content.painter, background.id, 0.0, 0.0, 1.0, 1.0);
+        }
         // A pixel around the box, so its edges come along. Clip the source to the page raster so
         // an item extending past the page border never samples clamped edge texels (#3938, #4477).
         let (r, to) = (r.expand(1.0), to.expand(1.0));
@@ -456,12 +490,17 @@ impl MoveBackground {
             return;
         }
         let norm = |p: Pos2| Pos2::new((p.x - page.min.x) / page.width(), (p.y - page.min.y) / page.height());
-        let (a, b) = (norm(clipped.min), norm(clipped.max));
         let at = |p: Pos2| Pos2::new((p.x - dest.min.x) / dest.width(), (p.y - dest.min.y) / dest.height());
         let (t0, t1) = (at(shown.min), at(shown.max));
         let lerp = |from: f32, to: f32, t: f32| from + (to - from) * t;
-        let uv = Rect::from_min_max(Pos2::new(lerp(a.x, b.x, t0.x), lerp(a.y, b.y, t0.y)), Pos2::new(lerp(a.x, b.x, t1.x), lerp(a.y, b.y, t1.y)));
-        draw.texture(shown, item.id, uv);
+        let part = |a: Pos2, b: Pos2| {
+            Rect::from_min_max(Pos2::new(lerp(a.x, b.x, t0.x), lerp(a.y, b.y, t0.y)), Pos2::new(lerp(a.x, b.x, t1.x), lerp(a.y, b.y, t1.y)))
+        };
+        if xf.rot == 0 {
+            draw.texture(shown, item.id, part(norm(clipped.min), norm(clipped.max)));
+        } else {
+            xf.paint_part(&content.painter, item.id, part(clipped.min, clipped.max), shown);
+        }
     }
 }
 
@@ -489,8 +528,8 @@ fn on_page(added: &[Added], page: usize) -> Vec<(usize, &Added)> {
 /// its editor takes the presses.
 // PLAN: A-2 gives `page_parts(view, page, placed)`; the items live in the document, not in the session, so the
 // document is a parameter (caller: pdf-canvas-w9's page body).
-pub(crate) fn page_parts(session: &PageSession, doc: &Document, page: usize, placed: &PlacedPage) -> Vec<PagePart> {
-    let Some(frame) = PageFrame::of(placed, &doc.info) else { return Vec::new() };
+pub(crate) fn page_parts(session: &PageSession, doc: &Document, page: usize, placed: &PlacedPage, rotation: u16) -> Vec<PagePart> {
+    let Some(frame) = PageFrame::of(placed, &doc.info, rotation) else { return Vec::new() };
     let draft = session.content.draft.as_ref().filter(|d| d.page == page).and_then(|d| d.index);
     on_page(doc.added(), page)
         .into_iter()
@@ -507,11 +546,18 @@ pub(crate) fn page_parts(session: &PageSession, doc: &Document, page: usize, pla
 /// and a release that moved it at least a point applies the move; a release that didn't changes
 /// nothing but the selection. A click selects, a double click (or with `edit_on_click`, which Add
 /// text and Edit text set, a click) opens the text for typing. `pages` are the pages as this pass's
-/// body placed them, which the press's screen points are read against. The edit the press ends in,
-/// if any.
+/// body placed them, turned by the view's `rotation`, which the press's screen points are read
+/// against. The edit the press ends in, if any.
 // PLAN: A-2 gives `added_press(view, doc, press)`; the placement is a parameter so no page geometry is
 // carried between passes (caller: pdf-canvas-w9's `page_tools.rs`, with `body.pages`).
-pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[PlacedPage], press: &PagePress, edit_on_click: bool) -> Option<Edit> {
+pub(crate) fn added_press(
+    session: &mut PageSession,
+    doc: &Document,
+    pages: &[PlacedPage],
+    rotation: u16,
+    press: &PagePress,
+    edit_on_click: bool,
+) -> Option<Edit> {
     let page = press.page;
     let added = doc.added();
     let Owner::Added { index } = press.owner else {
@@ -520,7 +566,7 @@ pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[Pl
     };
     let (_, item) = on_page(added, page).into_iter().find(|(i, _)| *i == index)?;
     let AddedContent::Text(text) = &item.content else { return None };
-    let frame = PageFrame::of_page(pages, &doc.info, page)?;
+    let frame = PageFrame::of_page(pages, &doc.info, page, rotation)?;
     let cv = &mut session.content;
     match press.phase {
         PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
@@ -570,26 +616,29 @@ pub(crate) struct AddTextTool<'a> {
     session: &'a mut PageSession,
     doc: &'a Document,
     pages: &'a [PlacedPage],
+    /// The view's rotation, which `pages` are placed with.
+    rotation: u16,
     style: &'a AddedText,
     font_page: Option<(pdfcraft_engine::DocId, usize)>,
 }
 
 impl<'a> AddTextTool<'a> {
     /// The tool over the session's content, writing the text kept by a click to `session.pending_edit`, with
-    /// `pages` as the body placed them and `style` for the new text.
+    /// `pages` as the body placed them, turned by the view's `rotation`, and `style` for the new text.
     pub(crate) fn new(
         session: &'a mut PageSession,
         doc: &'a Document,
         pages: &'a [PlacedPage],
+        rotation: u16,
         style: &'a AddedText,
         font_page: Option<(pdfcraft_engine::DocId, usize)>,
     ) -> Self {
-        AddTextTool { session, doc, pages, style, font_page }
+        AddTextTool { session, doc, pages, rotation, style, font_page }
     }
 
     /// The box a click at `at` (screen) on `page` starts.
     fn start_box(&mut self, page: usize, at: Pos2) {
-        let Some(frame) = PageFrame::of_page(self.pages, &self.doc.info, page) else { return };
+        let Some(frame) = PageFrame::of_page(self.pages, &self.doc.info, page, self.rotation) else { return };
         let added = self.doc.added();
         let cv = &mut self.session.content;
         // Text that can't be drawn stays where it is being typed (#125).
@@ -621,8 +670,8 @@ impl<'a> AddTextTool<'a> {
 
 impl PageFrame {
     /// The frame of `page` among the pages the body placed.
-    fn of_page(pages: &[PlacedPage], info: &DocInfo, page: usize) -> Option<PageFrame> {
-        pages.iter().find(|p| p.page == page).and_then(|p| PageFrame::of(p, info))
+    fn of_page(pages: &[PlacedPage], info: &DocInfo, page: usize, rotation: u16) -> Option<PageFrame> {
+        pages.iter().find(|p| p.page == page).and_then(|p| PageFrame::of(p, info, rotation))
     }
 }
 
@@ -728,7 +777,8 @@ pub(crate) fn after_refresh(session: &mut PageSession, added: &[Added]) {
 /// A pass applies only what its own pass receives: the frame's and the editor's events come from the
 /// pass that shows them, and the preview they leave is held fact, never replayed. `hovered` is the
 /// (page, item) of the added-text part under the pointer, as the page body reads it from the parts.
-/// `view_key` is the view's ([`DocView::view_key`](crate::canvas::DocView::view_key)), which keys the editor.
+/// `view_key` is the view's ([`DocView::view_key`](crate::canvas::DocView::view_key)), which keys the editor, and
+/// `rotation` how far the view turns the pages.
 pub(crate) fn content_controls(
     ui: &mut egui::Ui,
     body: &PageBody<'_>,
@@ -736,13 +786,14 @@ pub(crate) fn content_controls(
     doc: &Document,
     hovered: Option<(usize, usize)>,
     view_key: u64,
+    rotation: u16,
 ) -> Option<Edit> {
     if session.content.draft.is_none() {
         session.content.drawn = None;
     }
     let mut edit = None;
     for placed in body.pages {
-        let Some(frame) = PageFrame::of(placed, &doc.info) else { continue };
+        let Some(frame) = PageFrame::of(placed, &doc.info, rotation) else { continue };
         let hover = hovered.filter(|(page, _)| *page == placed.page).map(|(_, index)| index);
         let resized = item_controls(ui, body, session, doc, &frame, hover);
         let typed = draft_session(ui, body, session, doc, placed, &frame, view_key);
@@ -835,6 +886,17 @@ struct BoxLayout {
     wrap: f32,
     /// The galley's top left on screen.
     origin: Pos2,
+}
+
+/// Where the left edge of an open box `width` wide goes over a turned page, where the page's own edge
+/// does not bound it: at `x`, moved into `area` whole, or, when it is wider than that, as far as its
+/// caret needs, `caret` from the start of its text.
+fn in_sight(x: f32, width: f32, caret: f32, area: Rect) -> f32 {
+    if width <= area.width() {
+        x.min(area.right() - width).max(area.left())
+    } else {
+        x.min(area.right() - caret - INSET.x * 2.0).max(area.left() - caret)
+    }
 }
 
 /// The chars of each row of `galley` (without its line break) with its box, in the galley's space.
@@ -1056,7 +1118,7 @@ fn draft_session(
     let draft = cv.draft.as_mut().filter(|d| d.page == page)?;
     let font = crate::edit_text_ui::editor_font(&draft.style, (draft.style.size as f32 * zoom).clamp(1.0, 300.0));
     grow(&ctx, draft, &mut cv.layout, &font, zoom, page_width);
-    let r = frame.screen_rect(draft.rect);
+    let r = frame.editor_rect(draft.rect);
     let source_rect = draft.index.map(|_| frame.screen_rect(draft.style.rect));
     // Where the least width is wider than the box, the editor reaches past it away from the edge its
     // text keeps (the right edge for right-aligned text, both halves for centred), so the text stays
@@ -1071,7 +1133,7 @@ fn draft_session(
         Some(pdfcraft_engine::TextAlign::Right) => 1.0,
         _ => 0.0,
     };
-    let at = r.min - egui::vec2((width - r.width()) * anchor, 0.0);
+    let mut at = r.min - egui::vec2((width - r.width()) * anchor, 0.0);
     let [cr, cg, cb] = draft.style.color.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
     let layout = BoxLayout {
         font,
@@ -1081,12 +1143,18 @@ fn draft_session(
         wrap: (width - INSET.x * 2.0).max(1.0),
         origin: at + INSET,
     };
-    let origin = layout.origin;
     // A box still waiting for its focus was started in this pass by the press the editor also sees as a press on the
     // canvas background: that press is the one that opened it, not a click away from it.
     let fresh = if body.pass.is_some() { std::mem::replace(&mut draft.focus, false) } else { draft.focus };
     let mut selection = draft.selection.unwrap_or_else(|| TextSelection::caret_at(draft.text.chars().count()));
     let mut host = AddedTextHost { draft, ctx: ctx.clone(), view: body.view, layout, laid_out: None };
+    if frame.rotation != 0
+        && let Some(caret) = host.caret(selection.caret, selection.affinity)
+    {
+        at.x = in_sight(at.x, width, body.view.to_screen(caret.top).x - host.layout.origin.x, body.rect);
+        host.layout.origin = at + INSET;
+    }
+    let origin = host.layout.origin;
     let paper = Rect::from_min_size(at, egui::vec2(width, host.galley().rect.height() + INSET.y * 2.0));
     let editor = TextEditor::new(tl!("Added text"), &mut host, Bind::bound(&mut selection)).esc_commits(false).id(editor_id);
     let output = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, paper);
@@ -1095,8 +1163,13 @@ fn draft_session(
     let paper = Rect::from_min_size(at, egui::vec2(width, galley.rect.height() + INSET.y * 2.0));
     cv.drawn = Some(DraftPaint {
         paper,
-        cover: source_rect.filter(|_| !background_ready).map(|source| source.union(r).expand(1.0)),
-        fill: !background_ready,
+        // In a turned view the box lies across the text it replaces, and the two are covered apart.
+        cover: source_rect
+            .filter(|_| !background_ready)
+            .map(|source| if frame.rotation == 0 { source.union(r) } else { source })
+            .map(|area| area.expand(1.0)),
+        // The page under an upright box over a turned one is not the text's own place, now empty.
+        fill: !background_ready || frame.rotation != 0,
         galley,
         origin,
     });

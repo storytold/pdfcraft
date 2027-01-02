@@ -408,7 +408,8 @@ pub(crate) fn page_tool<'a>(
             Arm::Area(Box::new(PrepareTool::new(Some(field_tool), cx.can_modify, cx.form, &mut session.prepare, &session.placed, cx.info, xforms)))
         }
         QuickTool::AddText => {
-            Arm::Area(Box::new(crate::tools::content_ui::AddTextTool::new(session, cx.doc, cx.pages, cx.text_style, cx.text_font_page)))
+            let (style, font_page) = (cx.text_style, cx.text_font_page);
+            Arm::Area(Box::new(crate::tools::content_ui::AddTextTool::new(session, cx.doc, cx.pages, cx.rotation, style, font_page)))
         }
         QuickTool::EditText => {
             Arm::Area(Box::new(EditTextTool::new(session, cx.doc, cx.info, cx.pages, press, cx.geometry()).button_held(cx.button_held)))
@@ -608,7 +609,7 @@ pub(crate) fn edit_text_press(
                     pdfcraft_engine::ObjectKind::Added => {
                         forwarded.owner = Owner::Added { index: target.index };
                         let edit_on_click = matches!(tool, QuickTool::AddText | QuickTool::EditText);
-                        crate::tools::content_ui::added_press(session, doc, pages, &forwarded, edit_on_click)
+                        crate::tools::content_ui::added_press(session, doc, pages, geo.rotation, &forwarded, edit_on_click)
                     }
                 };
             }
@@ -618,7 +619,7 @@ pub(crate) fn edit_text_press(
         Owner::Paragraph { .. } => crate::tools::edit_text_ui::paragraph_press(session, doc, press, geo),
         Owner::Added { .. } => {
             let edit_on_click = matches!(tool, QuickTool::AddText | QuickTool::EditText);
-            crate::tools::content_ui::added_press(session, doc, pages, press, edit_on_click)
+            crate::tools::content_ui::added_press(session, doc, pages, geo.rotation, press, edit_on_click)
         }
         Owner::Picture { .. } => crate::tools::edit_text_ui::picture_press(session, doc, press, geo),
         Owner::Comment { .. }

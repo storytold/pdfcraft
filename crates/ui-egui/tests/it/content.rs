@@ -908,6 +908,299 @@ fn released_text_does_not_jump_back_before_the_page_is_redrawn() {
     assert!(new > 20 && old == 0, "the redrawn page has the text in its new place ({old} old, {new} new)");
 }
 
+/// The first page as the view shows it, turned by View ▸ Rotate view.
+fn page_map(h: &Harness<'static, PdfCraftApp>) -> pdfcraft_ui_egui::canvas::PageXform {
+    let view = &h.state().views[0];
+    let page = &h.state().session.get(view.id).unwrap().info.pages[0];
+    pdfcraft_ui_egui::canvas::PageXform { rect: view.page_screen_rect(0).unwrap(), rot: view.view.rotation, pw: page.width, ph: page.height }
+}
+
+/// The screen rectangle of a display-space box (y up) in a turned view.
+fn turned_on_screen(h: &Harness<'static, PdfCraftApp>, r: [f64; 4]) -> egui::Rect {
+    let map = page_map(h);
+    let [x0, y0, x1, y1] = r.map(|v| v as f32);
+    map.view_rect([x0, map.ph - y1, x1, map.ph - y0])
+}
+
+/// Where the square of [`marked_page`] is.
+const MARK: [f64; 4] = [260.0, 10.0, 290.0, 40.0];
+
+/// A 300 x 400 page with this `/Rotate`, empty but for a black square ([`MARK`]) in a corner.
+fn marked_page(page_rotate: u16) -> Vec<u8> {
+    let [x0, y0, x1, y1] = MARK;
+    let content = format!("0 g {x0} {y0} {} {} re f", x1 - x0, y1 - y0);
+    format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Rotate {page_rotate} /Contents 4 0 R >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    )
+    .into_bytes()
+}
+
+/// Adds `text` with the Text tool by a click at `p`, and finishes it.
+fn add_text_at(h: &mut Harness<'static, PdfCraftApp>, p: Pos2, text: &str) {
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    click(h, p);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(2);
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+}
+
+/// Presses at `from`, moves by `shift` and lets go.
+fn drag_by(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, shift: egui::Vec2) {
+    h.hover_at(from);
+    h.run_steps(2);
+    h.drag_at(from);
+    h.run_steps(1);
+    for step in 1..=10 {
+        h.hover_at(from + shift * (step as f32 / 10.0));
+        h.run_steps(1);
+    }
+    h.drop_at(from + shift);
+    h.run_steps(4);
+}
+
+/// Text lands where the page is clicked, and follows the pointer when it is moved or resized,
+/// whichever way View ▸ Rotate view turns the page, on top of the page's own `/Rotate`.
+#[test]
+fn added_text_goes_where_the_pointer_is_in_a_turned_view() {
+    let mut wrong = Vec::new();
+    for page_rotate in [0, 90] {
+        for view in ["0", "90", "180", "270"] {
+            let case = format!("page {page_rotate}, view {view}");
+            let mut h = harness_bytes(marked_page(page_rotate));
+            h.set_option("rotate", view).unwrap();
+            h.run_steps(3);
+            let map = page_map(&h);
+            let p = map.norm_to_screen(50.0 / map.pw, 150.0 / map.ph);
+            add_text_at(&mut h, p, "Turned");
+            let placed = added(&h)[0].content.rect();
+            // The text starts at its box's top left, on the page.
+            let start = map.norm_to_screen(placed[0] as f32 / map.pw, 1.0 - placed[3] as f32 / map.ph);
+            if start.distance(p) > 2.0 {
+                wrong.push(format!("{case}: clicked at {p:?}, the text starts at {start:?}"));
+            }
+            // Dragged by its middle, the box moves as far as the pointer does.
+            let (before, shift) = (turned_on_screen(&h, placed), egui::vec2(24.0, 18.0));
+            drag_by(&mut h, before.center(), shift);
+            let moved = added(&h)[0].content.rect();
+            let after = turned_on_screen(&h, moved);
+            if after.center().distance(before.center() + shift) > 2.0 {
+                wrong.push(format!("{case}: moved by {:?}, not {shift:?}", after.center() - before.center()));
+            }
+            // Dragged by the corner at the bottom right of the screen, the box's sides follow. Its
+            // height follows its lines, from the top.
+            let grow = egui::vec2(24.0, 18.0);
+            drag_by(&mut h, after.right_bottom(), grow);
+            let resized = added(&h)[0].content.rect();
+            let (a, b) = (map.screen_to_view(after.min), map.screen_to_view(after.max + grow));
+            let expected = [a.0.min(b.0), a.0.max(b.0), map.ph - a.1.min(b.1)];
+            let got = [resized[0], resized[2], resized[3]].map(|v| v as f32);
+            if got.iter().zip(expected).any(|(g, e)| (g - e).abs() > 2.0) {
+                wrong.push(format!("{case}: resized to left, right, top {got:?}, not {expected:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The box is typed in upright over a turned page, so the page's edge does not keep it on screen.
+#[test]
+fn the_text_box_stays_in_sight_at_the_side_of_a_turned_page() {
+    let mut h = harness_bytes(marked_page(0));
+    h.set_option("rotate", "90").unwrap();
+    h.run_steps(3);
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    // The page's top is on the right of the screen.
+    let map = page_map(&h);
+    click(&mut h, map.norm_to_screen(50.0 / map.pw, 5.0 / map.ph));
+    let viewport = h.state().views[0].viewport_rect();
+    let editor = h.query_all_by_label("Added text").map(|n| n.rect()).max_by(|a, b| a.width().total_cmp(&b.width())).expect("the open box");
+    assert!(editor.right() <= viewport.right() + 1.0, "the box ends at {}, the document area at {}", editor.right(), viewport.right());
+    // As wide as the text's box is on the page, whose width lies down the screen.
+    let draft = h.state().views[0].session.content.draft.as_ref().expect("an open box").rect;
+    let width = (draft[2] - draft[0]) as f32 * map.rect.height() / map.pw;
+    assert!((editor.width() - width).abs() < 2.0, "the box is {} wide, its text wraps at {width}", editor.width());
+}
+
+/// The open box, by its editor.
+fn open_box(h: &Harness<'static, PdfCraftApp>) -> egui::Rect {
+    h.query_all_by_label("Added text").map(|n| n.rect()).max_by(|a, b| a.width().total_cmp(&b.width())).expect("the open box")
+}
+
+/// With rulers shown, a box whose text starts left of the document area stops at the ruler, not under it.
+#[test]
+fn the_text_box_stays_beside_the_ruler_in_a_turned_view() {
+    let mut h = harness_bytes(marked_page(0));
+    assert!(h.execute("view.rulers"));
+    h.set_option("rotate", "90").unwrap();
+    h.set_option("zoom", "300").unwrap();
+    h.run_steps(3);
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let viewport = h.state().views[0].viewport_rect();
+    click(&mut h, pos2(viewport.left() + 100.0, viewport.center().y));
+    h.event(egui::Event::Text("Hi".into()));
+    h.run_steps(2);
+    // Over the page, not over the box.
+    h.hover_at(pos2(viewport.center().x, viewport.bottom() - 60.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(-300.0, 0.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+    });
+    h.run_steps(6);
+    let viewport = h.state().views[0].viewport_rect();
+    let draft = h.state().views[0].session.content.draft.as_ref().expect("an open box").rect;
+    let map = page_map(&h);
+    let start = map.norm_to_screen(draft[0] as f32 / map.pw, 1.0 - draft[3] as f32 / map.ph);
+    assert!(start.x < viewport.left() - 50.0, "the text starts at {start:?}, in sight in {viewport:?}");
+    let editor = open_box(&h);
+    assert!(editor.width() < viewport.width(), "the box fits in the document area");
+    assert!((editor.left() - viewport.left()).abs() < 1.0, "the box starts at {}, the document area at {}", editor.left(), viewport.left());
+    // What lies under the ruler is cut off the editor's rectangle, so its whole width shows that nothing does.
+    let width = (draft[2] - draft[0]) as f32 * map.rect.height() / map.pw;
+    assert!((editor.width() - width).abs() < 2.0, "{} of the box's {width} are in sight", editor.width());
+}
+
+/// The upright box over a turned page lies across what is beside its text: its paper hides that,
+/// also once the page is drawn without the text.
+#[test]
+fn the_box_over_existing_text_hides_the_page_under_it_in_a_turned_view() {
+    let _gpu = gpu();
+    let content = "1 0 0 rg 0 0 300 400 re f";
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    );
+    for view in ["90", "180", "270"] {
+        let (mut h, jobs) = held_harness_bytes(pdf.clone().into_bytes());
+        h.set_option("rotate", view).unwrap();
+        h.run_steps(3);
+        let map = page_map(&h);
+        add_text_at(&mut h, map.norm_to_screen(100.0 / map.pw, 200.0 / map.ph), "MMMM");
+        crate::support::settle_held(&mut h, &jobs);
+        let on_text = turned_on_screen(&h, added(&h)[0].content.rect()).center();
+        assert!(h.execute("edit.edit_text"));
+        h.run_steps(3);
+        click(&mut h, on_text);
+        h.event(egui::Event::Text("M".into()));
+        crate::support::settle_held(&mut h, &jobs);
+        h.run_steps(2);
+        let draft = h.state().views[0].session.content.draft.as_ref().expect("an open box");
+        assert!(draft.index.is_some(), "view {view}: the box is over the text that is there");
+        let pixels = h.render().unwrap();
+        let red = |r: egui::Rect| {
+            (r.top() as u32..r.bottom() as u32)
+                .flat_map(|y| (r.left() as u32..r.right() as u32).map(move |x| (x, y)))
+                .filter(|(x, y)| matches!(pixels.get_pixel(*x, *y).0, [r, g, b, _] if r > 200 && g < 80 && b < 80))
+                .count()
+        };
+        assert!(red(map.rect.intersect(h.state().views[0].viewport_rect())) > 1000, "view {view}: the page is red");
+        assert_eq!(red(open_box(&h).shrink(2.0)), 0, "view {view}: the page shows through the box");
+    }
+}
+
+/// A box wider than the document area can't be in sight whole: its caret is, at either end of the line, whether
+/// the text keeps the box's left edge or its right one.
+#[test]
+fn the_caret_of_a_wide_text_box_stays_in_sight_in_a_turned_view() {
+    /// Where the start and the end of `text` are drawn, across the screen.
+    fn drawn(h: &Harness<'static, PdfCraftApp>, text: &str) -> Option<(f32, f32)> {
+        fn walk(shape: &egui::Shape, text: &str) -> Option<(f32, f32)> {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| walk(s, text)),
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    let row = t.galley.rows.first()?;
+                    let start = t.pos.x + row.pos.x;
+                    Some((start, start + row.row.size.x))
+                }
+                _ => None,
+            }
+        }
+        h.output().shapes.iter().find_map(|clipped| walk(&clipped.shape, text))
+    }
+    for align in [pdfcraft_engine::TextAlign::Right, pdfcraft_engine::TextAlign::Left] {
+        let mut h = harness_bytes(marked_page(0));
+        h.set_option("rotate", "90").unwrap();
+        h.set_option("zoom", "800").unwrap();
+        h.run_steps(3);
+        let viewport = h.state().views[0].viewport_rect();
+        h.hover_at(viewport.center());
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 10_000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+        });
+        h.run_steps(6);
+        assert!(h.execute("edit.text"));
+        h.state_mut().text_style.align = align;
+        h.run_steps(2);
+        // The page's left edge is at the top of the screen, so the box has nearly the page's width.
+        let viewport = h.state().views[0].viewport_rect();
+        let p = pos2(viewport.center().x, viewport.top() + 100.0);
+        assert!(page_map(&h).rect.contains(p), "the click is on the page");
+        click(&mut h, p);
+        let text = "MMMMMMMMMMMMMM";
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(3);
+        let (start, end) = drawn(&h, text).expect("the typed text");
+        assert!(end - start > viewport.width(), "{align:?}: the line is wider than the document area: {start} to {end}");
+        assert!(end > viewport.left() && end <= viewport.right(), "{align:?}: the caret is at the end, {end}, outside {viewport:?}");
+        h.key_press(egui::Key::Home);
+        h.run_steps(3);
+        let (start, _) = drawn(&h, text).expect("the typed text");
+        assert!(start >= viewport.left() && start < viewport.right(), "{align:?}: the caret is at the start, {start}, outside {viewport:?}");
+    }
+}
+
+/// The preview of a dragged text box shows the turned page and the text on it, before the release
+/// and until the page is drawn again.
+#[test]
+fn dragged_text_follows_the_pointer_in_a_turned_view() {
+    let _gpu = gpu();
+    for view in ["90", "180", "270"] {
+        let (mut h, jobs) = held_harness_bytes(marked_page(0));
+        h.set_option("rotate", view).unwrap();
+        h.run_steps(3);
+        let map = page_map(&h);
+        add_text_at(&mut h, map.norm_to_screen(50.0 / map.pw, 150.0 / map.ph), "MMMMMMMM");
+        crate::support::settle_held(&mut h, &jobs);
+        let rect = added(&h)[0].content.rect();
+        // The start of the text: the pointer, whose picture is dark too, is at the box's middle.
+        let from = turned_on_screen(&h, [rect[0], rect[1], rect[0] + 60.0, rect[3]]);
+        assert!(ink(&h.render().unwrap(), from) > 20, "view {view}: the text is on the page");
+        let shift = if from.width() < from.height() { egui::vec2(-90.0, 0.0) } else { egui::vec2(0.0, -90.0) };
+        let (to, grab) = (from.translate(shift), turned_on_screen(&h, rect).center());
+        h.hover_at(grab);
+        h.run_steps(1);
+        h.drag_at(grab);
+        h.run_steps(1);
+        h.hover_at(grab + shift);
+        crate::support::settle_held(&mut h, &jobs);
+        let mark = turned_on_screen(&h, MARK);
+        let look = |h: &mut Harness<'static, PdfCraftApp>, when: &str| {
+            let pixels = h.render().unwrap();
+            let (old, new) = (ink(&pixels, from), ink(&pixels, to));
+            assert!(old == 0 && new > 20, "view {view}, {when}: {old} dark pixels where the text was, {new} where it goes");
+            assert!(ink(&pixels, mark) > 1000, "view {view}, {when}: the page under the text is not turned as the view is");
+        };
+        look(&mut h, "dragged");
+        h.drop_at(grab + shift);
+        h.step();
+        look(&mut h, "released");
+        crate::support::settle_held(&mut h, &jobs);
+        h.run_steps(2);
+        look(&mut h, "drawn again");
+    }
+}
+
 /// Format text sets the armed Add text style through its labelled controls: an alignment chosen
 /// from the flyout and a style button each land in `text_style`.
 #[test]
