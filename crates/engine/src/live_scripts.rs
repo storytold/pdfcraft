@@ -232,7 +232,7 @@ impl Session {
     ) -> Result<(std::sync::Arc<Vec<pdfcraft_js::FieldState>>, Outcome), EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let cos = doc.editor.as_ref().map(|e| e.cos.clone()).ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
-        let mut runner = crate::js::JsRunner::new(&cos, &doc.name, self.field_highlight);
+        let mut runner = crate::js::JsRunner::for_document(&cos, doc, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.live.page.unwrap_or(doc.js_page);
         runner.doc.layers = js_layers(&doc.info);

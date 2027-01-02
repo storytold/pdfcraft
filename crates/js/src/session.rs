@@ -842,15 +842,27 @@ mod tests {
     #[test]
     fn persistent_document_properties_follow_the_current_snapshot() {
         let mut session = ScriptSession::default();
-        let source = "[numPages,documentFileName,info.title,init,buffer].join('/');";
+        let source = "[numPages,documentFileName,filesize,info.title,init,buffer].join('/');";
         let mut first = job(source);
-        first.doc = DocInfo { num_pages: 1, file_name: "before.pdf".into(), info: vec![("title".into(), "Before".into())], ..Default::default() };
-        assert_eq!(session.run(first, &[]).result.as_deref(), Some("1/before.pdf/Before/1/"));
+        first.doc = DocInfo {
+            num_pages: 1,
+            file_name: "before.pdf".into(),
+            file_size: 1000,
+            info: vec![("title".into(), "Before".into())],
+            ..Default::default()
+        };
+        assert_eq!(session.run(first, &[]).result.as_deref(), Some("1/before.pdf/1000/Before/1/"));
         assert_eq!(session.run(job("buffer='kept';"), &[]).error, None);
         let mut next = job(source);
-        next.doc = DocInfo { num_pages: 7, file_name: "after.pdf".into(), info: vec![("title".into(), "After".into())], ..Default::default() };
-        assert_eq!(session.run(next, &[]).result.as_deref(), Some("7/after.pdf/After/1/kept"));
-        let mut removed = job("numPages===0 && documentFileName==='' && typeof info.title==='undefined' && buffer==='kept';");
+        next.doc = DocInfo {
+            num_pages: 7,
+            file_name: "after.pdf".into(),
+            file_size: 1234,
+            info: vec![("title".into(), "After".into())],
+            ..Default::default()
+        };
+        assert_eq!(session.run(next, &[]).result.as_deref(), Some("7/after.pdf/1234/After/1/kept"));
+        let mut removed = job("numPages===0 && documentFileName==='' && filesize===0 && typeof info.title==='undefined' && buffer==='kept';");
         removed.doc = DocInfo::default();
         assert_eq!(session.run(removed, &[]).result.as_deref(), Some("true"));
     }

@@ -39,6 +39,8 @@ Structural/document changes between batch children refresh the snapshot, and edi
 calculation script or calculation order invalidates the cached plan before recalculating.
 `numPages`, `documentFileName` and `info` read the current event snapshot, including page/info edits,
 Undo/Redo and completed Save As, without reinitializing script globals.
+The read-only `filesize` property is the byte length of the PDF as supplied on open or after its
+last completed save, including memory-backed documents. Unsaved edits and preparing a save do not change it.
 
 ## Fields, appearances and icons
 
