@@ -50,14 +50,39 @@ pub fn default_dir() -> Option<PathBuf> {
 /// into it. The app's constructor takes it through its services.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prepare_platform_recovery_dir() -> Option<PathBuf> {
-    if let Some(root) = crate::settings::nightly_profile_root() {
+    prepare_recovery_dir(crate::settings::resolution(), crate::settings::nightly_profile_root(), default_dir().as_deref(), cfg!(target_os = "macos"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_recovery_dir(
+    settings: &craft::settings::Resolved,
+    nightly: Option<&std::path::Path>,
+    legacy: Option<&std::path::Path>,
+    macos: bool,
+) -> Option<PathBuf> {
+    use craft::settings::Rule;
+
+    if let Some(root) = nightly {
         return Some(root.join("autosave"));
     }
-    let portable = crate::settings::portable_dir();
-    let mode = if portable.is_some() { SettingsMode::SelfContained } else { SettingsMode::Platform };
-    let dir = recovery_dir("PdfCraft", "pdfcraft", portable.as_deref(), mode, |k| std::env::var_os(k))?;
-    if let Some(legacy) = default_dir() {
-        let _ = adopt_legacy_recovery(&legacy, &dir);
+    // macOS keeps recovery in the settings folder, even for a normal installation.
+    // Windows and Linux use their own data and state folders outside portable mode.
+    let (config, mode) = if macos || settings.rule == Rule::Portable {
+        (settings.dir.as_deref(), SettingsMode::SelfContained)
+    } else {
+        (None, SettingsMode::Platform)
+    };
+    let Some(dir) = recovery_dir("PdfCraft", "pdfcraft", config, mode, |k| std::env::var_os(k)) else {
+        log::warn!("autosave is off: no recovery folder is available");
+        return None;
+    };
+    // An override on macOS must not take copies from the regular profile.
+    if let Some(legacy) = legacy
+        && (!macos || settings.rule == Rule::Platform)
+        && legacy != dir
+        && !craft::platform::open::same_file(legacy, &dir, dir.canonicalize().ok().as_deref())
+    {
+        let _ = adopt_legacy_recovery(legacy, &dir);
     }
     Some(dir)
 }
@@ -346,6 +371,62 @@ mod idle_tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mac_folder(folder: &Path, rule: craft::settings::Rule, nightly: Option<&Path>, legacy: Option<&Path>) -> Option<PathBuf> {
+        let settings = craft::settings::Resolved { dir: Some(folder.to_owned()), rule, warning: None };
+        prepare_recovery_dir(&settings, nightly, legacy, true)
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mac_recovery_uses_the_platform_settings_folder() {
+        let home = TestDir::new();
+        let config = home.path().join("Library/Application Support/PdfCraft");
+        assert_eq!(mac_folder(&config, craft::settings::Rule::Platform, None, None), Some(config.join("Recovery")));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mac_recovery_keeps_portable_and_nightly_locations() {
+        use craft::settings::Rule;
+        let home = TestDir::new();
+        let data = home.path().join("PdfCraftData");
+        assert_eq!(mac_folder(&data, Rule::Portable, None, None), Some(data.join("Recovery")));
+        let profile = home.path().join("nightly");
+        assert_eq!(mac_folder(&data, Rule::Override, Some(&profile), None), Some(profile.join("autosave")));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mac_recovery_respects_an_override_without_moving_the_regular_copies() {
+        use craft::settings::Rule;
+        let home = TestDir::new();
+        let regular = home.path().join("Recovery");
+        std::fs::create_dir(&regular).unwrap();
+        std::fs::write(regular.join("draft.pdf"), b"saved copy").unwrap();
+        let custom = home.path().join("custom");
+        for rule in [Rule::Override, Rule::EnvVar("PDFCRAFT_CONFIG_DIR".into())] {
+            assert_eq!(mac_folder(&custom, rule, None, Some(&regular)), Some(custom.join("Recovery")));
+            assert_eq!(std::fs::read(regular.join("draft.pdf")).unwrap(), b"saved copy");
+        }
+        let isolated = craft::settings::Resolved { dir: None, rule: Rule::Memory, warning: None };
+        assert_eq!(prepare_recovery_dir(&isolated, None, Some(&regular), true), None);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mac_recovery_leaves_a_snapshot_in_the_same_folder_alone() {
+        let home = TestDir::new();
+        let dir = home.path().join("Recovery");
+        std::fs::create_dir(&dir).unwrap();
+        let copy = dir.join("draft.pdf");
+        std::fs::write(&copy, b"saved copy").unwrap();
+        let picked = mac_folder(home.path(), craft::settings::Rule::Platform, None, Some(&dir));
+        assert_eq!(picked.as_deref(), Some(dir.as_path()));
+        assert_eq!(std::fs::read(copy).unwrap(), b"saved copy");
+        assert!(!home.path().join("recovery-migration.lock").exists());
+    }
+
     /// An app whose services name `recovery` as the recovery folder (none: recovery is off), and
     /// the host's scripted files and manual jobs.
     pub(super) fn app_in(recovery: Option<&Path>) -> (PdfCraftApp, Arc<ScriptedFiles>, Arc<ManualJobs>) {
@@ -362,7 +443,7 @@ mod idle_tests {
     }
 
     /// The copies in `dir`.
-    fn copies(dir: &Path) -> Vec<PathBuf> {
+    pub(super) fn copies(dir: &Path) -> Vec<PathBuf> {
         let read = std::fs::read_dir(dir).unwrap();
         read.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "pdf")).collect()
     }
@@ -490,7 +571,7 @@ mod idle_tests {
 
 #[cfg(test)]
 mod sidecar_tests {
-    use super::idle_tests::{TestDir, app_in};
+    use super::idle_tests::{TestDir, app_in, copies};
 
     use crate::SaveTarget;
     use egui_kittest::Harness;
@@ -534,6 +615,7 @@ mod sidecar_tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(h.state().views.len(), 1);
+        assert_eq!(copies(&folder).len(), 1);
         let chosen = dir.path().join("chosen.pdf");
         files.queue(craft::host::Picked::Saved { path: chosen.clone(), file_type: None });
 
@@ -545,6 +627,8 @@ mod sidecar_tests {
         // Saves go through the host's files, which hold what is written in memory.
         assert!(files.file(&named).is_none(), "the named file is untouched");
         assert!(files.file(&chosen).expect("the save wrote the chosen file").starts_with(b"%PDF"), "the document went where the user chose");
+
+        assert!(copies(&folder).is_empty(), "saving the recovered document clears its snapshot");
 
         // The chosen file is the document's file now: the next Save writes it without asking.
         let ctx_h = h.ctx.clone();
