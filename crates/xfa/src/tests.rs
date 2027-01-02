@@ -8276,6 +8276,53 @@ fn a_turned_draw_stands_past_the_edge_of_the_page() {
     }
 }
 
+/// What a turned group holds outside its frame counts in its extent, and the frame's own size is kept.
+#[test]
+fn a_turned_group_extent_takes_in_draws_past_its_frame() {
+    let group = r#"<subform x="72pt" y="100pt" w="20pt" h="20pt" rotate="-90">
+        <draw x="100pt" w="100pt" h="15pt"><value><text>0123456789012345</text></value></draw>
+    </subform>"#;
+    let form = layout_xml(&form_of_draws("", group)).unwrap();
+    let groups = turned(&form.pages[0]);
+    let [t] = groups.as_slice() else { panic!("expected one rotated group") };
+    // Turned clockwise, the draw's text, 100pt to 200pt from the anchor, lies that far below it,
+    // where the 20pt frame alone would end.
+    assert!((t.extent.0 - t.about.1).abs() < 0.01, "{:?}", t.extent);
+    assert!(t.extent.1 > t.about.1 + 150.0 && t.extent.1 <= t.about.1 + 200.01, "{:?}", t.extent);
+}
+
+#[test]
+fn a_positioned_subform_turns_its_border_and_draws_as_one_unit() {
+    let group = r#"<subform x="1in" y="1in" w="1in" h="0.5in" rotate="-90">
+        <border><fill><color value="80,90,100"/></fill></border>
+        <draw w="1in" h="15pt"><value><text>Top</text></value></draw>
+        <draw y="16pt" w="1in" h="15pt"><value><text>Base</text></value></draw>
+    </subform>"#;
+    let xdp = form_of_draws("", group);
+    let form = layout_xml(&xdp).unwrap();
+    let groups = turned(&form.pages[0]);
+    let [t] = groups.as_slice() else { panic!("expected one rotated group") };
+    assert!((t.extent.0 - t.about.1).abs() < 0.01);
+    assert!((t.extent.1 - t.about.1 - measure("1in").unwrap()).abs() < 0.01);
+    let (doc, page) = written(&xdp);
+    let content = page_content(&doc, &page);
+    let (_, after) = content.split_once("0 -1 1 0 ").expect("clockwise turn");
+    let (inside, _) = after.split_once("\nQ\n").unwrap();
+    assert!(inside.contains(" re f") && inside.contains("(Top) Tj") && inside.contains("(Base) Tj"), "{content}");
+
+    // The writer visits widgets and turned draws at page level. Neither may be
+    // swallowed by a second matrix.
+    for (child, counts) in [
+        (r#"<field name="answer" w="1in" h="16pt"><ui><textEdit/></ui></field>"#, (1, 0)),
+        (r#"<draw rotate="90" w="1in" h="16pt"><value><text>Child</text></value></draw>"#, (0, 1)),
+    ] {
+        let form = layout_xml(&form_of_draws("", &group.replace("</subform>", &format!("{child}</subform>")))).unwrap();
+        let page = &form.pages[0];
+        assert_eq!((widgets(page).len(), turned(page).len()), counts);
+        assert!(texts(page).contains(&"Base".to_string()));
+    }
+}
+
 /// Everything a draw shows turns with it, under one matrix: its text, its picture and its border,
 /// rounded or not, each written as if it stood upright.
 #[test]

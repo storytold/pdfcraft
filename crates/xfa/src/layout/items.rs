@@ -33,11 +33,11 @@ pub enum Item {
         views: Views,
         item: Box<Item>,
     },
-    /// A draw turned about its anchor.
+    /// A draw or group of draws turned about its anchor.
     Turned(Box<Turned>),
 }
 
-/// A draw turned about its anchor ([`Item::Turned`]). It stays one item, so a page break doesn't
+/// A draw or group of draws turned about its anchor ([`Item::Turned`]). It stays one item, so a page break doesn't
 /// cut it, and what it holds is written unturned under one matrix.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Turned {
@@ -45,7 +45,7 @@ pub struct Turned {
     pub about: (f64, f64),
     /// Quarter turns counter-clockwise, 1 to 3.
     pub quarters: u8,
-    /// Top and bottom of its box once turned.
+    /// Top and bottom of its box once turned, widened to what it holds outside that box.
     pub extent: (f64, f64),
     /// The draw as it stands before turning.
     pub items: Vec<Item>,

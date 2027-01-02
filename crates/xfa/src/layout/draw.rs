@@ -5,6 +5,20 @@ use super::{
     Subform, Value, XfaError, data_path, text,
 };
 
+/// Left, top, right and bottom of what `item` draws; `None` for a turned group, whose extent is
+/// kept as its own.
+fn item_bounds(item: &Item) -> Option<(f64, f64, f64, f64)> {
+    match item {
+        Item::Fill { rect, .. } | Item::Image { rect, .. } => Some((rect.x, rect.y, rect.right(), rect.bottom())),
+        Item::Rounded(r) => Some((r.rect.x, r.rect.y, r.rect.right(), r.rect.bottom())),
+        Item::Widget(w) => Some((w.rect.x, w.rect.y, w.rect.right(), w.rect.bottom())),
+        Item::Line { from, to, .. } => Some((from.0.min(to.0), from.1.min(to.1), from.0.max(to.0), from.1.max(to.1))),
+        Item::Text(s) => Some((s.x, s.baseline - s.face.size * 0.8, s.x + s.face.width(&s.text), s.baseline + s.face.size * 0.2)),
+        Item::Only { item, .. } => item_bounds(item),
+        Item::Turned(_) => None,
+    }
+}
+
 impl Layouter<'_> {
     // ───────────────────────────────────────────────────────────────────────── drawing
 
@@ -53,22 +67,37 @@ impl Layouter<'_> {
         let rect = Rect::new(inner.x + x, inner.y + y, w, h);
         let start = self.item_count();
         self.draw_node(k, rect, ctx, depth + 1, sib)?;
-        if c.rotate != 0 && matches!(k, Node::Draw(_)) {
+        if k.turns_when_positioned() {
             let stands = k.standing_box(w, h);
-            let extent = (inner.y + stands.y, inner.y + stands.bottom());
-            self.turn(start, (inner.x + c.x.unwrap_or(0.0), inner.y + c.y.unwrap_or(0.0)), c.rotate, extent);
+            let about = (inner.x + c.x.unwrap_or(0.0), inner.y + c.y.unwrap_or(0.0));
+            let mut extent = (inner.y + stands.y, inner.y + stands.bottom());
+            // What the group holds outside its frame (a draw past the subform's edge, text wider
+            // than its draw) turns with it, so a page break sees where that ends up too.
+            let held = self.pages.last().and_then(|p| p.items.get(start..)).unwrap_or_default();
+            let bounds = held.iter().filter_map(item_bounds).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+            if let Some((left, top, right, bottom)) = bounds {
+                let (left, top, right, bottom) = (left - about.0, top - about.1, right - about.0, bottom - about.1);
+                // Down the page from the anchor once turned, as in `Node::standing_box`.
+                let (low, high) = match c.rotate {
+                    1 => (-right, -left),
+                    2 => (-bottom, -top),
+                    _ => (left, right),
+                };
+                extent = (extent.0.min(about.1 + low), extent.1.max(about.1 + high));
+            }
+            self.turn(start, about, c.rotate, extent);
         }
         Ok(())
     }
 
-    /// Turn the items the last page got since `start`, a draw, about `about`.
+    /// Turn the items the last page got since `start` about `about`.
     fn turn(&mut self, start: usize, about: (f64, f64), quarters: u8, extent: (f64, f64)) {
         let Some(page) = self.pages.last_mut().filter(|p| start < p.items.len()) else { return };
         let items = page.items.split_off(start);
         page.items.push(Item::Turned(Box::new(Turned { about, quarters, extent, items })));
-        // One item now, kept whole by what it is: the record of its items, the last one kept,
-        // would fall on the next.
-        if self.leaves.last().is_some_and(|leaf| leaf.0 == start) {
+        // The group now stays whole. Its former children's ranges would refer to
+        // unrelated items after the group, giving them the wrong page breaks.
+        while self.leaves.last().is_some_and(|leaf| leaf.0 >= start) {
             self.leaves.pop();
         }
     }

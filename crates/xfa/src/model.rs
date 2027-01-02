@@ -373,8 +373,7 @@ pub struct Common {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub anchor: Anchor,
-    /// Quarter turns counter-clockwise about the anchor (`rotate`), 0 to 3. Only a draw placed by
-    /// position is turned.
+    /// Quarter turns counter-clockwise about the anchor (`rotate`), 0 to 3. See `Node::turns_when_positioned`.
     pub rotate: u8,
     pub w: Option<f64>,
     pub h: Option<f64>,
@@ -460,13 +459,23 @@ impl Common {
 }
 
 impl Node {
-    /// The box a positioned object of `w` by `h` stands in, in its parent: from `x`, `y` and the
-    /// anchor, and for a draw, the only object that turns, turned about the anchor.
+    /// The PDF writer can turn a flat set of page marks about one anchor (XFA 3.3 p. 55).
+    /// Widgets need their own rectangles, and another turn would need a nested matrix.
+    pub(crate) fn turns_when_positioned(&self) -> bool {
+        self.common().rotate != 0
+            && match self {
+                Node::Draw(_) => true,
+                Node::Subform(s) => s.layout == Layout::Positioned && s.children.iter().all(|n| matches!(n, Node::Draw(d) if d.common.rotate == 0)),
+                _ => false,
+            }
+    }
+
+    /// The box a positioned object of `w` by `h` stands in, after turning about its anchor.
     pub fn standing_box(&self, w: f64, h: f64) -> Rect {
         let c = self.common();
         let (x, y) = c.top_left(w, h);
         let upright = Rect::new(x, y, w, h);
-        if !matches!(self, Node::Draw(_)) {
+        if !self.turns_when_positioned() {
             return upright;
         }
         let (ax, ay) = (c.x.unwrap_or(0.0), c.y.unwrap_or(0.0));
