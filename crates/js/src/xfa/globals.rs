@@ -17,6 +17,16 @@ fn effect(ctx: &mut Context, e: XfaEffect) -> JsResult<()> {
     Ok(())
 }
 
+/// A form can catch an unavailable navigation request and try a different interaction.
+fn unsupported_navigation(method: &'static str) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |_, _, ctx| {
+        let message = format!("PdfCraft does not support xfa.host.{method}");
+        let error = boa_engine::JsNativeError::error().with_message(message).into_opaque(ctx);
+        error.create_data_property_or_throw(js_string!("name"), js_string!("NotSupportedError"), ctx)?;
+        Err(boa_engine::JsError::from_opaque(error.into()))
+    })
+}
+
 /// `event.target.exportDataObject(…)`: the document asks to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (name, open, ignored) = data_object(args, ctx)?;
@@ -222,12 +232,12 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(goto_url), js_string!("gotoURL"), 2)
         .function(NativeFunction::from_fn_ptr(set_focus), js_string!("setFocus"), 1)
         .function(NativeFunction::from_fn_ptr(response), js_string!("response"), 4)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("openList"), 1)
+        .function(unsupported_navigation("openList"), js_string!("openList"), 1)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("exportData"), 2)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("importData"), 1)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("pageDown"), 0)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("pageUp"), 0)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("getFocus"), 0)
+        .function(unsupported_navigation("pageDown"), js_string!("pageDown"), 0)
+        .function(unsupported_navigation("pageUp"), js_string!("pageUp"), 0)
+        .function(unsupported_navigation("getFocus"), js_string!("getFocus"), 0)
         .property(js_string!("currentPage"), JsValue::from(doc.page as f64), rw)
         .property(js_string!("numPages"), JsValue::from(doc.page_count as f64), rw)
         .property(js_string!("name"), s("Acrobat"), Attribute::READONLY)
