@@ -8952,6 +8952,8 @@ fn stamps_with_their_own_text_through_tools() {
     assert!(placed.get("warnings").is_none(), "{placed}");
     let placed = ok(&mut a, "comment_add", stamp(json!({ "label": "承認" })));
     assert!(placed["warnings"].to_string().contains('承'), "{placed}");
+    let placed = ok(&mut a, "comment_add", stamp(json!({ "dynamic": true, "line": "Przez {name} 王" })));
+    assert!(placed["warnings"].to_string().contains('王'), "{placed}");
     for refused in [json!({ "label": " " }), json!({ "label": "X".repeat(201) }), json!({ "line": "Przez {name}" })] {
         assert!(matches!(a.call("comment_add", &stamp(refused.clone())), Err(ToolError::InvalidArgs(_))), "{refused}");
     }
