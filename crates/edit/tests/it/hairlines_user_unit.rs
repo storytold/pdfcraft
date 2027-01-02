@@ -1,5 +1,5 @@
-//! Fix hairlines scales each page's initial CTM (and tiling patterns' default user space) by
-//! the page's `/UserUnit`, so line widths are measured and rewritten in physical points.
+//! Fix hairlines scales each page's initial CTM, tiling patterns, and Type 3 glyph procedures
+//! by the page's `/UserUnit`, so line widths are measured and rewritten in physical points.
 
 use pdfcraft_content::parse;
 use pdfcraft_cos::{Document, ObjRef, Object};
@@ -74,6 +74,32 @@ fn xobject(doc: &Document, i: usize, name: &[u8]) -> ObjRef {
     let res = doc.resolve(page.dict.get(b"Resources").unwrap());
     let xo = doc.resolve(res.as_dict().unwrap().get(b"XObject").unwrap());
     xo.as_dict().unwrap().get(name).and_then(Object::as_ref).unwrap()
+}
+
+/// The tiling pattern object page `i`'s resources draw as `name`.
+fn pattern(doc: &Document, i: usize, name: &[u8]) -> ObjRef {
+    let page = pdfcraft_model::pages(doc).swap_remove(i);
+    let res = doc.resolve(page.dict.get(b"Resources").unwrap());
+    let pats = doc.resolve(res.as_dict().unwrap().get(b"Pattern").unwrap());
+    pats.as_dict().unwrap().get(name).and_then(Object::as_ref).unwrap()
+}
+
+/// The tiling pattern object `name` inside the resources of Form XObject `form`.
+fn form_pattern(doc: &Document, form: ObjRef, name: &[u8]) -> ObjRef {
+    let Object::Stream(s) = &*doc.get(form) else { panic!("not a form stream") };
+    let res = doc.resolve(s.dict.get(b"Resources").unwrap());
+    let pats = doc.resolve(res.as_dict().unwrap().get(b"Pattern").unwrap());
+    pats.as_dict().unwrap().get(name).and_then(Object::as_ref).unwrap()
+}
+
+/// The Type 3 glyph stream object for `glyph` in font `font_name` of page `i`'s resources.
+fn type3_glyph(doc: &Document, i: usize, font_name: &[u8], glyph: &[u8]) -> ObjRef {
+    let page = pdfcraft_model::pages(doc).swap_remove(i);
+    let res = doc.resolve(page.dict.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap());
+    let font = doc.resolve(fonts.as_dict().unwrap().get(font_name).unwrap());
+    let procs = doc.resolve(font.as_dict().unwrap().get(b"CharProcs").unwrap());
+    procs.as_dict().unwrap().get(glyph).and_then(Object::as_ref).unwrap()
 }
 
 #[test]
@@ -195,4 +221,139 @@ fn a_tiling_pattern_follows_the_page_user_unit() {
     let fixed = fix_hairlines(&mut doc, &[0], &Hairlines { patterns: true, ..Hairlines::default() }).unwrap();
     assert_eq!(fixed.lines, 1);
     assert_eq!(flat(&doc, ObjRef { num: 5, generation: 0 }), "0.05 w 0 0 m 9 9 l S 0.01 w 0.072 w 0 1 m 9 1 l S 0.01 w");
+}
+
+#[test]
+fn a_tiling_pattern_shared_across_user_units_is_fixed_for_each_page() {
+    // Page 0 (/UserUnit 10) and page 1 (/UserUnit 1) share one resource dictionary and tiling
+    // pattern with `0.05 w`: 0.5 pt on page 0 (must stay uninflated) and 0.05 pt on page 1
+    // (must be thickened to 0.72 w), regardless of the order in which pages are fixed.
+    let base = pdf(&[
+        ("<< /Type /Catalog /Pages 2 0 R >>", None),
+        ("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>", None),
+        ("<< /Type /Page /Parent 2 0 R /UserUnit 10 /Contents 5 0 R /Resources 6 0 R >>", None),
+        ("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources 6 0 R >>", None),
+        ("", Some(b"/Pattern cs /P0 scn 0 0 10 10 re f")),
+        ("<< /Pattern << /P0 7 0 R >> >>", None),
+        (
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 /Resources << >>",
+            Some(b"0.05 w 0 0 m 9 9 l S"),
+        ),
+    ]);
+    let h = Hairlines { patterns: true, ..Hairlines::default() };
+    for order in [[0, 1], [1, 0]] {
+        let mut doc = base.clone();
+        let fixed = fix_hairlines(&mut doc, &order, &h).unwrap();
+        assert_eq!((fixed.lines, fixed.pages, fixed.elsewhere), (1, 1, 0), "{order:?}");
+        let on_scaled = pattern(&doc, 0, b"P0");
+        let on_plain = pattern(&doc, 1, b"P0");
+        assert_ne!(on_scaled, on_plain, "{order:?}: pages with different /UserUnit must not share a mutated pattern");
+        assert_eq!(flat(&doc, on_scaled), "0.05 w 0 0 m 9 9 l S", "{order:?}: /UserUnit 10 stroke stays uninflated");
+        assert_eq!(flat(&doc, on_plain), "0.05 w 0.72 w 0 0 m 9 9 l S 0.05 w", "{order:?}: /UserUnit 1 hairline is widened");
+        assert_eq!(fix_hairlines(&mut doc, &order, &h).unwrap().lines, 0, "{order:?}: second run changes nothing");
+    }
+}
+
+#[test]
+fn a_tiling_pattern_shared_via_inherited_resources_or_form_is_isolated_per_user_unit() {
+    let h = Hairlines { patterns: true, ..Hairlines::default() };
+    // Inherited `/Resources` on `/Pages`, with an indirect `/Pattern` dictionary.
+    let inherited = pdf(&[
+        ("<< /Type /Catalog /Pages 2 0 R >>", None),
+        ("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] /Resources << /Pattern 6 0 R >> >>", None),
+        ("<< /Type /Page /Parent 2 0 R /UserUnit 10 /Contents 5 0 R >>", None),
+        ("<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>", None),
+        ("", Some(b"/Pattern cs /P0 scn 0 0 10 10 re f")),
+        ("<< /P0 7 0 R >>", None),
+        (
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 /Resources << >>",
+            Some(b"0.05 w 0 0 m 9 9 l S"),
+        ),
+    ]);
+    for order in [[0, 1], [1, 0]] {
+        let mut doc = inherited.clone();
+        let fixed = fix_hairlines(&mut doc, &order, &h).unwrap();
+        assert_eq!((fixed.lines, fixed.pages, fixed.elsewhere), (1, 1, 0), "inherited {order:?}");
+        assert_eq!(flat(&doc, pattern(&doc, 0, b"P0")), "0.05 w 0 0 m 9 9 l S", "inherited {order:?}");
+        assert_eq!(flat(&doc, pattern(&doc, 1, b"P0")), "0.05 w 0.72 w 0 0 m 9 9 l S 0.05 w", "inherited {order:?}");
+    }
+    // Shared Form XObject whose `/Resources` references the tiling pattern.
+    let via_form = pdf(&[
+        ("<< /Type /Catalog /Pages 2 0 R >>", None),
+        ("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>", None),
+        ("<< /Type /Page /Parent 2 0 R /UserUnit 10 /Contents 5 0 R /Resources 6 0 R >>", None),
+        ("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources 6 0 R >>", None),
+        ("", Some(b"/Fm0 Do")),
+        ("<< /XObject << /Fm0 7 0 R >> >>", None),
+        ("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /Pattern << /P0 8 0 R >> >>", Some(b"/Pattern cs /P0 scn 0 0 10 10 re f")),
+        (
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 /Resources << >>",
+            Some(b"0.05 w 0 0 m 9 9 l S"),
+        ),
+    ]);
+    for order in [[0, 1], [1, 0]] {
+        let mut doc = via_form.clone();
+        let fixed = fix_hairlines(&mut doc, &order, &h).unwrap();
+        assert_eq!((fixed.lines, fixed.pages, fixed.elsewhere), (1, 1, 0), "form {order:?}");
+        let fm_scaled = xobject(&doc, 0, b"Fm0");
+        let fm_plain = xobject(&doc, 1, b"Fm0");
+        assert_ne!(fm_scaled, fm_plain, "form {order:?}: shared form must be detached for the differing /UserUnit");
+        assert_eq!(flat(&doc, form_pattern(&doc, fm_scaled, b"P0")), "0.05 w 0 0 m 9 9 l S", "form {order:?}");
+        assert_eq!(flat(&doc, form_pattern(&doc, fm_plain, b"P0")), "0.05 w 0.72 w 0 0 m 9 9 l S 0.05 w", "form {order:?}");
+    }
+}
+
+#[test]
+fn a_type3_glyph_follows_the_page_user_unit() {
+    // With /FontMatrix [0.1 0 0 0.1 0 0], nominal 10 user-unit text has glyph-to-user scale 1.0,
+    // so on a /UserUnit 10 page a 0.05-unit glyph stroke is 0.5 pt (not a hairline) and a
+    // 0.01-unit stroke is 0.1 pt (widened to 0.72 / 10 = 0.072 w).
+    let mut doc = pdf(&[
+        ("<< /Type /Catalog /Pages 2 0 R >>", None),
+        ("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>", None),
+        ("<< /Type /Page /Parent 2 0 R /UserUnit 10 /Contents 4 0 R /Resources << /Font << /F3 5 0 R >> >> >>", None),
+        ("", Some(b"BT /F3 10 Tf (a) Tj ET")),
+        (
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 10 10] /FontMatrix [0.1 0 0 0.1 0 0] /CharProcs << /a 6 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [10] >>",
+            None,
+        ),
+        ("", Some(b"0.05 w 0 0 m 1 1 l S 0.01 w 0 1 m 1 0 l S")),
+    ]);
+    let h = Hairlines { type3: true, ..Hairlines::default() };
+    let fixed = fix_hairlines(&mut doc, &[0], &h).unwrap();
+    assert_eq!((fixed.lines, fixed.pages), (1, 1));
+    assert_eq!(flat(&doc, type3_glyph(&doc, 0, b"F3", b"a")), "0.05 w 0 0 m 1 1 l S 0.01 w 0.072 w 0 1 m 1 0 l S 0.01 w");
+    assert_eq!(fix_hairlines(&mut doc, &[0], &h).unwrap().lines, 0, "second run changes nothing");
+}
+
+#[test]
+fn a_type3_font_shared_across_user_units_is_fixed_for_each_page() {
+    // Page 0 (/UserUnit 10) and page 1 (/UserUnit 1) share one Type 3 font whose glyph stroke
+    // is 0.05 user units at nominal 10 user-unit size: 0.5 pt on page 0 (kept) and 0.05 pt on
+    // page 1 (widened to 0.72 w), in either page order.
+    let base = pdf(&[
+        ("<< /Type /Catalog /Pages 2 0 R >>", None),
+        ("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>", None),
+        ("<< /Type /Page /Parent 2 0 R /UserUnit 10 /Contents 5 0 R /Resources 6 0 R >>", None),
+        ("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources 6 0 R >>", None),
+        ("", Some(b"BT /F3 10 Tf (a) Tj ET")),
+        ("<< /Font << /F3 7 0 R >> >>", None),
+        (
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 10 10] /FontMatrix [0.1 0 0 0.1 0 0] /CharProcs << /a 8 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [10] >>",
+            None,
+        ),
+        ("", Some(b"0.05 w 0 0 m 1 1 l S")),
+    ]);
+    let h = Hairlines { type3: true, ..Hairlines::default() };
+    for order in [[0, 1], [1, 0]] {
+        let mut doc = base.clone();
+        let fixed = fix_hairlines(&mut doc, &order, &h).unwrap();
+        assert_eq!((fixed.lines, fixed.pages, fixed.elsewhere), (1, 1, 0), "{order:?}");
+        let on_scaled = type3_glyph(&doc, 0, b"F3", b"a");
+        let on_plain = type3_glyph(&doc, 1, b"F3", b"a");
+        assert_ne!(on_scaled, on_plain, "{order:?}");
+        assert_eq!(flat(&doc, on_scaled), "0.05 w 0 0 m 1 1 l S", "{order:?}");
+        assert_eq!(flat(&doc, on_plain), "0.05 w 0.72 w 0 0 m 1 1 l S 0.05 w", "{order:?}");
+        assert_eq!(fix_hairlines(&mut doc, &order, &h).unwrap().lines, 0, "{order:?}: second run changes nothing");
+    }
 }

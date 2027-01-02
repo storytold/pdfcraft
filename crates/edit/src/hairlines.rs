@@ -8,15 +8,17 @@
 //! one, and the resources of what draws it point at the copy, so no other use changes.
 //!
 //! Type 3 glyphs and tiling patterns are each a content stream of their own, reached from the
-//! resources of the page and of the forms it draws. They are rewritten in place, so a page
-//! outside the run that uses one changes too; [`Fixed::elsewhere`] counts those.
+//! resources of the page and of the forms it draws. When used at one effective scale across the
+//! document they are rewritten in place, so a page outside the run that uses one changes too
+//! ([`Fixed::elsewhere`] counts those); one shared across differing scales (such as pages with
+//! different `/UserUnit`s) is rewritten as a copy for each scale that needs one.
 
 use pdfcraft_content::{Op, parse, serialize_ops};
 use pdfcraft_cos::{Dict, Document, Name, ObjRef, Object, Stream};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use crate::page_streams::PageStreams;
-use crate::{EditError, check, n, page_list};
+use crate::{EditError, check, page_list};
 
 /// The stream `r` holds, if it is one.
 fn stream_of(doc: &Document, r: ObjRef) -> Option<Stream> {
@@ -256,11 +258,11 @@ fn rewrite(
 }
 
 /// What a run keeps across pages.
-struct Run {
+struct Run<'a> {
     /// Each form already rewritten under a key, and the object drawn for it there.
     done: HashMap<(ObjRef, Key), ObjRef>,
     /// The forms drawn where this run does not rewrite: they are never changed in place.
-    shared: HashSet<ObjRef>,
+    shared: &'a HashSet<ObjRef>,
     /// The forms already drawn as themselves: `true` when rewritten in place, `false` when
     /// left as they were. Any other use that needs something else gets a copy.
     used: HashMap<ObjRef, bool>,
@@ -340,7 +342,7 @@ fn fresh_name(xobjects: &Dict, name: &[u8]) -> Name {
 /// when its names must now point at other objects.
 fn fix_context(
     doc: &mut Document,
-    run: &mut Run,
+    run: &mut Run<'_>,
     h: &Hairlines,
     data: &[Vec<u8>],
     start: &State,
@@ -416,7 +418,7 @@ fn fix_context(
 /// The object `r` is drawn as under `ctm` with line width `width` in effect, rewritten for
 /// them, and the strokes that rewrite fixed. It is `r` itself, rewritten in place, unless
 /// something else draws `r` differently; then it is a copy.
-fn fix_form(doc: &mut Document, run: &mut Run, h: &Hairlines, r: ObjRef, ctm: [f64; 6], width: f64, depth: usize) -> (ObjRef, usize) {
+fn fix_form(doc: &mut Document, run: &mut Run<'_>, h: &Hairlines, r: ObjRef, ctm: [f64; 6], width: f64, depth: usize) -> (ObjRef, usize) {
     let k = key_of(ctm, width);
     if let Some(&to) = run.done.get(&(r, k)) {
         return (to, 0);
@@ -436,10 +438,7 @@ fn fix_form(doc: &mut Document, run: &mut Run, h: &Hairlines, r: ObjRef, ctm: [f
         }
     };
     let Ok(data) = s.decoded() else { return (r, 0) };
-    let matrix = s.dict.get(b"Matrix").map(|m| doc.resolve(m)).and_then(|m| m.as_array().cloned()).and_then(|a| {
-        let v: Vec<f64> = a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
-        <[f64; 6]>::try_from(v).ok()
-    });
+    let matrix = matrix_of(doc, &s.dict, b"Matrix");
     let base = match matrix {
         Some(m) => mul(m, ctm),
         None => ctm,
@@ -486,9 +485,10 @@ fn fix_form(doc: &mut Document, run: &mut Run, h: &Hairlines, r: ObjRef, ctm: [f
 /// than `h.narrower_than` points on the page. A form drawn under more than one, or drawn by a
 /// page not in `pages` or by an annotation's appearance, is rewritten as a copy for the uses
 /// that need one, and the page's (or drawing form's) resources point at the copy; a resource
-/// dictionary other pages share is not changed. Type 3 glyphs and tiling patterns are rewritten
-/// in place, once, at a nominal scale (see `fix_in_resources`), and those other uses of them are
-/// counted in [`Fixed::elsewhere`].
+/// dictionary other pages share is not changed. Type 3 glyphs and tiling patterns are measured
+/// per page `/UserUnit` (see `ResourceRun`): one used at a single scale across the document
+/// is rewritten in place (with uses outside `pages` counted in [`Fixed::elsewhere`]), while one
+/// shared across differing scales is rewritten as a copy for each scale that needs one.
 pub fn fix_hairlines(doc: &mut Document, pages: &[usize], h: &Hairlines) -> Result<Fixed, EditError> {
     let all = page_list(doc);
     check(pages, all.len())?;
@@ -496,33 +496,39 @@ pub fn fix_hairlines(doc: &mut Document, pages: &[usize], h: &Hairlines) -> Resu
         return Err(EditError::Invalid(format!("the hairline widths must be numbers of points, above 0 and at most {}", Hairlines::MAX_POINTS)));
     }
     let mut result = Fixed::default();
-    let mut run =
-        Run { done: HashMap::new(), shared: drawn_elsewhere(doc, pages), used: HashMap::new(), original: HashMap::new(), budget: MAX_FORMS };
-    let mut done_glyphs: HashSet<ObjRef> = HashSet::new();
+    let shared = drawn_elsewhere(doc, pages);
+    let mut res_run = ResourceRun::new(doc, h, &shared);
+    let mut run = Run { done: HashMap::new(), shared: &shared, used: HashMap::new(), original: HashMap::new(), budget: MAX_FORMS };
     for &i in pages {
         let Some(page) = page_list(doc).get(i).cloned() else { continue };
-        let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
+        let mut resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
         let unit = page.user_unit(doc);
-        let page_ctm = [unit, 0.0, 0.0, unit, 0.0, 0.0];
+        let ctm = page_ctm(unit);
         let mut page_fixed = 0usize;
         // The page's streams, each rewritten on its own (state carries across them), and the
         // forms they draw. A page with a stream that cannot be read is left alone.
         if let Some(streams) = PageStreams::read(doc, &page.dict) {
-            let start = State::new(page_ctm, 1.0);
+            let start = State::new(ctm, 1.0);
             let (new, fixed, xo) = fix_context(doc, &mut run, h, &streams.data, &start, resources.as_ref(), 0);
             page_fixed += fixed;
             streams.write(doc, page.obj, new)?;
             if let Some(xo) = xo {
                 // This page's own resources point at the copies; a resource dictionary other
                 // pages share is not changed.
-                let mut res = resources.clone().unwrap_or_default();
+                let mut res = resources.unwrap_or_default();
                 res.set(b"XObject".to_vec(), Object::Dict(xo));
-                doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+                doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res.clone())))?;
+                resources = Some(res);
             }
         }
-        if h.type3 || h.patterns {
-            for res in resources_below(doc, resources.as_ref()) {
-                page_fixed += fix_in_resources(doc, Some(&res), h, page_ctm, &mut done_glyphs, &run.shared, &mut result.elsewhere)?;
+        if (h.type3 || h.patterns)
+            && let Some(res) = resources.as_ref()
+        {
+            let mut visiting = HashSet::new();
+            let (new_res, fixed) = res_run.fix_tree(doc, res, unit, &mut visiting, 0);
+            page_fixed += fixed;
+            if let Some(new_res) = new_res {
+                doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(new_res)))?;
             }
         }
         if page_fixed > 0 {
@@ -530,113 +536,398 @@ pub fn fix_hairlines(doc: &mut Document, pages: &[usize], h: &Hairlines) -> Resu
             result.pages += 1;
         }
     }
+    result.elsewhere = res_run.elsewhere;
     Ok(result)
 }
 
-/// `resources` and the resources of every form they reach (a form that names none uses its
-/// parent's), each once.
-fn resources_below(doc: &Document, resources: Option<&Dict>) -> Vec<Dict> {
-    let mut all: Vec<Dict> = resources.into_iter().cloned().collect();
-    let mut seen: HashSet<ObjRef> = HashSet::new();
-    let mut at = 0;
-    while let Some(res) = all.get(at).cloned() {
-        at += 1;
-        let Some(xo) = res.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) else { continue };
-        for (_, x) in xo.iter() {
-            let Some(r) = x.as_ref() else { continue };
-            if !seen.insert(r) {
-                continue;
-            }
-            let Some(s) = stream_of(doc, r) else { continue };
-            if s.dict.name(b"Subtype") == Some(b"Form")
-                && let Some(inner) = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned())
-            {
-                all.push(inner);
+/// The uniform scale matrix for a page's `/UserUnit`.
+fn page_ctm(unit: f64) -> [f64; 6] {
+    [unit, 0.0, 0.0, unit, 0.0, 0.0]
+}
+
+/// The uniform scale of `m` as bits for map keys (normalizing `-0.0` to `+0.0`).
+fn scale_bits(m: [f64; 6]) -> u64 {
+    let s = scale_of(m);
+    if s == 0.0 { 0.0_f64.to_bits() } else { s.to_bits() }
+}
+
+/// Six-number PDF matrix at `key` in `dict`, following indirect references.
+fn matrix_of(doc: &Document, dict: &Dict, key: &[u8]) -> Option<[f64; 6]> {
+    let a = dict.get(key).map(|m| doc.resolve(m)).and_then(|m| m.as_array().cloned())?;
+    let v: Vec<f64> = a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
+    <[f64; 6]>::try_from(v).ok()
+}
+
+/// Drawing matrix for a Type 3 font's glyph procedures: glyph space → text space at a nominal
+/// 10 user units → physical points via `ctm` (`/UserUnit`).
+fn type3_base(doc: &Document, fd: &Dict, ctm: [f64; 6]) -> [f64; 6] {
+    let glyph_to_user = matrix_of(doc, fd, b"FontMatrix").map_or([0.01, 0.0, 0.0, 0.01, 0.0, 0.0], |m| mul(m, [10.0, 0.0, 0.0, 10.0, 0.0, 0.0]));
+    mul(glyph_to_user, ctm)
+}
+
+/// Drawing matrix for a tiling pattern: pattern space → default user space → physical points
+/// via `ctm` (`/UserUnit`).
+fn pattern_base(doc: &Document, dict: &Dict, ctm: [f64; 6]) -> [f64; 6] {
+    matrix_of(doc, dict, b"Matrix").map_or(ctm, |m| mul(m, ctm))
+}
+
+/// Indirect appearance stream references on `page_dict`'s annotations.
+fn annot_appearances(doc: &Document, page_dict: &Dict) -> Vec<ObjRef> {
+    let mut out = Vec::new();
+    let annots = page_dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+    for a in annots {
+        let Some(ap) = doc.resolve(&a).as_dict().and_then(|d| d.get(b"AP").cloned()) else { continue };
+        let Some(ap) = doc.resolve(&ap).as_dict().cloned() else { continue };
+        for (_, v) in ap.iter() {
+            if let Object::Dict(states) = &*doc.resolve(v) {
+                out.extend(states.iter().filter_map(|(_, s)| s.as_ref()));
+            } else if let Some(r) = v.as_ref() {
+                out.push(r);
             }
         }
     }
-    all
+    out
 }
 
-/// Strokes inside Type 3 glyph procedures and tiling patterns of `resources`, on request. Their
-/// drawing scale is the font matrix or the pattern matrix into the page's default user space
-/// (scaled by `/UserUnit`; the text size and placement are not known here, so a glyph is
-/// measured at a nominal 10 pt). They are rewritten in place, once per run: a pattern's space
-/// is set by its matrix whatever CTM it is painted under, and a glyph is measured at a nominal
-/// size, so there is no per-use scale to make a copy for. The forms they draw are not
-/// followed. Each one changed that is in `shared` is added to `elsewhere`.
-fn fix_in_resources(
-    doc: &mut Document,
-    resources: Option<&Dict>,
-    h: &Hairlines,
-    page_ctm: [f64; 6],
-    done: &mut HashSet<ObjRef>,
-    shared: &HashSet<ObjRef>,
-    elsewhere: &mut usize,
-) -> Result<usize, EditError> {
-    let Some(res) = resources else { return Ok(0) };
-    let mut fixed = 0usize;
-    let mut targets: Vec<(ObjRef, [f64; 6])> = Vec::new();
-    if h.type3
-        && let Some(fonts) = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned())
+fn push_resources(doc: &Document, res: Option<&Object>, unit_bits: u64, seen_res: &mut HashSet<(ObjRef, u64)>, todo: &mut Vec<Dict>) {
+    let Some(res) = res else { return };
+    if let Some(r) = res.as_ref()
+        && !seen_res.insert((r, unit_bits))
     {
-        for (_, f) in fonts.iter() {
-            let fd = doc.resolve(f);
-            let Some(fd) = fd.as_dict() else { continue };
-            if fd.name(b"Subtype") != Some(b"Type3") {
-                continue;
+        return;
+    }
+    if let Some(dict) = doc.resolve(res).as_dict() {
+        todo.push(dict.clone());
+    }
+}
+
+fn record_scale(r: ObjRef, scale: u64, first_scale: &mut HashMap<ObjRef, u64>, multi: &mut HashSet<ObjRef>) {
+    match first_scale.entry(r) {
+        Entry::Vacant(e) => {
+            e.insert(scale);
+        }
+        Entry::Occupied(e) if *e.get() != scale => {
+            multi.insert(r);
+        }
+        Entry::Occupied(_) => {}
+    }
+}
+
+fn record_type3_scales(doc: &Document, res: &Dict, ctm: [f64; 6], first_scale: &mut HashMap<ObjRef, u64>, multi: &mut HashSet<ObjRef>) {
+    let Some(fonts) = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()) else { return };
+    for (_, f) in fonts.iter() {
+        let fd = doc.resolve(f);
+        let Some(fd) = fd.as_dict() else { continue };
+        if fd.name(b"Subtype") != Some(b"Type3") {
+            continue;
+        }
+        let scale = scale_bits(type3_base(doc, fd, ctm));
+        let Some(procs) = fd.get(b"CharProcs").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()) else { continue };
+        for (_, g) in procs.iter() {
+            if let Some(r) = g.as_ref() {
+                record_scale(r, scale, first_scale, multi);
             }
-            let fm = fd.get(b"FontMatrix").map(|m| doc.resolve(m)).and_then(|m| m.as_array().cloned()).and_then(|a| {
-                let v: Vec<f64> = a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
-                <[f64; 6]>::try_from(v).ok()
-            });
-            // Glyph space → text space at a nominal 10 pt.
-            let base = fm.map(|m| mul(m, [10.0, 0.0, 0.0, 10.0, 0.0, 0.0])).unwrap_or([0.01, 0.0, 0.0, 0.01, 0.0, 0.0]);
-            if let Some(procs) = fd.get(b"CharProcs").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()) {
-                for (_, g) in procs.iter() {
-                    if let Some(r) = g.as_ref() {
-                        targets.push((r, base));
-                    }
+        }
+    }
+}
+
+fn record_pattern_scales(doc: &Document, res: &Dict, ctm: [f64; 6], first_scale: &mut HashMap<ObjRef, u64>, multi: &mut HashSet<ObjRef>) {
+    let Some(pats) = res.get(b"Pattern").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()) else { return };
+    for (_, p) in pats.iter() {
+        let Some(r) = p.as_ref() else { continue };
+        let Some(s) = stream_of(doc, r) else { continue };
+        if s.dict.int(b"PatternType") != Some(1) {
+            continue;
+        }
+        record_scale(r, scale_bits(pattern_base(doc, &s.dict, ctm)), first_scale, multi);
+    }
+}
+
+/// The tiling pattern and Type 3 glyph streams that the document reaches at more than one
+/// effective scale (for instance across pages with different `/UserUnit` values, or through
+/// Type 3 fonts with different `/FontMatrix`es). Those must never be rewritten in place.
+fn multi_scale_resources(doc: &Document, h: &Hairlines) -> HashSet<ObjRef> {
+    if !h.type3 && !h.patterns {
+        return HashSet::new();
+    }
+    let mut first_scale: HashMap<ObjRef, u64> = HashMap::new();
+    let mut multi: HashSet<ObjRef> = HashSet::new();
+    let mut seen_res: HashSet<(ObjRef, u64)> = HashSet::new();
+    let mut seen_forms: HashSet<(ObjRef, u64)> = HashSet::new();
+    for page in page_list(doc) {
+        let unit = page.user_unit(doc);
+        let unit_bits = unit.to_bits();
+        let ctm = page_ctm(unit);
+        let mut todo: Vec<Dict> = Vec::new();
+        push_resources(doc, page.dict.get(b"Resources"), unit_bits, &mut seen_res, &mut todo);
+        for ap_ref in annot_appearances(doc, &page.dict) {
+            if seen_forms.insert((ap_ref, unit_bits))
+                && let Some(s) = stream_of(doc, ap_ref)
+            {
+                push_resources(doc, s.dict.get(b"Resources"), unit_bits, &mut seen_res, &mut todo);
+            }
+        }
+        while let Some(res) = todo.pop() {
+            if h.type3 {
+                record_type3_scales(doc, &res, ctm, &mut first_scale, &mut multi);
+            }
+            if h.patterns {
+                record_pattern_scales(doc, &res, ctm, &mut first_scale, &mut multi);
+            }
+            let Some(xo) = res.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) else { continue };
+            for (_, x) in xo.iter() {
+                let Some(r) = x.as_ref() else { continue };
+                if !seen_forms.insert((r, unit_bits)) {
+                    continue;
+                }
+                if let Some(s) = stream_of(doc, r)
+                    && s.dict.name(b"Subtype") == Some(b"Form")
+                {
+                    push_resources(doc, s.dict.get(b"Resources"), unit_bits, &mut seen_res, &mut todo);
                 }
             }
         }
     }
-    if h.patterns
-        && let Some(pats) = res.get(b"Pattern").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned())
-    {
-        for (_, p) in pats.iter() {
+    multi
+}
+
+/// Rewriting state for Type 3 glyph procedures and tiling patterns across pages. Their drawing
+/// scale is the font matrix (at a nominal 10 user units) or the pattern matrix into the page's
+/// default user space, scaled by `/UserUnit`. A stream used at a single effective scale across
+/// the document is rewritten in place (counting uses outside `pages` in `elsewhere`); one
+/// shared across differing scales is rewritten as a copy for each scale that needs one, and the
+/// page's or form's resources are repointed without mutating shared resource dictionaries. The
+/// forms that glyphs or patterns themselves draw are not followed.
+struct ResourceRun<'a> {
+    h: &'a Hairlines,
+    shared: &'a HashSet<ObjRef>,
+    multi_scale: HashSet<ObjRef>,
+    streams: HashMap<(ObjRef, u64), ObjRef>,
+    fonts: HashMap<(ObjRef, u64), ObjRef>,
+    forms: HashMap<(ObjRef, u64), ObjRef>,
+    elsewhere: usize,
+}
+
+impl<'a> ResourceRun<'a> {
+    fn new(doc: &Document, h: &'a Hairlines, shared: &'a HashSet<ObjRef>) -> Self {
+        Self {
+            h,
+            shared,
+            multi_scale: multi_scale_resources(doc, h),
+            streams: HashMap::new(),
+            fonts: HashMap::new(),
+            forms: HashMap::new(),
+            elsewhere: 0,
+        }
+    }
+
+    fn rewrite_stream(&mut self, doc: &mut Document, r: ObjRef, base: [f64; 6]) -> (ObjRef, usize) {
+        let key = (r, scale_bits(base));
+        if let Some(&to) = self.streams.get(&key) {
+            return (to, 0);
+        }
+        let Some(s) = stream_of(doc, r) else {
+            self.streams.insert(key, r);
+            return (r, 0);
+        };
+        let Ok(data) = s.decoded() else {
+            self.streams.insert(key, r);
+            return (r, 0);
+        };
+        let res = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned());
+        let mut inner = Vec::new();
+        let none = Renames::new();
+        let (new, n_fixed) = rewrite(&data, &mut State::new(base, 1.0), self.h, res.as_ref(), doc, &mut inner, &none);
+        let to = if let Some(bytes) = new {
+            let mut dict = s.dict;
+            for k in [&b"Length"[..], b"Filter", b"DecodeParms"] {
+                dict.remove(k);
+            }
+            let stream = Stream::flate(dict, &bytes);
+            if self.multi_scale.contains(&r) {
+                doc.add(Object::Stream(stream))
+            } else {
+                doc.set(r, Object::Stream(stream));
+                self.elsewhere += usize::from(n_fixed > 0 && self.shared.contains(&r));
+                r
+            }
+        } else {
+            r
+        };
+        self.streams.insert(key, to);
+        (to, n_fixed)
+    }
+
+    fn fix_type3_font(&mut self, doc: &mut Document, font_obj: &Object, unit: f64) -> (Option<Object>, usize) {
+        let unit_bits = unit.to_bits();
+        let font_ref = font_obj.as_ref();
+        if let Some(fr) = font_ref
+            && let Some(&to) = self.fonts.get(&(fr, unit_bits))
+        {
+            return ((to != fr).then_some(Object::Ref(to)), 0);
+        }
+        let Some(fd) = doc.resolve(font_obj).as_dict().cloned() else {
+            return (None, 0);
+        };
+        if fd.name(b"Subtype") != Some(b"Type3") {
+            return (None, 0);
+        }
+        let Some(procs) = fd.get(b"CharProcs").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()) else {
+            return (None, 0);
+        };
+        let base = type3_base(doc, &fd, page_ctm(unit));
+        let mut new_procs = procs.clone();
+        let mut procs_changed = false;
+        let mut fixed = 0usize;
+        for (glyph_name, g) in procs.iter() {
+            let Some(r) = g.as_ref() else { continue };
+            let (to, n_fixed) = self.rewrite_stream(doc, r, base);
+            fixed += n_fixed;
+            if to != r {
+                new_procs.set(glyph_name.clone(), Object::Ref(to));
+                procs_changed = true;
+            }
+        }
+        if !procs_changed {
+            if let Some(fr) = font_ref {
+                self.fonts.insert((fr, unit_bits), fr);
+            }
+            return (None, fixed);
+        }
+        let mut new_fd = fd;
+        new_fd.set(b"CharProcs".to_vec(), Object::Dict(new_procs));
+        let replacement = match font_ref {
+            Some(fr) => {
+                let copy = doc.add(Object::Dict(new_fd));
+                self.fonts.insert((fr, unit_bits), copy);
+                Object::Ref(copy)
+            }
+            None => Object::Dict(new_fd),
+        };
+        (Some(replacement), fixed)
+    }
+
+    fn fix_fonts(&mut self, doc: &mut Document, res: &Dict, unit: f64) -> (Option<Dict>, usize) {
+        if !self.h.type3 {
+            return (None, 0);
+        }
+        let Some(fonts) = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()) else {
+            return (None, 0);
+        };
+        let mut new_fonts = fonts.clone();
+        let mut changed = false;
+        let mut fixed = 0usize;
+        for (name, font_obj) in fonts.iter() {
+            let (replacement, n_fixed) = self.fix_type3_font(doc, font_obj, unit);
+            fixed += n_fixed;
+            if let Some(replacement) = replacement {
+                new_fonts.set(name.clone(), replacement);
+                changed = true;
+            }
+        }
+        (changed.then_some(new_fonts), fixed)
+    }
+
+    fn fix_patterns(&mut self, doc: &mut Document, res: &Dict, unit: f64) -> (Option<Dict>, usize) {
+        if !self.h.patterns {
+            return (None, 0);
+        }
+        let Some(pats) = res.get(b"Pattern").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()) else {
+            return (None, 0);
+        };
+        let ctm = page_ctm(unit);
+        let mut new_pats = pats.clone();
+        let mut changed = false;
+        let mut fixed = 0usize;
+        for (name, p) in pats.iter() {
             let Some(r) = p.as_ref() else { continue };
             let Some(s) = stream_of(doc, r) else { continue };
             if s.dict.int(b"PatternType") != Some(1) {
                 continue;
             }
-            let pm = s.dict.get(b"Matrix").map(|m| doc.resolve(m)).and_then(|m| m.as_array().cloned()).and_then(|a| {
-                let v: Vec<f64> = a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
-                <[f64; 6]>::try_from(v).ok()
-            });
-            targets.push((r, pm.map_or(page_ctm, |m| mul(m, page_ctm))));
-        }
-    }
-    let none = Renames::new();
-    for (r, base) in targets {
-        if !done.insert(r) {
-            continue;
-        }
-        let Some(s) = stream_of(doc, r) else { continue };
-        let Ok(data) = s.decoded() else { continue };
-        let res = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned());
-        let mut inner = Vec::new();
-        let (new, n_fixed) = rewrite(&data, &mut State::new(base, 1.0), h, res.as_ref(), doc, &mut inner, &none);
-        if let Some(bytes) = new {
-            let mut dict = s.dict.clone();
-            dict.remove(b"Length");
-            dict.remove(b"Filter");
-            dict.remove(b"DecodeParms");
-            doc.set(r, Object::Stream(Stream::flate(dict, &bytes)));
+            let base = pattern_base(doc, &s.dict, ctm);
+            let (to, n_fixed) = self.rewrite_stream(doc, r, base);
             fixed += n_fixed;
-            *elsewhere += usize::from(n_fixed > 0 && shared.contains(&r));
+            if to != r {
+                new_pats.set(name.clone(), Object::Ref(to));
+                changed = true;
+            }
         }
+        (changed.then_some(new_pats), fixed)
     }
-    let _ = n;
-    Ok(fixed)
+
+    fn fix_forms(&mut self, doc: &mut Document, res: &Dict, unit: f64, visiting: &mut HashSet<ObjRef>, depth: usize) -> (Option<Dict>, usize) {
+        if depth >= MAX_DEPTH {
+            return (None, 0);
+        }
+        let Some(xo) = res.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) else {
+            return (None, 0);
+        };
+        let unit_bits = unit.to_bits();
+        let mut new_xo = xo.clone();
+        let mut changed = false;
+        let mut fixed = 0usize;
+        for (name, x) in xo.iter() {
+            let Some(r) = x.as_ref() else { continue };
+            if let Some(&to) = self.forms.get(&(r, unit_bits)) {
+                if to != r {
+                    new_xo.set(name.clone(), Object::Ref(to));
+                    changed = true;
+                }
+                continue;
+            }
+            if !visiting.insert(r) {
+                continue;
+            }
+            let (to, sub_fixed) = self.fix_form_resources(doc, r, unit, visiting, depth + 1);
+            visiting.remove(&r);
+            fixed += sub_fixed;
+            self.forms.insert((r, unit_bits), to);
+            if to != r {
+                new_xo.set(name.clone(), Object::Ref(to));
+                changed = true;
+            }
+        }
+        (changed.then_some(new_xo), fixed)
+    }
+
+    fn fix_form_resources(&mut self, doc: &mut Document, r: ObjRef, unit: f64, visiting: &mut HashSet<ObjRef>, depth: usize) -> (ObjRef, usize) {
+        let Some(mut s) = stream_of(doc, r) else { return (r, 0) };
+        if s.dict.name(b"Subtype") != Some(b"Form") {
+            return (r, 0);
+        }
+        let Some(inner) = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) else {
+            return (r, 0);
+        };
+        let (new_inner, sub_fixed) = self.fix_tree(doc, &inner, unit, visiting, depth);
+        let to = match new_inner {
+            Some(dict) => {
+                s.dict.set(b"Resources".to_vec(), Object::Dict(dict));
+                doc.add(Object::Stream(s))
+            }
+            None => r,
+        };
+        (to, sub_fixed)
+    }
+
+    fn fix_tree(&mut self, doc: &mut Document, res: &Dict, unit: f64, visiting: &mut HashSet<ObjRef>, depth: usize) -> (Option<Dict>, usize) {
+        let (new_fonts, f_fixed) = self.fix_fonts(doc, res, unit);
+        let (new_pats, p_fixed) = self.fix_patterns(doc, res, unit);
+        let (new_xo, x_fixed) = self.fix_forms(doc, res, unit, visiting, depth);
+        let total = f_fixed + p_fixed + x_fixed;
+        if new_fonts.is_none() && new_pats.is_none() && new_xo.is_none() {
+            return (None, total);
+        }
+        let mut updated = res.clone();
+        if let Some(fonts) = new_fonts {
+            updated.set(b"Font".to_vec(), Object::Dict(fonts));
+        }
+        if let Some(pats) = new_pats {
+            updated.set(b"Pattern".to_vec(), Object::Dict(pats));
+        }
+        if let Some(xo) = new_xo {
+            updated.set(b"XObject".to_vec(), Object::Dict(xo));
+        }
+        (Some(updated), total)
+    }
 }
