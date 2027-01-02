@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use icu_segmenter::options::LineBreakOptions;
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
-use pdfcraft_cos::{Dict, ObjRef, Object};
+use pdfcraft_cos::{ObjRef, Object};
 use pdfcraft_render::{PageRenderer, text::TextFilter};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -170,18 +170,6 @@ fn excluded_role(role: &[u8], options: Options) -> bool {
         || (options.exclude_images && role == b"Figure")
 }
 
-fn standard_role(doc: &pdfcraft_cos::Document, map: &Dict, role: &[u8]) -> Vec<u8> {
-    let mut role = role.to_vec();
-    for _ in 0..32 {
-        let Some(next) = map.get(&role).map(|o| doc.resolve(o)).and_then(|o| o.as_name().map(<[u8]>::to_vec)) else { break };
-        if next == role {
-            break;
-        }
-        role = next;
-    }
-    role
-}
-
 /// Whether the page's resources hold a Form XObject, whose MCIDs are a separate namespace.
 fn page_has_form_xobject(doc: &pdfcraft_cos::Document, page: &pdfcraft_cos::Dict) -> bool {
     let resources = page.get(b"Resources").map(|o| doc.resolve(o));
@@ -250,7 +238,18 @@ fn exclusions(source: &ExportSource, options: Options) -> Result<(Exclusions, bo
                 } else if let Some(id) = dict.get(b"MCID").and_then(Object::as_int) {
                     keep(id, page);
                 } else if let Some(kids) = dict.get(b"K") {
-                    let excluded = excluded || dict.name(b"S").is_some_and(|role| excluded_role(&standard_role(&doc, &roles, role), options));
+                    let excluded = excluded
+                        || match pdfcraft_a11y::element_type(&doc, &roles, dict) {
+                            pdfcraft_a11y::ElementType::Standard(role) => excluded_role(&role, options),
+                            pdfcraft_a11y::ElementType::NotStandard => false,
+                            // Its role maps go on past what is followed, so it may be a table,
+                            // code or a figure: its text stays in the count and the report says
+                            // the classification is incomplete.
+                            pdfcraft_a11y::ElementType::PastLimit => {
+                                unclassified = true;
+                                false
+                            }
+                        };
                     stack.push((kids.clone(), page, excluded, depth + 1));
                 }
             }
@@ -343,6 +342,33 @@ mod tests {
     }
 
     #[test]
+    fn word_count_reads_a_role_through_the_elements_namespace() {
+        let body = "BT /F1 12 Tf 10 260 Td (Body words) Tj ET /Span << /MCID 0 >> BDC BT /F1 12 Tf 10 220 Td (Tagged words) Tj ET EMC";
+        let words = |namespace: &str| {
+            let tree = format!("/StructTreeRoot << /RoleMap << /grid /P >> /K [<< /S /grid {namespace} /Pg 4 0 R /K << /S /Span /K 0 >> >>] >>");
+            count(source(&[body], &tree), &[0], Options { exclude_tables: true, ..Options::default() }, |_| true).unwrap().total.words
+        };
+        let in_namespace = words("/NS << /Type /Namespace /NS (urn:example:sheet) /RoleMapNS << /grid /Table >> >>");
+        assert!(in_namespace < words(""), "its namespace makes the element a table; without one /RoleMap makes it a paragraph");
+    }
+
+    #[test]
+    fn word_count_says_when_a_role_map_chain_goes_on_past_what_it_follows() {
+        let body = "BT /F1 12 Tf 10 260 Td (Body words) Tj ET /Span << /MCID 0 >> BDC BT /F1 12 Tf 10 220 Td (Tagged words) Tj ET EMC";
+        // c0 → c1 → … → c12 → Table: 13 mappings from c0, 12 from c1.
+        let chain: String = (0..12).map(|i| format!("/c{i} /c{} ", i + 1)).collect();
+        let report = |ty: &str| {
+            let tree = format!("/StructTreeRoot << /RoleMap << {chain}/c12 /Table >> /K [<< /S /{ty} /Pg 4 0 R /K << /S /Span /K 0 >> >>] >>");
+            count(source(&[body], &tree), &[0], Options { exclude_tables: true, ..Options::default() }, |_| true).unwrap()
+        };
+        let (too_long, followed, unmapped) = (report("c0"), report("c1"), report("nowhere"));
+        assert!(too_long.unclassified_structure, "one mapping more than is followed: it may be a table");
+        assert_eq!(too_long.total.words, unmapped.total.words, "its text stays in the count");
+        assert!(followed.total.words < unmapped.total.words, "a chain that is followed to its end makes a table");
+        assert!(!followed.unclassified_structure && !unmapped.unclassified_structure, "a type nothing maps is classified: it is no table");
+    }
+
+    #[test]
     fn word_count_handles_empty_duplicate_invalid_and_cancelled_ranges() {
         let src = source(&["BT /F1 12 Tf 10 220 Td (Two words) Tj ET", ""], "");
         let report = count(src.clone(), &[1, 0, 1], Options::default(), |_| true).unwrap();
@@ -387,13 +413,13 @@ mod tests {
         let mut doc = pdfcraft_cos::Document::open(src.bytes.clone()).unwrap();
         let page = ObjRef::new(4, 0);
         let mut resources = doc.get(page).as_dict().unwrap().get(b"Resources").unwrap().as_dict().unwrap().clone();
-        let mut form = Dict::new();
+        let mut form = pdfcraft_cos::Dict::new();
         form.set(b"Type".to_vec(), Object::Name(b"XObject".to_vec()));
         form.set(b"Subtype".to_vec(), Object::Name(b"Form".to_vec()));
         form.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 200.into(), 300.into()]));
         form.set(b"Resources".to_vec(), resources.clone());
         let form = doc.add(pdfcraft_cos::Stream::from_raw(form, b"/Span << /MCID 0 >> BDC BT /F1 12 Tf 10 180 Td (Form words) Tj ET EMC".to_vec()));
-        let mut objects = Dict::new();
+        let mut objects = pdfcraft_cos::Dict::new();
         objects.set(b"Fm".to_vec(), form);
         resources.set(b"XObject".to_vec(), objects);
         // Inherit resources from the page tree too.

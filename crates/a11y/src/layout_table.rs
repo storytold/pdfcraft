@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object};
 
 use crate::alt;
+use crate::structure::standard_element_type;
 
 /// The most structure elements one table may have: past it the edit is refused.
 const MAX_ELEMENTS: usize = 100_000;
@@ -50,7 +51,7 @@ struct Retag<'a> {
 
 impl Retag<'_> {
     fn standard(&self, d: &Dict) -> Option<Vec<u8>> {
-        Some(alt::standard(self.doc, &self.role_map, d.name(b"S")?))
+        standard_element_type(self.doc, &self.role_map, d)
     }
 
     /// Whether children `k` include structure elements (indirect or direct, also in an indirect
@@ -84,6 +85,11 @@ impl Retag<'_> {
         let Some(block) = block_type(&ty, has_tags, root) else { return Ok(None) };
         let mut out = d.clone();
         out.set(b"S".to_vec(), Object::name(block));
+        // Div and P are types of the standard namespaces. In a namespace of its own the element
+        // would be a `Div` that namespace does not have, so it leaves the namespace.
+        if self.standard(&out).as_deref() != Some(block.as_bytes()) {
+            out.remove(b"NS");
+        }
         self.drop_table_attributes(&mut out);
         if let Some(kids) = kids {
             let kids = self.convert_kids(&kids, depth + 1)?;
@@ -310,6 +316,29 @@ mod tests {
         assert_eq!(cells[0].as_dict().and_then(|c| c.name(b"S")), Some(&b"P"[..]));
         assert_eq!(cells[1].as_dict().and_then(|c| c.name(b"S")), Some(&b"Div"[..]), "it holds a Span tag");
         assert_eq!(ty(&d, 5), b"Span");
+    }
+
+    #[test]
+    fn a_table_of_a_namespace_becomes_blocks_that_are_standard_ones() {
+        let mut d = doc(
+            "",
+            &[
+                "<< /S /Document /K [4 0 R] >>",
+                "<< /S /grid /NS 7 0 R /K [5 0 R] >>",
+                "<< /S /row /NS 7 0 R /K [6 0 R] >>",
+                // A cell of the PDF 2.0 namespace, which has P too.
+                "<< /S /TD /NS 8 0 R /K 0 >>",
+                "<< /Type /Namespace /NS (urn:example:sheet) /RoleMapNS << /grid /Table /row /TR >> >>",
+                "<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) >>",
+            ],
+        );
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(3));
+        let role_map = crate::structure::root_role_map(&d);
+        let standard = |n| standard_element_type(&d, &role_map, &dict(&d, n));
+        // In its own namespace a Div would be a type that namespace does not have.
+        assert_eq!((standard(4).as_deref(), standard(5).as_deref()), (Some(&b"Div"[..]), Some(&b"Div"[..])));
+        assert_eq!(standard(6).as_deref(), Some(&b"P"[..]));
+        assert!(dict(&d, 6).contains(b"NS"), "a standard namespace has the block types, so the cell stays in it");
     }
 
     #[test]
