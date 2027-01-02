@@ -542,6 +542,8 @@ fn messages_and_raw_values_written_read_back_from_their_property() {
 #[test]
 fn a_child_named_like_a_property_comes_first() {
     let mut parent = node("box", XfaKind::Subform, &[], vec![p("border", &[("presence", "hidden")], vec![]), p("occur", &[("min", "2")], vec![])]);
+    // The snapshot carries the limits the template's `occur` gives, as the live form does.
+    (parent.occur_min, parent.occur_max, parent.occur_initial) = (2, Some(2), 2);
     parent.children = ["format", "desc", "border", "occur", "mandatory"]
         .iter()
         .map(|n| XfaNode { som: format!("form1[0].box[0].{n}[0]"), ..node(n, XfaKind::Field, &[], vec![]) })
