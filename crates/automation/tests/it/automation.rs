@@ -3271,6 +3271,25 @@ fn comments_through_tools() {
 }
 
 #[test]
+fn shape_highlights_through_tools() {
+    let dir = workdir("shape-highlights");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    for (tool, subtype) in [("highlight_rectangle", "Square"), ("highlight_oval", "Circle")] {
+        ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": tool, "rect": [10, 10, 60, 40], "color": "#11AA44" }));
+        let list = ok(&mut a, "comment_list", json!({ "doc": doc }));
+        let mark = &list["comments"][0];
+        assert_eq!(mark["type"], subtype);
+        assert_eq!(mark["color"], "#11AA44");
+        assert_eq!(mark["fill"], mark["color"]);
+        let opacity = mark["opacity"].as_f64().unwrap();
+        assert!(opacity > 0.0 && opacity < 1.0);
+        ok(&mut a, "edit_undo", json!({ "doc": doc }));
+        assert_eq!(ok(&mut a, "comment_list", json!({ "doc": doc }))["count"], 0);
+    }
+}
+
+#[test]
 fn freehand_highlight_through_tools() {
     let dir = workdir("freehand-highlight");
     let mut a = auto(&dir);

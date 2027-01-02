@@ -227,6 +227,8 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                 items: &[
                     item("Sticky note", "sticky-note", "comment.note", Ready),
                     item("Highlight text", "highlighter", "comment.highlight", Ready),
+                    item("Highlight a rectangle", "square", "comment.highlight_rectangle", Ready),
+                    item("Highlight an oval", "circle", "comment.highlight_oval", Ready),
                     item("Underline", "text_underline", "comment.underline", Ready),
                     item("Strikethrough", "text_strikethrough", "comment.strikeout", Ready),
                     item("Squiggly underline", "spline", "comment.squiggly", Ready),

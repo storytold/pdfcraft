@@ -482,9 +482,16 @@ pub(super) fn edited_user_rect(map: &PageMap<'_>, a: &Annotation, edit: &Annotat
 
 /// The engine edit for one framework edit. A gesture that changes nothing (a click with no drag) gives none.
 /// `Place` opens a composer draft (or asks for an attachment's file) on `view` and gives none itself.
-pub(crate) fn edit(e: AnnotationEdit, map: &PageMap<'_>, view: &mut CommentView, info: &DocInfo, prefs: &CommentPrefs) -> Option<Edit> {
+pub(crate) fn edit(
+    e: AnnotationEdit,
+    map: &PageMap<'_>,
+    view: &mut CommentView,
+    info: &DocInfo,
+    prefs: &CommentPrefs,
+    quick: QuickTool,
+) -> Option<Edit> {
     match e {
-        AnnotationEdit::Create(a) => create(&a, map, prefs),
+        AnnotationEdit::Create(a) => create(&a, map, prefs, quick),
         AnnotationEdit::Move { ids, delta } => moved(&ids, delta, map, info),
         AnnotationEdit::Resize { id, rect } => {
             let (page, index) = key_of(id);
@@ -609,8 +616,8 @@ fn erased(ids: &[AnnotationId], path: &[Point], radius: f64, map: &PageMap<'_>, 
     (!edits.is_empty()).then(|| Edit::Batch { label: "Erase".into(), edits })
 }
 
-fn create(a: &Marked, map: &PageMap<'_>, prefs: &CommentPrefs) -> Option<Edit> {
-    let tool = CommentTool::from_kind(a.kind)?;
+fn create(a: &Marked, map: &PageMap<'_>, prefs: &CommentPrefs, quick: QuickTool) -> Option<Edit> {
+    let tool = CommentTool::drawing(a.kind, quick)?;
     let page = map.page_rect(a.page)?;
     let user = |p: Point| map.to_user(a.page, Point::new(p.x.clamp(page.x0, page.x1), p.y.clamp(page.y0, page.y1)));
     let pts: Vec<[f64; 2]> = a.points.iter().map(|p| user(*p)).collect();

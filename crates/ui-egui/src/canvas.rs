@@ -1697,7 +1697,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         // The comment gestures the run finished: each committed one is an engine edit, one undo step per drag.
         let map = comments::PageMap::new(cx.info, body.pages, cx.rotation, body.view);
         let now = ui.input(|i| i.time);
-        if let Some(edit) = comments::take_edits(&mut session.comments, &map, cx.info, cx.prefs, now) {
+        if let Some(edit) = comments::take_edits(&mut session.comments, &map, cx.info, cx.prefs, cx.tool, now) {
             session.pending_edit = Some(edit);
         }
         finish.apply(fill, area_mark, session, &tool_cx);

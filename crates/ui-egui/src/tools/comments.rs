@@ -76,6 +76,8 @@ pub enum CommentTool {
     Squiggly,
     Ink,
     FreehandHighlight,
+    HighlightRectangle,
+    HighlightOval,
     Line,
     Arrow,
     Rectangle,
@@ -96,6 +98,8 @@ pub const GROUPS: [&[CommentTool]; 3] = [
     &[
         CommentTool::Highlight,
         CommentTool::FreehandHighlight,
+        CommentTool::HighlightRectangle,
+        CommentTool::HighlightOval,
         CommentTool::Underline,
         CommentTool::StrikeOut,
         CommentTool::Squiggly,
@@ -115,7 +119,7 @@ pub const GROUPS: [&[CommentTool]; 3] = [
     ],
 ];
 
-pub const ALL: [CommentTool; 20] = [
+pub const ALL: [CommentTool; 22] = [
     CommentTool::FreehandHighlight,
     CommentTool::Eraser,
     CommentTool::ReplaceText,
@@ -136,6 +140,8 @@ pub const ALL: [CommentTool; 20] = [
     CommentTool::Arrow,
     CommentTool::Rectangle,
     CommentTool::Oval,
+    CommentTool::HighlightRectangle,
+    CommentTool::HighlightOval,
 ];
 
 impl CommentTool {
@@ -149,6 +155,8 @@ impl CommentTool {
             Self::StrikeOut => "comment.strikeout",
             Self::Squiggly => "comment.squiggly",
             Self::FreehandHighlight => "comment.freehand_highlight",
+            Self::HighlightRectangle => "comment.highlight_rectangle",
+            Self::HighlightOval => "comment.highlight_oval",
             Self::Ink => "comment.ink",
             Self::Line => "comment.line",
             Self::Arrow => "comment.arrow",
@@ -180,6 +188,8 @@ impl CommentTool {
             Self::StrikeOut => "Strikethrough",
             Self::Squiggly => "Squiggly underline",
             Self::FreehandHighlight => "Freehand-Highlight",
+            Self::HighlightRectangle => "Highlight a rectangle",
+            Self::HighlightOval => "Highlight an oval",
             Self::Ink => "Draw",
             Self::Line => "Line",
             Self::Arrow => "Arrow",
@@ -209,8 +219,8 @@ impl CommentTool {
             Self::FreehandHighlight => AnnotationKind::FreehandHighlight,
             Self::Line => AnnotationKind::Line,
             Self::Arrow => AnnotationKind::Arrow,
-            Self::Rectangle => AnnotationKind::Rectangle,
-            Self::Oval => AnnotationKind::Oval,
+            Self::Rectangle | Self::HighlightRectangle => AnnotationKind::Rectangle,
+            Self::Oval | Self::HighlightOval => AnnotationKind::Oval,
             Self::Polygon => AnnotationKind::Polygon,
             Self::PolyLine => AnnotationKind::PolyLine,
             Self::Cloud => AnnotationKind::Cloud,
@@ -227,9 +237,21 @@ impl CommentTool {
         self.kind().map_or(AnnotationTool::Eraser, AnnotationTool::Draw)
     }
 
+    /// Highlight shapes share the ordinary box gestures but have their own colours and opacity.
+    fn drawing(kind: AnnotationKind, quick: QuickTool) -> Option<Self> {
+        match quick {
+            QuickTool::Comment(tool) if tool.kind() == Some(kind) => Some(tool),
+            _ => Self::from_kind(kind),
+        }
+    }
+
+    fn shape_highlight(self) -> bool {
+        matches!(self, Self::HighlightRectangle | Self::HighlightOval)
+    }
+
     /// The tool that draws `kind`.
     pub fn from_kind(kind: AnnotationKind) -> Option<Self> {
-        ALL.into_iter().find(|t| t.kind() == Some(kind))
+        ALL.into_iter().find(|t| !t.shape_highlight() && t.kind() == Some(kind))
     }
 
     /// Icon name for this commenting tool: a catalogue name, or a Lucide name the app's icon set serves.
@@ -245,8 +267,8 @@ impl CommentTool {
             Self::Ink => "pencil",
             Self::Line => "minus",
             Self::Arrow => "move-right",
-            Self::Rectangle => "square",
-            Self::Oval => "circle",
+            Self::Rectangle | Self::HighlightRectangle => "square",
+            Self::Oval | Self::HighlightOval => "circle",
             Self::Polygon => "pentagon",
             Self::PolyLine => "spline",
             Self::Cloud => "cloud",
@@ -274,7 +296,18 @@ impl CommentTool {
 
     /// Tools that draw with a drag gesture.
     pub fn draws(self) -> bool {
-        matches!(self, Self::Ink | Self::FreehandHighlight | Self::Line | Self::Arrow | Self::Rectangle | Self::Oval | Self::Eraser)
+        matches!(
+            self,
+            Self::Ink
+                | Self::FreehandHighlight
+                | Self::Line
+                | Self::Arrow
+                | Self::Rectangle
+                | Self::Oval
+                | Self::HighlightRectangle
+                | Self::HighlightOval
+                | Self::Eraser
+        )
     }
 
     /// Tools that place points one click at a time (double-click or Enter finishes).
@@ -323,8 +356,8 @@ impl CommentTool {
             Self::Ink => Shape::Ink { strokes: Vec::new() },
             Self::Line => Shape::Line { from: [0.0; 2], to: [0.0; 2], start: LineEnding::None, end: LineEnding::None },
             Self::Arrow => Shape::Line { from: [0.0; 2], to: [0.0; 2], start: LineEnding::None, end: LineEnding::OpenArrow },
-            Self::Rectangle => Shape::Rectangle { rect: [0.0; 4] },
-            Self::Oval => Shape::Oval { rect: [0.0; 4] },
+            Self::Rectangle | Self::HighlightRectangle => Shape::Rectangle { rect: [0.0; 4] },
+            Self::Oval | Self::HighlightOval => Shape::Oval { rect: [0.0; 4] },
             Self::Polygon => Shape::Polygon { vertices: Vec::new(), cloud: false },
             Self::Cloud => Shape::Polygon { vertices: Vec::new(), cloud: true },
             Self::PolyLine => Shape::PolyLine { vertices: Vec::new(), start: LineEnding::None, end: LineEnding::None },
@@ -383,7 +416,7 @@ impl Default for CommentPrefs {
     fn default() -> Self {
         Self {
             author: login_name(),
-            styles: ALL.iter().map(|t| (*t, Style::default_for(&t.sample()))).collect(),
+            styles: ALL.iter().map(|t| (*t, if t.shape_highlight() { Style::shape_highlight() } else { Style::default_for(&t.sample()) })).collect(),
             font_sizes: ALL.iter().filter_map(|t| t.default_font_size().map(|s| (*t, s))).collect(),
             pinned: false,
             group_tool: [CommentTool::Note, CommentTool::Highlight, CommentTool::Ink],
@@ -394,7 +427,11 @@ impl Default for CommentPrefs {
 
 impl CommentPrefs {
     pub fn style(&self, tool: CommentTool) -> Style {
-        self.styles.iter().find(|(t, _)| *t == tool).map(|(_, s)| s.clone()).unwrap_or_default()
+        let mut style = self.styles.iter().find(|(t, _)| *t == tool).map(|(_, s)| s.clone()).unwrap_or_default();
+        if tool.shape_highlight() {
+            style.fill = Some(style.color);
+        }
+        style
     }
 
     /// Every tool with its current default style (the persisted settings read this).
