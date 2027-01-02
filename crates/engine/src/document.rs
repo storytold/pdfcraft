@@ -359,9 +359,9 @@ impl Document {
     }
 
     /// The images `page` shows (0-based), including those drawn inside form XObjects. Read-only:
-    /// these indexes are not [`Self::page_images`] indexes.
-    pub(crate) fn shown_images(&self, page: usize) -> Vec<pdfcraft_edit::PageImage> {
-        self.editor.as_ref().and_then(|e| pdfcraft_edit::reading_images(&e.cos, page).ok()).unwrap_or_default()
+    /// these indexes are not [`Self::page_images`] indexes. `None` when they can't be listed.
+    pub(crate) fn shown_images(&self, page: usize) -> Option<Vec<pdfcraft_edit::PageImage>> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::reading_images(&e.cos, page).ok())
     }
 
     /// Save image as: image `index` on `page` as a file (extension, bytes).

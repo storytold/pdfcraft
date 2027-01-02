@@ -1616,7 +1616,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"] },
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true)." },
-                    "skip_text_files": { "type": "boolean", "description": "Leave whole files that already contain text alone (default false). A file that also holds a scanned page without text is read: its pages with text are skipped, the scanned ones recognized." },
+                    "skip_text_files": { "type": "boolean", "description": "Leave whole files that already contain text alone (default false). A file that also holds a scanned page without text is read, and its scanned pages recognized; its pages with text are skipped unless skip_text_pages is false." },
                     "force_ocr": { "type": "boolean", "description": "Read even where the skip options would leave things alone (default false)." },
                     "auto_rotate": { "type": "boolean" },
                     "deskew": { "type": "boolean" },

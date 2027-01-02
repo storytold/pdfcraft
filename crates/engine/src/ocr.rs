@@ -1092,7 +1092,10 @@ impl Session {
                         (i.width as f64 / w.max(1e-6)).max(i.height as f64 / h.max(1e-6)) as f32
                     })
                     .reduce(f32::max);
-                let picture = probes_pictures && doc.info.pages.get(p).is_some_and(|info| covers_page(&doc.shown_images(p), info.crop));
+                // A page whose pictures can't be listed may be a scan: it must not let the
+                // file be skipped.
+                let picture =
+                    probes_pictures && doc.info.pages.get(p).is_some_and(|info| doc.shown_images(p).is_none_or(|i| covers_page(&i, info.crop)));
                 (native, picture)
             })
             .unzip();
@@ -1977,6 +1980,15 @@ mod tests {
         assert!(skip_files_reads(typed_page_then("0 0 200 200", &content, &[("Im", strip, &"f".repeat(100))])));
         let pixel = "/Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
         assert!(!skip_files_reads(typed_page_then("0 0 200 200", "q 200 0 0 200 0 0 cm /Im Do Q", &[("Im", pixel, "f")])));
+    }
+
+    /// A page whose pictures can't be listed (here, too many clipping paths) may be a scan:
+    /// the file is read, not skipped (#9151).
+    #[test]
+    fn skip_files_reads_a_page_whose_pictures_cannot_be_listed() {
+        let pixels = "f".repeat(100);
+        let content = format!("{}q 200 0 0 200 0 0 cm /Im Do Q", "0 0 200 200 re W n ".repeat(300));
+        assert!(skip_files_reads(typed_page_then("0 0 200 200", &content, &[("Im", GRAY_10X10, &pixels)])));
     }
 
     /// A logo drawn twice in one place covers what it covers once (#9151).
