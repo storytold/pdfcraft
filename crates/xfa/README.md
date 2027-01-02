@@ -23,6 +23,7 @@ that warning and keeps the existing layout and accepted widget values.
 - **Template** (`parse`): subforms, areas, fields, draws, exclusion groups, page sets with
   page areas, content areas and media; measurements in mm, cm, in, pt and px; fonts, paragraphs,
   margins, borders (edge order rules), captions with reserves, check-button items, pictures,
+  paragraph justification for drawn text (`justify` and `justifyAll`),
   rich text (`exData` XHTML: paragraphs, `br`, bold/italic/underline/size spans, embedded fields),
   text-field limits (`text/maxChars` and `exData/maxLength`, carried into AcroForm `/MaxLen`),
   required fields and exclusion groups (`<validate nullTest="error">`), inline JPEG, PNG and GIF images, lines, rectangles, occurrences, `breakBefore`/`breakAfter`, overflow

@@ -230,6 +230,7 @@ pub enum HAlign {
     Center,
     Right,
     Justify,
+    JustifyAll,
 }
 
 impl HAlign {
@@ -238,7 +239,8 @@ impl HAlign {
             Some("left") => Some(HAlign::Left),
             Some("center") => Some(HAlign::Center),
             Some("right") => Some(HAlign::Right),
-            Some("justify" | "justifyAll") => Some(HAlign::Justify),
+            Some("justify") => Some(HAlign::Justify),
+            Some("justifyAll" | "justify-all") => Some(HAlign::JustifyAll),
             _ => None,
         }
     }

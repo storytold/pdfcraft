@@ -260,6 +260,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         width: f64,
         size: f64,
         first: bool,
+        last: bool,
     }
     // Every paragraph's words first (the hang depends on the widest glyph), in order, so
     // embedded fields share one text budget as they did paragraph by paragraph.
@@ -276,7 +277,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     let mut lines: Vec<(Line, Option<HAlign>)> = Vec::new();
     let mut total = 0.0;
     for (pi, (p, ws)) in rich.paragraphs.iter().zip(paragraphs).enumerate() {
-        let mut line = Line { words: Vec::new(), width: 0.0, size: base.size, first: true };
+        let mut line = Line { words: Vec::new(), width: 0.0, size: base.size, first: true, last: false };
         let mut first_in_para = true;
         let indent = |first: bool| if first { first_indent } else { 0.0 };
         for w in ws {
@@ -287,7 +288,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             let blank = w.text.trim_end_matches(' ').is_empty();
             let fits = blank || line.width + ink <= avail - indent(line.first) || line.words.is_empty() && ink <= avail - indent(line.first);
             if !fits && !line.words.is_empty() {
-                let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
+                let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false, last: false });
                 lines.push((done, p.h_align));
             }
             if ink > avail - indent(line.first) && line.words.is_empty() {
@@ -306,7 +307,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                         line.words.push(Word { text: std::mem::take(&mut piece), face: w.face.clone(), width, link: w.link.clone() });
                         line.width += width;
                         line.size = line.size.max(w.face.size);
-                        let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
+                        let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false, last: false });
                         lines.push((done, p.h_align));
                         piece.push_str(ch);
                         advance = ch_width;
@@ -327,6 +328,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             first_in_para = false;
         }
         if !line.words.is_empty() || first_in_para && pi + 1 < rich.paragraphs.len() {
+            line.last = true;
             lines.push((line, p.h_align));
         }
         total += para.space_above + para.space_below;
@@ -354,16 +356,30 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         }
         let used = (line.width - trailing).max(0.0);
         let mut x = rect.x + margin_left + indent;
-        x += match align.unwrap_or(para.h_align) {
-            HAlign::Left | HAlign::Justify => 0.0,
-            HAlign::Center => ((avail - indent - used) / 2.0).max(0.0),
-            HAlign::Right => (avail - indent - used).max(0.0),
+        let align = align.unwrap_or(para.h_align);
+        let spare = (avail - indent - used).max(0.0);
+        x += match align {
+            HAlign::Left | HAlign::Justify | HAlign::JustifyAll => 0.0,
+            HAlign::Center => spare / 2.0,
+            HAlign::Right => spare,
         };
+        // Stretch spaces between text only: leading and trailing spaces keep their natural
+        // widths, and a word split into styled runs has no gap unless it contains a space.
+        let stretch = align == HAlign::JustifyAll || align == HAlign::Justify && !line.last;
+        let gaps = if stretch {
+            let ink = |w: &Word| !w.text.trim_end_matches(' ').is_empty();
+            line.words.iter().position(ink).zip(line.words.iter().rposition(ink)).map_or(0..0, |(first, last)| first..last)
+        } else {
+            0..0
+        };
+        let count = line.words[gaps.clone()].iter().filter(|w| w.text.ends_with(' ')).count();
+        let spacing = if count > 0 { spare / count as f64 } else { 0.0 };
         // Baseline: ascent sits about 0.8 of the size below the line top for these faces.
         let baseline = y + lh - (lh - line.size * 0.8).max(0.0) / 2.0 - line.size * 0.08;
-        // Words of one face and one link make one span, so a link's text is a span of its own.
+        // Words of one face and link share a span until an extra space needs a new position.
         let mut run: Option<Span> = None;
-        for w in line.words {
+        for (index, w) in line.words.into_iter().enumerate() {
+            let stretched_gap = spacing > 0.0 && gaps.contains(&index) && w.text.ends_with(' ');
             match &mut run {
                 Some(s) if s.face == w.face && s.link == w.link => s.text.push_str(&w.text),
                 _ => {
@@ -373,6 +389,11 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                     }
                     run = Some(Span { x, baseline, text: w.text, face: w.face, link: w.link });
                 }
+            }
+            // A new positioned span after the widened space keeps the original text intact.
+            if stretched_gap && let Some(s) = run.take() {
+                x += s.face.width(&s.text) + spacing;
+                spans.push(s);
             }
         }
         if let Some(s) = run.take() {

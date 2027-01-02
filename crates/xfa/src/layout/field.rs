@@ -219,7 +219,7 @@ impl Layouter<'_> {
                 let x = match (cap_rect, fctx.para.h_align) {
                     (None, _) | (Some(_), HAlign::Right) => ui.right() - s,
                     (Some(_), HAlign::Center) => ui.x + (ui.w - s) / 2.0,
-                    (Some(_), HAlign::Left | HAlign::Justify) => ui.x,
+                    (Some(_), HAlign::Left | HAlign::Justify | HAlign::JustifyAll) => ui.x,
                 };
                 let y = match fctx.para.v_align {
                     VAlign::Top => ui.y,
