@@ -16,8 +16,8 @@
 //!   `isBoxChecked`, `checkThisBox`, `exportValues`, `charLimit`, `textColor`, `fillColor`,
 //!   `setFocus`, `rect`, appearance properties, and normal button caption/icon methods.
 //! - `app` (`alert`, `beep`, `response`, `launchURL`, `execMenuItem`, `viewerType`, `viewerVersion`,
-//!   `platform`, `setTimeOut`), `util` (`printf`, `printd`, `printx`, `scand`), `console` (`println`,
-//!   `show`, `clear`), `display` and `color`.
+//!   `platform`, `setTimeOut`), `util` (`printf`, `printd`, `printx`, `scand`,
+//!   `streamFromString`, `stringFromStream`), `console` (`println`, `show`, `clear`), `display` and `color`.
 //!
 //! The native engine uses [`session::ScriptSession`] to preserve document globals across events.
 //! Stateless runners remain available for callers that need isolation per invocation.
@@ -47,6 +47,7 @@ mod model;
 mod nesting;
 mod run;
 mod source;
+mod text_stream;
 
 #[cfg(test)]
 pub(crate) use format::PRINTD_SCANNED;
