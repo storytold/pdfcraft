@@ -429,6 +429,10 @@ pub struct PageSession {
     /// Snapshot: the area just copied (page, view-space rect), kept with a small bar under it
     /// (Print area…, Save as image…).
     pub area_pick: Option<(usize, [f32; 4])>,
+    /// Ask Claude on a text selection: (page, quote, quads), taken by the Claude panel.
+    pub ask_claude: Option<(usize, String, Vec<[f64; 8]>)>,
+    /// What the Claude panel tints on this document's pages.
+    pub claude_tints: Vec<(usize, crate::claude::Tint)>,
     /// Fill & Sign text being typed.
     pub fill_text: Option<crate::fill_sign::TypeBox>,
     /// Complete the Fill & Sign draft only after its queued edit applies.
@@ -509,6 +513,8 @@ impl PageSession {
             camera_done: None,
             sign: Default::default(),
             area_pick: None,
+            ask_claude: None,
+            claude_tints: Vec::new(),
             fill_text: None,
             fill_text_placement: None,
             fill_selection: Default::default(),
@@ -1126,6 +1132,7 @@ fn finish_sign_requests(
         match choice {
             crate::zoom_snap::AreaChoice::Print => app.open_print_area(ctx, page, area),
             crate::zoom_snap::AreaChoice::Save => app.save_snapshot_image(ctx, index, page, area),
+            crate::zoom_snap::AreaChoice::AskClaude => app.claude_ask_area(ctx, index, page, area),
         }
     }
     // A signature rectangle was drawn, or an empty signature field clicked.
@@ -1941,6 +1948,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         };
         marks.show_at(ui, body.rect);
     }
+    crate::claude::paint_tint(ui, body, cx.rotation, cx.sizes, &session.claude_tints);
     image_pick::drop_stale(cx.doc, session);
     // Until release the press may become a text drag. Picking the scan underneath now would erase
     // the text selection's anchor before the first drag event can extend it.

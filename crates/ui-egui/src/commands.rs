@@ -66,6 +66,10 @@ pub(crate) fn shortcut_text(shortcut: Shortcut, mac: bool) -> String {
 /// How a command's chord is written in a menu row (`⌘C` or `Ctrl+C`): the registry's shortcut, and the
 /// clipboard chords for Copy and Paste, which the framework's clipboard commands own.
 pub(crate) fn chord_label(ctx: &egui::Context, id: &str) -> Option<String> {
+    if id == crate::hotkey::SNAPSHOT {
+        let keymap = craft::ui::runtime::commands::keymap(ctx)?;
+        return keymap.shown_chord(&craft::menu::CommandRef::new(id)).map(|chord| chord.display(keymap.platform()));
+    }
     let mac = mac_shortcuts(ctx);
     let shortcut = commands::command(id)
         .and_then(|c| c.shortcut_for(mac))
@@ -211,6 +215,8 @@ impl PdfCraftApp {
             crate::menus::QUIT => {
                 self.request_quit(ctx);
             }
+            crate::menus::SNAPSHOT_HOTKEY => self.hotkeys.open(),
+            crate::menus::ADD_FILES => self.claude_add_files(),
             // The Combine list takes Select all and Delete while it shows, whatever has the focus
             // there (a text field keeps them).
             "edit.select_all" if self.combine_showing() => {
@@ -544,6 +550,7 @@ impl PdfCraftApp {
             "file.revert" => self.ask_revert(),
             "file.properties" => self.open_properties(ctx, PropsTab::Description),
             "file.word_count" => self.open_word_count(),
+            "file.ask_claude" => self.claude.open = !self.claude.open,
             "protect.properties" => self.open_properties(ctx, PropsTab::Security),
             // A restricted document's security changes once its permissions password is entered.
             "protect.password" | "protect.remove" if self.active_ids().and_then(|(_, id)| self.session.get(id)).is_some_and(|d| d.can_unlock()) => {

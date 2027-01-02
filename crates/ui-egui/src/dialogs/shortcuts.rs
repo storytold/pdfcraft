@@ -1,7 +1,7 @@
 //! Help ▸ Keyboard shortcuts: the framework's shortcuts dialog, read-only, over the catalog the keys run on and the
 //! keys the document view handles itself.
 
-use craft::keymap::{CommandDef, Keymap, Platform, Scopes};
+use craft::keymap::{CommandDef, Keymap, Overrides, Platform, Scopes};
 use craft::menu::shortcuts::{DialogState, FixedRow, Options, ShortcutsDialog};
 
 use crate::PdfCraftApp;
@@ -22,11 +22,11 @@ pub(crate) struct ShortcutsSession {
 /// The keymap the window lists: the catalog the keys run on, its labels in the current interface
 /// language and each command filed under the menu that lists it. The catalog itself keeps the
 /// English labels, and an English label stays an alias, so search finds a command by either.
-fn keymap(ctx: &egui::Context) -> Keymap {
+fn keymap(ctx: &egui::Context, overrides: &Overrides) -> Keymap {
     let defs = crate::commands::catalog::shared_catalog(crate::commands::mac_shortcuts(ctx), crate::commands::windows_shortcuts(ctx))
         .map(|c| c.defs().iter().map(localized).collect())
         .unwrap_or_default();
-    Keymap::new(defs, Scopes::new(), Platform::of_egui(ctx.os()))
+    Keymap::new(defs, Scopes::new(), Platform::of_egui(ctx.os())).with_overrides(overrides.clone())
 }
 
 /// `def` as the window shows it: labelled as the menus label it, under its menu bar path.
@@ -87,7 +87,7 @@ impl PdfCraftApp {
         options.editable = false;
         options.fixed = fixed_rows(ctx);
         // The catalog the keys run on, in the app scope; the page view's own keys are the fixed rows.
-        let keymap = keymap(ctx);
+        let keymap = keymap(ctx, &self.hotkeys.overrides());
         self.shortcuts = Some(ShortcutsSession { state: DialogState::new(), keymap, options, language: crate::i18n::current().code() });
     }
 
@@ -100,7 +100,7 @@ impl PdfCraftApp {
         options.fixed = fixed_rows(ui.ctx());
         // The interface language changed while the window is open: list the labels in the new one.
         if *language != crate::i18n::current().code() {
-            *listed = keymap(ui.ctx());
+            *listed = keymap(ui.ctx(), &self.hotkeys.overrides());
             *language = crate::i18n::current().code();
         }
         ShortcutsDialog::new(listed).options(options).show(ui, state);

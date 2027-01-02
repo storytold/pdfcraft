@@ -37,9 +37,11 @@ macro_rules! tl_ctx {
 }
 pub mod canvas;
 mod chrome;
+pub mod claude;
 pub use combine_ui::{CombineView, Lock as CombineLock, SortKey};
 mod commands;
 pub mod control;
+pub mod hotkey;
 mod menus;
 mod properties_session;
 /// Header & footer / watermark / background dialog types (tests and automation).
@@ -241,6 +243,10 @@ pub struct PdfCraftApp {
     ui_font_language: Option<&'static str>,
     /// Asks for a frame from any thread; every queue calls it when a job finishes.
     pub(crate) wake: craft::host::Wake,
+    /// The Claude panel's chats and state.
+    pub claude: claude::ClaudeState,
+    /// The recorded snapshot hotkey and the dialog that records it.
+    pub hotkeys: hotkey::Hotkeys,
     /// Files the operating system, another launch, a drop or the embedding page asked to open.
     intake: craft::platform::open::FileIntake,
     /// The native file panels the host's file service asks through; pumped every pass.

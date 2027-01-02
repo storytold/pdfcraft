@@ -279,6 +279,10 @@ impl PdfCraftApp {
     /// Hands the app the settings store it saves the preferences to from now on (the launch opens it).
     pub fn attach_settings(&mut self, store: settings::Store) {
         self.settings = Some(store);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = settings::resolution().dir.clone() {
+            self.hotkeys = crate::hotkey::Hotkeys::load(dir);
+        }
     }
 
     /// Applies settings the store or an import produced. A value that is absent keeps what the app

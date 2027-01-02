@@ -88,14 +88,20 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             doc.allows_assembly() && app.views.get(index).is_some_and(|view| view.organize || (pages && doc.read_only_reason.is_none()))
         })
     });
-    let veil = DropVeil::new(tl!("Drop to open the files"));
-    // Pages thumbnails need a position too, before the window fallback can open the files.
-    let veil = if positional { veil.positional() } else { veil };
-    let _ = veil.show_with_files(ui, |ui, files| {
-        if let Some(files) = files {
-            dropped = Some(files.files.clone());
-        }
-        side_panels::dock(app, ui);
+    crate::claude::panel::side(app, ui);
+    // The dock gets the room the panel left as a ui of its own: it sizes itself by the whole ui, which the panel has
+    // already grown to its own full height.
+    let room = ui.available_rect_before_wrap();
+    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+        let veil = DropVeil::new(tl!("Drop to open the files"));
+        // Pages thumbnails need a position too, before the window fallback can open the files.
+        let veil = if positional { veil.positional() } else { veil };
+        let _ = veil.show_with_files(ui, |ui, files| {
+            if let Some(files) = files {
+                dropped = Some(files.files.clone());
+            }
+            side_panels::dock(app, ui);
+        });
     });
     if let Some(files) = dropped
         && !app.combine_showing()
@@ -127,9 +133,12 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let embedded = app.embedded;
     // The title bar sits a step darker than the menu and tool bars, so the shown tab, on the panel surface,
     // stands out from the rest and joins the bars under it (#9111, #10264).
+    let (claude_open, claude_clicked) = (app.claude.open, std::cell::Cell::new(false));
     let out = TitleBar::new()
         .surface(SurfaceKind::Background)
         .trailing(|ui, _| {
+            // Always at hand, with or without a document: the Claude panel's switch.
+            claude_clicked.set(crate::claude::panel::toggle_button(claude_open, ui));
             // One click to the community, from anywhere in the app (hidden in embedded mode, #2490).
             if !embedded {
                 Button::command("help.discord")
@@ -157,6 +166,9 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             doc_tabs::strip(app, ui, Place::Main);
         })
         .output;
+    if claude_clicked.get() {
+        app.claude.open = !app.claude.open;
+    }
     // The current pin can report the move cursor under controls. Reuse the platform hit regions,
     // which already exclude controls from the move band and identify the resize edges.
     if let Some(at) = pointer::with_pass_pointer(&ctx, |pass| pass.hover)
