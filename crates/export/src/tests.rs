@@ -1490,6 +1490,25 @@ fn a_bulleted_list_is_paragraphs_not_a_table() {
     }
 }
 
+/// #8589: Markdown export writes a bulleted list as list items, not one paragraph per item: the
+/// bullet run is dropped, the items are consecutive, no bullet character is left, the paragraphs
+/// around the list stay paragraphs, and a bullet glyph leading one run of text becomes the
+/// item's marker. A number drawn apart from its text is not paired with it, so numbered lists
+/// stay paragraphs (the escaping test covers their output).
+#[test]
+fn lists_export_to_markdown_as_list_items() {
+    let p = Page { width: 612.0, height: 792.0, blocks: bulleted_list("•"), ..Page::default() };
+    let md = markdown(std::slice::from_ref(&p));
+    assert!(md.contains("\n\n- the stairs and the landing;\n- the shared yard and its gate;\n- the bins, every week.\n\n"), "{md}");
+    assert!(!md.contains('•'), "the bullet run is dropped: {md}");
+    assert!(md.lines().any(|l| l == "The tenant looks after:"), "the lead-in stays a paragraph: {md}");
+
+    let p = Page { width: 612.0, height: 792.0, blocks: vec![line("• item text", 72.0, 180.0, 700.0)], ..Page::default() };
+    let md = markdown(std::slice::from_ref(&p));
+    assert!(md.starts_with("- item text"), "the glyph leads the item's text: {md}");
+    assert!(!md.contains('•'), "{md}");
+}
+
 /// A dash in a table row stands for "none": it is a cell like the others, not a bullet, so the
 /// table keeps all its rows.
 #[test]
