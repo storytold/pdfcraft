@@ -20,14 +20,17 @@ Comments (annotations), ISO 32000-2 §12.5. Layer L3, depends on `pdfcraft-cos`,
   of its stacked marks and descenders; a build without a Thai face refuses it
   (`AnnotError::Undrawable`) instead of drawing `?`. A dynamic or custom stamp's text line draws Thai
   the same way, and Latin, Greek and Cyrillic that Helvetica lacks from the bundled Inter face; the
-  line shrinks to fit the stamp, and one still too long at about 2 pt is cut in the middle. Other text it can't
-  draw (in a text box, callout, Fill & Sign text, line caption, measurement label or, where neither
-  face has it either, a stamp's text line; `appearance::undrawable_text`) is kept as typed and drawn
-  as `?`, and the comment is marked with the first such character (`pdfcraft_fonts::UNDRAWN_MARK`)
-  so the engine reports the edit and flattening refuses to make it permanent. Two refusals (`AnnotError::Undrawable`): a redaction
-  mark's overlay text, which becomes page content when applied; and a restyle or resize of a
-  comment another program drew with a font that has those characters, whose appearance is kept
-  rather than redrawn with `?` (new text for it is taken).
+  line shrinks to fit the stamp, and one still too long at about 2 pt is cut in the middle. Apart from
+  the diameter sign below, other text it can't draw (in a text box, callout, Fill & Sign text, line
+  caption, measurement label or, where neither face has it either, a stamp's text line;
+  `appearance::undrawable_text`) is kept as typed and drawn as `?`, and the comment is marked with
+  the first such character (`pdfcraft_fonts::UNDRAWN_MARK`) so the engine reports the edit and
+  flattening refuses to make it permanent. Three refusals (`AnnotError::Undrawable`): the
+  mathematical diameter sign `⌀` (U+2300) in a new text box, callout or Fill & Sign text, which the
+  standard fonts would draw as `?` in every viewer (the message names `Ø`, U+00D8, which is WinAnsi
+  0xD8); a redaction mark's overlay text, which becomes page content when applied; and a restyle or
+  resize of a comment another program drew with a font that has those characters, whose appearance
+  is kept rather than redrawn with `?` (new text for it is taken).
 - **Edits:** reply (`/IRT`), set review status (a `/State` reply, as Acrobat's "Set status"
   does), change text, move, resize, restyle, delete (with pop-up and replies), and open, close
   or move the pop-up window (`set_popup`: `/Popup` `/Open` and `/Rect`, created beside a comment
