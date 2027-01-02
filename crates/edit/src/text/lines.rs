@@ -50,13 +50,26 @@ impl TextLine {
     /// can span runs). A word of visual-order Indic text that several runs draw is one run here, in
     /// typing order; when it can't be told apart from its neighbours, those runs stay as drawn. None when the line's text was reordered as a whole for reading
     /// (right-to-left): then only the line's text says what it reads.
-    pub fn runs(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool)> {
+    /// Like [`TextLine::runs`], with each run's paint position `(stream, first op)` and bounding
+    /// box in user space.
+    #[allow(clippy::type_complexity)]
+    pub fn runs_with_paint_pos_and_rect(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool, (usize, usize), [f64; 4])> {
         let mut start = 0;
-        self.runs.iter().map(move |(text, end, spaced, _)| {
+        let stream = self.stream;
+        self.runs.iter().map(move |(text, end, spaced, _, op, rect)| {
             let ink = self.ink.get(start..*end).unwrap_or_default();
             start = *end;
-            (text.as_str(), ink, *spaced)
+            (text.as_str(), ink, *spaced, (stream, *op), *rect)
         })
+    }
+
+    /// Like [`TextLine::runs`], with each run's paint position `(stream, first op)`.
+    pub fn runs_with_paint_pos(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool, (usize, usize))> {
+        self.runs_with_paint_pos_and_rect().map(|(text, ink, spaced, pos, _)| (text, ink, spaced, pos))
+    }
+
+    pub fn runs(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool)> {
+        self.runs_with_paint_pos().map(|(text, ink, spaced, _)| (text, ink, spaced))
     }
 
     pub(crate) fn rotation(&self) -> f64 {
@@ -552,7 +565,14 @@ fn text_lines_in(
             l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
             l.frame = union(l.frame, s.frame);
             l.ink.extend(s.ink.iter().copied());
-            l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned()));
+            l.runs.push((
+                s.text.clone(),
+                l.ink.len(),
+                spaced,
+                String::from_utf8_lossy(&s.font).into_owned(),
+                s.extra_ops.iter().copied().fold(s.op, usize::min),
+                s.rect,
+            ));
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
             l.decodable &= s.decodable;
@@ -591,7 +611,14 @@ fn text_lines_in(
                 clips: s.state.render_mode >= 4,
                 hides: s.state.render_mode == 3,
                 unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
-                runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
+                runs: vec![(
+                    s.text.clone(),
+                    s.ink.len(),
+                    false,
+                    String::from_utf8_lossy(&s.font).into_owned(),
+                    s.extra_ops.iter().copied().fold(s.op, usize::min),
+                    s.rect,
+                )],
                 soft_break: s.soft_break,
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
@@ -771,13 +798,18 @@ fn read_visual_indic_fonts(lines: &mut [TextLine]) {
 /// it names none. Where such a run can't be cut beside the word, because no word box starts there
 /// (one glyph draws letters of two words, or the text is `/ActualText`), the word's runs stay as
 /// they are, with the letters each one draws.
+fn union_rect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+#[allow(clippy::type_complexity)]
 fn reordered_runs(
-    runs: &[(String, usize, bool, String)],
+    runs: &[(String, usize, bool, String, usize, [f64; 4])],
     fonts: &[RunFont],
     shown: &str,
     text: &str,
     mut moved: Vec<std::ops::Range<usize>>,
-) -> Vec<(String, usize, bool, String)> {
+) -> Vec<(String, usize, bool, String, usize, [f64; 4])> {
     // Whether the run that `at` is inside of has a box that starts with the first word from there on.
     let cuts_at = |at: usize| {
         let i = fonts.partition_point(|run| run.start < at).saturating_sub(1);
@@ -804,9 +836,9 @@ fn reordered_runs(
 
     // The moved word that `at` is inside of, not at an edge of.
     let inside = |at: usize| moved.get(moved.partition_point(|word| word.end <= at)).filter(|word| word.start < at);
-    let mut out: Vec<(std::ops::Range<usize>, usize, bool, Option<&String>)> = Vec::new();
+    let mut out: Vec<(std::ops::Range<usize>, usize, bool, Option<&String>, usize, [f64; 4])> = Vec::new();
     let mut ink_start = 0;
-    for ((drawn, ink_end, spaced, font), run) in runs.iter().zip(fonts) {
+    for ((drawn, ink_end, spaced, font, op, rect), run) in runs.iter().zip(fonts) {
         let (start, end) = (run.start, run.start + drawn.len());
         let cuts = [inside(start).map(|word| word.end), inside(end).map(|word| word.start)];
         let mut from = start;
@@ -817,15 +849,19 @@ fn reordered_runs(
                     (last.0.end, last.1) = (to, ink);
                     // No one font may encode a word of two: its width is not measured in either.
                     last.3 = last.3.filter(|first| *first == font);
+                    last.4 = last.4.min(*op);
+                    last.5 = union_rect(last.5, *rect);
                 }
-                _ => out.push((from..to, ink, *spaced && from == start, Some(font))),
+                _ => out.push((from..to, ink, *spaced && from == start, Some(font), *op, *rect)),
             }
             from = to;
         }
         ink_start = *ink_end;
     }
     out.into_iter()
-        .map(|(range, ink, spaced, font)| (kept.get(range).unwrap_or_default().to_owned(), ink, spaced, font.cloned().unwrap_or_default()))
+        .map(|(range, ink, spaced, font, op, rect)| {
+            (kept.get(range).unwrap_or_default().to_owned(), ink, spaced, font.cloned().unwrap_or_default(), op, rect)
+        })
         .collect()
 }
 
@@ -877,7 +913,14 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
         l.frame = union(l.frame, s.frame);
         l.ink.extend(s.ink.iter().copied());
-        l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned()));
+        l.runs.push((
+            s.text.clone(),
+            l.ink.len(),
+            spaced,
+            String::from_utf8_lossy(&s.font).into_owned(),
+            s.extra_ops.iter().copied().fold(s.op, usize::min),
+            s.rect,
+        ));
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
         l.decodable &= s.decodable;
@@ -915,7 +958,14 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             clips: s.state.render_mode >= 4,
             hides: s.state.render_mode == 3,
             unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
-            runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
+            runs: vec![(
+                s.text.clone(),
+                s.ink.len(),
+                false,
+                String::from_utf8_lossy(&s.font).into_owned(),
+                s.extra_ops.iter().copied().fold(s.op, usize::min),
+                s.rect,
+            )],
             soft_break: s.soft_break,
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,
