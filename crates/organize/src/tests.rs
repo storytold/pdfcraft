@@ -3625,6 +3625,60 @@ fn a_page_becomes_a_form_xobject_upright() {
 }
 
 #[test]
+fn full_screen_navigation_round_trips_and_preserves_inactive_preferences() {
+    use crate::view::Navigation::*;
+    use crate::{InitialView, initial_view, set_initial_view};
+    let mut doc = open(fixture());
+    let mode = |doc: &Document| {
+        let prefs = catalog(doc).get(b"ViewerPreferences").cloned()?;
+        let value = doc.resolve(&prefs).as_dict()?.get(b"NonFullScreenPageMode").cloned()?;
+        doc.resolve(&value).as_name().map(<[u8]>::to_vec)
+    };
+    for (navigation, name) in [(PageOnly, "UseNone"), (Bookmarks, "UseOutlines"), (Pages, "UseThumbs"), (Layers, "UseOC"), (PageOnly, "UseNone")] {
+        let view = InitialView { full_screen: true, navigation, ..Default::default() };
+        set_initial_view(&mut doc, &view).unwrap();
+        doc = save_and_reopen(&doc);
+        assert_eq!(catalog(&doc).name(b"PageMode"), Some(&b"FullScreen"[..]));
+        assert_eq!(mode(&doc).as_deref(), Some(name.as_bytes()));
+        assert_eq!(initial_view(&doc), view);
+    }
+    for name in ["UseAttachments", "FuturePanel", "UseThumbs"] {
+        let panel = doc.add(Object::name(name));
+        let mut prefs = Dict::new();
+        prefs.set(b"NonFullScreenPageMode".to_vec(), Object::Ref(panel));
+        doc.update_dict(doc.root().unwrap(), |c| c.set(b"ViewerPreferences".to_vec(), Object::Dict(prefs.clone()))).unwrap();
+        let mut view = initial_view(&doc);
+        view.hide_toolbar = !view.hide_toolbar;
+        set_initial_view(&mut doc, &view).unwrap();
+        assert_eq!(mode(&doc).as_deref(), Some(name.as_bytes()));
+        set_initial_view(&mut doc, &InitialView::default()).unwrap();
+        assert_eq!(initial_view(&doc), InitialView::default());
+        assert_eq!(mode(&doc).as_deref(), Some(name.as_bytes()));
+        set_initial_view(&mut doc, &InitialView { full_screen: true, ..Default::default() }).unwrap();
+        assert_eq!(mode(&doc).as_deref(), Some(&b"UseNone"[..]));
+    }
+}
+
+#[test]
+fn full_screen_attachments_require_pdf_2_in_the_header_or_catalog() {
+    use crate::view::Navigation;
+    use crate::{InitialView, initial_view, set_initial_view};
+    let view = InitialView { full_screen: true, navigation: Navigation::Attachments, ..Default::default() };
+    let mut doc = open(fixture());
+    let ordinary = InitialView { full_screen: false, ..view.clone() };
+    set_initial_view(&mut doc, &ordinary).unwrap();
+    assert!(set_initial_view(&mut doc, &view).unwrap_err().to_string().contains("PDF 2.0"));
+    assert_eq!(initial_view(&doc), ordinary);
+    doc.update_dict(doc.root().unwrap(), |c| c.set(b"Version".to_vec(), Object::name("2.0"))).unwrap();
+    let mut bytes = fixture();
+    bytes[5..8].copy_from_slice(b"2.0");
+    for mut supported in [doc, open(bytes)] {
+        set_initial_view(&mut supported, &view).unwrap();
+        assert_eq!(initial_view(&save_and_reopen(&supported)), view);
+    }
+}
+
+#[test]
 fn initial_view_round_trips_and_keeps_scripts() {
     use crate::view::{Layout, Magnification, Navigation};
     let mut doc = open(fixture());
@@ -3679,9 +3733,9 @@ fn an_unchanged_opening_destination_keeps_its_position_and_name() {
         })
         .unwrap();
         // Another option changes: the opening action is written back as it was, and so is the
-        // full-screen panel, which the dialog doesn't edit.
+        // full-screen panel.
         let v = crate::initial_view(&doc);
-        assert_eq!(v.non_full_screen, Navigation::Bookmarks);
+        assert_eq!(v.navigation, Navigation::Bookmarks);
         crate::set_initial_view(&mut doc, &crate::InitialView { hide_toolbar: true, ..v.clone() }).unwrap();
         let catalog = doc.get(root).as_dict().cloned().unwrap();
         assert_eq!(catalog.get(b"OpenAction"), Some(&action));

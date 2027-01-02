@@ -124,7 +124,7 @@ pub fn set_transition(doc: &mut Document, pages: &[usize], spec: &TransitionSpec
 /// header must reach it both as the file has it, which an incremental save keeps, and as
 /// [`Document::version`] says, which a full save writes. A version that isn't `major.minor` in
 /// digits (`/Latest`, a damaged header) declares nothing.
-fn at_least(doc: &Document, min: &str) -> bool {
+pub(crate) fn at_least(doc: &Document, min: &str) -> bool {
     let min = parse_version(min.as_bytes());
     let reached = |v: &[u8]| parse_version(v).is_some_and(|v| Some(v) >= min);
     let catalog = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|c| c.get(b"Version").cloned()));
