@@ -1234,6 +1234,154 @@ fn combine_names_the_default_layer_configuration_and_keeps_the_pdfua_claim() {
 }
 
 #[test]
+fn page_edits_remove_only_the_pdfua_identification() {
+    let description = r#"<rdf:Description rdf:about="" xmlns:ua="http://www.aiim.org/pdfua/ns/id/"
+        xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" xmlns:pdfxid="http://www.npes.org/pdfx/ns/id/"
+        pdfaid:part="2" pdfxid:GTS_PDFXVersion="PDF/X-4" ua:part = '2'><ua:rev>2024</ua:rev></rdf:Description>"#;
+    let stripped = description.replace(" ua:part = '2'", "").replace("<ua:rev>2024</ua:rev>", "");
+    let expected = xmp_text(&with_xmp_description(&stripped)).unwrap();
+    let src = doc_tagged("B", "en-US", "H1", true);
+    for action in ["insert", "import", "duplicate", "replace", "move", "reverse"] {
+        let mut doc = with_xmp_description(description);
+        match action {
+            "insert" => {
+                insert_file_pages(&mut doc, &src, "B", &[0], 1, FieldConflicts::Rename).unwrap();
+            }
+            "import" => {
+                import_pages(&mut doc, &src, &[0], 1).unwrap();
+            }
+            "duplicate" => duplicate_pages(&mut doc, &[0], None).unwrap(),
+            "replace" => replace_pages(&mut doc, &[0], &src, &[1]).unwrap(),
+            "move" => move_pages(&mut doc, &[1], 0).unwrap(),
+            _ => reverse_pages(&mut doc, &[0, 1]).unwrap(),
+        }
+        assert_eq!(xmp_text(&doc).unwrap(), expected, "{action}");
+        reverse_pages(&mut doc, &[0, 1]).unwrap();
+        assert_eq!(doc.repair_log().iter().filter(|s| s.contains("PDF/UA")).count(), 1, "{action}");
+    }
+}
+
+#[test]
+fn page_edits_remove_pdfua_elements_with_attributes_or_spaces() {
+    let ns = "http://www.aiim.org/pdfua/ns/id/";
+    for claim in [
+        format!(r#"<ua:part xmlns:ua="{ns}">1</ua:part>"#),
+        "<ua:part >1</ua:part >".to_owned(),
+        format!(r#"<ua:part>2</ua:part><ua:rev xmlns:ua="{ns}">2024</ua:rev>"#),
+    ] {
+        let description = format!(r#"<rdf:Description xmlns:ua="{ns}">{claim}</rdf:Description>"#);
+        let mut doc = with_xmp_description(&description);
+        reverse_pages(&mut doc, &[0, 1]).unwrap();
+        assert_eq!(xmp_text(&doc), xmp_text(&with_xmp_description(&description.replace(&claim, ""))), "{claim}");
+        assert_eq!(doc.repair_log().iter().filter(|s| s.contains("PDF/UA")).count(), 1);
+    }
+}
+
+#[test]
+fn page_edits_ignore_a_quoted_part_two_beside_a_real_part_one() {
+    let description = r#"<rdf:Description xmlns:u="http://www.aiim.org/pdfua/ns/id/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:description>example u:part="2"</dc:description><u:part>1</u:part></rdf:Description>"#;
+    let mut doc = with_xmp_description(description);
+    reverse_pages(&mut doc, &[0, 1]).unwrap();
+    let expected = with_xmp_description(&description.replace("<u:part>1</u:part>", ""));
+    assert_eq!(xmp_text(&doc), xmp_text(&expected));
+    assert_eq!(doc.repair_log().iter().filter(|s| s.contains("PDF/UA")).count(), 1);
+}
+
+#[test]
+fn page_edits_keep_a_revision_beside_a_quoted_part_one() {
+    let mut doc = with_xmp_description(
+        r#"<rdf:Description xmlns:u="http://www.aiim.org/pdfua/ns/id/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:description>example u:part="1"</dc:description><u:rev>2014</u:rev></rdf:Description>"#,
+    );
+    let original = xmp_stream(&doc).unwrap();
+    let log = doc.repair_log().to_vec();
+    reverse_pages(&mut doc, &[0, 1]).unwrap();
+    assert_eq!(xmp_stream(&doc).unwrap().raw, original.raw);
+    assert_eq!(doc.repair_log(), log);
+}
+
+#[test]
+fn page_edits_keep_literal_examples_of_pdfua_metadata() {
+    let description = r#"<rdf:Description xmlns:ua="http://www.aiim.org/pdfua/ns/id/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <!-- <ua:part>1</ua:part> -->
+        <dc:description><![CDATA[<ua:part>1</ua:part>]]></dc:description>
+    </rdf:Description>"#;
+    for claim in ["", r#" ua:part="1""#] {
+        let mut doc = with_xmp_description(&description.replace("<rdf:Description", &format!("<rdf:Description{claim}")));
+        reverse_pages(&mut doc, &[0, 1]).unwrap();
+        assert_eq!(xmp_text(&doc), xmp_text(&with_xmp_description(description)));
+        assert_eq!(doc.repair_log().iter().any(|s| s.contains("PDF/UA")), !claim.is_empty());
+    }
+}
+
+fn check_split_part(part: &str, rev: &str) {
+    let ns = "http://www.aiim.org/pdfua/ns/id/";
+    let mut doc = with_xmp_description(&format!(
+        r#"<rdf:Description xmlns:ua="{ns}" xmlns:other="{ns}"{rev}><other:part>{part}</other:part></rdf:Description>"#
+    ));
+    let original = xmp_stream(&doc).unwrap();
+    let log = doc.repair_log().to_vec();
+    reverse_pages(&mut doc, &[0, 1]).unwrap();
+    assert_eq!(doc.repair_log(), log);
+    assert_eq!(xmp_stream(&doc).unwrap().raw, original.raw);
+}
+
+#[test]
+fn page_edits_keep_split_part_one_with_its_revision() {
+    check_split_part("1<!--comment-->", r#" ua:rev="2014""#);
+}
+
+#[test]
+fn page_edits_keep_split_part_two_with_its_revision() {
+    check_split_part("<!--comment-->2", r#" ua:rev="2024""#);
+}
+
+#[test]
+fn page_edits_keep_split_part_without_a_revision() {
+    check_split_part("1<!--comment-->", "");
+}
+
+#[test]
+fn page_edits_remove_the_part_even_when_the_revision_is_split() {
+    let description = r#"<rdf:Description xmlns:ua="http://www.aiim.org/pdfua/ns/id/" ua:part="2">
+        <ua:rev>20<!--comment-->24</ua:rev></rdf:Description>"#;
+    let mut doc = with_xmp_description(description);
+    let expected = xmp_text(&doc).unwrap().replace(r#" ua:part="2""#, "");
+    reverse_pages(&mut doc, &[0, 1]).unwrap();
+    assert_eq!(xmp_text(&doc).unwrap(), expected);
+    assert_eq!(doc.repair_log().iter().filter(|s| s.contains("PDF/UA")).count(), 1);
+}
+
+#[test]
+fn page_edits_keep_pdfua_on_noop_and_do_not_require_readable_metadata() {
+    let mut doc = doc_tagged("A", "en-US", "H1", true);
+    let original = xmp_text(&doc);
+    move_pages(&mut doc, &[1], 1).unwrap();
+    insert_blank_page(&mut doc, 1, 300.0, 400.0).unwrap();
+    assert!(reverse_pages(&mut doc, &[0, 9]).is_err());
+    assert_eq!(xmp_text(&doc), original);
+    assert!(!doc.repair_log().iter().any(|s| s.contains("PDF/UA")));
+
+    let mut untagged = doc_with_xmp(original.as_ref().unwrap().as_bytes());
+    insert_blank_page(&mut untagged, 0, 300.0, 400.0).unwrap();
+    reverse_pages(&mut untagged, &[0, 1]).unwrap();
+    assert_eq!(xmp_text(&untagged), original);
+
+    let mut no_claim = doc_tagged("A", "en-US", "H1", false);
+    reverse_pages(&mut no_claim, &[0, 1]).unwrap();
+    assert!(xmp_text(&no_claim).is_none());
+    let mut objects = tagged_objects("A", "en-US", "H1", Some("pdfuaid:part=\"1\""));
+    for packet in ["bad XMP", r#"<rdf:RDF xmlns:pdfuaid="urn:unrelated" pdfuaid:part="1"></rdf:RDF>"#] {
+        objects[15] = format!("<< /Length {} >>\nstream\n{packet}\nendstream", packet.len());
+        let mut doc = build_tagged(&objects);
+        reverse_pages(&mut doc, &[0, 1]).unwrap();
+        assert_eq!(xmp_text(&doc).unwrap(), packet);
+        assert!(!doc.repair_log().iter().any(|s| s.contains("PDF/UA")));
+    }
+}
+
+#[test]
 fn combine_reads_the_pdfua_declaration_by_its_namespace() {
     let ns = "http://www.aiim.org/pdfua/ns/id/";
     // Another prefix bound to the PDF/UA namespace, as an attribute or as an element.

@@ -651,7 +651,11 @@ pub fn move_pages(doc: &mut Document, indices: &[usize], to: usize) -> Result<()
     let mut rest: Vec<(ObjRef, Dict)> = all.iter().enumerate().filter(|(i, _)| !sorted.contains(i)).map(|(_, p)| p.clone()).collect();
     let at = to.min(rest.len());
     rest.splice(at..at, moving);
-    rebuild(doc, &rest)
+    rebuild(doc, &rest)?;
+    if !all.iter().map(|p| p.0).eq(rest.iter().map(|p| p.0)) {
+        xmp::drop_page_ua_claim(doc)?;
+    }
+    Ok(())
 }
 
 /// Reverse the order of the pages at `indices` among the positions they occupy; every other
@@ -671,7 +675,8 @@ pub fn reverse_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organi
             *entry = page;
         }
     }
-    rebuild(doc, &all)
+    rebuild(doc, &all)?;
+    xmp::drop_page_ua_claim(doc)
 }
 
 /// Duplicate pages: copies of `indices` (in order) are inserted at `at` in the page order
@@ -717,7 +722,8 @@ pub fn replace_pages(doc: &mut Document, targets: &[usize], src: &Document, src_
         })?;
     }
     // Drop the temporary copies (always the last pages now).
-    delete_pages(doc, &(n..n + imported.len()).collect::<Vec<_>>())
+    delete_pages(doc, &(n..n + imported.len()).collect::<Vec<_>>())?;
+    xmp::drop_page_ua_claim(doc)
 }
 
 /// Insert a blank page of `width × height` points at position `at` (0 = before the first page).

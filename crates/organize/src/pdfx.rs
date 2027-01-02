@@ -198,15 +198,24 @@ impl UaId {
     /// whatever prefix, if it declares a part. A part 2
     /// claim without its revision is incomplete, so it counts as none.
     pub(crate) fn of(doc: &Document, catalog: &Dict) -> Option<UaId> {
-        let xmp = metadata(doc, catalog)?;
-        let xmp = without_comments(&xmp);
-        let part = ua_value(&xmp, "part")?;
-        let rev = ua_value(&xmp, "rev");
+        Self::from_packet(&without_comments(&metadata(doc, catalog)?))
+    }
+
+    fn from_packet(xmp: &str) -> Option<UaId> {
+        let part = ua_value(xmp, "part")?;
+        let rev = ua_value(xmp, "rev");
         if part == "2" && !rev.as_deref().is_some_and(|r| r.len() == 4 && r.bytes().all(|b| b.is_ascii_digit())) {
             return None;
         }
         Some(UaId { part, rev })
     }
+}
+
+/// Identification properties to clear together, only for a packet that actually declares PDF/UA.
+/// The part and revision may use different prefixes for the same namespace.
+pub(crate) fn ua_properties(xmp: &str) -> Option<Vec<String>> {
+    UaId::from_packet(xmp)?;
+    Some(prefixes_of(xmp, UA_NAMESPACE).into_iter().flat_map(|prefix| ["part", "rev", "amd", "corr"].map(|key| format!("{prefix}:{key}"))).collect())
 }
 
 /// The catalog's XMP metadata, as text.
@@ -272,20 +281,10 @@ fn ua_value(xmp: &str, local: &str) -> Option<String> {
 /// element (`<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>`).
 /// XML allows white space around an attribute's `=`.
 fn xmp_value(xmp: &str, key: &str) -> Option<String> {
-    for (i, _) in xmp.match_indices(key) {
-        // The whole name, not the end of a longer one.
-        if !xmp.get(..i).and_then(|b| b.chars().next_back()).is_some_and(char::is_whitespace) {
-            continue;
-        }
-        let Some(rest) = xmp.get(i + key.len()..).map(str::trim_start) else { continue };
-        let Some(rest) = rest.strip_prefix('=').map(str::trim_start) else { continue };
-        let Some(quote) = rest.chars().next().filter(|q| matches!(q, '"' | '\'')) else { continue };
-        let rest = rest.get(quote.len_utf8()..)?;
-        return rest.find(quote).and_then(|end| rest.get(..end)).map(unescape).filter(|v| !v.is_empty());
+    if let Some((_, start, end, _)) = crate::xmp::attribute_span(xmp, key) {
+        return xmp.get(start..end).map(unescape).filter(|v| !v.is_empty());
     }
-    let open = format!("<{key}>");
-    let rest = xmp.get(xmp.find(&open)? + open.len()..)?;
-    let value = rest.get(..rest.find(&format!("</{key}>"))?)?;
+    let value = crate::xmp::element_content(xmp, key)?;
     Some(unescape(value.trim())).filter(|v| !v.is_empty())
 }
 

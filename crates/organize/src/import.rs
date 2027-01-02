@@ -126,6 +126,11 @@ fn import_pages_registering(
     // them as well, or a copy it merges into an equal font already there leaves them dangling.
     // They are only rewritten, never merged away: the catalog and the pages still point at them.
     crate::dedupe::dedupe_resources_rewriting(dst, &added_objects(dst, &before), &imported.font_owners, true);
+    // Replace Pages imports temporary copies without fields. It handles the claim after
+    // it has installed their content and removed those copies.
+    if fields.is_some() && !imported.pages.is_empty() {
+        crate::xmp::drop_page_ua_claim(dst)?;
+    }
     Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
 }
 
@@ -170,6 +175,7 @@ pub fn insert_file_pages(
             attachments.append(&mut incoming);
             set_attachments(dst, attachments)?;
         }
+        crate::xmp::drop_page_ua_claim(dst)?;
     }
     Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
 }
