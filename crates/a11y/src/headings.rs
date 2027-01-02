@@ -36,8 +36,12 @@ struct Walker<'a> {
     page_index: HashMap<ObjRef, usize>,
     seen: HashSet<ObjRef>,
     visits: usize,
-    /// Per page: the text each MCID shows (read once per page).
-    texts: HashMap<usize, HashMap<i64, String>>,
+    /// Per page content: the text each MCID shows (read once for pages that share their content).
+    texts: HashMap<TextKey, std::rc::Rc<HashMap<i64, String>>>,
+    by_page: HashMap<usize, std::rc::Rc<HashMap<i64, String>>>,
+    /// Bytes of text kept in `texts`; past [`MAX_KEPT_TEXT_BYTES`] a page's text is read again when
+    /// it is needed rather than kept.
+    texts_kept: usize,
     /// What is left of [`MAX_TITLE_SOURCE_BYTES`].
     title_left: usize,
     /// [`Walker::attr`] declined a string the allowance could not hold, since the last reset.
@@ -73,6 +77,8 @@ pub fn headings_with_truncation(doc: &Document) -> (Vec<Heading>, bool) {
         seen: HashSet::new(),
         visits: 0,
         texts: HashMap::new(),
+        by_page: HashMap::new(),
+        texts_kept: 0,
         title_left: MAX_TITLE_SOURCE_BYTES,
         declined: false,
         out: Vec::new(),
@@ -202,26 +208,108 @@ impl Walker<'_> {
 
     /// The text the marked content shows (`page`: where marks without a page of their own are).
     fn marked_text(&mut self, marks: &[(Option<ObjRef>, i64)], page: usize) -> Option<String> {
-        let mut parts = Vec::new();
-        // The title is cut to MAX_TITLE characters later: stop gathering well before a heading
-        // that repeats one mark many times can pile up gigabytes.
-        let mut gathered = 0usize;
-        for (p, id) in marks {
-            if gathered >= MAX_TITLE * 4 {
-                break;
-            }
+        // Group requests in order of the first mark on each page. Parse a
+        // page once even when marks alternate and its text cannot be cached.
+        let mut pages = Vec::new();
+        let mut requests: HashMap<usize, Vec<(usize, i64)>> = HashMap::new();
+        for (position, (p, id)) in marks.iter().enumerate() {
             let page = p.and_then(|p| self.page_index.get(&p).copied()).unwrap_or(page);
-            if let Some(text) = self.texts_of(page).get(id) {
-                gathered = gathered.saturating_add(text.len()).saturating_add(1);
-                parts.push(text.clone());
+            requests
+                .entry(page)
+                .or_insert_with(|| {
+                    pages.push(page);
+                    Vec::new()
+                })
+                .push((position, *id));
+        }
+        // Keep only the original-order prefix needed for the title. An
+        // earlier mark on another page can shorten this prefix later.
+        let mut parts = std::collections::BTreeMap::<usize, String>::new();
+        let mut gathered = 0usize;
+        for page in pages {
+            let mut text = None;
+            for (position, id) in requests.remove(&page).into_iter().flatten() {
+                if gathered >= MAX_TITLE * 4 && parts.last_key_value().is_some_and(|(&last, _)| position > last) {
+                    break;
+                }
+                let Some(value) = text.get_or_insert_with(|| self.texts_of(page)).get(&id) else { continue };
+                gathered = gathered.saturating_add(value.len()).saturating_add(1);
+                parts.insert(position, value.clone());
+                while let Some((_, last)) = parts.last_key_value() {
+                    let remaining = gathered.saturating_sub(last.len() + 1);
+                    if remaining < MAX_TITLE * 4 {
+                        break;
+                    }
+                    parts.pop_last();
+                    gathered = remaining;
+                }
             }
         }
+        let parts: Vec<_> = parts.into_values().collect();
         Some(parts.join(" ")).filter(|t| !t.trim().is_empty())
     }
 
-    fn texts_of(&mut self, page: usize) -> &HashMap<i64, String> {
+    fn texts_of(&mut self, page: usize) -> std::rc::Rc<HashMap<i64, String>> {
+        if let Some(kept) = self.by_page.get(&page) {
+            return kept.clone();
+        }
         let (doc, pages) = (self.doc, self.pages);
-        self.texts.entry(page).or_insert_with(|| pages.get(page).map(|p| mcid_texts(doc, &p.dict)).unwrap_or_default())
+        let key = pages.get(page).map_or(TextKey::Page(page), |p| TextKey::of(doc, &p.dict, page));
+        // Charge even empty maps and per-page aliases. Account for spare hash table capacity.
+        const PAGE_ENTRY: usize = 64;
+        let read = if let Some(kept) = self.texts.get(&key) {
+            kept.clone()
+        } else {
+            let read = std::rc::Rc::new(pages.get(page).map(|p| mcid_texts(doc, &p.dict)).unwrap_or_default());
+            let refs = match &key {
+                TextKey::Shared(refs, _) => refs.capacity().saturating_mul(std::mem::size_of::<ObjRef>()),
+                TextKey::Page(_) => 0,
+            };
+            let entries = read.capacity().saturating_mul(std::mem::size_of::<(i64, String)>() + 8);
+            let bytes = read.values().fold(192usize.saturating_add(refs).saturating_add(entries), |n, t| n.saturating_add(t.capacity()));
+            if self.texts_kept.saturating_add(bytes).saturating_add(PAGE_ENTRY) > MAX_KEPT_TEXT_BYTES {
+                return read;
+            }
+            self.texts_kept += bytes;
+            self.texts.insert(key, read.clone());
+            read
+        };
+        if self.texts_kept + PAGE_ENTRY <= MAX_KEPT_TEXT_BYTES {
+            self.texts_kept += PAGE_ENTRY;
+            self.by_page.insert(page, read.clone());
+        }
+        read
+    }
+}
+
+/// Bytes of marked-content text the headings walk keeps for reuse.
+const MAX_KEPT_TEXT_BYTES: usize = 64 << 20;
+
+/// What decides the text of a page's marked content: the content streams and resources it names.
+/// Pages that list the same streams and resources, by reference, read the same text.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum TextKey {
+    Shared(Vec<ObjRef>, Option<ObjRef>),
+    /// Content or resources written inline: only the page itself is known to use them.
+    Page(usize),
+}
+
+impl TextKey {
+    fn of(doc: &Document, page: &Dict, index: usize) -> TextKey {
+        let contents = match page.get(b"Contents") {
+            Some(Object::Ref(r)) => Some(vec![*r]),
+            Some(Object::Array(a)) => a.iter().map(Object::as_ref).collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        let resources = match page.get(b"Resources") {
+            Some(Object::Ref(r)) => Some(Some(*r)),
+            None => Some(None),
+            Some(_) => None,
+        };
+        match (contents, resources) {
+            (Some(c), Some(r)) if c.iter().all(|id| matches!(&*doc.resolve(&Object::Ref(*id)), Object::Stream(_))) => TextKey::Shared(c, r),
+            _ => TextKey::Page(index),
+        }
     }
 }
 
