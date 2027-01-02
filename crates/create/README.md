@@ -18,6 +18,9 @@ Layer L4. Create a PDF (Acrobat's Create a PDF tool), execution plan M10.2:
   resolution (1–1200 dpi), without resampling or recompressing image pixels. Use 72 dpi
   for one point per pixel, or `ImageResolution::Embedded` for the same behavior as
   `from_images`. The largest page side is still capped at 14,400 points;
+- `from_images_sized(images, sizes)`: one page per image, each exactly its own size in points
+  (the picture stretched over the page), so pictures rendered at different resolutions keep
+  their pages' sizes;
 - `from_text(text, …)`: plain text set in Helvetica, wrapped and paginated. Text Helvetica
   can't draw is set in the bundled Inter face instead (Latin, Greek and Cyrillic letters), with
   the same page, margins, wrapping and form feeds; text Inter can't draw either is refused,

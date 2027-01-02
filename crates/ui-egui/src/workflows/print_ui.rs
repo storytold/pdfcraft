@@ -16,6 +16,7 @@ use crate::PdfCraftApp;
 mod body;
 mod dialog;
 mod draft;
+mod position;
 mod setups;
 mod sheet;
 

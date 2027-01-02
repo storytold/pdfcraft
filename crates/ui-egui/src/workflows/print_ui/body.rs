@@ -63,12 +63,12 @@ pub(super) fn handling_from_id(id: &str) -> Option<Handling> {
     value_of(&HANDLING, id)
 }
 
-fn lbl(text: impl AsRef<str>) -> Label {
+pub(super) fn lbl(text: impl AsRef<str>) -> Label {
     Label::from(text.as_ref().to_owned())
 }
 
 /// A row label: the dialog's captions end in a colon, a row's label does not.
-fn row_label(text: impl AsRef<str>) -> Label {
+pub(super) fn row_label(text: impl AsRef<str>) -> Label {
     lbl(text.as_ref().trim_end_matches(':'))
 }
 
@@ -89,15 +89,15 @@ fn check(key: &str, label: Label, on: bool) -> Param {
     Param::new(key, label, ParamKind::bool(on))
 }
 
-fn number(key: &str, label: Label, (lo, hi): (f64, f64), value: f64, step: f64, decimals: u32, unit: UnitKind) -> Param {
+pub(super) fn number(key: &str, label: Label, (lo, hi): (f64, f64), value: f64, step: f64, decimals: u32, unit: UnitKind) -> Param {
     Param::new(key, label, ParamKind::number(Some(lo), Some(hi), value, step, decimals)).unit(unit)
 }
 
-fn note(key: &str, text: impl AsRef<str>) -> Param {
+pub(super) fn note(key: &str, text: impl AsRef<str>) -> Param {
     Param::read_only_text(key, Label::default(), lbl(text))
 }
 
-fn unit_kind(unit: Unit) -> UnitKind {
+pub(super) fn unit_kind(unit: Unit) -> UnitKind {
     match unit {
         Unit::Inches => UnitKind::Inches,
         Unit::Millimetres => UnitKind::Millimetres,
@@ -108,7 +108,7 @@ fn unit_kind(unit: Unit) -> UnitKind {
 
 /// A row of push buttons; a press files its id as the dialog's action. Each button is the id, its caption, whether it is
 /// enabled and its tooltip.
-fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, Option<Label>)>) -> Param {
+pub(super) fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, Option<Label>)>) -> Param {
     Param::custom(key, label, move |ui, _, cx| {
         let mut last = None;
         Row::new().show(ui, |ui, _| {
@@ -353,9 +353,12 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
     ];
     params.push(size(radio("size", lbl(tl!("Size")), sizing, print::names::size_mode(d.size))));
     let scale = (*CUSTOM_SCALE.start(), *CUSTOM_SCALE.end());
+    let moves = super::position::params(d);
     params.push(size(
         number("custom_scale", lbl(tl!("Custom scale")), scale, d.custom_scale, 1.0, 0, UnitKind::Percent).enabled_when("size", "custom"),
     ));
+
+    params.extend(moves);
 
     params.push(label(note(
         "note.label",
@@ -458,6 +461,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("handling", id_of(&HANDLING, d.handling));
     f.set("size", print::names::size_mode(d.size));
     f.set("custom_scale", d.custom_scale);
+    super::position::fields(d, &mut f);
     f.set("per_sheet", if d.custom_grid { CUSTOM_GRID.to_owned() } else { d.per_sheet.to_string() });
     f.set("cols", d.cols as f64);
     f.set("rows", d.rows as f64);
@@ -500,6 +504,8 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
     let on = |key: &str| edited.iter().any(|e| e == key);
     let text = |key: &str| f.text(key);
     let num = |key: &str| f.number(key).filter(|n| n.is_finite());
+    // Before anything below can change which page the preview shows.
+    super::position::apply(d, f, edited);
     if on("which")
         && let Some(which) = text("which").and_then(|t| value_of(&WHICH, t))
     {
