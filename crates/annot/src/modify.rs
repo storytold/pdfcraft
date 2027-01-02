@@ -1,5 +1,5 @@
 use super::create::{
-    CALLOUT_SLACK, add_annotation, base_dict, bounds, callout_attach, callout_knee, callout_side, ending_draws, ending_pair, finite, grow,
+    CALLOUT_SLACK, Side, add_annotation, base_dict, bounds, callout_attach, callout_knee, callout_side, ending_draws, ending_pair, finite, grow,
     ink_bounds, normalize, num_array, on_side, polygon_rect, rect_for, rgb,
 };
 use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, store_built};
@@ -1421,6 +1421,81 @@ fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), Ann
     refuse_foreign_text(doc, d)
 }
 
+/// A callout's text box as `draw_free_text` reads it: `/Rect` inset by `/RD`, or `/Rect` itself
+/// when `/RD` is absent or null (ISO 32000-2 Table 177, §7.3.9). `None` when `/Rect` or `/RD` is
+/// unreadable or leaves a box smaller than 1 pt on a side.
+fn callout_box_for_restyle(doc: &Document, d: &Dict) -> Option<[f64; 4]> {
+    let to_four = |o: &Object| -> Option<[f64; 4]> {
+        let v: Vec<f64> = o.as_array()?.iter().map(|x| doc.resolve(x).as_f64()).collect::<Option<_>>()?;
+        v.try_into().ok()
+    };
+    let r = to_four(&doc.resolve(d.get(b"Rect")?))?;
+    if !finite(&r) {
+        return None;
+    }
+    let r = normalize(r);
+    let rd = match d.get(b"RD").map(|o| doc.resolve(o)) {
+        Some(o) if !matches!(&*o, Object::Null) => {
+            let v = to_four(&o)?;
+            if !finite(&v) || v.iter().any(|x| *x < 0.0) {
+                return None;
+            }
+            v
+        }
+        _ => [0.0; 4],
+    };
+    let tb = [r[0] + rd[0], r[1] + rd[1], r[2] - rd[2], r[3] - rd[3]];
+    (tb[2] - tb[0] >= 1.0 && tb[3] - tb[1] >= 1.0).then_some(tb)
+}
+
+/// Recompute `/Rect`, `/RD` and `/CL` for a callout whose border width changes from `old_w` to
+/// `new_w`: the text box grows (or shrinks, when it still leaves a usable box) by `new_w - old_w`
+/// on every side so the thicker border goes around the text rather than clipping it, the arrow
+/// point and any knee keep their places, the box-side attachment moves with its edge, and `/Rect`
+/// takes in both the new text box and the leader line with room for the new line width and ending.
+fn callout_for_width(doc: &Document, d: &Dict, old_w: f64, new_w: f64) -> Option<([f64; 4], [f64; 4], Vec<f64>)> {
+    let by = new_w - old_w;
+    if !by.is_finite() || by == 0.0 {
+        return None;
+    }
+    let line = callout_line(doc, d)?;
+    let (&start, rest) = line.split_first()?;
+    let (&end, mid) = rest.split_last()?;
+    let knee = mid.first().copied();
+    let old_tb = callout_box_for_restyle(doc, d)?;
+    let grown = grow(old_tb, by);
+    let tb = if finite(&grown) && grown[2] - grown[0] >= 1.0 && grown[3] - grown[1] >= 1.0 { grown } else { old_tb };
+    // Keep the attachment on the same side of the text box while leaving the arrow point and any
+    // user-positioned knee untouched.
+    let toward = knee.unwrap_or(start);
+    let side = [callout_side(old_tb, toward), Side::Left, Side::Right, Side::Top, Side::Bottom].into_iter().find(|&s| on_side(old_tb, s, end));
+    let new_end = match side {
+        Some(Side::Left) => [tb[0], end[1].clamp(tb[1], tb[3])],
+        Some(Side::Right) => [tb[2], end[1].clamp(tb[1], tb[3])],
+        Some(Side::Top) => [end[0].clamp(tb[0], tb[2]), tb[3]],
+        Some(Side::Bottom) => [end[0].clamp(tb[0], tb[2]), tb[1]],
+        None => end,
+    };
+    let lead: Vec<[f64; 2]> = std::iter::once(start).chain(knee).collect();
+    let lw = new_w.max(0.5);
+    let pad = lw / 2.0 + appearance::arrow_size(lw) + 1.0;
+    let lead_box = grow(bounds(lead.iter().copied())?, pad);
+    let mut outer = [tb[0].min(lead_box[0]), tb[1].min(lead_box[1]), tb[2].max(lead_box[2]), tb[3].max(lead_box[3])];
+    if side.is_none() {
+        let end_box = grow([new_end[0], new_end[1], new_end[0], new_end[1]], lw / 2.0 + 1.0);
+        outer = [outer[0].min(end_box[0]), outer[1].min(end_box[1]), outer[2].max(end_box[2]), outer[3].max(end_box[3])];
+    }
+    if !finite(&outer) {
+        return None;
+    }
+    let rd = [tb[0] - outer[0], tb[1] - outer[1], outer[2] - tb[2], outer[3] - tb[3]];
+    if !finite(&rd) || rd.iter().any(|x| *x < 0.0) {
+        return None;
+    }
+    let cl: Vec<f64> = lead.into_iter().chain([new_end]).flatten().collect();
+    Some((outer, rd, cl))
+}
+
 /// [`set_style`] on one annotation.
 fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
     let d = annot_dict(doc, r);
@@ -1444,11 +1519,17 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
         let rect = grow(text_box_of(&d)?, by);
         (by != 0.0 && finite(&rect) && rect[2] - rect[0] >= 1.0 && rect[3] - rect[1] >= 1.0).then_some((rect, w.max(0.0)))
     });
+    let callout_regrow = width.filter(|_| free_text && d.contains(b"CL")).and_then(|w| callout_for_width(doc, &d, old_width, w.max(0.0)));
     let circle_style = regrow.and_then(|_| circle_text_style(doc, &direct, shape));
     let before = d;
     doc.update_dict(r, |d| {
         if let Some((rect, w)) = regrow {
             shape_text_box(d, rect, shape, w, circle_style);
+        }
+        if let Some((outer, rd, cl)) = callout_regrow {
+            d.set(b"Rect".to_vec(), num_array(&outer));
+            d.set(b"RD".to_vec(), num_array(&rd));
+            d.set(b"CL".to_vec(), num_array(&cl));
         }
         if let Some(c) = color {
             if free_text {
