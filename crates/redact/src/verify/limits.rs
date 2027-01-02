@@ -5,7 +5,7 @@
 pub(crate) const MAX_STREAM: usize = 64 << 20;
 /// Most decoded bytes the whole proof reads, over every stream and every pass.
 pub(crate) const MAX_TOTAL_DECODED: u64 = 2 << 30;
-/// Most units of linear search work (input, patterns and reported matches) in one proof.
+/// Most units of search work, including codespace comparisons, in one proof.
 pub(crate) const MAX_WORK: u64 = 4 << 30;
 /// Nested attachment levels that are swept (deeper ones are reported as unswept).
 pub(crate) const MAX_NESTING: usize = 4;
@@ -26,6 +26,8 @@ pub(crate) const MAX_CMAP: usize = 4 << 20;
 pub(crate) const MAX_CMAP_WORK: usize = 4 << 20;
 /// Most entries one ToUnicode CMap may define.
 pub(crate) const MAX_CMAP_ENTRIES: usize = 1 << 20;
+/// Most different codespace ranges of a font's encoding (the predefined CMaps have a few each).
+pub(crate) const MAX_CODESPACES: usize = 1 << 10;
 /// Needles shorter than this (in characters) are too common to look for in raw bytes.
 pub(crate) const MIN_NEEDLE: usize = 3;
 /// Smallest needle looked for in the raw file and in decoded streams. Those hold object syntax,
