@@ -72,6 +72,11 @@ renderers, document buffers and the requested output have separate lifetimes. Se
 growing batches (8 to 128 pages), with one lookahead match to determine continuation, unless
 `stop_at_limit` is set (below), which starts at one page and looks no further than its limit.
 
+The optional `text_find` argument `match_mode` defaults to `phrase`, which searches the whole
+`query` as one phrase. `any_word` returns matches for any whitespace-separated word. `all_words`
+returns those matches only on pages containing every word. Both word modes accept up to 32 words
+after skipping tokens made entirely of invisible characters.
+
 `text_find` keeps matches from readable pages when another reached page fails extraction. It
 returns `warnings` with 1-based `page`, `error` and `error_truncated`, plus `warning_count` and
 `warnings_truncated`. At most 100 warnings and 1,024 UTF-8 bytes per error are returned. Failures
@@ -79,10 +84,10 @@ are retried on later calls; they are not cached as empty pages. Warnings describ
 search order, up to the continuation point, not failures in unvisited later pages.
 
 `complete: true` means the requested search was exhausted with no page failures and no further
-matches. `next: {start_page, skip}` exists only when another match would exceed `limit`. A search
-that reaches the end with warnings therefore has `complete: false` **without** `next`. Callers
-should follow `next` when present and separately inspect warnings. A capped search can return
-both. The existing `query`, `count`, `matches` and rectangle semantics are unchanged.
+matches. When the match limit or response text cap stops the search early, `next` supplies
+`start_page`, `skip`, and, for word modes, `match_mode`. Pass those fields with the same query
+and mode to resume. A search that reaches the end with warnings has `complete: false` without
+`next`. Follow `next` when present and inspect warnings separately.
 
 That lookahead means a search with exactly `limit` matches reads on to the end of the document to
 learn that no further match exists. `stop_at_limit: true` skips it: the search ends at the

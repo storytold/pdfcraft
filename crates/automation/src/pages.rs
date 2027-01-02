@@ -3,6 +3,8 @@ use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
 use super::text_cache::TextSource;
 use super::{Arc, Automation, DocId, HashMap, PageRenderer, PageText, RenderConfig, RenderRequest, RequestKind, Value, commands, json, tools};
+use pdfcraft_render::MatchMode;
+use pdfcraft_render::text::{MAX_QUERY_WORDS, query_words};
 
 /// Default and maximum resolution for `page_render`.
 pub(crate) const DEFAULT_DPI: f64 = 96.0;
@@ -323,6 +325,16 @@ impl Automation {
         let doc = self.doc(a)?;
         let (id, n) = (doc.id, doc.info.pages.len());
         let query = a.str("query")?;
+        let match_mode = a.opt_str("match_mode")?;
+        let mode = match match_mode {
+            None | Some("phrase") => MatchMode::Phrase,
+            Some("any_word") => MatchMode::AnyWord,
+            Some("all_words") => MatchMode::AllWords,
+            Some(_) => return Err(ToolError::InvalidArgs("match_mode must be one of: phrase, any_word, all_words".into())),
+        };
+        if mode != MatchMode::Phrase && query_words(query).take(MAX_QUERY_WORDS + 1).count() > MAX_QUERY_WORDS {
+            return Err(ToolError::InvalidArgs(format!("a query searched by words has at most {MAX_QUERY_WORDS} words")));
+        }
         let limit = usize::try_from(a.opt_int("limit")?.unwrap_or(500).max(1)).unwrap_or(usize::MAX);
         let start = match a.opt_int("start_page")? {
             None => 0,
@@ -362,7 +374,7 @@ impl Automation {
                 // One extra match proves that the caller needs a continuation. Include skipped
                 // matches on the starting page when bounding the temporary per-page result.
                 let needed = limit.saturating_sub(matches.len()).saturating_add(skip_here).saturating_add(usize::from(!stop_at_limit));
-                for (k, r) in text.find_opts_limited(query, false, false, needed).into_iter().enumerate().skip(skip_here) {
+                for (k, r) in text.find_mode(query, false, false, mode, needed).into_iter().enumerate().skip(skip_here) {
                     if matches.len() == limit {
                         next = Some(json!({ "start_page": p + 1, "skip": k }));
                         break 'search;
@@ -392,7 +404,10 @@ impl Automation {
         let mut out = json!({ "query": query, "count": matches.len(), "complete": next.is_none() && warning_count == 0, "matches": matches,
             "warnings_truncated": warning_count > warnings.len(), "warning_count": warning_count, "warnings": warnings });
         if let Some(o) = out.as_object_mut() {
-            if let Some(next) = next {
+            if let Some(mut next) = next {
+                if mode != MatchMode::Phrase {
+                    next["match_mode"] = json!(match_mode);
+                }
                 o.insert("next".into(), next);
             }
             if stop_at_limit {
