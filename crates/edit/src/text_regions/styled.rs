@@ -1917,18 +1917,19 @@ fn shared_scope(block: &TextBlock, lines: &[TextLine]) -> Option<usize> {
     scopes.all(|scope| scope == Some(first)).then_some(first)
 }
 
-/// Where an extra `/P` marker belongs.
+/// The operators an extra `/P` marker goes around: it opens before the first one and closes after
+/// the last.
 ///
 /// The marker is omitted when the paragraph is already one marked region and the next line is
-/// in a different one. Otherwise it closes after the paragraph's last `ET` (`ops.len()` means
-/// append it after the stream). Closing at the next line's `BT` is too late when that line's
-/// region opened with `BDC` before the `BT`: the `EMC` would end the neighbour's region. Closing
-/// inside the rewritten operators leaves a kept source row outside the marker.
+/// in a different one. Otherwise it holds the paragraph's text objects whole, so `BT` and `ET`
+/// stay matched and a kept source row is inside it. Text of another paragraph in the same text
+/// object would be taken in as well: the marker then sits inside the object, around the
+/// paragraph's own rows.
 ///
-/// A neighbour in the same text object has no `BT` of its own. Closing after the shared `ET`
-/// would take that neighbour into the marker. The marker then opens after `BT` and closes
-/// before the neighbour's text, so `BT` and `ET` stay matched.
-fn paragraph_marker(block: &TextBlock, lines: &[TextLine], ops: &[Op]) -> Option<(usize, Option<usize>, usize)> {
+/// Either way it has to nest with the marked content that is there (see [`nested_range`]). It is
+/// omitted when it can't, or when it would hold another paragraph's text: the rows are then
+/// grouped by their geometry, as they were before the edit.
+fn paragraph_marker(block: &TextBlock, lines: &[TextLine], ops: &[Op]) -> Option<std::ops::Range<usize>> {
     let (start, next) = paragraph_span(block, lines)?;
     if let Some(region) = shared_scope(block, lines)
         && let Some(at) = next
@@ -1939,45 +1940,58 @@ fn paragraph_marker(block: &TextBlock, lines: &[TextLine], ops: &[Op]) -> Option
         }
     }
     let belongs: std::collections::HashSet<usize> = block.lines.iter().copied().collect();
-    let end =
-        block.lines.iter().filter_map(|i| lines.get(*i)).flat_map(|line| line.ops.iter().copied().chain(std::iter::once(line.origin.bt_op))).max()?;
-    let after_text = ops
-        .iter()
-        .enumerate()
-        .skip(end.saturating_add(1))
-        .find(|(_, op)| op.op.as_slice() == b"ET")
-        .map(|(index, _)| index.saturating_add(1))
-        .unwrap_or(ops.len());
-    let neighbour = lines
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !belongs.contains(index))
-        .filter_map(|(_, line)| line.ops.iter().copied().filter(|op| *op > end).min())
-        .min();
-    let open = block.lines.iter().filter_map(|i| lines.get(*i)).flat_map(|line| line.ops.iter().copied()).min()?;
-    if let Some(op) = neighbour.filter(|op| *op < after_text) {
-        // `BT` stays outside the marker. Both ends are inside the one text object.
-        if open > start {
-            return Some((open, None, op));
+    let others = |range: &std::ops::Range<usize>| {
+        lines.iter().enumerate().any(|(index, line)| !belongs.contains(&index) && line.ops.iter().any(|op| range.contains(op)))
+    };
+    // A line's operators can include the `BDC` and `EMC` of its `/ActualText`, outside its text
+    // object. Only the ones that show text say where the paragraph starts and ends.
+    let shown = || {
+        let own = block.lines.iter().filter_map(|i| lines.get(*i)).flat_map(|line| line.ops.iter().copied());
+        own.filter(|index| ops.get(*index).is_some_and(|op| matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"")))
+    };
+    let (first, last) = (shown().min()?, shown().max()?);
+    let after_text = ops.iter().enumerate().skip(last).find(|(_, op)| op.is("ET")).map_or(ops.len(), |(index, _)| index.saturating_add(1));
+    let objects = start..after_text;
+    let range = nested_range(ops, if others(&objects) { first..last.saturating_add(1) } else { objects })?;
+    (!others(&range)).then_some(range)
+}
+
+/// `range` widened until every marked-content sequence in it is there from `BMC` or `BDC` to
+/// `EMC`. A row can have a sequence of its own (LibreOffice writes a `/Span` with an `/MCID` for
+/// each). A marker from inside the first one to inside the last would be closed by the first
+/// `EMC`, and leave the sequences after it inside the first one (§14.6.1).
+///
+/// `None` when a sequence has no other end, or the range would hold only part of a text object.
+fn nested_range(ops: &[Op], range: std::ops::Range<usize>) -> Option<std::ops::Range<usize>> {
+    let mut nested = range.clone();
+    let mut open = Vec::new();
+    for (index, op) in ops.iter().enumerate() {
+        if op.is("BMC") || op.is("BDC") {
+            open.push(index);
+        } else if op.is("EMC") {
+            match open.pop() {
+                // The marker would cut through this one.
+                Some(begin) if range.contains(&begin) != range.contains(&index) => {
+                    nested.start = nested.start.min(begin);
+                    nested.end = nested.end.max(index.saturating_add(1));
+                }
+                None if range.contains(&index) => return None,
+                _ => {}
+            }
         }
     }
-    // The last paragraph of a shared text object has no neighbour after it. Opening at the
-    // shared `BT` would take the preceding paragraph into the marker. Open at this paragraph's
-    // first operator instead, and close before the shared `ET`, so both ends stay inside it.
-    let preceding =
-        lines.iter().enumerate().filter(|(index, _)| !belongs.contains(index)).any(|(_, line)| line.ops.iter().any(|op| *op > start && *op < open));
-    if preceding {
-        if let Some(et) = after_text.checked_sub(1).filter(|index| ops.get(*index).is_some_and(|op| op.op.as_slice() == b"ET"))
-            && open > start
-            && open < et
-        {
-            return Some((open, None, et));
-        }
+    if open.iter().any(|begin| range.contains(begin)) {
         return None;
     }
-    // `None` is the next-line index: the close is after this paragraph's `ET`, not at the
-    // following line's `BT`.
-    Some((start, None, after_text))
+    let mut in_text = false;
+    for op in ops.get(nested.clone())? {
+        if op.is("BT") {
+            in_text = true;
+        } else if op.is("ET") && !std::mem::take(&mut in_text) {
+            return None;
+        }
+    }
+    (!in_text).then_some(nested)
 }
 
 struct RewriteAnchor<'a> {
@@ -2204,14 +2218,13 @@ fn push_row_break_marker(block_ops: &mut Vec<Op>, row_soft: &[bool], row_gap: &[
 }
 
 /// [`splice`] with the rewritten rows spliced in at `at`, and (when `marker` names one) a `/P`
-/// marker opened at its start and closed at its `next` line or, when nothing follows, after the
-/// paragraph's own last `ET` (appended past the stream's last operator when that close is at or
-/// beyond `ops.len()`, since `splice`'s callback never visits that index). A dropped operator
-/// `i` leaves `left_behind(i, keep)` in its place: its line move, spacing and advance.
+/// marker around that range of operators. Its close is appended past the stream's last operator
+/// when the range ends there, since `splice`'s callback never visits `ops.len()`. A dropped
+/// operator `i` leaves `left_behind(i, keep)` in its place: its line move, spacing and advance.
 fn splice_with_marker(
     pieces: &Pieces,
     ops: &[Op],
-    marker: Option<(usize, Option<usize>, usize)>,
+    marker: Option<std::ops::Range<usize>>,
     at: usize,
     mut block_ops: Vec<Op>,
     drop: &std::collections::HashSet<usize>,
@@ -2219,14 +2232,11 @@ fn splice_with_marker(
 ) -> Vec<Vec<u8>> {
     let data = splice(pieces, ops, |i| {
         let mut insert = Vec::new();
-        if let Some((start_at, next, close)) = marker {
-            if i == start_at {
+        if let Some(marker) = &marker {
+            if i == marker.start {
                 insert.push(Op::new("BMC", vec![Object::name("P")]));
             }
-            if next.is_none() && i == close {
-                insert.push(Op::new("EMC", vec![]));
-            }
-            if next == Some(i) {
+            if i == marker.end {
                 insert.push(Op::new("EMC", vec![]));
             }
         }
@@ -2237,7 +2247,7 @@ fn splice_with_marker(
         insert.extend(left_behind(i, keep));
         (insert, keep)
     });
-    if !marker.is_some_and(|(_, next, close)| next.is_none() && close >= ops.len()) {
+    if !marker.is_some_and(|marker| marker.end >= ops.len()) {
         return data;
     }
     let mut data = data;
@@ -2630,7 +2640,9 @@ pub(crate) fn rewrite_styled_block(
     // A kept source row sits outside `block_ops`. Bound the whole paragraph when a marker is
     // safe. The close is not part of `block_ops`: that vector can end inside a text object
     // when the rewrite splits one, and a kept row's operators come later in the stream.
-    let marker = if marked { None } else { paragraph_marker(block, lines, &ops) };
+    // `lines` ends with a copy of a source row for each style range. Its operators are this
+    // paragraph's, so the source's own lines say what belongs to another one.
+    let marker = if marked { None } else { paragraph_marker(source_block, source_lines, &ops) };
     // A dropped `'` or `"` leaves its line move and spacing, and a dropped show its advance.
     let mut advances = crate::text::dropped_advances(doc, &ops, &res, &drop);
     let split_at = split.then_some(start);
