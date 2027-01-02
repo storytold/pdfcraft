@@ -502,11 +502,13 @@ pub fn fix_hairlines(doc: &mut Document, pages: &[usize], h: &Hairlines) -> Resu
     for &i in pages {
         let Some(page) = page_list(doc).get(i).cloned() else { continue };
         let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
+        let unit = page.user_unit(doc);
+        let page_ctm = [unit, 0.0, 0.0, unit, 0.0, 0.0];
         let mut page_fixed = 0usize;
         // The page's streams, each rewritten on its own (state carries across them), and the
         // forms they draw. A page with a stream that cannot be read is left alone.
         if let Some(streams) = PageStreams::read(doc, &page.dict) {
-            let start = State::new([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 1.0);
+            let start = State::new(page_ctm, 1.0);
             let (new, fixed, xo) = fix_context(doc, &mut run, h, &streams.data, &start, resources.as_ref(), 0);
             page_fixed += fixed;
             streams.write(doc, page.obj, new)?;
@@ -520,7 +522,7 @@ pub fn fix_hairlines(doc: &mut Document, pages: &[usize], h: &Hairlines) -> Resu
         }
         if h.type3 || h.patterns {
             for res in resources_below(doc, resources.as_ref()) {
-                page_fixed += fix_in_resources(doc, Some(&res), h, &mut done_glyphs, &run.shared, &mut result.elsewhere)?;
+                page_fixed += fix_in_resources(doc, Some(&res), h, page_ctm, &mut done_glyphs, &run.shared, &mut result.elsewhere)?;
             }
         }
         if page_fixed > 0 {
@@ -557,15 +559,17 @@ fn resources_below(doc: &Document, resources: Option<&Dict>) -> Vec<Dict> {
 }
 
 /// Strokes inside Type 3 glyph procedures and tiling patterns of `resources`, on request. Their
-/// drawing scale is the font matrix or the pattern matrix (the text size and placement are
-/// not known here, so the glyph's own scale stands in). They are rewritten in place, once per
-/// run: a pattern's space is set by its matrix whatever CTM it is painted under, and a glyph
-/// is measured at a nominal size, so there is no per-use scale to make a copy for. The forms
-/// they draw are not followed. Each one changed that is in `shared` is added to `elsewhere`.
+/// drawing scale is the font matrix or the pattern matrix into the page's default user space
+/// (scaled by `/UserUnit`; the text size and placement are not known here, so a glyph is
+/// measured at a nominal 10 pt). They are rewritten in place, once per run: a pattern's space
+/// is set by its matrix whatever CTM it is painted under, and a glyph is measured at a nominal
+/// size, so there is no per-use scale to make a copy for. The forms they draw are not
+/// followed. Each one changed that is in `shared` is added to `elsewhere`.
 fn fix_in_resources(
     doc: &mut Document,
     resources: Option<&Dict>,
     h: &Hairlines,
+    page_ctm: [f64; 6],
     done: &mut HashSet<ObjRef>,
     shared: &HashSet<ObjRef>,
     elsewhere: &mut usize,
@@ -610,7 +614,7 @@ fn fix_in_resources(
                 let v: Vec<f64> = a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
                 <[f64; 6]>::try_from(v).ok()
             });
-            targets.push((r, pm.unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])));
+            targets.push((r, pm.map_or(page_ctm, |m| mul(m, page_ctm))));
         }
     }
     let none = Renames::new();
