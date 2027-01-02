@@ -12238,6 +12238,30 @@ fn exporting_to_word_html_and_rtf() {
     assert!(a.call("doc_export_office", &json!({ "doc": doc, "path": "a.xyz" })).is_err());
 }
 
+/// #11364: the drawing is missing even though no export limit was hit.
+#[test]
+fn office_export_names_pages_with_missing_drawings_separately() {
+    let dir = workdir("office-drawings");
+    let text = "BT /FR 12 Tf 50 80 Td (Totals) Tj ET";
+    let body = format!("{text} 50 100 m 150 150 l 110 190 l h f 10 20 m 40 10 30 50 60 30 c S");
+    std::fs::write(dir.join("chart.pdf"), bold_and_regular_pdf(text, &body)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"chart.pdf"}))["doc"].clone();
+    for ext in ["docx", "pptx", "rtf", "html", "simple.html", "md"] {
+        let mut args = json!({"doc":doc, "path":format!("chart.{ext}")});
+        if ext == "simple.html" {
+            args["html_mode"] = json!("simple");
+        }
+        let r = ok(&mut a, "doc_export_office", args);
+        assert_eq!(r["vector_pages"], json!([2]), "{r}");
+        assert_eq!(r["truncated"], false);
+        assert_eq!(r["truncated_pages"], json!([]));
+        let warnings = r["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains("vector_pages"));
+    }
+}
+
 /// #3120: a PDF whose pages draw "Head", then a chain of `depths[page]` nested forms whose
 /// innermost writes "TAIL".
 fn nested_forms_pdf(depths: &[usize]) -> Vec<u8> {

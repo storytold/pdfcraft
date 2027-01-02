@@ -953,6 +953,8 @@ pub const MAX_FORM_VISITS: usize = 50_000;
 /// [`MAX_FORM_VISITS`]), the bytes the page's content and forms may still decode to, and whether
 /// a limit left a form unread.
 pub(crate) struct FormBudget {
+    /// A form could not be fully decoded, independently of the nesting and work limits.
+    pub(crate) unread: bool,
     visits: usize,
     decode: DecodeBudget,
     /// A form was left unread because it nests deeper than [`MAX_FORM_DEPTH`], comes past
@@ -963,7 +965,7 @@ pub(crate) struct FormBudget {
 impl FormBudget {
     /// The walk of a page's forms, spending what `decode` has left after the page's content.
     pub(crate) fn new(decode: DecodeBudget) -> Self {
-        Self { visits: 0, decode, truncated: false }
+        Self { visits: 0, decode, truncated: false, unread: false }
     }
 }
 
@@ -1054,13 +1056,19 @@ pub(crate) fn form_call(
         let values: Vec<f64> = b.as_array()?.iter().map(|x| doc.resolve(x).as_f64().filter(|v| v.is_finite())).collect::<Option<_>>()?;
         <[f64; 4]>::try_from(values).ok()
     });
-    let data = match budget.decode.decode(s) {
-        Ok(data) => data,
+    let data = match budget.decode.decode_with_damage(doc, s, usize::MAX) {
+        Ok((data, damaged)) => {
+            budget.unread |= damaged;
+            data
+        }
         Err(_) if budget.decode.remaining() == 0 => {
             budget.truncated = true;
             return None;
         }
-        Err(_) => Vec::new(),
+        Err(_) => {
+            budget.unread = true;
+            Vec::new()
+        }
     };
     budget.visits = budget.visits.saturating_add(1);
     let ctm = m.map_or(ctm, |m| Matrix(m).then(&ctm));

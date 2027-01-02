@@ -20860,3 +20860,197 @@ fn typing_a_space_in_a_mixed_cmap_subset_with_code_32_reassigned() {
         assert_eq!(shown, expected, "U+{space:04X}: use a positioning gap unless the subset keeps nbspace");
     }
 }
+
+/// #11364: report drawings without warning on the furniture of an ordinary text page.
+#[test]
+fn office_drawings_distinguish_charts_from_rules_and_text_boxes() {
+    for (path, expected) in [
+        ("0 0 600 800 re f", false),
+        ("30 30 m 570 30 l S 30 40 540 1 re f", false),
+        ("30 50 130 50 re S BT /F1 12 Tf 40 70 Td (label) Tj ET", false),
+        ("30 50 130 50 re f", true),
+        ("30 50 20 80 re f 80 50 20 50 re f BT /F1 12 Tf 31 135 Td (80) Tj 50 -30 Td (50) Tj ET", true),
+        ("30 50 120 20 re f BT /F1 12 Tf 154 54 Td (120) Tj ET", true),
+        ("30 50 m 60 80 l S", true),
+        ("10 10 m 15 50 40 30 80 80 c S", true),
+        ("10 10 m 15 50 40 30 80 80 c W n", false),
+        ("10 10 50 50 re W n 100 100 100 100 re f", false),
+        ("610 810 100 100 re f", false),
+        ("10 10 4 4 re f 10 30 4 4 re f", false),
+        ("10 10 4 4 re f 20 10 4 4 re f 30 10 4 4 re f 40 10 4 4 re f 50 10 4 4 re f 60 10 4 4 re f 70 10 4 4 re f 80 10 4 4 re f", true),
+    ] {
+        let doc = text_page(path);
+        let text = reading_blocks(&doc, 0).unwrap();
+        let hidden = Default::default();
+        let mut check = images::DrawingCheck::new(&text, &hidden, 1.0);
+        images::reading_artwork(&doc, 0, false, &mut check).unwrap();
+        assert_eq!(check.found(), expected, "{path}");
+    }
+}
+
+#[test]
+fn office_drawings_respect_form_clips_layer_visibility_and_opacity() {
+    let id = pdfcraft_cos::ObjRef::new(123, 0);
+    let mut states = Dict::new();
+    let mut clear = Dict::new();
+    clear.set(b"ca".to_vec(), Object::Int(0));
+    states.set(b"Clear".to_vec(), Object::Dict(clear));
+    for (content, prefix, visible, expected) in [
+        ("10 10 25 30 re f", "", true, true),
+        ("120 10 25 30 re f", "", true, false),
+        ("10 10 25 30 re f", "/Clear gs", true, false),
+        ("10 10 25 30 re f", "", false, false),
+    ] {
+        let (doc, _) = page_with_form(&[("OC", Object::Ref(id))], content.as_bytes(), prefix, Some(states.clone()));
+        let hidden = if visible { Default::default() } else { std::collections::HashSet::from([id]) };
+        let mut check = images::DrawingCheck::new(&[], &hidden, 1.0);
+        images::reading_artwork(&doc, 0, false, &mut check).unwrap();
+        assert_eq!(check.found(), expected, "{content}, {prefix}, {visible}");
+    }
+}
+
+#[test]
+fn office_drawings_check_marked_content_and_clipped_shading() {
+    for (body, expected) in [
+        ("/OC /Hidden BDC /Span BMC 50 60 100 50 re f EMC EMC", false),
+        ("/OC /Hidden BDC EMC 50 60 100 50 re f", true),
+        ("/Gradient sh", false),
+        ("20 50 60 90 re W n /Gradient sh", true),
+    ] {
+        let mut doc = text_page(body);
+        let layer = doc.add(Object::Dict(Dict::new()));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(3, 0), |page| {
+            let mut properties = Dict::new();
+            properties.set(b"Hidden".to_vec(), Object::Ref(layer));
+            let mut gradient = Dict::new();
+            gradient.set(b"ShadingType".to_vec(), Object::Int(2));
+            let mut shading = Dict::new();
+            shading.set(b"Gradient".to_vec(), Object::Dict(gradient));
+            let mut resources = Dict::new();
+            resources.set(b"Properties".to_vec(), Object::Dict(properties));
+            resources.set(b"Shading".to_vec(), Object::Dict(shading));
+            page.set(b"Resources".to_vec(), Object::Dict(resources));
+        })
+        .unwrap();
+        let hidden = std::collections::HashSet::from([layer]);
+        let mut check = images::DrawingCheck::new(&[], &hidden, 1.0);
+        images::reading_artwork(&doc, 0, true, &mut check).unwrap();
+        assert_eq!(check.found(), expected, "{body}");
+    }
+}
+
+#[test]
+fn office_drawings_keep_evidence_before_a_read_error() {
+    let doc = text_page("30 40 60 90 re f 10000000000000 12 m");
+    let hidden = Default::default();
+    let mut check = images::DrawingCheck::new(&[], &hidden, 1.0);
+    assert!(images::reading_artwork(&doc, 0, true, &mut check).is_err());
+    assert!(check.found());
+    assert!(check.incomplete());
+}
+
+#[test]
+fn office_drawings_skip_word_highlights_and_explicitly_closed_text_boxes() {
+    for path in ["75 66 31 17 re f", "30 50 m 270 50 l 270 110 l 30 110 l 30 50 l h S"] {
+        let doc = text_page(&format!("{path} BT /F1 12 Tf 40 70 Td (Some words in a longer paragraph) Tj ET"));
+        let text = reading_blocks(&doc, 0).unwrap();
+        assert_eq!(text.len(), 1);
+        let hidden = Default::default();
+        let mut check = images::DrawingCheck::new(&text, &hidden, 1.0);
+        images::reading_artwork(&doc, 0, true, &mut check).unwrap();
+        assert!(!check.found(), "{path}");
+    }
+}
+
+#[test]
+fn office_drawings_bound_a_radial_shading_with_or_without_a_box() {
+    for (bbox, extend, background, expected) in
+        [(true, false, false, true), (false, false, false, true), (false, true, false, false), (false, false, true, true)]
+    {
+        let mut doc = text_page("/Gradient sh");
+        doc.update_dict(pdfcraft_cos::ObjRef::new(3, 0), |page| {
+            let mut gradient = Dict::new();
+            gradient.set(b"ShadingType".to_vec(), Object::Int(3));
+            gradient.set(b"Coords".to_vec(), Object::Array([100, 100, 0, 100, 100, 40].map(Object::Int).to_vec()));
+            gradient.set(b"Extend".to_vec(), Object::Array(vec![Object::Bool(false), Object::Bool(extend)]));
+            if bbox {
+                gradient.set(b"BBox".to_vec(), Object::Array([60, 60, 140, 140].map(Object::Int).to_vec()));
+            }
+            if background {
+                gradient.set(b"Background".to_vec(), Object::Array(vec![Object::Int(1)]));
+            }
+            let mut shading = Dict::new();
+            shading.set(b"Gradient".to_vec(), Object::Dict(gradient));
+            let mut resources = Dict::new();
+            resources.set(b"Shading".to_vec(), Object::Dict(shading));
+            page.set(b"Resources".to_vec(), Object::Dict(resources));
+        })
+        .unwrap();
+        let hidden = Default::default();
+        let mut check = images::DrawingCheck::new(&[], &hidden, 1.0);
+        images::reading_artwork(&doc, 0, true, &mut check).unwrap();
+        assert_eq!(check.found(), expected, "extend={extend}, background={background}");
+    }
+}
+
+#[test]
+fn office_drawings_report_a_damaged_form_with_a_readable_prefix() {
+    for damaged in [false, true] {
+        let (mut doc, id) = page_with_form(&[], b"q Q", "", None);
+        let Object::Stream(mut stream) = (*doc.resolve(&Object::Ref(id))).clone() else { panic!("expected a form") };
+        if damaged {
+            // A stored Flate block containing "q Q", followed by a reserved block type.
+            stream.raw = vec![0x78, 1, 0, 3, 0, 0xfc, 0xff, b'q', b' ', b'Q', 7].into();
+        }
+        let (prefix, reported) = pdfcraft_cos::DecodeBudget::page().decode_with_damage(&doc, &stream, usize::MAX).unwrap();
+        assert_eq!(prefix, b"q Q");
+        assert_eq!(reported, damaged);
+        doc.set(id, Object::Stream(stream));
+        let hidden = Default::default();
+        let mut check = images::DrawingCheck::new(&[], &hidden, 1.0);
+        images::reading_artwork(&doc, 0, true, &mut check).unwrap();
+        assert_eq!(check.incomplete(), damaged);
+    }
+}
+
+#[test]
+fn office_drawings_finish_thousands_of_boxes_behind_words() {
+    use std::fmt::Write as _;
+    let mut body = String::from("1 g\n");
+    let sample = reading_blocks(&text_page("BT /F1 8 Tf 10 20 Td (Hi) Tj ET"), 0).unwrap().pop().unwrap();
+    let mut text = Vec::new();
+    for i in 0..4337 {
+        let x = f64::from(i % 64) * 9.0;
+        let y = f64::from(i / 64) * 11.0;
+        writeln!(body, "{x} {y} 8 10 re f").unwrap();
+        text.push(TextBlock { rect: [x, y, x + 8.0, y + 10.0], ..sample.clone() });
+    }
+    for (extra, expected) in [("", false), ("580 20 15 25 re f", true)] {
+        let doc = text_page(&format!("{body}{extra}"));
+        let hidden = Default::default();
+        let mut check = images::DrawingCheck::new(&text, &hidden, 1.0);
+        images::reading_artwork(&doc, 0, true, &mut check).unwrap();
+        assert!(!check.incomplete());
+        assert_eq!(check.found(), expected);
+    }
+}
+
+#[test]
+fn office_drawings_finish_poster_backgrounds_with_sparse_text() {
+    let body = "1 g 10 10 2364 3350 re f\n".repeat(20);
+    for unit in [1, 100] {
+        let mut doc = text_page(&format!("{body}0 g BT /F1 12 Tf 70 3260 Td (Title) Tj 0 -60 Td (Subtitle) Tj ET"));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(3, 0), |page| {
+            page.set(b"MediaBox".to_vec(), Object::Array([0, 0, 2384, 3370].map(Object::Int).to_vec()));
+            page.set(b"UserUnit".to_vec(), Object::Int(unit));
+        })
+        .unwrap();
+        let text = reading_blocks(&doc, 0).unwrap();
+        assert!(!text.is_empty());
+        let hidden = Default::default();
+        let mut check = images::DrawingCheck::new(&text, &hidden, unit as f64);
+        images::reading_artwork(&doc, 0, true, &mut check).unwrap();
+        assert!(!check.incomplete(), "UserUnit {unit}");
+        assert!(!check.found(), "UserUnit {unit}");
+    }
+}

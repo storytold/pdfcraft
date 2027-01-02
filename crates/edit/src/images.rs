@@ -9,7 +9,10 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use std::sync::Arc;
 
 use crate::EditError;
+
+mod drawings;
 use crate::text::{ContentStream, content_streams, joined};
+pub use drawings::DrawingCheck;
 
 /// The identity of a soft mask (`/SMask`) in the PDF graphics state.
 #[derive(Clone, Debug)]
@@ -1185,10 +1188,25 @@ fn pixels(doc: &Document, d: &Dict, key: &[u8]) -> u32 {
 /// XObjects (Export to Word, HTML and RTF). Read-only: indexes into this list are not
 /// [`page_images`] indexes, so they can't be passed to [`change_image`].
 pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
+    read_page_art(doc, page, true, None)
+}
+
+/// Read the same pictures as [`reading_images`] and check for paths left out of Office files.
+/// For Markdown skip collecting pictures. The drawing check survives an image read error.
+pub fn reading_artwork(doc: &Document, page: usize, images: bool, check: &mut DrawingCheck<'_>) -> Result<Vec<PageImage>, EditError> {
+    let result = read_page_art(doc, page, images, Some(check));
+    check.incomplete |= result.is_err();
+    result
+}
+
+fn read_page_art(doc: &Document, page: usize, images: bool, drawings: Option<&mut DrawingCheck<'_>>) -> Result<Vec<PageImage>, EditError> {
     /// The CTM and `q` stack carry from one page stream to the next (§7.8.2); a form starts
     /// its own.
     /// The forms being read (cycle guard) and how many were entered (the page's budget).
-    struct Forms {
+    struct Forms<'a, 'b> {
+        drawings: Option<&'a mut DrawingCheck<'b>>,
+        images: bool,
+        out: Vec<PageImage>,
         path: Vec<ObjRef>,
         budget: crate::text::FormBudget,
     }
@@ -1198,12 +1216,17 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
         resources: &Dict,
         st: &mut ImageState,
         page_do: &dyn Fn(usize, &Op) -> (usize, usize),
-        forms: &mut Forms,
-        out: &mut Vec<PageImage>,
+        forms: &mut Forms<'_, '_>,
+        paint: drawings::Paint,
     ) -> Result<(), EditError> {
         let mut held = None;
         let xo = crate::text::resource_dict(doc, resources, b"XObject", &mut held);
+        let mut scope = drawings::Scope::new(paint);
         for (i, op) in ops.iter().enumerate() {
+            // The paint operator consumes the current path before installing a pending clip.
+            if let Some(check) = forms.drawings.as_deref_mut() {
+                scope.observe(check, doc, resources, st, op);
+            }
             st.apply(op)?;
             let ctm = st.placement.matrix;
             if op.is("Do") {
@@ -1239,10 +1262,20 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                         inner.placement.clips.push(ClipPath { path: Arc::new(path), even_odd: false, app_crop: false });
                     }
                     let drawn_by = page_do(i, op);
-                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, out)?;
+                    let parsed = parse(&form.data);
+                    let child = if let Some(check) = forms.drawings.as_deref_mut() {
+                        check.incomplete |= parsed.skipped != 0 || parsed.ambiguous_images != 0;
+                        drawn.and_then(|o| doc.resolve(o).as_dict().map(|dict| scope.form(check, dict))).unwrap_or_default()
+                    } else {
+                        drawings::Paint::default()
+                    };
+                    walk(doc, &parsed.ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, child)?;
                     if form.obj.is_some() {
                         forms.path.pop();
                     }
+                    continue;
+                }
+                if !forms.images {
                     continue;
                 }
                 let Some(r) = drawn.and_then(Object::as_ref) else { continue };
@@ -1251,11 +1284,11 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 if !crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Image") {
                     continue;
                 }
-                if out.len() >= MAX_PAGE_IMAGES {
+                if forms.out.len() >= MAX_PAGE_IMAGES {
                     return Err(too_many_images());
                 }
                 let (stream, op) = page_do(i, op);
-                out.push(PageImage {
+                forms.out.push(PageImage {
                     rect: ctm.bbox([0.0, 0.0, 1.0, 1.0]),
                     visible_rect: intersection(ctm.bbox([0.0, 0.0, 1.0, 1.0]), st.placement.clip),
                     clip_rect: Some(st.placement.clip),
@@ -1276,13 +1309,21 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
     }
     let p = page_of(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
-    let mut out = Vec::new();
     let mut st = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
     let mut decode = pdfcraft_cos::DecodeBudget::page();
-    let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
-    let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
-    walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut out)?;
-    Ok(out)
+    let streams = crate::text::content_streams_within(doc, &p.dict, &mut decode)?;
+    let pieces = joined(&streams);
+    let parsed = pieces.parse();
+    let mut forms = Forms { drawings, images, out: Vec::new(), path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
+    if let Some(check) = forms.drawings.as_deref_mut() {
+        check.crop = st.placement.clip;
+        check.incomplete = streams.iter().any(|s| s.read != crate::text::Read::Whole) || parsed.skipped != 0 || parsed.ambiguous_images != 0;
+    }
+    walk(doc, &parsed.ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, drawings::Paint::default())?;
+    if let Some(check) = forms.drawings {
+        check.incomplete |= forms.budget.truncated || forms.budget.unread;
+    }
+    Ok(forms.out)
 }
 
 /// The four stacking order arrangements.
