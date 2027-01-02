@@ -1560,7 +1560,7 @@ const IN_OWN_CLIP: [&str; 40] = [
     "sc", "SC", "scn", "SCN", "gs", "w", "J", "j", "M", "d", "ri", "i", "BMC", "BDC", "EMC",
 ];
 
-/// The scopes `q [cm…] re W n … Q` whose clip holds only text and whose text-showing operators
+/// The scopes `q [cm, state…] re W n … Q` whose clip holds only text and whose text-showing operators
 /// are all in `selected`, as report generators draw each field (#9276): `(q, Q, CTM at q)`.
 /// Such a clip belongs to the selected text alone, so it may move with it. A scope whose `Q` is
 /// at or past `hidden` ([`first_op_after_damage`]) is left out: a stream between that wasn't
@@ -1576,15 +1576,20 @@ fn own_clip_scopes(ops: &[Op], selected: &std::collections::BTreeSet<usize>, hid
     // skipping nested scopes: `re` ends a scan, and a nested clip's scan starts after its `re`.
     while let Some(op) = ops.get(i) {
         if op.is("q") {
+            // Some producers set a table cell's colour or font before its clip, or clip it twice.
             let mut j = i + 1;
-            while ops.get(j).is_some_and(|o| o.is("cm")) {
-                j += 1;
+            let mut text_start = None;
+            while let Some(o) = ops.get(j) {
+                if o.is("re") && ops.get(j + 1).is_some_and(|o| o.is("W") || o.is("W*")) && ops.get(j + 2).is_some_and(|o| o.is("n")) {
+                    j += 3;
+                    text_start = Some(j);
+                } else if o.is("cm") || (!is_show(o) && IN_OWN_CLIP.iter().any(|name| o.is(name))) {
+                    j += 1;
+                } else {
+                    break;
+                }
             }
-            let clip = ops.get(j).is_some_and(|o| o.is("re"))
-                && ops.get(j + 1).is_some_and(|o| o.is("W") || o.is("W*"))
-                && ops.get(j + 2).is_some_and(|o| o.is("n"));
-            if clip {
-                let mut k = j + 3;
+            if let Some(mut k) = text_start {
                 let mut shows = 0_usize;
                 let mut own = true;
                 let mut depth = 0_usize;

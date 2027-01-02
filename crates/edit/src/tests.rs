@@ -6132,6 +6132,39 @@ fn moving_a_paragraph_moves_its_own_clip_too() {
     assert!(close(first_rect_in_user_space(&doc), [40.0, 400.0, 340.0, 620.0]), "the shared clip stays");
 }
 
+/// Some producers set a table cell's colour or font before its clip, or clip it twice. That clip is
+/// still the cell's own, so moved text takes it along; text shown before the clip keeps it shared.
+#[test]
+fn moving_a_table_cell_moves_a_clip_set_after_its_colour_or_font() {
+    let row = [40.0, 590.0, 340.0, 610.0];
+    let below = [40.0, 440.0, 340.0, 460.0];
+    let text = "BT /F1 12 Tf 50 595 Td (Cell) Tj ET Q";
+    for before_text in [
+        "q 0 g 40 590 300 20 re W* n",
+        "q BT /F1 12 Tf ET 40 590 300 20 re W n",
+        "q 40 590 300 20 re W n 40 590 300 20 re W n",
+        "q 40 590 300 20 re W n 0 g 40 590 300 20 re W* n",
+    ] {
+        let mut doc = text_page(&format!("{before_text} {text} BT /F1 12 Tf 50 700 Td (Heading) Tj ET"));
+        let ink = ink_in(&doc, row);
+        assert!(ink > 20, "{before_text}: {ink}");
+        let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref() == Some("Cell")).unwrap();
+        move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [0.0, -150.0]).unwrap();
+        let doc = reopen(&doc);
+        assert_eq!(ink_in(&doc, below), ink, "{before_text}: the whole text shows below");
+        assert_eq!(ink_in(&doc, row), 0, "{before_text}: and is gone from its row");
+        assert!(ink_in(&doc, [40.0, 690.0, 340.0, 720.0]) > 50, "{before_text}: the heading stays");
+    }
+
+    let shared = format!("q BT /F1 12 Tf 50 650 Td (Stays) Tj ET 40 590 300 20 re W n {text}");
+    let mut doc = text_page(&shared);
+    let stays = [40.0, 640.0, 340.0, 670.0];
+    let ink = ink_in(&doc, stays);
+    let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref() == Some("Cell")).unwrap();
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [0.0, -150.0]).unwrap();
+    assert_eq!(ink_in(&reopen(&doc), stays), ink, "text shown before the clip does not move");
+}
+
 fn close(a: [f64; 4], b: [f64; 4]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
 }
