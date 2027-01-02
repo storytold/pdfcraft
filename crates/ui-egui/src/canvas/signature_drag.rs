@@ -295,6 +295,11 @@ impl SignatureDrag {
         });
     }
 
+    /// Whether `comment` is being moved and its own layer is drawn where it goes (until its page shows it there).
+    pub fn shows_move(&self, comment: (usize, usize)) -> bool {
+        self.moving.as_ref().is_some_and(|((_, page, index), m)| (*page, *index) == comment && m.layer.pixels.is_some())
+    }
+
     /// The page of the comment being moved, whose raster [`Self::prepare_move`] asks about.
     pub fn moving_page(&self) -> Option<usize> {
         self.moving.as_ref().map(|((_, page, _), _)| *page)

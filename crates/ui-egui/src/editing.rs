@@ -94,6 +94,26 @@ fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usi
     }
 }
 
+/// After a note, text box or shape that hands the tool back (`CommentView::tool_done`), back to Select unless `pinned`
+/// keeps the tool. A shape's hand-back is announced: the tool changes away from where the person is looking. It runs
+/// after the selection followed the edit, so it says the new comment is selected only when it is.
+fn hand_back(ctx: &egui::Context, view: &mut crate::DocView, tool: &mut crate::QuickTool, pinned: bool) {
+    if !std::mem::take(&mut view.session.comments.tool_done) || pinned || *tool == crate::QuickTool::Select {
+        return;
+    }
+    let shape = matches!(*tool, crate::QuickTool::Comment(t) if t.one_shape());
+    *tool = crate::QuickTool::Select;
+    if shape {
+        use craft::ui::runtime::access::{Politeness, announce};
+        let said = if view.session.comments.primary().is_some() {
+            tl!("Back to the Select tool. The new comment is selected")
+        } else {
+            tl!("Back to the Select tool")
+        };
+        announce(ctx, said.to_owned(), Politeness::Polite);
+    }
+}
+
 /// Keeps the pages (or comment) the user acted on selected, where they now are. `annots_before`
 /// is the page's annotations before a delete or a paste of comments (empty for other edits);
 /// `across_pages`, for markup on a text selection across pages, the page that selection ends on.
@@ -302,13 +322,7 @@ impl PdfCraftApp {
                 // drop its highlight now, not on the next frame (which only comes with the next input).
                 view.session.picked_image = None;
                 self.wake.wake();
-                if matches!(edit, Edit::AddAnnotation(_)) {
-                    // A released drawing's raster can come now: it will have the annotation.
-                    view.session.comments.drawings_committed();
-                } else {
-                    // Only a new drawing waits on its raster; any other edit may remove or move it.
-                    view.session.comments.settling.clear();
-                }
+                view.session.comments.drawings_after(&edit, info);
                 view.session.signature_drag.committed(&edit, doc.edit_generation());
                 view.session.move_background.committed(&edit, doc.edit_generation());
                 view.session.text_background.committed(&edit);
@@ -357,9 +371,7 @@ impl PdfCraftApp {
                     let page_images = doc.page_images(*page);
                     re_resolve_image_selection(view, *page, &target, ambiguous_before, &page_images);
                 }
-                if std::mem::take(&mut view.session.comments.tool_done) && !self.comment_prefs.pinned {
-                    self.quick_tool = crate::QuickTool::Select;
-                }
+                hand_back(ctx, view, &mut self.quick_tool, self.comment_prefs.pinned);
                 // A commit or a partial reset can change the value displayed by an untouched editor,
                 // including an editor in another pane or a field changed by a calculation.
                 if matches!(edit, Edit::SetFieldValue { .. } | Edit::ResetForm { .. })
@@ -381,8 +393,10 @@ impl PdfCraftApp {
             }
             Err(e) => {
                 if let Some(view) = self.views.get_mut(i) {
-                    // A drawing whose annotation wasn't added must not stay painted.
+                    // A drawing whose annotation wasn't added must not stay painted, nor hand the tool back after
+                    // the next edit that is.
                     view.session.comments.drawings_refused();
+                    view.session.comments.tool_done = false;
                     if matches!(&edit, Edit::EditPageImage { change, .. } if !matches!(change, pdfcraft_engine::ImageEdit::Arrange(_))) {
                         view.session.image_selection = None;
                     }
