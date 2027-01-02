@@ -204,6 +204,24 @@ impl Actions {
         }
     }
 
+    /// `text`, a date typed into the field, written in the pattern the field's dates are typed in: "12/29/2026" in an
+    /// mm/dd/yy field is "12/29/26". `None` when the field takes no dates, `text` isn't one, or the pattern would
+    /// write another day (a year outside the century two digits are read in). An XFA field's text is read as
+    /// [`Self::format_value`] reads it: spelled as the edit pattern writes it, then as an ISO date, and only then loosely.
+    pub fn date_in_format(&self, text: &str) -> Option<String> {
+        let (fmt, split) = match (&self.format, self.edit_pattern()) {
+            (_, Some(edit)) => (edit, XFA_CENTURY_SPLIT),
+            (Format::Date(fmt), None) => (fmt.as_str(), format::CENTURY_SPLIT),
+            _ => return None,
+        };
+        let read = |text: &str| parse_date_split(text, fmt, split);
+        let t = text.trim();
+        let strict = || read(t).filter(|dt| format_date(*dt, fmt).eq_ignore_ascii_case(t)).or_else(|| iso_date(t));
+        let date = self.xfa_date.then(strict).flatten().or_else(|| read(t))?;
+        let written = format_date(date, fmt);
+        (read(&written) == Some(date)).then_some(written)
+    }
+
     fn parse_xfa_time(&self, value: &str, fmt: &str) -> Option<String> {
         let typed = self.edit_time.as_deref().unwrap_or(fmt);
         pdfcraft_model::time_picture::pattern_to_canonical(value, typed).or_else(|| pdfcraft_model::time_picture::pattern_to_canonical(value, fmt))

@@ -455,6 +455,24 @@ fn an_xfa_date_field_splits_a_two_digit_years_century_at_30() {
     assert_eq!(format_value(&Format::Date("mmmm d, yyyy".into()), "10/18/45"), "October 18, 2045", "an ordinary date field");
 }
 
+/// A date rewritten in its field's format is the same date, or it isn't rewritten.
+#[test]
+fn a_typed_date_in_the_fields_format_is_the_same_date() {
+    let date = |fmt: &str| Actions { format: Format::Date(fmt.into()), ..Actions::default() };
+    assert_eq!(date("mm/dd/yy").date_in_format("12/29/2026").as_deref(), Some("12/29/26"));
+    assert_eq!(date("mmddyyyy").date_in_format("12/29/2026").as_deref(), Some("12292026"), "an 8-cell comb");
+    for other in ["12/29/2051", "12/29/202", "12/29/1926"] {
+        assert_eq!(date("mm/dd/yy").date_in_format(other), None, "two digits read as another century than {other}'s");
+    }
+    assert_eq!(date("mm/dd/yy").date_in_format("next Tuesday"), None);
+    // An XFA field reads 30 to 99 as 19xx, Acrobat's formats 50 to 99.
+    let xfa = Actions { xfa_date: true, ..date("mm/dd/yy") };
+    assert_eq!((xfa.date_in_format("12/29/2035"), date("mm/dd/yy").date_in_format("12/29/2035")), (None, Some("12/29/35".into())));
+    // It shows an ISO date as that day, whatever order its own pattern has.
+    let day_first = Actions { xfa_date: true, ..date("yy-dd-mm") };
+    assert_eq!(day_first.date_in_format("2026-10-11").as_deref(), Some("26-11-10"), "11 October");
+}
+
 /// Date, time and mask formats show values in their pattern and refuse what doesn't fit.
 #[test]
 fn dates_times_and_masks() {

@@ -60,6 +60,9 @@ pub struct Focus {
     pub list_open: bool,
     /// Date fields: whether the calendar is open.
     pub calendar_open: bool,
+    /// Date fields that don't scroll: a draft too wide for the box, and the date as the field's format writes it, which
+    /// fits and is committed in its place.
+    pub(crate) narrowed: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -229,6 +232,11 @@ fn editable_combo(f: &FormField) -> bool {
     f.kind == FormFieldKind::Combo && f.has(field_flags::EDIT)
 }
 
+/// Whether the field's format is a date.
+fn takes_dates(f: &FormField) -> bool {
+    matches!(f.actions.format, pdfcraft_engine::form_scripts::Format::Date(_))
+}
+
 /// The text a field's editor starts with: its value, or for a combo box the shown text of the
 /// option it picks (a free value typed into an editable one has no option, and shows as is).
 /// A multiline text value may break its lines with CR or CR LF, as the page appearance reads
@@ -326,7 +334,8 @@ pub(crate) fn open_focus(f: &FormField, widget: usize) -> Focus {
         picked: f.value.clone(),
         selection: TextSelection::caret_at(0),
         list_open: f.kind == FormFieldKind::Combo,
-        calendar_open: matches!(f.actions.format, pdfcraft_engine::form_scripts::Format::Date(_)),
+        calendar_open: takes_dates(f),
+        narrowed: None,
     }
 }
 
@@ -750,10 +759,11 @@ pub(crate) fn draft_edit(focus: &Focus, form: &[FormField]) -> Option<Edit> {
     if f.read_only() || f.widgets.get(focus.widget).is_some_and(|widget| widget.read_only) {
         return None;
     }
+    let typed = focus.narrowed.as_ref().filter(|(draft, _)| *draft == focus.text).map_or(&focus.text, |(_, date)| date);
     let value = match f.kind {
         // Against the text the editor opened with, so opening and leaving a field whose line
         // breaks the editor normalised writes nothing.
-        FormFieldKind::Text if !is_draft_text(f, &focus.text) => FieldValue::Text(focus.text.clone()),
+        FormFieldKind::Text if !is_draft_text(f, &focus.text) && !is_draft_text(f, typed) => FieldValue::Text(typed.clone()),
         // Typed into an editable combo box: a shown text picks its option, anything else is the
         // value itself (the engine maps it, and refuses free text when Edit is clear).
         FormFieldKind::Combo if editable_combo(f) && focus.text != draft_text(f) && f.value.first() != Some(&focus.text) => {
@@ -1087,6 +1097,7 @@ mod tests {
             selection: TextSelection::caret_at(0),
             list_open: false,
             calendar_open: false,
+            narrowed: None,
         }
     }
 
