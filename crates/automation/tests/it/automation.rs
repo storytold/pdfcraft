@@ -10615,6 +10615,20 @@ fn optimizing_through_tools() {
         a.call("doc_optimize", &json!({ "doc": doc, "path": "x.pdf", "color": { "compression": "gif" } })),
         Err(ToolError::InvalidArgs(_))
     ));
+    // A quality on its own is used; settings that can't be read are refused, not skipped.
+    let mut size = |color: Value| {
+        let r = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "quality.pdf", "color": color }));
+        r["image_bytes_after"].as_u64().unwrap()
+    };
+    let (low, high) = (size(json!({ "quality": 20 })), size(json!({ "quality": 90, "compression": null })));
+    assert!(low < high, "{low} {high}");
+    for bad in [json!("zip"), json!({ "qualty": 90 }), json!({ "quality": "90" }), json!({ "ppi": "300" }), json!({ "downsample": "no" })] {
+        for key in ["color", "gray"] {
+            let refused = a.call("doc_optimize", &json!({ "doc": doc, "path": "x.pdf", key: bad }));
+            assert!(matches!(&refused, Err(ToolError::InvalidArgs(m)) if m.starts_with(key)), "{key} {bad}");
+        }
+    }
+    assert!(!dir.join("x.pdf").exists());
     assert!(matches!(a.call("doc_optimize", &json!({ "doc": doc, "path": "x.pdf", "discard": ["everything"] })), Err(ToolError::InvalidArgs(_))));
 }
 

@@ -520,6 +520,7 @@ impl Automation {
 
     pub(crate) fn doc_optimize(&mut self, a: &Args) -> Result<Value> {
         use pdfcraft_engine::optimize::{Compatibility, Compression, FlatePredictor, ImageSettings, MonoCompression, Preset};
+        const IMAGE_KEYS: [&str; 5] = ["downsample", "ppi", "above_ppi", "compression", "quality"];
         const MONO_KEYS: [&str; 4] = ["downsample", "ppi", "above_ppi", "compression"];
         let id = self.doc(a)?.id;
         let before = self.doc(a)?.bytes.len();
@@ -534,26 +535,41 @@ impl Automation {
         }
         let images = |key: &str, base: ImageSettings| -> Result<ImageSettings> {
             let Some(v) = a.get(key) else { return Ok(base) };
-            let mut s = base;
-            if let Some(d) = v.get("downsample").and_then(Value::as_bool) {
-                s.downsample = d;
+            let wrong = |what: String| ToolError::InvalidArgs(format!("{key} {what}"));
+            let given = v
+                .as_object()
+                .ok_or_else(|| wrong("must be an object: { downsample, ppi, above_ppi, compression: jpeg|zip|retain, quality }".into()))?;
+            // A misspelled key would otherwise leave the preset's setting in place unnoticed.
+            if let Some(k) = given.keys().find(|k| !IMAGE_KEYS.contains(&k.as_str())) {
+                return Err(wrong(format!("has an unknown key {k:?} ({})", IMAGE_KEYS.join(", "))));
             }
-            if let Some(p) = v.get("ppi").and_then(Value::as_f64) {
+            let given = |k: &str| given.get(k).filter(|v| !v.is_null());
+            let number = |k: &str| given(k).map(|v| v.as_f64().ok_or_else(|| wrong(format!("{k} must be a number, not {v}")))).transpose();
+            let mut s = base;
+            if let Some(d) = given("downsample") {
+                s.downsample = d.as_bool().ok_or_else(|| wrong(format!("downsample must be true or false, not {d}")))?;
+            }
+            if let Some(p) = number("ppi")? {
                 s.target_ppi = p.clamp(9.0, 2400.0);
             }
-            if let Some(p) = v.get("above_ppi").and_then(Value::as_f64) {
+            if let Some(p) = number("above_ppi")? {
                 s.above_ppi = p.clamp(9.0, 2400.0);
             }
             s.above_ppi = s.above_ppi.max(s.target_ppi);
-            if let Some(c) = v.get("compression").and_then(Value::as_str) {
-                let q = v.get("quality").and_then(Value::as_u64).unwrap_or(60).clamp(1, 100) as u8;
-                s.compression = match c {
-                    "jpeg" => Compression::Jpeg(q),
-                    "zip" | "flate" => Compression::Flate,
-                    "retain" => Compression::Retain,
-                    other => return Err(ToolError::InvalidArgs(format!("unknown compression {other:?} (jpeg, zip, retain)"))),
-                };
-            }
+            let quality = number("quality")?.map(|q| q.round().clamp(1.0, 100.0) as u8);
+            let preset_quality = if let Compression::Jpeg(q) = base.compression { q } else { 60 };
+            let jpeg = Compression::Jpeg(quality.unwrap_or(preset_quality));
+            s.compression = match given("compression") {
+                None if quality.is_none() => base.compression,
+                // The presets write JPEG, so a quality on its own is that JPEG's.
+                None => jpeg,
+                Some(c) => match c.as_str() {
+                    Some("jpeg") => jpeg,
+                    Some("zip" | "flate") => Compression::Flate,
+                    Some("retain") => Compression::Retain,
+                    _ => return Err(wrong(format!("has an unknown compression {c} (jpeg, zip, retain)"))),
+                },
+            };
             Ok(s)
         };
         settings.color = images("color", settings.color)?;
