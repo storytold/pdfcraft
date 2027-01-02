@@ -34,7 +34,7 @@ mod prune;
 use layers::strip_hidden_layers;
 use prune::{clip_out, extgstate_font, prune_form_resources};
 pub(crate) use prune::{
-    prune, prune_patterns, prune_properties, reference_chain, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn, with_aliases,
+    doomed_leak_guard, prune, prune_patterns, prune_properties, reference_chain, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn, with_aliases,
 };
 
 /// How deep this pass follows form XObjects. A form past it is removed rather than walked, which

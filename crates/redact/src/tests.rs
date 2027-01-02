@@ -7393,6 +7393,63 @@ fn non_device_jpeg_colorspaces_are_removed_whole() {
     }
 }
 
+/// A JPEG-2000 (JPX) scan can't be decoded for a pixel-level clear, so a mark over it removes it
+/// whole — like every other non-decodable codec — and the removed bytes must not survive the full
+/// rewrite redaction forces (#389).
+#[test]
+fn a_jpx_scan_is_removed_whole_and_does_not_survive_a_full_rewrite() {
+    // 18 unique bytes: a plausible JPX codestream body that no codec here can decode.
+    let secret = b"JPXCODESTREAM0000000";
+    let img = stream(
+        "/Type /XObject /Subtype /Image /Width 18 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JPXDecode",
+        secret,
+    );
+    let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![img]);
+    mark(&mut doc, 0, &[[0.0, 0.0, 300.0, 300.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{report:?}");
+    assert!(!content(&doc, 0).contains("/Im Do"), "the JPX image's draw stayed in the content");
+
+    // The full rewrite redaction performs must not carry the removed scan's bytes forward (#389).
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(
+        !bytes.windows(secret.len()).any(|w| w == secret),
+        "the JPX scan's bytes survived the full rewrite"
+    );
+}
+
+/// #9795: a removed image stays reachable through a private reference the unlink steps do not
+/// follow -- here a key on the catalog, the kind a document can carry for any reason (a /VPriv,
+/// a /PieceInfo, a shared dictionary). `unlink_doomed` cleans the page's resources and forms, so
+/// a full save would still write the redacted image: the redaction is refused rather than emitted
+/// with the bytes still in the file and success reported.
+#[test]
+fn a_redacted_image_a_private_reference_keeps_reachable_is_refused() {
+    let secret = b"PRIVATE_REF_IMAGE_SECRET";
+    let img = stream(
+        "/Type /XObject /Subtype /Image /Width 22 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
+        secret,
+    );
+    let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![img]);
+    // A private reference the redaction does not follow: the catalog names the image.
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| d.set(b"Keep", Object::Ref(ObjRef::new(7, 0)))).unwrap();
+    mark(&mut doc, 0, &[[0.0, 0.0, 300.0, 300.0]], "");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = apply(&mut doc, None);
+    assert!(
+        matches!(&result, Err(RedactError::Refused(reason)) if reason.contains("still reachable")),
+        "a private reference kept the redacted image reachable: {result:?}"
+    );
+    // The refusal names the leak: which object still holds the redacted image.
+    assert!(
+        matches!(&result, Err(RedactError::Refused(reason)) if reason.contains("held by object")),
+        "the referrer object is named: {result:?}"
+    );
+    // apply refused, so the caller's document is exactly as it was: image and its private reference intact.
+    assert_eq!(before, write_full(&doc, &SaveOptions::default()).unwrap());
+}
+
 #[test]
 fn replacement_text_and_property_resources_do_not_survive_redaction() {
     let mut doc = one_page(
