@@ -568,6 +568,8 @@ pub struct BreakMode {
     /// `targetType="contentArea"`: to the next (or the named) content area, which on a page with
     /// several is the next column, rather than to a new page.
     pub content_area: bool,
+    /// For pageEven and pageOdd, whether the destination page must be even.
+    pub even_page: Option<bool>,
     /// `startNew="1"`: a new page or content area even when the current one is empty or already
     /// the target.
     pub start_new: bool,

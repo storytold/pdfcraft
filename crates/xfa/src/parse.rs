@@ -1089,7 +1089,7 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
     }
     let column_widths: Vec<f64> =
         n.attribute("columnWidths").map(|s| s.split_whitespace().filter_map(measure).map(|w| w.max(0.0)).take(256).collect()).unwrap_or_default();
-    let is_page_target = |t: Option<&str>| t.is_none_or(|v| v == "pageArea" || v == "contentArea");
+    let is_break = |v: &str| matches!(v, "pageArea" | "contentArea" | "pageEven" | "pageOdd");
     // A break to a page or content area. With no targetType, the default is `auto`: "layout
     // continues using the current layout container" (XFA 3.3 p. 638), so no break.
     let non_empty = |s: Option<&str>| s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
@@ -1098,7 +1098,7 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
     let mut break_el = |name: &'static str| {
         children(n, name).find(|b| {
             let targeted = match b.attribute("targetType") {
-                Some(t) => t == "pageArea" || t == "contentArea",
+                Some(t) => is_break(t),
                 None => non_empty(b.attribute("target")).is_some(),
             };
             targeted && break_applies(*b, warnings)
@@ -1109,16 +1109,27 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
     let break_target = |element: Option<XmlNode>, break_attr: &str, target_attr: &str| -> Option<String> {
         match element {
             Some(b) => non_empty(b.attribute("target")),
-            None => child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))),
+            None => child(n, "break").filter(|b| b.attribute(break_attr).is_none_or(is_break)).and_then(|b| non_empty(b.attribute(target_attr))),
         }
     };
     // How the break element the flags above read moves on.
     let break_mode = |element: Option<XmlNode>, legacy: &str| -> BreakMode {
-        let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
-        match element {
-            Some(b) => BreakMode { content_area: b.attribute("targetType") == Some("contentArea"), start_new: start_new(b) },
-            None => child(n, "break")
-                .map_or_else(BreakMode::default, |b| BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b) }),
+        let (b, attr) = match element {
+            Some(b) => (b, "targetType"),
+            None => {
+                let Some(b) = child(n, "break") else { return BreakMode::default() };
+                (b, legacy)
+            }
+        };
+        let target = b.attribute(attr);
+        BreakMode {
+            content_area: target == Some("contentArea"),
+            even_page: match target {
+                Some("pageEven") => Some(true),
+                Some("pageOdd") => Some(false),
+                _ => None,
+            },
+            start_new: b.attribute("startNew").map(str::trim) == Some("1"),
         }
     };
     let break_before_target = break_target(before, "before", "beforeTarget");
@@ -1135,10 +1146,10 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         occur: parse_occur(child(n, "occur")),
         break_before_page: before.is_some()
             || break_before_target.is_some()
-            || child(n, "break").is_some_and(|b| b.attribute("before").is_some_and(|v| v == "pageArea" || v == "contentArea")),
+            || child(n, "break").is_some_and(|b| b.attribute("before").is_some_and(is_break)),
         break_after_page: after.is_some()
             || break_after_target.is_some()
-            || child(n, "break").is_some_and(|b| b.attribute("after").is_some_and(|v| v == "pageArea" || v == "contentArea")),
+            || child(n, "break").is_some_and(|b| b.attribute("after").is_some_and(is_break)),
         break_before_target,
         break_after_target,
         overflow_target,

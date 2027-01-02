@@ -30,6 +30,17 @@ impl Layouter<'_> {
     /// too (p. 362). A target the flow is already in is kept unless `startNew` is set. `after`: a
     /// `breakAfter`, which leaves what was just laid out behind whether or not it placed anything.
     fn apply_break(&mut self, target: Option<&str>, mode: BreakMode, after: bool) -> Result<(), XfaError> {
+        if let Some(even) = mode.even_page {
+            if after || mode.start_new || self.page_has_flow() {
+                self.break_frames(0.0, true)?;
+            }
+            // With one-based page numbers at most one intervening page is needed.
+            // Keep its master background, but place no flow on it (XFA 3.3 p. 270).
+            if self.pages.len().is_multiple_of(2) != even {
+                self.break_frames(0.0, true)?;
+            }
+            return Ok(());
+        }
         if mode.content_area {
             return self.break_to_content(target, mode.start_new, after);
         }
