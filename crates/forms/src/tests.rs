@@ -2682,6 +2682,46 @@ fn a_sum_and_a_notation_are_written_as_their_af_calls() {
     }
 }
 
+#[test]
+fn rejecting_a_custom_keystroke_replacement_discards_its_other_field_changes() {
+    struct Replace;
+    impl Scripts for Replace {
+        fn run(&mut self, _: FieldEvent, _: &str, _: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
+            let other = FieldChange { name: "other".into(), value: Some(vec!["changed".into()]), ..Default::default() };
+            ScriptResult { rc: true, value: value.trim_end_matches(" kg").into(), value_set: true, changes: vec![other], message: None }
+        }
+    }
+    let mut doc = one_page();
+    for (name, y) in [("weight", 100.0), ("other", 150.0)] {
+        add_field(&mut doc, 0, [10.0, y, 100.0, y + 20.0], &NewField::Text { multiline: false }, Some(name)).unwrap();
+    }
+    set_field_script(&mut doc, "weight", "format", Some(r#"AFNumber_Format(2, 0, 0, 0, "", true);"#)).unwrap();
+    set_field_script(&mut doc, "weight", "keystroke", Some("custom()")).unwrap();
+    set_field_script(&mut doc, "weight", "validate", Some("AFRange_Validate(false, 0, true, 100);")).unwrap();
+    let set = |doc: &mut Document, v: &str| set_value_with(doc, "weight", &FieldValue::Text(v.into()), &mut Replace);
+    assert!(matches!(set(&mut doc, "500 kg"), Err(FormError::Rejected(_))));
+    assert!(field(&fields(&doc), "other").value.is_empty());
+    set(&mut doc, "12 kg").unwrap();
+    assert_eq!(field(&fields(&doc), "other").value, ["changed"]);
+}
+
+#[test]
+fn a_mixed_xfa_keystroke_keeps_the_edit_pattern() {
+    let doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+        "<< /Fields [5 0 R] >>".into(),
+        r#"<< /Type /Annot /Subtype /Widget /FT /Tx /T (due) /PCXfaDate true /Rect [50 600 125 660] /P 3 0 R
+           /AA << /F << /JS (AFDate_FormatEx("mm/dd/yyyy");) >> /K << /JS (AFDate_KeystrokeEx("yyyy-mm-dd"); custom();) >> >> >>"#
+            .into(),
+    ]);
+    let all = fields(&doc);
+    let actions = &field(&all, "due").actions;
+    assert_eq!(actions.edit_date.as_deref(), Some("yyyy-mm-dd"));
+    assert!(actions.scripts.keystroke.as_deref().is_some_and(|s| s.contains("custom()")));
+}
+
 /// An unsupported first AF call keeps the entire script and reaches the caller's interpreter.
 #[test]
 fn unsupported_first_validation_call_preserves_custom_script_dispatch() {
