@@ -7369,6 +7369,12 @@ fn jpeg_colorspaces_that_are_not_gray_or_rgb_are_removed_whole() {
         jpeg: &'a [u8],
         extra: Option<Vec<u8>>,
     }
+    // A profile with these bytes of its header changed.
+    let damaged_profile = |at: usize, bytes: &[u8]| {
+        let mut profile = icc_profile(b"RGB ");
+        profile[at..at + bytes.len()].copy_from_slice(bytes);
+        Some(stream("/N 3 /Alternate [/Lab << /WhitePoint [0.9505 1 1.089] >>]", profile))
+    };
     let cases = [
         Case { color_space: "[/Indexed /DeviceRGB 0 <ff0000>]", jpeg: &gray_jpeg, extra: None },
         Case { color_space: "[/Lab << /WhitePoint [0.9505 1 1.089] >>]", jpeg: &rgb_jpeg, extra: None },
@@ -7377,6 +7383,10 @@ fn jpeg_colorspaces_that_are_not_gray_or_rgb_are_removed_whole() {
         Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3 /Filter /FlateDecode", icc_profile(b"RGB "))) },
         Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3 /F (other.icc)", icc_profile(b"RGB "))) },
         Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3", icc_profile(b"GRAY"))) },
+        // A reader may not take a profile without its signature, or of another size than it says.
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: damaged_profile(36, b"none") },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: damaged_profile(0, &127_u32.to_be_bytes()) },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: damaged_profile(0, &129_u32.to_be_bytes()) },
         Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3", icc_profile(b"Lab "))) },
         Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3 /Alternate /DeviceGray", icc_profile(b"RGB "))) },
         Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 1", icc_profile(b"GRAY"))) },

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use pdfcraft_cos::{Dict, Document, ImageBudget, ObjRef, Object, PdfString, Stream};
 
 use crate::globals::followed;
-use crate::image::{plain_value, space_components};
+use crate::image::{icc_profile_size, plain_value, space_components};
 
 /// The entries that define an ICC profile, a calibrated or Lab space and a function, but for those that
 /// name other parts.
@@ -44,11 +44,7 @@ impl Role {
     /// What of `data` is of this kind: a reader has no use for what follows. `None` when it is of another.
     fn own_data(self, mut data: Vec<u8>) -> Option<Vec<u8>> {
         let size = match self {
-            Self::Profile => {
-                // The size and the signature in the header (ICC.1:2022 §7.2.2 and §7.2.9).
-                let size = usize::try_from(u32::from_be_bytes(*data.first_chunk()?)).ok()?;
-                (data.get(36..40)? == b"acsp" && size >= 128).then_some(size)?
-            }
+            Self::Profile => icc_profile_size(&data)?,
             Self::Samples(size) | Self::Lookup(size) => size,
             Self::Calculator => return procedure(&data),
         };
@@ -67,21 +63,20 @@ pub(crate) struct Cleaned {
 }
 
 /// Cleans the `/ColorSpace` and `/OC` of a cleared copy's `dict`, as copied from the original. `None` when
-/// the colour space can't be read, so the image can't be drawn in it.
+/// one of them can't be, so the image can't be drawn in the same colours or shown with the same layers.
 pub(crate) fn clean(doc: &mut Document, dict: &mut Dict, run: &mut Cleaned, images: &mut ImageBudget) -> Option<()> {
     let mut parts = Parts { doc, run, images, room: MAX_VALUES };
     if let Some(space) = dict.remove(b"ColorSpace") {
         dict.set(b"ColorSpace".to_vec(), parts.space(&space, 0)?);
     }
     parts.room = MAX_VALUES;
-    if let Some(layer) = dict.remove(b"OC").map(|oc| parts.layer(&oc)).filter(|oc| *oc != Object::Null) {
-        dict.set(b"OC".to_vec(), layer);
+    if let Some(layer) = dict.remove(b"OC") {
+        dict.set(b"OC".to_vec(), parts.layer(&layer)?);
     }
     Some(())
 }
 
-/// Every method gives the clean form of the value it is named for. For one of another kind, those of a
-/// colour space give `None`, and those of a layer null.
+/// Every method gives the clean form of the value it is named for, `None` for one of another kind.
 struct Parts<'a> {
     doc: &'a mut Document,
     run: &'a mut Cleaned,
@@ -92,11 +87,11 @@ struct Parts<'a> {
 
 impl Parts<'_> {
     /// Takes `n` values out of the room, and as many steps out of the run's image allowance: `false` when
-    /// there is no more, or at a `depth` too great.
+    /// there is no more, or at a `depth` too great. The run is refused when its allowance is spent.
     fn enter(&mut self, n: usize, depth: usize) -> bool {
         let left = self.room.checked_sub(n);
         self.room = left.unwrap_or(0);
-        left.is_some() && depth <= MAX_DEPTH && self.images.spend(n as u64)
+        left.is_some() && depth <= MAX_DEPTH && self.images.pay_pixels(n as u64)
     }
 
     /// Takes the values of `o` out of the room before any of them is read: the items of an array, or one.
@@ -263,62 +258,60 @@ impl Parts<'_> {
     }
 
     /// An array of groups.
-    fn groups(&mut self, o: &Object, a: &[Object]) -> Object {
-        if !self.enter_all(o, 0) {
-            return Object::Null;
-        }
-        let clean = Object::Array(a.iter().map(|o| self.group(o)).collect());
-        self.shared(o, clean)
+    fn groups(&mut self, o: &Object, a: &[Object]) -> Option<Object> {
+        self.enter_all(o, 0).then_some(())?;
+        let clean: Option<Vec<Object>> = a.iter().map(|o| self.group(o)).collect();
+        Some(self.shared(o, Object::Array(clean?)))
     }
 
     /// An image's `/OC`: a group, or a membership dictionary (ISO 32000-2 §8.11.2.2).
-    fn layer(&mut self, o: &Object) -> Object {
+    fn layer(&mut self, o: &Object) -> Option<Object> {
         let at = followed(self.doc, o);
         let membership = at.as_dict().filter(|d| d.contains(b"OCGs") || d.contains(b"VE"));
         let Some(dict) = membership.filter(|_| !self.listed(o)) else { return self.group(o) };
-        if !self.enter(dict.iter().count(), 0) {
-            return Object::Null;
-        }
+        self.enter(dict.iter().count(), 0).then_some(())?;
         let mut clean = Dict::new();
         for (key, value) in dict.iter() {
             let value = match key.as_slice() {
-                b"Type" | b"P" => self.names(value).unwrap_or(Object::Null),
+                b"Type" | b"P" => self.names(value)?,
                 b"OCGs" => match followed(self.doc, value).as_array() {
-                    Some(groups) => self.groups(value, groups),
-                    None => self.group(value),
+                    Some(groups) => self.groups(value, groups)?,
+                    None => self.group(value)?,
                 },
-                b"VE" => self.expression(value, 0),
+                b"VE" => self.expression(value, 0)?,
                 _ => continue,
             };
-            if value != Object::Null {
-                clean.set(key.clone(), value);
-            }
+            clean.set(key.clone(), value);
         }
-        self.shared(o, Object::Dict(clean))
+        Some(self.shared(o, Object::Dict(clean)))
     }
 
     /// A visibility expression: an operator and its operands, or a group.
-    fn expression(&mut self, o: &Object, depth: usize) -> Object {
+    fn expression(&mut self, o: &Object, depth: usize) -> Option<Object> {
         let at = followed(self.doc, o);
         let Object::Array(a) = &*at else { return self.group(o) };
-        let Some(operator @ Object::Name(_)) = a.first().filter(|_| self.enter_all(o, depth)) else { return Object::Null };
-        let operands = a.iter().skip(1).map(|o| self.expression(o, depth + 1));
-        let clean = Object::Array(std::iter::once(operator.clone()).chain(operands).collect());
-        self.shared(o, clean)
+        self.enter_all(o, depth).then_some(())?;
+        let (operator @ Object::Name(_), operands) = a.split_first()? else { return None };
+        let operands = operands.iter().map(|o| self.expression(o, depth + 1));
+        let clean: Option<Vec<Object>> = std::iter::once(Some(operator.clone())).chain(operands).collect();
+        Some(self.shared(o, Object::Array(clean?)))
     }
 
     /// A group, which is known by its reference, so it can't be copied: one the catalog lists, and so
-    /// keeps in the file whatever the image does, or one that holds nothing but its name.
-    fn group(&mut self, o: &Object) -> Object {
+    /// keeps in the file whatever the image does, or one that holds nothing but its name. Null stays.
+    fn group(&mut self, o: &Object) -> Option<Object> {
         let at = followed(self.doc, o);
-        let Some(dict) = at.as_dict() else { return Object::Null };
+        if *at == Object::Null {
+            return Some(o.clone());
+        }
+        let dict = at.as_dict()?;
         let keeps = self.listed(o)
             || dict.iter().all(|(key, value)| match key.as_slice() {
                 b"Type" | b"Intent" => value.as_ref().is_none() && self.names(value).is_some(),
                 b"Name" => matches!(value, Object::String(..)),
                 _ => false,
             });
-        if keeps { o.clone() } else { Object::Null }
+        keeps.then(|| o.clone())
     }
 
     /// Whether `o` refers to a group in the catalog's `/OCProperties`.

@@ -236,8 +236,16 @@ fn icc_components(doc: &Document, budget: &mut ImageBudget, icc: &Stream) -> Opt
         return None;
     }
     let profile = budget.decode(doc, icc, MAX_ICC_PROFILE).ok()?;
+    let whole = icc_profile_size(&profile)? <= profile.len();
     // The header's data colour space (ICC.1:2022 §7.2.8).
-    (profile.get(16..20)? == signature).then_some(ncomp)
+    (whole && profile.get(16..20)? == signature).then_some(ncomp)
+}
+
+/// The size an ICC profile gives in its header (ICC.1:2022 §7.2.2). `None` for `data` that isn't a
+/// profile, by its signature (§7.2.9) or a size below the header's.
+pub(crate) fn icc_profile_size(data: &[u8]) -> Option<usize> {
+    let size = usize::try_from(u32::from_be_bytes(*data.first_chunk()?)).ok()?;
+    (data.get(36..40)? == b"acsp" && size >= 128).then_some(size)
 }
 
 /// The JPEG in DCT image `s`, taken out of the filters before the codec within `max` bytes and

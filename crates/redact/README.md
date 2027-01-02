@@ -70,14 +70,16 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   or `/Mask` data, and images whose data decodes to more than three times their declared raster
   and a byte per row, plus 4 KiB (ASCIIHex text broken into lines under Flate is a little over
   twice; for a fax image's code, about a byte per pixel), are removed whole;
-  a cleared copy keeps only the entries that say how the image is drawn (size, colour space, `/Decode`,
-  `/Interpolate`, `/Intent`, `/OC`, `/StructParent`), so nothing `/Alternates`, `/PieceInfo`, `/AF`, `/OPI`, `/Metadata`
+  a cleared copy keeps only the entries that say how the image is drawn (size, colour space,
+  `/BitsPerComponent`, `/ImageMask`, `/Decode`, `/Interpolate`, their inline names `/D` and `/I`, `/Intent`,
+  `/OC`, `/StructParent`), so nothing `/Alternates`, `/PieceInfo`, `/AF`, `/OPI`, `/Metadata`
   or a producer's own entry leads to survives through it, and the same goes for the ICC profile,
   calibrated space, lookup table or tint function of its colour space and for its `/OC` membership
   dictionary. Their streams are copied with only the data of their own kind, and images that shared
   a profile share its copy. A profile that can't be used gives way to its
   `/Alternate` or the device space of `/N`, as in a reader, and an image whose lookup table or tint
-  function can't be read, or is an image, is removed whole;
+  function can't be read, or is an image, is removed whole. So is one whose layer can't be kept: a group
+  the catalog doesn't list, with more than `/Type`, `/Intent` and `/Name`, alone or in a membership dictionary;
   A run that would decode more of its images than one redaction may (`pdfcraft_cos::ImageBudget`,
   filters, decoders and pixels alike) is refused
   and changes nothing: such an image can't be cleared, and removing it whole would take what no mark

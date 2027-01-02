@@ -135,9 +135,6 @@ fn a_cleared_image_keeps_no_entry_that_leads_to_the_original() {
         "/StructParent 9 0 R",
         "/OC 9 0 R",
         "/OC << /Type /OCMD /OCGs 11 0 R /Original 9 0 R >>",
-        "/OC << /Type /OCMD /OCGs [11 0 R << /Type /OCG /Original 9 0 R >>] >>",
-        "/OC << /Type /OCMD /VE [/Not 11 0 R << /Original 9 0 R >>] >>",
-        "/OC << /Type /OCG /Name (Scan) /Original 9 0 R >>",
         "/D 9 0 R",
         "/Decode [0 1 9 0 R]",
     ] {
@@ -209,6 +206,73 @@ fn a_cleared_image_stays_in_the_layer_the_catalog_lists() {
         doc.update_dict(ObjRef::new(1, 0), |catalog| catalog.set(b"OCProperties".to_vec(), Object::Dict(listed))).unwrap();
         apply(&mut doc, None).unwrap();
         assert_eq!(named_stream(&doc, 0, b"PCRedacted1").unwrap().dict.get(b"OC"), Some(&Object::Ref(ObjRef::new(9, 0))), "{kind}");
+    }
+}
+
+/// A group the catalog doesn't list can't be kept with what else it holds, nor left out without changing
+/// where the picture shows: the image is removed whole, and nothing of it stays in the file.
+#[test]
+fn an_image_in_a_layer_that_cannot_be_kept_is_removed_whole() {
+    let picture = stream("", THUMB.as_bytes());
+    let plain = b"<< /Type /OCG /Name (Scan) >>".to_vec();
+    let usage = b"<< /Type /OCG /Name (Scan) /Usage << /Print << /PrintState /OFF >> >> >>".to_vec();
+    let original = b"<< /Type /OCG /Name (Scan) /Original 9 0 R >>".to_vec();
+    for layer in [
+        "11 0 R",
+        "12 0 R",
+        "<< /Type /OCG /Name (Scan) /Original 9 0 R >>",
+        "<< /Type /OCMD /OCGs 11 0 R /P /AllOff >>",
+        "<< /Type /OCMD /OCGs [10 0 R 11 0 R] /P /AllOff >>",
+        "<< /Type /OCMD /OCGs [10 0 R << /Type /OCG /Original 9 0 R >>] >>",
+        "<< /Type /OCMD /OCGs 10 0 R /P 9 0 R >>",
+        "<< /Type /OCMD /VE [/Or 10 0 R [/Not 11 0 R]] >>",
+        "<< /Type /OCMD /VE [/Not 10 0 R << /Original 9 0 R >>] >>",
+    ] {
+        let extra = [picture.clone(), plain.clone(), usage.clone(), original.clone()];
+        for (kind, mut doc) in marked_images(&format!("/OC {layer}"), &extra) {
+            let report = apply(&mut doc, None).unwrap();
+            assert_eq!((report.images_cleared, report.images_removed_whole), (0, 1), "{kind} {layer}: {report:?}");
+            assert!(!content(&doc, 0).contains(" Do"), "{kind} {layer}");
+            let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+            assert!(!saved.windows(THUMB.len()).any(|w| w == THUMB.as_bytes()), "{kind} {layer}: the picture is still in the file");
+        }
+    }
+}
+
+/// A group that is null, or a reference to no object, leads nowhere: the copy keeps it as it is.
+#[test]
+fn a_cleared_image_keeps_a_layer_that_names_no_group() {
+    for groups in ["null", "99 0 R"] {
+        for (kind, mut doc) in marked_images(
+            &format!("/OC << /Type /OCMD /OCGs [9 0 R {groups}] /VE [/Or 9 0 R {groups}] >>"),
+            &[b"<< /Type /OCG /Name (Scan) >>".to_vec()],
+        ) {
+            let layer = named_stream(&doc, 0, b"Im0").unwrap().dict.get(b"OC").cloned();
+            assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1, "{kind} {groups}");
+            assert_eq!(named_stream(&doc, 0, b"PCRedacted1").unwrap().dict.get(b"OC"), layer.as_ref(), "{kind} {groups}");
+        }
+    }
+}
+
+/// The colour space and the layer of a copy are paid for like its samples: the least allowance a run gets
+/// through with clears the image and keeps its layer, and any smaller one refuses the run.
+#[test]
+fn an_image_whose_parts_are_past_the_runs_allowance_stops_the_run() {
+    let layer = b"<< /Type /OCMD /OCGs [10 0 R 10 0 R] /P /AllOff >>".to_vec();
+    let group = b"<< /Type /OCG /Name (Scan) >>".to_vec();
+    for entries in ["", "/OC 9 0 R"] {
+        for (kind, doc) in marked_images(entries, &[layer.clone(), group.clone()]) {
+            let run = |work| {
+                let mut doc = doc.clone();
+                let report = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(work));
+                (report, named_stream(&doc, 0, b"PCRedacted1"))
+            };
+            let too_little = (0..17).rev().fold(0, |work, bit| if run(work + (1 << bit)).0.is_ok() { work } else { work + (1 << bit) });
+            let (report, copy) = run(too_little + 1);
+            assert_eq!(report.unwrap().images_cleared, 1, "{kind} {entries}");
+            assert_eq!(copy.unwrap().dict.contains(b"OC"), !entries.is_empty(), "{kind} {entries}");
+            assert!(matches!(run(0).0, Err(crate::RedactError::ImagesPastAllowance)), "{kind} {entries}");
+        }
     }
 }
 
@@ -337,9 +401,9 @@ fn cleared_images_go_on_sharing_a_profile() {
     }
 }
 
-/// Parts that name themselves, over and over, end: the picture is still cleared.
+/// Parts that name themselves, over and over, end: the picture is still cleared, unless its layer does.
 #[test]
-fn a_cleared_images_colour_space_that_names_itself_ends() {
+fn a_cleared_images_colour_space_or_layer_that_names_itself_ends() {
     let again = "8 0 R ".repeat(9);
     for (space, part) in [
         ("[/ICCBased 8 0 R]", stream("/N 3 /Alternate [/ICCBased 8 0 R] /OriginalImage 7 0 R", icc_profile(b"RGB "))),
@@ -347,16 +411,14 @@ fn a_cleared_images_colour_space_that_names_itself_ends() {
         ("[/Lab 8 0 R]", format!("<< /Functions [{again}] /OriginalImage 7 0 R >>").into_bytes()),
         ("[/Lab 8 0 R]", stream(&format!("/Functions [{again}]"), "")),
     ] {
-        let image = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace {space} /OC 9 0 R");
-        let layer = format!("<< /Type /OCMD /OCGs [{again}] /VE 10 0 R >>").into_bytes();
-        let expression = format!("[/Or {}]", "10 0 R ".repeat(9)).into_bytes();
-        let mut doc = one_page(
-            b"q 300 0 0 300 0 0 cm /Im0 Do Q",
-            "/XObject << /Im0 7 0 R >>",
-            vec![stream(&image, [200; 3 * 16 * 16]), part, layer, expression],
-        );
-        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
-        assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1, "{space}");
+        for (layer, cleared) in [("", 1), ("/OC << /Type /OCMD /VE 9 0 R >>", 0)] {
+            let image = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace {space} {layer}");
+            let expression = format!("[/Or {}]", "9 0 R ".repeat(9)).into_bytes();
+            let objects = vec![stream(&image, [200; 3 * 16 * 16]), part.clone(), expression];
+            let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", objects);
+            mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+            assert_eq!(apply(&mut doc, None).unwrap().images_cleared, cleared, "{space} {layer}");
+        }
     }
 }
 
@@ -464,9 +526,9 @@ fn a_colour_space_past_the_limit_does_not_spoil_a_shared_part() {
 }
 
 /// A layer that names a group of many intents, or an expression of many operands, over and over is neither
-/// read to its end nor copied that large.
+/// read to its end nor copied that large: it takes its image with it.
 #[test]
-fn a_cleared_images_layer_past_the_limit_is_not_kept() {
+fn a_layer_past_the_limit_takes_its_image_with_it() {
     let intents = |times| format!("<< /Type /OCG /Name (Scan) /Intent [{}] >>", "/View ".repeat(times));
     let operands = |operand: &str, times| format!("[/Or {}]", operand.repeat(times));
     let layers = [
@@ -483,11 +545,10 @@ fn a_cleared_images_layer_past_the_limit_is_not_kept() {
         let objects = vec![stream(image, [200; 16 * 16]), layer, part.into_bytes(), group];
         let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", objects);
         mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
-        assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1, "{names} {times}");
-        let layer = named_stream(&doc, 0, b"PCRedacted1").unwrap().dict.get(b"OC").cloned();
-        assert_eq!(layer == Some(Object::Ref(ObjRef::new(8, 0))), times == 3, "{names} {times}");
-        let written = format!("{layer:?}").len();
-        assert!(written < 1 << 20, "{names} {times}: {written}");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_cleared, report.images_removed_whole), if times == 3 { (1, 0) } else { (0, 1) }, "{names} {times}");
+        let layer = named_stream(&doc, 0, b"PCRedacted1").and_then(|copy| copy.dict.get(b"OC").cloned());
+        assert_eq!(layer, (times == 3).then(|| Object::Ref(ObjRef::new(8, 0))), "{names} {times}");
     }
 }
 
