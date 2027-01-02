@@ -85,7 +85,9 @@ pub(crate) fn open_compare_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let old = app.compare_old.map(option_key).filter(|key| others.iter().any(|(k, _)| k == key)).or_else(|| others.first().map(|(k, _)| k.clone()));
     let new_name = app.session.get(new).map(|d| d.name.clone()).unwrap_or_default();
     let count = app.views.get(active_i).map_or(0, |v| v.page_count());
-    let fields = DialogFields::from_pairs([("old", old.unwrap_or_default()), ("pages", app.compare_pages.clone())]);
+    // The pages of the last comparison, unless this document doesn't have them: then all of its pages.
+    let pages = Some(app.compare_pages.clone()).filter(|pages| parse_pages(pages, count).is_ok()).unwrap_or_default();
+    let fields = DialogFields::from_pairs([("old", old.unwrap_or_default()), ("pages", pages)]);
     // Passed inline: a closure made apart from the call gets one lifetime for its argument and result.
     let dialog = HostedParamDialog::new(ctx, DIALOG_KEY, fields, move |fields: &mut DialogFields| {
         let chosen = fields.text("old").filter(|o| !o.is_empty()).map(str::to_owned);
