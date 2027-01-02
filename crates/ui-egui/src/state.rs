@@ -295,6 +295,28 @@ impl DocumentCopyJob {
     }
 }
 
+/// A follow-up command retains its own caller's scope when pending opens are joined.
+#[derive(Clone)]
+pub(crate) struct OpenCommand {
+    pub(crate) name: &'static str,
+    pub(crate) scope: Option<crate::agent_scope::Guard>,
+}
+
+impl OpenCommand {
+    #[cfg(any(not(target_arch = "wasm32"), test))]
+    pub(crate) fn new(name: &'static str) -> Self {
+        Self { name, scope: crate::agent_scope::current() }
+    }
+}
+
+/// Information retained while opening an encrypted attachment, including password retries.
+pub(crate) struct PendingAttachment {
+    pub(crate) origin: (DocId, pdfcraft_engine::AttachmentIdentity),
+    pub(crate) initial: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) zone: Option<Vec<u8>>,
+}
+
 /// One command-line file's view overrides, kept with it through preparation and password retries.
 #[derive(Clone, Copy)]
 pub(crate) struct LaunchView {
@@ -310,23 +332,21 @@ pub struct PasswordPrompt {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) stamp: Option<craft::platform::watch::FileStamp>,
     pub error: Option<String>,
+    /// The attachment that will own the view if the document opens.
+    pub(crate) from_attachment: Option<PendingAttachment>,
     /// A late startup file must stay in the background even after it is unlocked.
     pub(crate) activate: bool,
     /// The bytes are a recovery snapshot: once the document is open it takes the snapshot's
     /// path and recovery entry. Cancelling the prompt drops the association with it (#813).
     pub(crate) recovered: Option<craft::platform::autosave::RecoveryEntry>,
-    /// The tool that asked for this file (a tool chosen with no document open): it runs once
-    /// the document is unlocked.
-    pub(crate) then: Option<&'static str>,
+    /// Commands requested for this file, in order; run once the document is unlocked.
+    pub(crate) then: Vec<OpenCommand>,
     /// A link destination to apply after the linked PDF is unlocked.
     pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
     /// A launch-time display override, applied only after this PDF is unlocked.
     pub(crate) display_override: Option<LaunchView>,
     /// Optional tab group and originating pane to join once unlocked ("New tab in group").
     pub(crate) target_group: Option<crate::last_session::OpenGroup>,
-    /// The bytes are a PDF attachment: once unlocked, its tab is recorded as one.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) attachment: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -339,7 +359,7 @@ pub(crate) struct OpenRequest {
     pub(crate) activate: bool,
     pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
     pub(crate) recovered: Option<craft::platform::autosave::RecoveryEntry>,
-    pub(crate) then: Option<&'static str>,
+    pub(crate) then: Vec<OpenCommand>,
     /// Where the open waits in the worker's queue: a file the user named goes before files
     /// reopened from the last session.
     pub(crate) priority: craft::host::queue::Priority,
@@ -414,7 +434,7 @@ pub struct PendingRemoteLink {
     pub destination: pdfcraft_render::RemoteDestination,
 }
 
-/// What [`PdfCraftApp::open_path`] did: opened the file in a new tab, focused the tab already
+/// What [`PdfCraftApp::open_path`] did: opened the file in a new tab, requested focus for the tab already
 /// showing it, handed it to the background open worker, or failed. Failures tell the user
 /// through a notice; this is the programmatic contract for callers that must know (the control
 /// channel, tools that wait for a file) (#1620).
@@ -422,7 +442,7 @@ pub struct PendingRemoteLink {
 pub enum OpenOutcome {
     /// The file opened in a new tab (or raised its password prompt).
     Opened,
-    /// A tab already showed the file; it was focused and no tab was added.
+    /// A tab already shows the file. A managed window may still be waiting to select it.
     Focused,
     /// The file was accepted for opening in the background; its tab appears when the open
     /// completes (`ui.state.pending_opens` lists the files on the way).

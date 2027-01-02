@@ -113,6 +113,8 @@ const FILE: &[&str] = &[
     "file.revert",
     "file.close",
     "file.close_all",
+    #[cfg(target_os = "windows")]
+    "file.detach_tab",
     SEP,
     "file.properties",
     "file.word_count",
@@ -343,6 +345,7 @@ impl PdfCraftApp {
         let mut used: Vec<&str> = Vec::new();
         let list = |ids: &[&'static str], used: &mut Vec<&'static str>| -> Vec<Node> {
             ids.iter()
+                .filter(|&&id| id != "file.detach_tab" || self.managed_windows)
                 .map(|&id| {
                     if id == SEP {
                         return Node::Separator;
@@ -636,7 +639,10 @@ mod tests {
 
     #[test]
     fn every_menu_command_is_listed_once_with_its_shortcut() {
-        let (app, ctx) = app(&["a.pdf"]);
+        let (mut app, ctx) = app(&["a.pdf"]);
+        let detach = CommandRef::new("file.detach_tab");
+        assert!(linux(&app, &ctx).find(&detach).is_none(), "a single-window app does not offer tab tear-off");
+        app.managed_windows = true;
         let bar = linux(&app, &ctx);
         let items = bar.items();
         let mut keys: Vec<String> = items.iter().map(|it| it.command.key()).collect();
