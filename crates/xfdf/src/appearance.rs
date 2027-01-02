@@ -260,8 +260,12 @@ pub(crate) fn decode(text: &str, budget: &mut usize) -> Result<Node, String> {
     }
     let mut values = MAX_VALUES;
     let node = read(&root, 0, &mut values)?;
+    // Where a key is repeated, the `/N` that [`materialize`] keeps is the last one that is not
+    // null: that one has to be the stream.
     let usable = match &node {
-        Node::Dict(entries) => entries.iter().any(|(k, v)| k.as_slice() == b"N" && matches!(v, Node::Stream(..))),
+        Node::Dict(entries) => {
+            matches!(entries.iter().rev().find(|(k, v)| k.as_slice() == b"N" && !matches!(v, Node::Value(Object::Null))), Some((_, Node::Stream(..))))
+        }
         _ => false,
     };
     if !usable {

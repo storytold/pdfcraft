@@ -517,6 +517,63 @@ fn b64(s: &str) -> String {
 }
 
 #[test]
+fn pasted_note_bounds_match_the_kept_or_regenerated_appearance() {
+    let inner = b64(
+        r#"<DICT KEY="AP"><STREAM KEY="N"><ARRAY KEY="BBox"><INT VAL="0"/><INT VAL="0"/><INT VAL="100"/><INT VAL="50"/></ARRAY><DATA ENCODING="ASCII">0 0 100 50 re S</DATA></STREAM></DICT>"#,
+    );
+    // A second `/N` entry replaces the stream on import, unless it is null.
+    let repeated = |second: &str| b64(&format!(r#"<DICT KEY="AP"><STREAM KEY="N"><DATA ENCODING="ASCII">q Q</DATA></STREAM>{second}</DICT>"#));
+    for (xml, expected) in [
+        (appearance_xfdf(&repeated(r#"<NAME KEY="N" VAL="x"/>"#), "text"), [10.0, 40.0, 30.0, 60.0]),
+        (appearance_xfdf(&repeated(r#"<NULL KEY="N"/>"#), "text"), [10.0, 10.0, 110.0, 60.0]),
+        (appearance_xfdf(&inner, "text"), [10.0, 10.0, 110.0, 60.0]),
+        (appearance_xfdf("invalid base64!", "text"), [10.0, 40.0, 30.0, 60.0]),
+        (appearance_xfdf("", "text").replace("<appearance></appearance>", ""), [10.0, 40.0, 30.0, 60.0]),
+        (appearance_xfdf("invalid base64!", "fileattachment"), [10.0, 40.0, 30.0, 60.0]),
+        (appearance_xfdf(&inner, "fileattachment"), [10.0, 10.0, 110.0, 60.0]),
+    ] {
+        let rects = comment_rects(&xml);
+        assert_eq!(rects, vec![(expected, false)]);
+        let outlines = comment_outlines(&xml);
+        assert!(matches!(outlines.as_slice(), [Outline::Rect { rect, .. }] if *rect == expected));
+        let (bounds, _) = rects[0];
+        let offset = [300.0 - (bounds[0] + bounds[2]) / 2.0, 300.0 - (bounds[1] + bounds[3]) / 2.0];
+        let mut dst = pages(1);
+        import_comments(&mut dst, &xml, Some(0), Some("copy"), Some(offset)).unwrap();
+        let d = named(&dst, "copy-1");
+        let rect = f64s(&dst, d.get(b"Rect"));
+        assert_eq!([(rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0], [300.0, 300.0]);
+        assert_eq!([rect[2] - rect[0], rect[3] - rect[1]], [expected[2] - expected[0], expected[3] - expected[1]]);
+    }
+}
+
+/// Notes whose appearances together use up the import's budget: the bounds a paste centres on and the
+/// outlines it shows agree with the import on which notes keep their appearance.
+#[test]
+fn pasted_note_bounds_follow_the_shared_appearance_budget() {
+    let small_xml = r#"<DICT KEY="AP"><STREAM KEY="N"><ARRAY KEY="BBox"><INT VAL="0"/><INT VAL="0"/><INT VAL="100"/><INT VAL="50"/></ARRAY><DATA ENCODING="ASCII">0 0 100 50 re S</DATA></STREAM></DICT>"#;
+    let small = b64(small_xml);
+    // The budget holds two readable appearances; an unreadable one still spends what it decodes to.
+    let budget = small_xml.len() * 2;
+    let junk = b64(&"x".repeat(small_xml.len()));
+    let note = |i: usize, ap: &str| format!(r#"<text page="0" rect="10,10,110,60" name="n{i}"><appearance>{ap}</appearance></text>"#);
+    let notes: String = [&small, &junk, &small, &small].iter().enumerate().map(|(i, ap)| note(i, ap)).collect();
+    let xml = format!(r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>{notes}</annots></xfdf>"#);
+    use crate::xfdf::{import_xfdf_with, kept_appearances_within, outlines, rects};
+    let kept = kept_appearances_within(&xml, budget);
+    assert_eq!(kept, [true, false, false, false]);
+    let (rects, outlines) = (rects(&xml, &kept), outlines(&xml, &kept));
+    assert_eq!(rects.len(), 4);
+    let mut dst = pages(1);
+    import_xfdf_with(&mut dst, &xml, Some(0), Some("copy"), None, budget, true).unwrap();
+    for (i, (shown, _)) in rects.iter().enumerate() {
+        let rect = f64s(&dst, named(&dst, &format!("copy-{}", i + 1)).get(b"Rect"));
+        assert_eq!([rect[0], rect[1], rect[2], rect[3]], *shown, "note {i}");
+        assert!(matches!(&outlines[i], Outline::Rect { rect, .. } if rect == shown), "note {i}");
+    }
+}
+
+#[test]
 fn unreadable_appearances_are_skipped_recorded_and_drawn_again() {
     let deep = format!(
         r#"<DICT KEY="AP"><STREAM KEY="N">{}<INT KEY="X" VAL="1"/>{}<DATA MODE="RAW" ENCODING="HEX">00</DATA></STREAM></DICT>"#,

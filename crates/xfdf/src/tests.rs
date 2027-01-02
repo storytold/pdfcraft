@@ -3023,7 +3023,15 @@ fn copies_placed_with_an_offset_move_whole_and_the_text_reports_its_bounds() {
         <text page=\"0\" rect=\"1,1,2,2\" inreplyto=\"x\"/></annots></xfdf>";
     let outlines = comment_outlines(drawn);
     assert_eq!(outlines.len(), 6, "{outlines:?}");
-    assert_eq!(outlines[0], Outline::Line { points: vec![[1.0, 2.0], [3.0, 4.0]], color: Some([1.0, 0.0, 0.0]) });
+    assert_eq!(
+        outlines[0],
+        Outline::Line {
+            points: vec![[1.0, 2.0], [3.0, 4.0]],
+            parent_rect: Some([0.0, 0.0, 50.0, 50.0]),
+            no_rotate: false,
+            color: Some([1.0, 0.0, 0.0]),
+        }
+    );
     assert!(matches!(&outlines[1], Outline::Poly { closed: false, points, .. } if points.len() == 3));
     assert!(matches!(&outlines[2], Outline::Poly { closed: true, .. }));
     assert!(matches!(&outlines[3], Outline::Rect { round: true, .. }));
@@ -3031,6 +3039,32 @@ fn copies_placed_with_an_offset_move_whole_and_the_text_reports_its_bounds() {
     // A non-finite offset is ignored rather than written into the document.
     import_comments(&mut dst, &xfdf, Some(1), Some("q"), Some([f64::NAN, 0.0])).unwrap();
     assert_eq!(summaries(&dst).iter().filter(|s| s.page == 1 && s.subtype == "Text").map(|s| s.rect[0]).next(), Some(b[0]));
+}
+
+/// Every primitive of a NoRotate annotation uses the parent's anchor, not the primitive's
+/// own bounds (notably the callout text fringe and the inset Fill & Sign dot).
+#[test]
+fn copied_norotate_primitives_keep_their_parent_anchor() {
+    let xfdf = r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>
+        <line page="0" flags="norotate" rect="20,30,40,42" start="25,36" end="35,38"/>
+        <polygon page="0" flags="norotate" rect="20,30,40,42"><vertices>25,36;35,38;39,39</vertices></polygon>
+        <ink page="0" flags="norotate" rect="20,30,40,42"><inklist><gesture>25,36;35,38</gesture></inklist></ink>
+        <highlight page="0" flags="norotate" rect="20,30,40,42" coords="25,36,35,36,25,34,35,34"/>
+        <stamp page="0" flags="norotate" rect="20,30,40,42" icon="PCDot"/>
+        <stamp page="0" flags="norotate" rect="20,30,40,42" icon="PCCheck"/>
+        <freetext page="0" flags="norotate" rect="20,30,40,42" callout="25,36,40,38" fringe="2,2,2,2"><contents>Example</contents></freetext>
+        <text page="0" flags="norotate" rect="20,30,40,42"/>
+        <line page="0" rect="20,30,40,42" start="25,36" end="35,38"/>
+    </annots></xfdf>"#;
+    let outlines = comment_outlines(xfdf);
+    assert_eq!(outlines.len(), 11);
+    assert!(matches!(&outlines[9], Outline::Rect { rect, .. } if *rect == [20.0, 22.0, 40.0, 42.0]));
+    for outline in &outlines[..10] {
+        for (rotation, expected) in [(0, [25.0, 36.0]), (90, [26.0, 47.0]), (180, [15.0, 48.0]), (270, [14.0, 37.0])] {
+            assert_eq!(outline.point_on([25.0, 36.0], rotation), expected, "{outline:?}");
+        }
+    }
+    assert_eq!(outlines[10].point_on([25.0, 36.0], 90), [25.0, 36.0], "ordinary comments still turn with the page");
 }
 
 /// Fill & Sign marks and text boxes copied: the bundle on the pointer shows the tick, cross, dot
