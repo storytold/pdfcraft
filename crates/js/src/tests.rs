@@ -529,6 +529,35 @@ fn console_alerts_and_requests_are_capped_in_count_and_bytes() {
     assert!(o.console.last().is_some_and(|l| l.contains("left out")), "{:?}", o.console.last());
 }
 
+#[test]
+fn print_parameters_are_independent_and_cannot_bypass_the_dialog() {
+    let o = go(
+        r#"
+        var p = this.getPrintParams(), c = p.constants;
+        p.firstPage = 1;
+        p.interactive = c.interactionLevel.silent;
+        p.pageHandling = c.handling.fit;
+        p.pageSubset = c.subsets.odd;
+        p.printContent = c.printContents.formFieldsOnly;
+        this.print(p);
+        this.print({printParams: p});
+        var fresh = this.getPrintParams();
+        fresh.firstPage === 0 && fresh.lastPage === this.numPages - 1 &&
+        fresh.interactive === c.interactionLevel.full && fresh.interactive !== p.interactive &&
+        fresh.pageHandling === c.handling.shrink && fresh.pageHandling !== p.pageHandling &&
+        fresh.pageSubset === c.subsets.all && fresh.pageSubset !== p.pageSubset &&
+        fresh.printContent === c.printContents.doc && fresh.printContent !== p.printContent
+    "#,
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("true"));
+    assert_eq!(o.requests, [Request::Print, Request::Print]);
+    assert_eq!(o.console.iter().filter(|line| line.contains("PrintParams")).count(), 1);
+    let plain = go("print()", &Event::doc("Console"));
+    assert!(plain.console.is_empty());
+}
+
 /// The message `app.alert(args)` shows, from a button's Mouse Up script.
 fn alerted(args: &str) -> Message {
     let o = go(&format!("app.alert({args});"), &Event::field("Mouse Up", "agree", ""));

@@ -176,7 +176,7 @@ fn open_doc(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
 /// Whether `o` or an object it inherits from holds `key`, looked up without running script code:
 /// a Proxy on the way (its traps could throw or have effects) ends the search with `false`, so an
 /// option that cannot be inspected safely is not reported and never fails the export.
-fn has_plain_key(o: &JsObject, key: &str, ctx: &mut Context) -> bool {
+pub(crate) fn has_plain_key(o: &JsObject, key: &str, ctx: &mut Context) -> bool {
     let mut at = Some(o.clone());
     while let Some(obj) = at {
         if obj.is::<Proxy>() {
@@ -581,11 +581,12 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
         ("print", 1, NativeFunction::from_fn_ptr(print)),
+        ("getPrintParams", 0, NativeFunction::from_fn_ptr(crate::document::get_print_params)),
         ("submitForm", 1, NativeFunction::from_fn_ptr(submit_form)),
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
