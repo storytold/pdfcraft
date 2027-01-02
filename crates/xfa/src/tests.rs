@@ -494,14 +494,18 @@ fn accounting_pictures_show_the_same_balance_in_the_field_and_embedded_text() {
  <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
  <field name="due" id="due" access="nonInteractive" w="3in" h="0.3in"><ui><numericEdit/></ui>
   <value><decimal>7</decimal></value><format><picture>num(en_US){(zz,zz9.99)}</picture></format></field>
+ <field name="padded" id="padded" access="nonInteractive" w="3in" h="0.3in"><ui><numericEdit/></ui>
+  <value><decimal>7</decimal></value><format><picture>num(en_US){(zz,zz9.99)}</picture></format></field>
+ <field name="spare" id="spare" access="nonInteractive" w="3in" h="0.3in"><ui><numericEdit/></ui>
+  <value><decimal> -7 </decimal></value><format><picture>num(en_US){(zz,zz9.99)}</picture></format></field>
  <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
-  <p>Balance <span xfa:embed="#due"/></p></body></exData></value></draw>
+  <p>Balance <span xfa:embed="#due"/> <span xfa:embed="#padded"/> <span xfa:embed="#spare"/></p></body></exData></value></draw>
 </subform></template>
-<xfa:datasets><xfa:data><form><due>-1234.5</due></form></xfa:data></xfa:datasets>
+<xfa:datasets><xfa:data><form><due>-1234.5</due><padded> -1234.5 </padded></form></xfa:data></xfa:datasets>
 </xdp:xdp>"##;
     let form = layout_xml(xml).unwrap();
     let lines: Vec<_> = form.pages.iter().flat_map(texts).collect();
-    assert_eq!(lines, ["(1,234.50)", "Balance (1,234.50)"]);
+    assert_eq!(lines, ["(1,234.50)", "(1,234.50)", "(7.00)", "Balance (1,234.50) (1,234.50) (7.00)"]);
     let picture = "num(en_US){(zz,zz9.99)}";
     let template = |src: &str| {
         let (tpl, _) = parse(src).unwrap();
@@ -512,6 +516,7 @@ fn accounting_pictures_show_the_same_balance_in_the_field_and_embedded_text() {
     assert_eq!(template(&xml.replace("<numericEdit/>", "<textEdit/>")), None);
     assert_eq!(template(&xml.replace("<ui>", "<bind><picture>num{999}</picture></bind><ui>")), None);
     assert_eq!(formatted_value(picture, "7").as_deref(), Some(" 7.00 "));
+    assert_eq!(formatted_value(picture, " -1234.5 ").as_deref(), Some("(1,234.50)"));
     assert_eq!(formatted_value(picture, "-0.00").as_deref(), Some(" 0.00 "));
     for raw in ["-3.142", "120000", "unavailable"] {
         assert_eq!(formatted_value(picture, raw), None, "{raw}");

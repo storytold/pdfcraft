@@ -31,8 +31,10 @@ impl Accounting {
         Some(Self { slots: 1 + prefix.matches('z').count(), grouped })
     }
 
-    /// Keep the digits as text. Leave amounts requiring rounding or extra slots alone.
+    /// Keep the digits as text. Leave amounts requiring rounding or extra slots alone. Spaces
+    /// around the amount don't count, as when scripts read the value.
     pub(crate) fn show(&self, raw: &str) -> Option<String> {
+        let raw = raw.trim();
         if raw.len() > 128 {
             return None;
         }
