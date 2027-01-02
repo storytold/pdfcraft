@@ -1948,7 +1948,7 @@ fn pixels_are_a_plain_renders_bytes_in_a_buffer_a_gui_can_take_over() {
     let pages = pdf.pages();
     let page = pages.first().expect("a page");
     let rs = RenderSettings { x_scale: 2.0, y_scale: 2.0, width: Some(200), height: Some(100), bg_color: WHITE, ..Default::default() };
-    let plain = hayro::render(page, &RenderCache::new(), &RenderConfig::default().settings(), &rs);
+    let plain = hayro::render(page, &RenderCache::new(), &RenderConfig::default().settings(None), &rs);
     assert_eq!((out.width, out.height), (200, 100));
     assert_eq!(&*out.rgba, plain.data_as_u8_slice());
     // Whole pixels, aligned, handed over without a copy.
@@ -1964,7 +1964,7 @@ fn render_into_a_buffer_of_the_wrong_length_leaves_it_untouched() {
     let pages = pdf.pages();
     let page = pages.first().expect("a page");
     let rs = RenderSettings { width: Some(10), height: Some(10), bg_color: WHITE, ..Default::default() };
-    let settings = RenderConfig::default().settings();
+    let settings = RenderConfig::default().settings(None);
     for len in [0, 399, 401, 4000] {
         let mut buf = vec![7u8; len];
         render_into(page, &RenderCache::new(), &settings, &rs, &mut buf);
@@ -2870,7 +2870,7 @@ trailer << /Root 1 0 R >>
 %%EOF";
     let pool = RenderPool::new(Arc::new(ONE_PAGE.to_vec()), 1, RenderConfig::default());
     let flag = lock(&pool.shared.stop).first().cloned().expect("one worker");
-    let settings = worker_settings(&pool.config, &flag);
+    let settings = worker_settings(&pool.config, None, &flag);
     assert!(settings.cancelled.as_ref().is_some_and(|c| Arc::ptr_eq(c, &flag)));
     let shapes = Pdf::new(Arc::new(ONE_PAGE.to_vec())).expect("parses");
     let text = Pdf::new(Arc::new(TEXT.to_vec())).expect("parses");
@@ -2951,7 +2951,7 @@ trailer << /Root 1 0 R >>
         p.rgba[..4].to_vec()
     };
     assert_eq!(px(RenderConfig::default()), vec![255, 0, 0, 255], "layer is on by default");
-    let off = RenderConfig { layers: Arc::new(vec![(5, 0, false)]), ..Default::default() };
+    let off = RenderConfig { layers: Arc::new(vec![false]), ..Default::default() };
     assert_eq!(px(off), vec![255, 255, 255, 255], "toggled-off layer must not draw");
 }
 
@@ -3011,12 +3011,25 @@ fn the_view_auto_state_sets_a_groups_state_on_screen() {
     assert!(!auto_state_red(auto_state_pdf(indirect, "<< /AS 8 0 R >>", extra), RenderConfig::default()), "indirect");
 }
 
+/// Layers are found in the file by their position among those the inspection lists: a group listed
+/// twice counts once, and an entry that is no group doesn't count.
+#[test]
+fn layer_toggles_go_by_the_position_the_inspection_gives() {
+    let pdf = auto_state_pdf("<< /Type /OCG /Name (A) >>", "<< >>", "8 0 obj << /Type /OCG /Name (B) >> endobj\n9 0 obj 7 endobj");
+    let pdf = String::from_utf8(pdf).unwrap().replace("/OCGs [5 0 R]", "/OCGs [8 0 R 9 0 R 8 0 R null 5 0 R]").into_bytes();
+    let info = crate::inspect(Arc::new(pdf.clone()), None).unwrap();
+    assert_eq!(info.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["B", "A"]);
+    let red = |layers: &[bool]| auto_state_red(pdf.clone(), RenderConfig { layers: Arc::new(layers.to_vec()), ..Default::default() });
+    assert!(red(&[false, true]) && !red(&[true, false]), "the second layer is the red one");
+    assert!(red(&[false]), "a layer past the end keeps its state");
+}
+
 /// The Layers panel's toggles still decide over the auto state, and a render for printing
 /// does not apply it (printing is not the View event).
 #[test]
 fn layer_toggles_and_print_renders_are_not_the_view_auto_state() {
     let pdf = auto_state_pdf(VIEW_OFF, &format!("<< {AS_VIEW} >>"), "");
-    let on = RenderConfig { layers: Arc::new(vec![(5, 0, true)]), ..Default::default() };
+    let on = RenderConfig { layers: Arc::new(vec![true]), ..Default::default() };
     assert!(auto_state_red(pdf.clone(), on), "toggled on in the Layers panel");
     assert!(auto_state_red(pdf.clone(), RenderConfig { for_print: true, ..Default::default() }), "printed: its configured state");
     assert!(!auto_state_red(pdf, RenderConfig::default()), "on screen: hidden");
@@ -3096,7 +3109,7 @@ endstream endobj
 trailer << /Root 1 0 R >>
 %%EOF"
         );
-        let layers = off.iter().map(|n| (*n, 0, false)).collect();
+        let layers = [5, 6].iter().map(|n| !off.contains(n)).collect();
         let mut r = PageRenderer::new(Arc::new(pdf.into_bytes()), RenderConfig { layers: Arc::new(layers), ..Default::default() });
         let p = r.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 0.5, tag: 0, ..Default::default() });
         p.rgba[..4] == [255, 0, 0, 255]

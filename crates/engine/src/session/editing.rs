@@ -7,6 +7,7 @@ use super::{
     sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa,
 };
 use crate::edit::{comments_without_permission, keep_comments};
+use crate::layers::{layer_ids, name_layers_as_in, shown_layers};
 use crate::{EditNotice, MarkKind, print_preview_layers};
 
 /// Add scan cover and ink to edits of invisible OCR text, returning no edit for an unchanged draft.
@@ -1019,18 +1020,19 @@ impl Session {
         let info = inspect(bytes.clone(), doc.password.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
         // Keep the user's layer choices where the layers still exist.
         let mut info = info;
+        name_layers_as_in(&mut info, &editor.cos);
         if renumbered {
             carry_renumbered_layer_choices(&doc.info.layers, &mut info.layers);
-            // The renderer's overrides name the layers by their numbers too.
-            if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
-                doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
-            }
         } else {
             for l in &mut info.layers {
                 if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id) {
                     l.visible = old.visible;
                 }
             }
+        }
+        // The renderer finds them by position, which a layer added or removed moves.
+        if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
+            doc.config.layers = shown_layers(&info.layers);
         }
         note_warnings(&mut info.warnings, &doc.xfa_warnings);
         // As in `build_document`: the inspection reads only `/Info`, so fields stated only in XMP
@@ -1109,22 +1111,6 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
     if let Err(e) = ran {
         cx.xfa_out.errors.push(e);
     }
-}
-
-/// The optional content groups `cos` lists as layers, in order (what the inspection reads: a group
-/// listed twice is one layer, and one that is not a dictionary is none).
-fn layer_ids(cos: &pdfcraft_cos::Document) -> Vec<(u32, u16)> {
-    let props =
-        cos.trailer().get(b"Root").map(|r| cos.resolve(r)).and_then(|r| r.as_dict().and_then(|r| r.get(b"OCProperties").map(|p| cos.resolve(p))));
-    let groups = props.as_deref().and_then(|p| p.as_dict()).and_then(|p| p.get(b"OCGs").map(|g| cos.resolve(g)));
-    let mut ids: Vec<(u32, u16)> = Vec::new();
-    for group in groups.as_deref().and_then(|g| g.as_array()).into_iter().flatten() {
-        let Some(id) = group.as_ref().map(|id| (id.num, id.generation)) else { continue };
-        if cos.resolve(group).as_dict().is_some() && !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids
 }
 
 /// Give `new`, the layers of a file whose objects were renumbered, the visibility the user chose on

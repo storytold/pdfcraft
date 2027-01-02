@@ -202,7 +202,7 @@ fn page_tree_properties_inherit_only_until_an_own_resources_dictionary() {
     }
 }
 
-fn assert_paint(bytes: Vec<u8>, page: usize, layers: Vec<(i32, i32, bool)>, visible: bool) {
+fn assert_paint(bytes: Vec<u8>, page: usize, layers: Vec<bool>, visible: bool) {
     let mut renderer = PageRenderer::new(Arc::new(bytes), RenderConfig { layers: Arc::new(layers), ..Default::default() });
     let image = renderer.render(RenderRequest { page, scale: 1.0, ..Default::default() });
     assert!(image.error.is_none(), "{:?}", image.error);
@@ -219,9 +219,9 @@ fn indirect_page_properties_preserve_ocg_identity_and_visibility_overrides() {
     fixture.push("<< /O 8 0 R >>".into());
     let bytes = pdf(&fixture);
     assert_paint(bytes.clone(), 0, vec![], false);
-    assert_paint(bytes.clone(), 0, vec![(9, 0, true)], false);
-    assert_paint(bytes.clone(), 0, vec![(8, 0, true)], true);
-    assert_paint(bytes, 0, vec![(8, 0, false)], false);
+    assert_paint(bytes.clone(), 0, vec![false, true], false);
+    assert_paint(bytes.clone(), 0, vec![true], true);
+    assert_paint(bytes, 0, vec![false], false);
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn direct_and_inline_properties_and_unmarked_content_keep_existing_behavior() {
     }
     let inline_ref = OFF_PAINT.replace("/O BDC", "<< /OC 8 0 R >> BDC");
     assert_paint(pdf(&objects(&page, "", &inline_ref)), 0, vec![], false);
-    assert_paint(pdf(&objects(&page, "", &inline_ref)), 0, vec![(8, 0, true)], true);
+    assert_paint(pdf(&objects(&page, "", &inline_ref)), 0, vec![true], true);
     let direct_ocg = format!("/Resources {}", resources("/Properties << /O << /Type /OCG /Name (Direct) >> >>"));
     assert_paint(pdf(&objects(&direct_ocg, "", OFF_PAINT)), 0, vec![], true);
     assert_paint(pdf(&objects(&page, "", &OFF_PAINT.replace("/O BDC", "<< /Type /OCG /Name (Inline) >> BDC"))), 0, vec![], true);
@@ -292,6 +292,6 @@ fn shared_form_uses_each_pages_ocg_reference() {
     let bytes = pdf(&fixture);
     assert_paint(bytes.clone(), 0, vec![], false);
     assert_paint(bytes.clone(), 1, vec![], true);
-    assert_paint(bytes.clone(), 0, vec![(8, 0, true)], true);
-    assert_paint(bytes, 1, vec![(9, 0, false)], false);
+    assert_paint(bytes.clone(), 0, vec![true], true);
+    assert_paint(bytes, 1, vec![true, false], false);
 }

@@ -511,10 +511,10 @@ impl Drop for RenderPool {
     }
 }
 
-/// A worker's interpreter settings: the document's, stopping once the request is cancelled.
+/// A worker's interpreter settings: the document's (`pdf`), stopping once the request is cancelled.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn worker_settings(config: &RenderConfig, stop: &Arc<std::sync::atomic::AtomicBool>) -> InterpreterSettings {
-    InterpreterSettings { cancelled: Some(stop.clone()), ..config.settings() }
+pub(super) fn worker_settings(config: &RenderConfig, pdf: Option<&Pdf>, stop: &Arc<std::sync::atomic::AtomicBool>) -> InterpreterSettings {
+    InterpreterSettings { cancelled: Some(stop.clone()), ..config.settings(pdf) }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -710,7 +710,7 @@ pub(super) fn worker(
                     gate.entered.wait();
                     gate.release.wait();
                 }
-                let settings = warning_settings(&worker_settings(&config, &request_cancelled), warnings.clone());
+                let settings = warning_settings(&worker_settings(&config, pdf.as_deref(), &request_cancelled), warnings.clone());
                 lock(&warnings).clear();
                 let r = catch_unwind(AssertUnwindSafe(|| {
                     #[cfg(test)]

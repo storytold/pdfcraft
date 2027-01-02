@@ -1352,6 +1352,86 @@ fn undo_and_redo_after_a_full_save_as_keep_the_hidden_layer_hidden() {
     assert!(colours(&s).0 > 100, "the red rectangle shows again when asked for");
 }
 
+/// Once a page is deleted or a redaction applied, the whole file is written anew after each edit,
+/// with other object numbers each time. A layer the user hid stays hidden through every kind of
+/// edit that follows, undo and redo: in the layer list, on the page (also in the copy drawn with
+/// appearances the file lacks, which has numbers of its own) and on paper.
+#[test]
+fn a_hidden_layer_stays_hidden_when_edits_rewrite_the_file() {
+    let content = b"/OC /R BDC 1 0 0 rg 10 10 40 80 re f EMC /OC /B BDC 0 0 1 rg 110 10 40 80 re f EMC";
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [9 0 R 10 0 R] /D << /Order [9 0 R 10 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Annots [6 0 R] /Resources << /Properties << /R 9 0 R /B 10 0 R >> >> >>"
+            .to_vec(),
+        [format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(), content, b"\nendstream"].concat(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Square /Rect [60 10 90 90] /C [0 1 0] /F 4 >>".to_vec(),
+        b"null".to_vec(),
+        b"null".to_vec(),
+        b"<< /Type /OCG /Name (Red) >>".to_vec(),
+        b"<< /Type /OCG /Name (Blue) >>".to_vec(),
+    ];
+    // Whether the first page of `bytes` shows the red and the blue rectangle (not just an outline).
+    let drawn = |bytes: Arc<Vec<u8>>, config: pdfcraft_render::RenderConfig| {
+        let page = pdfcraft_render::PageRenderer::new(bytes, config).render(pdfcraft_render::RenderRequest { scale: 1.0, ..Default::default() });
+        let px = page.rgba.as_chunks::<4>().0;
+        let red = px.iter().filter(|p| p[0] > 200 && p[1] < 60 && p[2] < 60).count();
+        let blue = px.iter().filter(|p| p[2] > 200 && p[0] < 60 && p[1] < 60).count();
+        (red > 1000, blue > 1000)
+    };
+    let mut s = Session::new();
+    let id = s.open("layers.pdf", None, Arc::new(pdf_of_objects(&objs)), None).unwrap();
+    let check = |s: &Session, red: bool, step: &str| {
+        let doc = s.get(id).unwrap();
+        assert!(!Arc::ptr_eq(&doc.bytes, &doc.display), "{step}: the comment is drawn in a copy");
+        let layers: Vec<_> = doc.info.layers.iter().map(|l| (l.name.as_str(), l.visible)).collect();
+        assert_eq!(layers, [("Red", red), ("Blue", true)], "{step}: the layer list");
+        assert_eq!(drawn(doc.bytes.clone(), doc.config.clone()), (red, true), "{step}: the file");
+        assert_eq!(drawn(doc.display.clone(), doc.config.clone()), (red, true), "{step}: the screen");
+        for image in [false, true] {
+            let raster = image.then(print::Raster::default);
+            let printed = s.print_pdf(id, &print::Settings { pages: vec![0], raster, ..Default::default() }).unwrap();
+            assert_eq!(drawn(Arc::new(printed), pdfcraft_render::RenderConfig::default()), (red, true), "{step}: on paper, as an image: {image}");
+        }
+    };
+    assert!(s.set_layer_visible(id, 0, false));
+    check(&s, false, "hidden");
+    let shape =
+        Shape::Redact { quads: vec![pdfcraft_annot::rect_quad([160.0, 0.0, 200.0, 100.0])], overlay: String::new(), look: Default::default() };
+    let mark = NewAnnotation {
+        page: 0,
+        style: Style { color: [0.0, 1.0, 0.0], ..Style::default_for(&shape) },
+        shape,
+        contents: String::new(),
+        author: "Test".into(),
+    };
+    let edits = [
+        Edit::DeletePages { pages: vec![1] },
+        Edit::SetInfo { key: "Title".into(), value: "New".into() },
+        Edit::AddAnnotation(mark),
+        Edit::ApplyRedactions { pages: None },
+        Edit::RotatePages { pages: vec![0], degrees: 180 },
+        Edit::InsertBlankPage { at: 1, width: 100.0, height: 100.0 },
+    ];
+    for edit in edits {
+        let step = edit.label().to_string();
+        s.apply(id, edit).unwrap();
+        check(&s, false, &step);
+    }
+    while s.get(id).unwrap().can_undo().is_some() {
+        let step = s.undo(id).unwrap();
+        check(&s, false, &format!("{step}, undone"));
+    }
+    while s.get(id).unwrap().can_redo().is_some() {
+        let step = s.redo(id).unwrap();
+        check(&s, false, &format!("{step}, done again"));
+    }
+    // A button names a layer by its number in the structure being edited.
+    assert!(s.set_layer_state(id, &[(LayerOp::On, (9, 0))], true));
+    check(&s, true, "shown by a button");
+}
+
 #[test]
 fn edits_to_unknown_documents_are_rejected() {
     let (mut s, _) = session_with(1);
