@@ -475,26 +475,25 @@ pub(crate) struct Reach {
     pub rect: [f64; 4],
     /// The move asked for (`BlockStyle::offset`).
     pub offset: [f64; 2],
-    /// The widest line the rewrite may draw, how many lines it has, and how far apart they are.
+    /// The widest line the rewrite may draw, how far down its lines go, the last one included, and how high one is.
     pub width: f64,
-    pub rows: usize,
+    pub height: f64,
     pub pitch: f64,
     pub upright: bool,
 }
 
 impl Reach {
     /// The old box and the moved one, grown to `width` either way (alignment may grow a line left
-    /// or right), down to `rows` lines and up one `pitch` above its top (a larger size on the first line, however many lines the old box had); turned text grows by the lines' diagonal every way.
+    /// or right), down to `height` and up one `pitch` above its top (a larger size on the first line, however many lines the old box had); turned text grows by the lines' diagonal every way.
     /// Unbounded when a number is not finite.
     pub(crate) fn bounds(&self) -> [f64; 4] {
         const UNBOUNDED: [f64; 4] = [f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY];
         let ([dx, dy], r) = (self.offset, self.rect);
-        if !r.iter().chain(&self.offset).chain([&self.width, &self.pitch]).all(|v| v.is_finite()) {
+        if !r.iter().chain(&self.offset).chain([&self.width, &self.height, &self.pitch]).all(|v| v.is_finite()) {
             return UNBOUNDED;
         }
         let moved = [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
-        let rows = f64::from(u32::try_from(self.rows).unwrap_or(u32::MAX));
-        let (width, height) = (self.width.abs(), self.pitch.abs() * rows);
+        let (width, height) = (self.width.abs(), self.height.abs());
         let grown = if self.upright {
             [moved[0].min(moved[2] - width), moved[1].min(moved[3] - height), moved[2].max(moved[0] + width), moved[3] + self.pitch.abs()]
         } else {

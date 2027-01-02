@@ -439,7 +439,7 @@ fn wrap_paragraphs(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Wra
 /// A spacing that is set (`Some(0.0)` is none) goes before every such line: every line is laid out
 /// afresh, and it replaces whatever space the page had there. Unset, the paragraphs follow the same
 /// rule as the styled path (`RowSpacing`): a paragraph the draft's line break started anew gets
-/// half the size, and one the page already had keeps the space it had above it, so choosing a
+/// half the size, and one the page already had keeps the space it had above it (see [`LeadScale::growth`]), so choosing a
 /// family or applying the draft again moves no source row. Which paragraph is which comes from
 /// aligning the draft to the source's rows ([`row_sources`]).
 fn paragraph_gaps(
@@ -447,8 +447,9 @@ fn paragraph_gaps(
     text: &str,
     starts: &[Option<usize>],
     style: &BlockStyle,
-    (k, size): (f64, f64),
+    scale: &LeadScale,
 ) -> Result<Vec<f64>, EditError> {
+    let LeadScale { k, size, .. } = scale;
     match style.paragraph_spacing {
         Some(p) if p.is_finite() => {
             let gap = (p / k).clamp(0.0, 14_400.0);
@@ -472,7 +473,7 @@ fn paragraph_gaps(
     Ok(starts
         .iter()
         .map(|s| match s.and_then(|paragraph| sources.get(paragraph)) {
-            Some(Some(source)) => existing_gap(b, lines, row_step, *source) / k,
+            Some(Some(source)) => existing_gap(b, lines, row_step, *source) / k * scale.growth(style),
             Some(None) => size / 2.0,
             None => 0.0,
         })
@@ -742,6 +743,15 @@ struct LeadScale {
     leading: f64,
 }
 
+impl LeadScale {
+    /// How much a chosen size grows the spacing the source has. A chosen line spacing replaces the row step and
+    /// leaves the space between paragraphs as it was.
+    fn growth(&self, style: &BlockStyle) -> f64 {
+        let growth = self.size / self.old_size;
+        if style.size.is_some() && style.line_spacing.is_none() && growth.is_finite() { growth } else { 1.0 }
+    }
+}
+
 fn line_lead(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, scale: &LeadScale) -> f64 {
     if let Some(m) = style.line_spacing {
         return scale.size * m.clamp(0.5, 5.0);
@@ -751,7 +761,7 @@ fn line_lead(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, scale: &
     if let Some((upper, lower)) = rows.and_then(|(upper, lower)| lines.get(*upper).zip(lines.get(*lower))) {
         return (upper.frame_origin().1 - lower.frame_origin().1) / scale.k * scale.size / scale.old_size;
     }
-    if scale.leading > 0.0 { scale.leading } else { scale.size * 1.2 }
+    if scale.leading > 0.0 { scale.leading * scale.growth(style) } else { scale.size * 1.2 }
 }
 
 /// The stroking twin of a fill colour operator.
@@ -1193,7 +1203,7 @@ pub(crate) fn rewrite_block_from(
     let o = &first.origin;
     let last = members.last().copied().unwrap_or(first);
     let emit = &last.origin;
-    let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, style, b.phrase_size())?;
+    let (font_name, ParaStyle { state: mut o_state, size, old_size, k }) = paragraph_style(o, style, b.phrase_size())?;
     let source = source_font(doc, &fonts_res, &font_name, first, &flat, style);
     let reuse = source.reuse;
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
@@ -1300,8 +1310,14 @@ pub(crate) fn rewrite_block_from(
         },
         &mut fonts_res,
     )?;
-    let lead = line_lead(&b, &lines, style, &LeadScale { k, size, old_size, leading: o_state.leading });
-    let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, (k, size))?;
+    let lead_scale = LeadScale { k, size, old_size, leading: o_state.leading };
+    let lead = line_lead(&b, &lines, style, &lead_scale);
+    let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, &lead_scale)?;
+    // Saved with a chosen line spacing, or with the new size, for a later edit that wraps the row.
+    let saves_leading = style.line_spacing.is_some() || style.size.is_some() && o_state.leading > 0.0;
+    if saves_leading {
+        o_state.leading = lead;
+    }
     let start = last.ops.first().copied().unwrap_or(emit.bt_op);
     let split = shows_before_paragraph(&ops, emit.bt_op, start, &dropped);
     // What the text after the paragraph expects, and what is in force where the paragraph is
@@ -1335,7 +1351,8 @@ pub(crate) fn rewrite_block_from(
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
     let widest = wrapped.iter().map(|(l, _, _)| advance.of(l)).fold(width, f64::max);
-    let reach = crate::Reach { rect: b.rect, offset: [dx, dy], width: widest, rows: wrapped.len(), pitch: lead * k, upright };
+    let height = (lead * wrapped.len() as f64 + gaps.iter().sum::<f64>()) * k;
+    let reach = crate::Reach { rect: b.rect, offset: [dx, dy], width: widest, height, pitch: lead * k, upright };
     let over = crate::revealed_under_paint(doc, page, b.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
@@ -1352,6 +1369,13 @@ pub(crate) fn rewrite_block_from(
         underline: style.underline == Some(true),
     };
     let mut block_ops = block_ops(&plan, &writer, &wrapped, &gaps, font.show_font.clone())?;
+    // A saved leading widens the reader's join limit for the row below (1.5 times it), so the
+    // rewritten paragraph is marked, as the styled path marks its own: a neighbour that stayed
+    // apart before cannot join it on reopen. Every row of the paragraph is in this rewrite.
+    if saves_leading && let Some(last) = block_ops.len().checked_sub(1) {
+        block_ops.insert(last, Op::new("EMC", vec![]));
+        block_ops.insert(1.min(last), Op::new("BMC", vec![Object::name("P")]));
+    }
     let on_top = crate::lift_on_top(over, &mut block_ops);
     block_ops.extend(after.ops().into_iter().filter(|op| !op.is("Tf") || after.font.is_some()));
     if split {

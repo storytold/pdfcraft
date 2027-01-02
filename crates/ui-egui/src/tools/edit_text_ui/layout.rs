@@ -276,7 +276,8 @@ pub(super) fn editor_galley(
     let leading = if ed.extras.line_spacing > 0.0 {
         ed.extras.line_spacing * ed.look.size
     } else {
-        let fallback = if block.lines.len() == 1 && !text.contains('\n') {
+        // A single row, however many runs it holds, steps down by its own leading once it wraps, as the rewrite does.
+        let fallback = if block.rows.len() == 1 && !text.contains('\n') {
             block.lines.first().and_then(|i| lines.get(*i)).map_or(block.size * 1.2, |line| line.wrap_leading())
         } else {
             block.size * 1.5
