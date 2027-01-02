@@ -2138,12 +2138,16 @@ impl PdfCraftApp {
                 let (left, top) = (left.map(f64::from), top.map(f64::from));
                 self.apply_edit(ctx, Edit::AddBookmark { parent: vec![], index: n, title: "Untitled".into(), page, left, top });
                 // Like Acrobat: the new bookmark starts in rename mode.
-                crate::panels::bookmarks::start_rename(ctx, id, &[n]);
+                if let Some(doc) = self.session.get(id) {
+                    crate::panels::bookmarks::start_rename(ctx, id, doc.edit_generation(), &[n]);
+                }
                 self.set_right(Some(crate::RightPanel::Bookmarks));
                 return;
             }
             A::StartRename(path) => {
-                crate::panels::bookmarks::start_rename(ctx, id, &path);
+                if let Some(doc) = self.session.get(id) {
+                    crate::panels::bookmarks::start_rename(ctx, id, doc.edit_generation(), &path);
+                }
                 return;
             }
             A::Rename(path, title) => Edit::RenameBookmark { path, title },
@@ -2158,6 +2162,16 @@ impl PdfCraftApp {
             A::MoveDown(path) => {
                 let at = path[path.len() - 1] + 1;
                 Edit::MoveBookmark { to_parent: parent_of(&path), from: path, index: at }
+            }
+            A::Move { from, parent, index } => {
+                let Some(doc) = self.session.get(id) else { return };
+                let open = crate::panels::bookmarks::moved_open_groups(&doc.info.outline, &self.views[i].bookmarks_open, &from, &parent, index);
+                if self.apply_edit(ctx, Edit::MoveBookmark { from, to_parent: parent, index })
+                    && let Some(view) = self.views.get_mut(i)
+                {
+                    view.bookmarks_open = open;
+                }
+                return;
             }
             A::Indent(path) => {
                 let mut to_parent = parent_of(&path);

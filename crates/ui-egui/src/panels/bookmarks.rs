@@ -5,14 +5,16 @@ use craft::behavior::{DisplayOrder, GesturePhase, ItemSource, Mixed, Selection};
 use craft::keymap::CommandRef;
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props, SelectMode, Show, ShowCollection, ShowContainer, request_rename};
+use craft::ui::contract::{
+    ActivateOn, Bind, CollectionEvent, DragScope, Props, ReorderMove, ReorderRule, SelectMode, Show, ShowCollection, ShowContainer, request_rename,
+};
 use craft::ui::list::{HueTarget, List, ListRow, OpenSet};
 use craft::ui::menu::{Menu, MenuItem, PanelRow};
 use craft::ui::notices::Notice;
 use craft::ui::primitives::IconSpec;
 use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
-use pdfcraft_render::OutlineItem;
+use pdfcraft_render::{OUTLINE_DEPTH, OutlineItem};
 
 /// What the user asked to do with a bookmark (applied after the panel is drawn).
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +31,11 @@ pub enum BmAction {
     Delete(Vec<usize>),
     MoveUp(Vec<usize>),
     MoveDown(Vec<usize>),
+    Move {
+        from: Vec<usize>,
+        parent: Vec<usize>,
+        index: usize,
+    },
     /// Make it the last child of the bookmark above it.
     Indent(Vec<usize>),
     /// Move it out to follow its parent.
@@ -52,13 +59,13 @@ pub enum BmAction {
 const MAX_DEPTH: usize = 256;
 
 /// The id of a document's bookmark list, so a new bookmark's rename can be requested from outside the panel.
-pub(crate) fn list_id(doc: pdfcraft_engine::DocId) -> egui::Id {
-    egui::Id::unique(("bookmark-list", doc.0))
+fn list_id(doc: pdfcraft_engine::DocId, generation: u64) -> egui::Id {
+    egui::Id::unique(("bookmark-list", doc.0, generation))
 }
 
 /// Asks the bookmark list of `doc` to open the rename editor on the bookmark at `path`.
-pub(crate) fn start_rename(ctx: &egui::Context, doc: pdfcraft_engine::DocId, path: &[usize]) {
-    request_rename(ctx, list_id(doc), &path.to_vec());
+pub(crate) fn start_rename(ctx: &egui::Context, doc: pdfcraft_engine::DocId, generation: u64, path: &[usize]) {
+    request_rename(ctx, list_id(doc, generation), &path.to_vec());
 }
 
 /// The Bookmark options menu rows.
@@ -199,6 +206,9 @@ impl DisplayOrder<Vec<usize>> for Rows<'_> {
     fn has_children(&self, at: usize) -> bool {
         self.0.get(at).is_some_and(|r| !r.item.children.is_empty())
     }
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.0.get(at).is_some_and(|row| row.path.len() <= OUTLINE_DEPTH)
+    }
     fn open(&self, at: usize) -> bool {
         self.0.get(at).is_some_and(|r| r.open)
     }
@@ -209,6 +219,88 @@ impl DisplayOrder<Vec<usize>> for Rows<'_> {
 }
 
 impl ItemSource<Vec<usize>> for Rows<'_> {}
+
+/// Translate the shared list's position in the remaining visible rows into a position among siblings.
+fn bookmark_move(outline: &[OutlineItem], outline_more: bool, rows: &Rows<'_>, moved: &ReorderMove<Vec<usize>>) -> Option<BmAction> {
+    // Sibling counts and subtree heights are only reliable for a complete outline.
+    if outline_more {
+        return None;
+    }
+    let source = &moved.key;
+    let (&from_index, from_parent) = source.split_last()?;
+    let parent = moved.parent.as_deref().unwrap_or_default();
+    if moved.copy || moved.keys.as_slice() != std::slice::from_ref(source) || parent.starts_with(source) {
+        return None;
+    }
+    let item = item_at(outline, source)?;
+    // The top level is zero. Count the deepest descendant relative to its new parent.
+    fn height(item: &OutlineItem) -> usize {
+        item.children.iter().map(height).max().map_or(0, |h| h + 1)
+    }
+    if parent.len().saturating_add(height(item)) > OUTLINE_DEPTH {
+        return None;
+    }
+    let siblings = if parent.is_empty() { outline } else { item_at(outline, parent)?.children.as_slice() };
+    let same_parent = from_parent == parent;
+    let index = rows
+        .0
+        .iter()
+        .filter(|row| row.path != *source)
+        .skip(moved.to)
+        .find_map(|row| {
+            let (&slot, container) = row.path.split_last()?;
+            (container == parent).then(|| slot - usize::from(same_parent && slot > from_index))
+        })
+        .unwrap_or_else(|| siblings.len() - usize::from(same_parent));
+    if same_parent && index == from_index {
+        return None;
+    }
+    Some(BmAction::Move { from: source.clone(), parent: parent.to_vec(), index })
+}
+
+/// Keep the opened groups attached to their bookmarks when positional paths change.
+pub(crate) fn moved_open_groups(
+    outline: &[OutlineItem],
+    open: &OpenSet<Vec<usize>>,
+    source: &[usize],
+    parent: &[usize],
+    index: usize,
+) -> OpenSet<Vec<usize>> {
+    let mut result = OpenSet::new();
+    let Some((&removed, source_parent)) = source.split_last() else { return result };
+    let after_removal = |mut path: Vec<usize>| {
+        if let Some(tail) = path.strip_prefix(source_parent)
+            && tail.first().is_some_and(|&slot| slot > removed)
+        {
+            path[source_parent.len()] -= 1;
+        }
+        path
+    };
+    let new_parent = after_removal(parent.to_vec());
+    let mut all = Vec::new();
+    groups(outline, &mut Vec::new(), &mut all);
+    for path in all.into_iter().filter(|path| open.is_open(path)) {
+        let path = if let Some(tail) = path.strip_prefix(source) {
+            let mut moved = new_parent.clone();
+            moved.push(index);
+            moved.extend_from_slice(tail);
+            moved
+        } else {
+            let mut held = after_removal(path);
+            if let Some(tail) = held.strip_prefix(new_parent.as_slice())
+                && tail.first().is_some_and(|&slot| slot >= index)
+            {
+                held[new_parent.len()] += 1;
+            }
+            held
+        };
+        result.set(&path, true);
+    }
+    if !new_parent.is_empty() {
+        result.set(&new_parent, true);
+    }
+    result
+}
 
 /// The Bookmarks panel body: the search field, then the outline as a tree. Navigation goes in `nav`, the actions in
 /// `bookmark`.
@@ -254,7 +346,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     Rows::collect(outline, &mut Vec::new(), &open, &mut rows);
     let rows = Rows(rows);
 
-    let list_id = list_id(id);
+    let list_id = list_id(id, doc.edit_generation());
     let mut held = Selection::<Vec<usize>>::default();
     let row_key = |key: &Vec<usize>| item_at(outline, key).map(|i| vec![i.title.clone().into()]).unwrap_or_default();
     let list = List::<Vec<usize>>::new(tl!("Bookmarks"))
@@ -266,6 +358,14 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         .selection(Bind::bound(&mut held))
         .empty(tl!("No matches."))
         .filter(&query, row_key);
+
+    let list = if editable && !searching && !info.outline_more {
+        list.reorder(ReorderRule::new().into_groups().below_rows_at_top_level())
+            .drag_scope(DragScope::Grabbed)
+            .accepts_move(|moved| bookmark_move(outline, info.outline_more, &rows, moved).is_some())
+    } else {
+        list
+    };
 
     let out = list.show_items(ui, &rows, &mut |path, icx| {
         let Some(item) = item_at(outline, path) else { return ListRow::new("") };
@@ -317,6 +417,13 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
                     if !title.is_empty() && item_at(outline, &rename.key).is_some_and(|i| i.title != title) {
                         result.bookmark = Some(BmAction::Rename(rename.key.clone(), title.to_owned()));
                     }
+                }
+            }
+            CollectionEvent::Reorder(edit) if editable && !searching && !info.outline_more => {
+                if matches!(edit.phase(), Some(GesturePhase::Commit) | None)
+                    && let Some(moved) = edit.value()
+                {
+                    result.bookmark = bookmark_move(outline, info.outline_more, &rows, moved);
                 }
             }
             CollectionEvent::ContextMenu(request) if editable => target = Some(request.key),
@@ -399,4 +506,71 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         .show(ui);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(children: Vec<OutlineItem>) -> OutlineItem {
+        OutlineItem {
+            title: "Duplicate title".into(),
+            page: Some(0),
+            view: pdfcraft_render::DestView::Top,
+            action: None,
+            children,
+            open: false,
+            color: None,
+            bold: false,
+            italic: false,
+        }
+    }
+
+    #[test]
+    fn list_position_moves_a_bookmark_into_a_closed_group() {
+        let outline = [item(vec![]), item(vec![item(vec![])]), item(vec![])];
+        let mut rows = Vec::new();
+        Rows::collect(&outline, &mut Vec::new(), &|_| false, &mut rows);
+        let rows = Rows(rows);
+        let moved = ReorderMove::new(vec![0], vec![vec![0]], 1, false).in_group(Some(vec![1]));
+        assert_eq!(bookmark_move(&outline, false, &rows, &moved), Some(BmAction::Move { from: vec![0], parent: vec![1], index: 1 }));
+        let into_self = ReorderMove::new(vec![1], vec![vec![1]], 1, false).in_group(Some(vec![1, 0]));
+        assert_eq!(bookmark_move(&outline, false, &rows, &into_self), None);
+    }
+
+    #[test]
+    fn drop_checks_the_depth_of_hidden_descendants() {
+        let branch = (0..OUTLINE_DEPTH - 1).fold(item(vec![]), |child, _| item(vec![child]));
+        let too_deep = item(vec![branch.clone()]);
+        let outline = [branch, too_deep, item(vec![])];
+        let mut rows = Vec::new();
+        Rows::collect(&outline, &mut Vec::new(), &|_| false, &mut rows);
+        let rows = Rows(rows);
+        let fits = ReorderMove::new(vec![0], vec![vec![0]], 2, false).in_group(Some(vec![2]));
+        assert!(bookmark_move(&outline, false, &rows, &fits).is_some());
+        let exceeds = ReorderMove::new(vec![1], vec![vec![1]], 2, false).in_group(Some(vec![2]));
+        assert_eq!(bookmark_move(&outline, false, &rows, &exceeds), None);
+    }
+
+    #[test]
+    fn drop_cannot_use_truncated_sibling_counts() {
+        let outline = [item(vec![]), item(vec![])];
+        let mut rows = Vec::new();
+        Rows::collect(&outline, &mut Vec::new(), &|_| false, &mut rows);
+        let rows = Rows(rows);
+        let moved = ReorderMove::new(vec![0], vec![vec![0]], 1, false);
+        assert!(bookmark_move(&outline, false, &rows, &moved).is_some());
+        assert_eq!(bookmark_move(&outline, true, &rows, &moved), None);
+    }
+
+    #[test]
+    fn moving_a_group_preserves_open_subtrees_and_adjusts_other_paths() {
+        let outline = [item(vec![item(vec![item(vec![])])]), item(vec![item(vec![])])];
+        let mut open = OpenSet::new();
+        open.set(&vec![0, 0], true);
+        let moved = moved_open_groups(&outline, &open, &[0], &[1], 0);
+        assert!(moved.is_open(&vec![0])); // The destination is opened.
+        assert!(moved.is_open(&vec![0, 0, 0])); // The open group travelled with its subtree.
+        assert!(!moved.is_open(&vec![0, 0])); // The moved root stays closed.
+    }
 }
