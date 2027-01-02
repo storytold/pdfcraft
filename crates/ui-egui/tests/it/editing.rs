@@ -5212,35 +5212,19 @@ fn edit_text_does_not_offer_text_drawn_as_a_clipping_path() {
 fn mask_over_picture() -> Vec<u8> {
     let content =
         "BT /F1 24 Tf 20 150 Td (Ink) Tj ET q 160 0 0 60 20 205 cm /Im0 Do Q q BT /F1 24 Tf 7 Tr 30 220 Td (Mask) Tj ET 1 0 0 rg 0 0 200 300 re f Q";
-    let objs = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /Im0 5 0 R >> >> >>"
-            .into(),
-        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
-        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\u{0}\nendstream"
-            .into(),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
-    ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    out
+    pdf_of_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /Im0 5 0 R >> >> >>"
+            .to_vec(),
+        pdf_stream("<<", content.as_bytes()),
+        pdf_stream("<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", &[0]),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ])
 }
 
-#[test]
-fn a_clipping_mask_says_why_on_hover_and_leaves_presses_to_what_is_under_it() {
-    // The mask's tooltip (#4786) comes from a part that senses hover alone: it shows over the mask, not over
-    // ordinary text or the picture beside the mask, and a press on the mask still reaches the picture under it.
+/// [`mask_over_picture`] open in Edit text, and where the point (`x`, `y`) of its page is on screen.
+fn mask_over_picture_in_edit_text() -> (Harness<'static, PdfCraftApp>, impl Fn(f32, f32) -> egui::Pos2) {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
@@ -5252,17 +5236,24 @@ fn a_clipping_mask_says_why_on_hover_and_leaves_presses_to_what_is_under_it() {
     assert!(h.execute("edit.edit_text"));
     h.run_steps(2);
     let r = h.state().views[0].page_screen_rect(0).expect("on screen");
-    let at = |x: f32, y: f32| egui::pos2(r.left() + x / 200.0 * r.width(), r.top() + (300.0 - y) / 300.0 * r.height());
-    let tips = |h: &mut Harness<'static, PdfCraftApp>, x: f32, y: f32| {
-        h.hover_at(at(x, y));
-        h.run_steps(30);
-        h.query_all_by_role(egui::accesskit::Role::Tooltip)
-            .filter(|n| n.accesskit_node().label().is_some_and(|l| l.contains("clipping mask")))
-            .count()
-    };
-    assert_eq!(tips(&mut h, 50.0, 228.0), 1, "over the mask");
-    assert_eq!(tips(&mut h, 170.0, 210.0), 0, "over the picture beside the mask");
-    assert_eq!(tips(&mut h, 30.0, 158.0), 0, "over ordinary text");
+    (h, move |x, y| egui::pos2(r.left() + x / 200.0 * r.width(), r.top() + (300.0 - y) / 300.0 * r.height()))
+}
+
+/// How many tooltips about a clipping mask show once the pointer has rested at `at`.
+fn mask_tips(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2) -> usize {
+    h.hover_at(at);
+    h.run_steps(30);
+    h.query_all_by_role(egui::accesskit::Role::Tooltip).filter(|n| n.accesskit_node().label().is_some_and(|l| l.contains("clipping mask"))).count()
+}
+
+#[test]
+fn a_clipping_mask_says_why_on_hover_and_leaves_presses_to_what_is_under_it() {
+    // The mask's tooltip (#4786) comes from a part that senses hover alone: it shows over the mask, not over
+    // ordinary text or the picture beside the mask, and a press on the mask still reaches the picture under it.
+    let (mut h, at) = mask_over_picture_in_edit_text();
+    assert_eq!(mask_tips(&mut h, at(50.0, 228.0)), 1, "over the mask");
+    assert_eq!(mask_tips(&mut h, at(170.0, 210.0)), 0, "over the picture beside the mask");
+    assert_eq!(mask_tips(&mut h, at(30.0, 158.0)), 0, "over ordinary text");
 
     let on_mask = at(50.0, 228.0);
     h.hover_at(on_mask);
@@ -5273,6 +5264,16 @@ fn a_clipping_mask_says_why_on_hover_and_leaves_presses_to_what_is_under_it() {
     h.run_steps(3);
     assert!(h.state().views[0].session.image_selection.is_some(), "the press selects the picture under the mask");
     assert!(h.state().views[0].session.line_editor.is_none(), "and opens no editor");
+}
+
+#[test]
+fn a_clipping_mask_says_why_wherever_it_is_outlined() {
+    // The mask stays outlined while the Edit panel is open, whatever the tool: so does its explanation.
+    let (mut h, at) = mask_over_picture_in_edit_text();
+    assert!(h.execute("view.select_tool"));
+    h.run_steps(2);
+    assert_eq!(mask_tips(&mut h, at(50.0, 228.0)), 1, "over the mask under Select, with the Edit panel open");
+    assert_eq!(mask_tips(&mut h, at(30.0, 158.0)), 0, "over ordinary text");
 }
 
 #[test]

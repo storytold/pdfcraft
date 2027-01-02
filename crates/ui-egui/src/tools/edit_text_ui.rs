@@ -871,50 +871,60 @@ pub(crate) fn page_parts(
     let boxes: Vec<Rect> = blocks_of(session, doc, page).iter().map(|l| paragraph_box(&xf, info, page, l)).collect();
     let upright = has_edges(info, page);
     let cursor = if open.is_some() { CursorIcon::Text } else { CursorIcon::Move };
-    // The masks come first, so a paragraph that overlaps one ranks over it and keeps the pointer.
-    let mut parts = mask_parts(session, doc, page, placed, &xf);
-    parts.extend(boxes.iter().enumerate().filter(|(block, _)| Some(*block) != open).filter_map(|(block, &bounds)| {
-        let reach = if adding_text { bounds } else { reach_of(&boxes, block, upright) }.intersect(placed.rect);
-        if !reach.is_positive() {
-            return None;
-        }
-        let shape = if adding_text || !upright {
-            HitShape::Rect(reach)
-        } else {
-            let inner = (bounds.width() / 4.0).min(EDGE_REACH);
-            let left = (bounds.left() + inner).clamp(reach.left(), reach.right());
-            let right = (bounds.right() - inner).clamp(reach.left(), reach.right());
-            let top = bounds.top().clamp(reach.top(), reach.bottom());
-            let bottom = bounds.bottom().clamp(reach.top(), reach.bottom());
-            HitShape::Polygon(vec![
-                egui::pos2(reach.left(), reach.top()),
-                egui::pos2(left, reach.top()),
-                egui::pos2(left, top),
-                egui::pos2(right, top),
-                egui::pos2(right, reach.top()),
-                egui::pos2(reach.right(), reach.top()),
-                egui::pos2(reach.right(), reach.bottom()),
-                egui::pos2(right, reach.bottom()),
-                egui::pos2(right, bottom),
-                egui::pos2(left, bottom),
-                egui::pos2(left, reach.bottom()),
-                egui::pos2(reach.left(), reach.bottom()),
-            ])
-        };
-        Some(PagePart::new(Owner::Paragraph { block }, page, shape, PageLayer::Text).cursor(cursor))
-    }));
-    parts
+    boxes
+        .iter()
+        .enumerate()
+        .filter(|(block, _)| Some(*block) != open)
+        .filter_map(|(block, &bounds)| {
+            let reach = if adding_text { bounds } else { reach_of(&boxes, block, upright) }.intersect(placed.rect);
+            if !reach.is_positive() {
+                return None;
+            }
+            let shape = if adding_text || !upright {
+                HitShape::Rect(reach)
+            } else {
+                let inner = (bounds.width() / 4.0).min(EDGE_REACH);
+                let left = (bounds.left() + inner).clamp(reach.left(), reach.right());
+                let right = (bounds.right() - inner).clamp(reach.left(), reach.right());
+                let top = bounds.top().clamp(reach.top(), reach.bottom());
+                let bottom = bounds.bottom().clamp(reach.top(), reach.bottom());
+                HitShape::Polygon(vec![
+                    egui::pos2(reach.left(), reach.top()),
+                    egui::pos2(left, reach.top()),
+                    egui::pos2(left, top),
+                    egui::pos2(right, top),
+                    egui::pos2(right, reach.top()),
+                    egui::pos2(reach.right(), reach.top()),
+                    egui::pos2(reach.right(), reach.bottom()),
+                    egui::pos2(right, reach.bottom()),
+                    egui::pos2(right, bottom),
+                    egui::pos2(left, bottom),
+                    egui::pos2(left, reach.bottom()),
+                    egui::pos2(reach.left(), reach.bottom()),
+                ])
+            };
+            Some(PagePart::new(Owner::Paragraph { block }, page, shape, PageLayer::Text).cursor(cursor))
+        })
+        .collect()
 }
 
 /// The parts of the paragraphs on `page` that are drawn as a clipping path: each senses hover alone and says in
-/// its tooltip why it can't be edited (#4786), so presses go on to the tool beneath.
-fn mask_parts(session: &PageSession, doc: &pdfcraft_engine::Document, page: usize, placed: &PlacedPage, xf: &PageXform) -> Vec<PagePart> {
+/// its tooltip why it can't be edited (#4786), so presses go on to the tool beneath. They belong wherever the masks
+/// are outlined ([`paragraph_controls`]), whatever the tool and whether or not the document may be changed.
+pub(crate) fn mask_parts(
+    session: &PageSession,
+    doc: &pdfcraft_engine::Document,
+    page: usize,
+    placed: &PlacedPage,
+    geo: PageGeometry<'_>,
+) -> Vec<PagePart> {
+    let Some(xf) = session.page_xform(page, geo) else { return Vec::new() };
     blocks_of(session, doc, page)
         .iter()
         .enumerate()
         .filter(|(_, l)| l.clips)
         .filter_map(|(block, l)| {
-            let mask = text_box(xf, &doc.info, page, l).intersect(placed.rect);
+            let mask = text_box(&xf, &doc.info, page, l).intersect(placed.rect);
             mask.is_positive().then(|| {
                 PagePart::new(Owner::Mask { block }, page, HitShape::Rect(mask), PageLayer::Text)
                     .hover_only()
