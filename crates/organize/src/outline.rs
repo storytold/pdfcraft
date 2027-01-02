@@ -374,10 +374,15 @@ fn title_of(doc: &Document, d: &Dict) -> String {
     text.trim_matches('\0').trim().to_string()
 }
 
+/// The signed visible descendant count can be stored as an indirect integer.
+fn count_of(doc: &Document, d: &Dict) -> Option<i64> {
+    doc.resolve(d.get(b"Count")?).as_int()
+}
+
 fn describe(doc: &Document, targets: &mut Targets, obj: ObjRef, path: Vec<usize>) -> Bookmark {
     let item = doc.get(obj);
     let (title, open, dest) = match item.as_dict() {
-        Some(d) => (title_of(doc, d), d.int(b"Count").is_some_and(|c| c > 0), item_dest(doc, targets, d)),
+        Some(d) => (title_of(doc, d), count_of(doc, d).is_some_and(|c| c > 0), item_dest(doc, targets, d)),
         None => (String::new(), false, None),
     };
     let page = dest.as_deref().and_then(|d| page_of_explicit(targets, d));
@@ -566,14 +571,14 @@ pub(crate) fn recount(doc: &mut Document) -> Result<()> {
         let Some(done) = stack.pop() else { break };
         let count = if done.kids.is_empty() {
             None
-        } else if done.is_root || doc.get(done.node).as_dict().and_then(|d| d.int(b"Count")).is_some_and(|c| c > 0) {
+        } else if done.is_root || doc.get(done.node).as_dict().and_then(|d| count_of(doc, d)).is_some_and(|c| c > 0) {
             Some(done.visible)
         } else {
             Some(-done.visible)
         };
         put(doc, done.node, b"Count", count.map(Object::Int))?;
         if let Some(parent) = stack.last_mut() {
-            let open = doc.get(done.node).as_dict().and_then(|d| d.int(b"Count")).is_some_and(|c| c > 0);
+            let open = doc.get(done.node).as_dict().and_then(|d| count_of(doc, d)).is_some_and(|c| c > 0);
             parent.visible = parent.visible.saturating_add(1 + if open { done.visible } else { 0 });
         }
     }
@@ -797,7 +802,7 @@ pub fn move_bookmark(doc: &mut Document, from: &[usize], to_parent: &[usize], in
 /// Open `parent` so a bookmark just added or moved into it shows (the root is always open).
 /// Only the sign of `/Count` matters here: [`recount`] sets its value.
 pub(crate) fn show_children(doc: &mut Document, parent: ObjRef, parent_path: &[usize]) -> Result<()> {
-    if !parent_path.is_empty() && doc.get(parent).as_dict().and_then(|d| d.int(b"Count")).is_none_or(|c| c <= 0) {
+    if !parent_path.is_empty() && doc.get(parent).as_dict().and_then(|d| count_of(doc, d)).is_none_or(|c| c <= 0) {
         put(doc, parent, b"Count", Some(Object::Int(1)))?;
     }
     Ok(())
@@ -806,9 +811,9 @@ pub(crate) fn show_children(doc: &mut Document, parent: ObjRef, parent_path: &[u
 /// Expand or collapse a bookmark that has children.
 pub fn set_bookmark_open(doc: &mut Document, path: &[usize], open: bool) -> Result<()> {
     let (r, _) = resolve_path(doc, path)?;
-    let count = doc.get(r).as_dict().and_then(|d| d.int(b"Count")).unwrap_or(0);
+    let count = doc.get(r).as_dict().and_then(|d| count_of(doc, d)).unwrap_or(0);
     if count != 0 && (count > 0) != open {
-        put(doc, r, b"Count", Some(Object::Int(-count)))?;
+        put(doc, r, b"Count", Some(Object::Int(if open { 1 } else { -1 })))?;
         recount(doc)?;
     }
     Ok(())
