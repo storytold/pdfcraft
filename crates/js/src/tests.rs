@@ -1086,6 +1086,22 @@ mod xfa_model {
     }
 
     #[test]
+    fn xfa_print_arguments_keep_effects_and_report_ignored_settings_once() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let root = form();
+        let doc = XfaDoc::default();
+        let js = "xfa.host.print(); xfa.host.print(0, xfa.host.beep()); xfa.host.print(1);";
+        let calc = "$host.print()\n$host.print(0, $host.beep())\n$host.print(1)";
+        for out in [run_xfa(js, &ev, &doc, &root, Limits::default()), crate::formcalc::run_formcalc(calc, &ev, &doc, &root, Limits::default())] {
+            assert_eq!(out.error, None);
+            assert_eq!(out.effects, [XfaEffect::Print, XfaEffect::Beep, XfaEffect::Print, XfaEffect::Print]);
+            assert_eq!(out.console.len(), 1);
+            assert!(out.console[0].contains("print") && out.console[0].contains("ignored"));
+        }
+        assert!(go("xfa.host.print()", &ev.target, "click").console.is_empty());
+    }
+
+    #[test]
     fn direct_formcalc_descendants_stop_at_the_first_sibling_set() {
         let mut root = form();
         let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();
@@ -1326,7 +1342,7 @@ mod xfa_model {
                 XfaEffect::Recalculate,
             ]
         );
-        assert_eq!(o.console, vec!["p2/3/1/click".to_string()]);
+        assert_eq!(o.console, ["PdfCraft ignored xfa.host.print settings. Check the page range and options in the Print dialog.", "p2/3/1/click"]);
         assert_eq!(o.result.as_deref(), Some("7"));
     }
 

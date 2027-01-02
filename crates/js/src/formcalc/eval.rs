@@ -282,7 +282,10 @@ impl Interp<'_> {
                     Ok(Val::Null)
                 }
                 "print" => {
-                    self.h.push(XfaEffect::Print);
+                    for i in 0..args.len() {
+                        self.arg(args, i)?;
+                    }
+                    self.h.request_print(!args.is_empty());
                     Ok(Val::Null)
                 }
                 "beep" => {
