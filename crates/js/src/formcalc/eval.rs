@@ -37,6 +37,22 @@ impl Interp<'_> {
                 let b = self.eval(base)?;
                 self.member(b, name)?
             }
+            Expr::Class(base, class) => {
+                let b = self.eval(base)?;
+                let mut out = Vec::new();
+                let mut seen = HashSet::new();
+                for i in self.nodes_list(&b) {
+                    let Some(parent) = self.node(i) else { continue };
+                    // Charge the scan even when no child matches.
+                    for &child in parent.children.clone().iter() {
+                        self.step()?;
+                        if self.node(child).is_some_and(|n| n.kind.class_name() == class) {
+                            self.gather(&mut out, &mut seen, [child])?;
+                        }
+                    }
+                }
+                self.set_val(out, false)
+            }
             Expr::Index(base, idx) => self.index(base, idx)?,
             Expr::Descend(base, name) => {
                 let b = self.eval(base)?;
@@ -414,7 +430,7 @@ impl Interp<'_> {
                 let b = self.eval(base)?;
                 self.assign_to(b, prop, v)
             }
-            Expr::Index(..) | Expr::Descend(..) => {
+            Expr::Index(..) | Expr::Descend(..) | Expr::Class(..) => {
                 let t = self.eval(target)?;
                 self.assign_to(t, "rawValue", v)
             }
