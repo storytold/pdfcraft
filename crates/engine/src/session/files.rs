@@ -381,6 +381,7 @@ impl Session {
             let pictures = pdfcraft_cos::Document::open(Arc::new(bytes)).map_err(|e| EditError::Print(e.to_string()))?;
             let remapped = print::Settings {
                 pages: settings.pages.iter().map(|p| distinct.iter().position(|d| d == p).unwrap_or(0)).collect(),
+                crops: distinct.iter().map(|&p| settings.crops.get(p).copied().flatten()).collect(),
                 content: print::Content::Document,
                 raster: None,
                 ..settings.clone()
