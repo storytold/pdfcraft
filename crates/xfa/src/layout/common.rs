@@ -463,14 +463,24 @@ pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
         return (shown != raw).then_some(shown);
     }
     let first = picture.split('|').next()?.trim();
-    let rest = first.strip_prefix("date")?;
-    if !rest.starts_with(['{', '(']) {
+    let (locale, body) = first.strip_prefix("date")?.split_once('{')?;
+    let body = body.strip_suffix('}')?;
+    if !(locale.is_empty() || locale.starts_with('(') && locale.ends_with(')')) || body.contains(['{', '}']) {
         return None;
     }
-    let pattern = date_pattern(Some(first));
-    // A picture with parts this can't show yet (month or weekday names, `MMM` or `EEE`) would
-    // leave them as letters: the raw value stands then.
-    let shows = |t: &String| !t.chars().all(|c| c.is_ascii_alphabetic()) || matches!(t.as_str(), "yyyy" | "yy" | "mm" | "m" | "dd" | "d");
+    // The date renderer knows English names. Only use them when the clause
+    // requests English. Check the original symbols before E is mapped to d.
+    let names = body.contains("MMM") || body.contains('E');
+    if names && (!matches!(locale, "(en)" | "(en_US)" | "(en_GB)") || raw.len() != 10 || raw.parse::<chrono::NaiveDate>().is_err()) {
+        return None;
+    }
+    if body.contains("DDD") || body.contains("ED") || body.contains("DE") || body.split(|c| c != 'E').any(|run| !matches!(run.len(), 0 | 3 | 4)) {
+        return None;
+    }
+    let pattern = date_letters(first)?;
+    let shows = |t: &String| {
+        !t.chars().all(|c| c.is_ascii_alphabetic()) || matches!(t.as_str(), "yyyy" | "yy" | "mm" | "m" | "dd" | "d" | "mmm" | "mmmm" | "ddd" | "dddd")
+    };
     if !crate::data::date_tokens(&pattern).iter().all(shows) {
         return None;
     }

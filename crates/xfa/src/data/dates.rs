@@ -63,11 +63,10 @@ const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "Jun
 const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /// The weekday (0 = Sunday) of a proleptic Gregorian date.
-fn weekday(y: u32, m: u32, d: u32) -> usize {
-    const T: [i64; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-    let y = i64::from(y) - i64::from(m < 3);
-    let t = T.get((m as usize).wrapping_sub(1)).copied().unwrap_or(0);
-    ((y + y / 4 - y / 100 + y / 400 + t + i64::from(d)).rem_euclid(7)) as usize
+fn weekday(y: u32, m: u32, d: u32) -> Option<usize> {
+    use chrono::Datelike;
+    let date = chrono::NaiveDate::from_ymd_opt(i32::try_from(y).ok()?, m, d)?;
+    Some(date.weekday().num_days_from_sunday() as usize)
 }
 
 /// The index and length of the name in `names` that `text` starts with (ignoring case),
@@ -130,7 +129,7 @@ pub fn iso_to_pattern(iso: &str, pattern: &str) -> String {
                 }
             }
             "ddd" | "dddd" => {
-                let name = WEEKDAYS.get(weekday(y, m, d)).copied().unwrap_or_default();
+                let Some(name) = weekday(y, m, d).and_then(|i| WEEKDAYS.get(i)) else { return iso.to_string() };
                 match t.len() {
                     3 => out.push_str(name.get(..3).unwrap_or(name)),
                     _ => out.push_str(name),
@@ -191,7 +190,7 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
         return None;
     }
     let (y, m, d) = (y?, m?, d?);
-    if day_name.is_some_and(|w| w != weekday(y, m, d)) {
+    if day_name.is_some_and(|w| Some(w) != weekday(y, m, d)) {
         return None;
     }
     (1..=12).contains(&m).then(|| format!("{y:04}-{m:02}-{d:02}")).filter(|_| (1..=31).contains(&d))
