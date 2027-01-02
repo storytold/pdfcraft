@@ -454,6 +454,32 @@ fn malformed_page_resource_maps_cannot_remove_optional_content_guards() {
     }
 }
 
+/// An appearance that names the annotation's layer itself hides with it. It prints where the page's
+/// resources can't take the layer's name, so drawing a link's border never stops a page from printing.
+#[test]
+fn an_appearance_that_names_its_layer_prints_whatever_the_page_resources_are() {
+    for off in [false, true] {
+        for target in ["Resources", "Properties"] {
+            for case in 0..3 {
+                let (mut doc, group, _, appearance) = layer_fixture(off);
+                let mut drawing = doc.get(appearance).as_dict().cloned().unwrap();
+                drawing.set(b"OC".to_vec(), Object::Ref(group));
+                doc.set(appearance, Object::Stream(Stream::flate(drawing, b"0 1 0 rg 0 0 20 10 re f")));
+                let value = match case {
+                    0 => Object::Int(7),
+                    1 => Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), b"")))),
+                    _ => cycle(&mut doc, true),
+                };
+                let resources = if target == "Properties" { Object::Dict(Dict::from_iter([(b"Properties".to_vec(), value)])) } else { value };
+                let page = pdfcraft_model::pages(&doc)[0].obj;
+                doc.update_dict(page, |d| d.set(b"Resources".to_vec(), resources)).unwrap();
+                let printed = render(print(&doc).unwrap_or_else(|e| panic!("off={off}, target={target}, case={case}: {e}")));
+                assert_appearance(&printed, !off);
+            }
+        }
+    }
+}
+
 #[test]
 fn malformed_membership_on_annotations_that_do_not_draw_does_not_block_printing() {
     for case in 0..6 {
