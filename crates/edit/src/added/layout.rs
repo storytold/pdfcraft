@@ -31,6 +31,10 @@ thread_local! {
 /// [`lines`], each with whether its paragraph runs right to left (its first strong character
 /// does) and which paragraph it is in.
 pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
+    // Measured as it is stored, or character spacing counts characters that are never drawn.
+    if t.text.chars().any(is_invisible) {
+        return wrapped(&without_invisible(t));
+    }
     #[cfg(test)]
     WRAP_CALLS.with(|c| c.set(c.get().saturating_add(1)));
     let width = (t.rect[2] - t.rect[0]).max(t.size);
@@ -200,6 +204,17 @@ fn undrawable_char(c: char) -> bool {
         && !pdfcraft_fonts::document_latin_fonts(false).into_iter().next().is_some_and(|f| pdfcraft_fonts::embedding::covers(f.bytes, &c.to_string()))
 }
 
+/// Zero-width space, word joiner and byte order mark: text copied from a web page or another PDF
+/// often carries them, nothing draws them and WinAnsiEncoding has no code for them (#7971).
+pub(super) fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200B}' | '\u{2060}' | '\u{FEFF}')
+}
+
+/// `t` without its [`is_invisible`] characters: what is measured, drawn and stored.
+pub(super) fn without_invisible(t: &AddedText) -> AddedText {
+    AddedText { text: t.text.chars().filter(|c| !is_invisible(*c)).collect(), ..t.clone() }
+}
+
 /// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding and not drawn
 /// with the bundled Inter face (Greek, Cyrillic), or not drawn with the craft-fonts Arabic (#125)
 /// or Hebrew (#128) face, or Arabic or Hebrew that the face can't draw (or that has no face to
@@ -207,6 +222,9 @@ fn undrawable_char(c: char) -> bool {
 pub fn first_undrawable(t: &AddedText) -> Option<char> {
     if t.font_resource.is_some() {
         return None;
+    }
+    if t.text.chars().any(is_invisible) {
+        return first_undrawable(&without_invisible(t));
     }
     if t.text.chars().any(is_thai) {
         if let Some(c) = t.text.chars().find(|c| is_thai(*c) && !pdfcraft_fonts::thai_has(*c)) {
@@ -426,6 +444,9 @@ fn copy_key(c: &Content) -> Content {
 
 /// The widest explicit line before wrapping, measured with the PDF writing fonts.
 pub fn text_width(t: &AddedText) -> f64 {
+    if t.text.chars().any(is_invisible) {
+        return text_width(&without_invisible(t));
+    }
     t.text.split('\n').map(|line| shaped_width(t, line, unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl)).fold(0.0, f64::max)
 }
 
