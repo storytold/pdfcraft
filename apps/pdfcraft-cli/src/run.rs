@@ -75,7 +75,7 @@ fn output_values(
 }
 
 /// Run a script and print one JSON document: per step its number, tool and `ok`/`error`/`skipped`
-/// with the result or the message. The first failing step ends the run, as without `--report`;
+/// with the result or the message and separate partial result data if available. The first failing step ends the run, as without `--report`;
 /// the steps after it are listed as skipped and the exit status is the same.
 fn run_script_report(auto: &mut pdfcraft_automation::Automation, steps: &[serde_json::Value]) -> Result<(), CliError> {
     let mut report = Vec::with_capacity(steps.len());
@@ -88,24 +88,79 @@ fn run_script_report(auto: &mut pdfcraft_automation::Automation, steps: &[serde_
             continue;
         }
         let outcome = match tool {
-            None => Err(format!("step {n}: missing \"tool\"")),
-            Some(t) => auto
-                .call(t, &step["args"])
-                .map_err(|e| e.to_string())
-                .and_then(|content| output_values(auto, content, step["out"].as_str()))
-                .map_err(|e| format!("step {n} ({t}): {e}")),
+            None => Err((format!("step {n}: missing \"tool\""), None)),
+            Some(t) => match auto.call(t, &step["args"]) {
+                Ok(content) => output_values(auto, content, step["out"].as_str()).map_err(|e| (format!("step {n} ({t}): {e}"), None)),
+                Err(e) => Err((format!("step {n} ({t}): {e}"), e.partial_result().cloned())),
+            },
         };
         match outcome {
             Ok(result) => report.push(serde_json::json!({ "step": n, "tool": tool, "status": "ok", "result": result })),
-            Err(message) => {
-                report.push(serde_json::json!({ "step": n, "tool": tool, "status": "error", "error": message }));
+            Err((message, partial)) => {
+                report.push(report_failure(n, tool, &message, partial));
                 failure = Some(message);
             }
         }
     }
     let document = serde_json::json!({ "ok": failure.is_none(), "steps": report });
-    stdout_line(format_args!("{}", serde_json::to_string_pretty(&document).unwrap_or_default()))?;
-    failure.map_or(Ok(()), |message| Err(CliError::Message(message)))
+    terminal_output(failure, || stdout_line(format_args!("{}", serde_json::to_string_pretty(&document).unwrap_or_default())))
+}
+
+/// A failed tool remains failed even when the result channel cannot receive its output.
+pub(super) fn terminal_output(failure: Option<String>, write: impl FnOnce() -> Result<(), CliError>) -> Result<(), CliError> {
+    let output = write();
+    match failure {
+        Some(message) => Err(CliError::Message(message)),
+        None => output,
+    }
+}
+
+fn report_failure(step: usize, tool: Option<&str>, message: &str, partial: Option<serde_json::Value>) -> serde_json::Value {
+    let mut entry = serde_json::json!({ "step": step, "tool": tool, "status": "error", "error": message });
+    if let Some(partial) = partial {
+        entry["partial_result"] = partial;
+    }
+    entry
+}
+
+#[cfg(test)]
+#[test]
+fn script_report_keeps_partial_data_out_of_the_error_field() {
+    let result = serde_json::json!({"findings":[{"covered_text":"example document content"}]});
+    let failure = pdfcraft_automation::ToolError::FailedWithPartial { message: "incomplete audit".into(), result: result.clone() };
+    let entry = report_failure(2, Some("doc_audit_redactions"), &failure.to_string(), failure.partial_result().cloned());
+    assert_eq!(entry["status"], "error");
+    assert_eq!(entry["error"], "incomplete audit");
+    assert_eq!(entry["partial_result"], result);
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_output_keeps_tool_failure_when_writer_fails() {
+    let closed = || Err(CliError::Stdout(std::io::ErrorKind::BrokenPipe.into()));
+    for message in ["incomplete audit", "step 2 (doc_audit_redactions): incomplete audit"] {
+        assert!(matches!(terminal_output(Some(message.into()), closed), Err(CliError::Message(reason)) if reason == message));
+        let calls = std::cell::Cell::new(0);
+        let counted = || {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        assert!(matches!(terminal_output(Some(message.into()), counted), Err(CliError::Message(reason)) if reason == message));
+        assert_eq!(calls.get(), 1);
+    }
+    assert!(matches!(terminal_output(None, closed), Err(CliError::Stdout(error)) if error.kind() == std::io::ErrorKind::BrokenPipe));
+}
+
+fn run_tool(auto: &mut pdfcraft_automation::Automation, tool: &str, args: &serde_json::Value, out: Option<&str>) -> Result<(), CliError> {
+    match auto.call(tool, args) {
+        Ok(content) => print_output(auto, content, out),
+        Err(error) => terminal_output(Some(error.to_string()), || {
+            if let Some(partial) = error.partial_result() {
+                stdout_line(format_args!("{}", serde_json::to_string_pretty(partial).unwrap_or_default()))?;
+            }
+            Ok(())
+        }),
+    }
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), CliError> {
@@ -123,8 +178,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), CliError> {
         }
         for (i, step) in steps.iter().enumerate() {
             let tool = step["tool"].as_str().ok_or(format!("step {}: missing \"tool\"", i + 1))?;
-            let content = auto.call(tool, &step["args"]).map_err(|e| format!("step {} ({tool}): {e}", i + 1))?;
-            print_output(&auto, content, step["out"].as_str()).map_err(|e| match e {
+            run_tool(&mut auto, tool, &step["args"], step["out"].as_str()).map_err(|e| match e {
                 CliError::Message(message) => CliError::Message(format!("step {} ({tool}): {message}", i + 1)),
                 stdout => stdout,
             })?;
@@ -138,8 +192,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), CliError> {
         let value = serde_json::from_str(v).unwrap_or_else(|_| serde_json::Value::String(v.to_string()));
         obj.insert(k.to_string(), value);
     }
-    let content = auto.call(tool, &serde_json::Value::Object(obj)).map_err(|e| e.to_string())?;
-    print_output(&auto, content, flag(args, "--out"))
+    run_tool(&mut auto, tool, &serde_json::Value::Object(obj), flag(args, "--out"))
 }
 
 /// The automation roots a command was given, opened, and the folders as given.

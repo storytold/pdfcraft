@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::fallback::{adopt_source_font, continues_font, same_paint};
 use super::interp::{Carry, Clip, FontId, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union};
-use super::{DecodeBudget, Dict, Document, EditError, HashMap, Matrix, Object, Op, Pieces, Stream, TextLine, parse, serialize_ops};
+use super::{DecodeBudget, Dict, Document, EditError, HashMap, Matrix, Object, Op, Pieces, Stream, TextLine, TextRun, parse, serialize_ops};
 
 impl TextLine {
     /// The baseline's height in user space.
@@ -52,11 +52,29 @@ impl TextLine {
     /// (right-to-left): then only the line's text says what it reads.
     pub fn runs(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool)> {
         let mut start = 0;
-        self.runs.iter().map(move |(text, end, spaced, _)| {
+        self.runs.iter().map(move |(text, end, spaced, _, _)| {
             let ink = self.ink.get(start..*end).unwrap_or_default();
             start = *end;
             (text.as_str(), ink, *spaced)
         })
+    }
+
+    /// The line's text runs and word boxes, with each run's own stream and operator index.
+    /// If reordered words merge distinct paint positions, the audit must use the line's
+    /// first/last positions and treat interleaved covers as incomplete.
+    pub fn painted_runs(&self) -> impl Iterator<Item = ((usize, usize), &str, &[[f64; 4]], bool)> {
+        let mut start = 0;
+        let count = if self.runs.iter().all(|run| run.4.is_some()) { self.runs.len() } else { 0 };
+        self.runs.iter().take(count).filter_map(move |(text, end, spaced, _, pos)| {
+            let ink = self.ink.get(start..*end).unwrap_or_default();
+            start = *end;
+            pos.map(|pos| (pos, text.as_str(), ink, *spaced))
+        })
+    }
+
+    /// Paint position of the last text-showing operator contributing to this line.
+    pub fn last_paint_pos(&self) -> (usize, usize) {
+        self.last_paint
     }
 
     pub(crate) fn rotation(&self) -> f64 {
@@ -519,6 +537,7 @@ fn text_lines_in(
         // A line belongs to one stream piece. Within it, PDF producers often put every word
         // in its own BT/ET: geometry and text state, not object boundaries, define a line.
         let si = ops.get(s.op).map_or(0, |op| pieces.pieces_of(op).0);
+        let last_si = ops.get(s.last_op).map_or(si, |op| pieces.pieces_of(op).0);
         let joins = last.is_some_and(|(piece, pen)| {
             let bt = pen.bt;
             let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
@@ -552,7 +571,8 @@ fn text_lines_in(
             l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
             l.frame = union(l.frame, s.frame);
             l.ink.extend(s.ink.iter().copied());
-            l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned()));
+            l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned(), Some((si, s.op))));
+            l.last_paint = l.last_paint.max((last_si, s.last_op));
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
             l.decodable &= s.decodable;
@@ -591,7 +611,8 @@ fn text_lines_in(
                 clips: s.state.render_mode >= 4,
                 hides: s.state.render_mode == 3,
                 unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
-                runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
+                runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned(), Some((si, s.op)))],
+                last_paint: (last_si, s.last_op),
                 soft_break: s.soft_break,
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
@@ -771,13 +792,7 @@ fn read_visual_indic_fonts(lines: &mut [TextLine]) {
 /// it names none. Where such a run can't be cut beside the word, because no word box starts there
 /// (one glyph draws letters of two words, or the text is `/ActualText`), the word's runs stay as
 /// they are, with the letters each one draws.
-fn reordered_runs(
-    runs: &[(String, usize, bool, String)],
-    fonts: &[RunFont],
-    shown: &str,
-    text: &str,
-    mut moved: Vec<std::ops::Range<usize>>,
-) -> Vec<(String, usize, bool, String)> {
+fn reordered_runs(runs: &[TextRun], fonts: &[RunFont], shown: &str, text: &str, mut moved: Vec<std::ops::Range<usize>>) -> Vec<TextRun> {
     // Whether the run that `at` is inside of has a box that starts with the first word from there on.
     let cuts_at = |at: usize| {
         let i = fonts.partition_point(|run| run.start < at).saturating_sub(1);
@@ -804,9 +819,10 @@ fn reordered_runs(
 
     // The moved word that `at` is inside of, not at an edge of.
     let inside = |at: usize| moved.get(moved.partition_point(|word| word.end <= at)).filter(|word| word.start < at);
-    let mut out: Vec<(std::ops::Range<usize>, usize, bool, Option<&String>)> = Vec::new();
+    type ReorderedRun<'a> = (std::ops::Range<usize>, usize, bool, Option<&'a String>, Option<(usize, usize)>);
+    let mut out: Vec<ReorderedRun<'_>> = Vec::new();
     let mut ink_start = 0;
-    for ((drawn, ink_end, spaced, font), run) in runs.iter().zip(fonts) {
+    for ((drawn, ink_end, spaced, font, pos), run) in runs.iter().zip(fonts) {
         let (start, end) = (run.start, run.start + drawn.len());
         let cuts = [inside(start).map(|word| word.end), inside(end).map(|word| word.start)];
         let mut from = start;
@@ -817,15 +833,19 @@ fn reordered_runs(
                     (last.0.end, last.1) = (to, ink);
                     // No one font may encode a word of two: its width is not measured in either.
                     last.3 = last.3.filter(|first| *first == font);
+                    // A word formed from several operators has no single paint order.
+                    if last.4 != *pos {
+                        last.4 = None;
+                    }
                 }
-                _ => out.push((from..to, ink, *spaced && from == start, Some(font))),
+                _ => out.push((from..to, ink, *spaced && from == start, Some(font), *pos)),
             }
             from = to;
         }
         ink_start = *ink_end;
     }
     out.into_iter()
-        .map(|(range, ink, spaced, font)| (kept.get(range).unwrap_or_default().to_owned(), ink, spaced, font.cloned().unwrap_or_default()))
+        .map(|(range, ink, spaced, font, pos)| (kept.get(range).unwrap_or_default().to_owned(), ink, spaced, font.cloned().unwrap_or_default(), pos))
         .collect()
 }
 
@@ -850,7 +870,7 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
 
 /// The line `s` continues, or a new one: `last` is the previous run of the same stream
 /// (`bt`, baseline, end x, size).
-fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize) {
+fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize, last_stream: usize) {
     let joins = last.is_some_and(|pen| {
         let bt = pen.bt;
         lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order)
@@ -877,7 +897,8 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
         l.frame = union(l.frame, s.frame);
         l.ink.extend(s.ink.iter().copied());
-        l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned()));
+        l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned(), Some((stream, s.op))));
+        l.last_paint = l.last_paint.max((last_stream, s.last_op));
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
         l.decodable &= s.decodable;
@@ -915,7 +936,8 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             clips: s.state.render_mode >= 4,
             hides: s.state.render_mode == 3,
             unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
-            runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
+            runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned(), Some((stream, s.op)))],
+            last_paint: (last_stream, s.last_op),
             soft_break: s.soft_break,
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,
@@ -1106,7 +1128,8 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             if last_stream.replace(si).is_some_and(|prev| prev != si) {
                 last = None;
             }
-            add_shown(&mut w.lines, &mut last, s, si);
+            let last_si = stream(s.last_op);
+            add_shown(&mut w.lines, &mut last, s, si, last_si);
         }
         for (i, name, ts) in forms {
             enter(w, resources, &name, ts, &mut carry.text_left, carry.containers.clone(), [carry.at.as_slice(), &[i]].concat())?;
@@ -1191,17 +1214,27 @@ mod tests {
             ink_at: ink_at.to_vec(),
         };
         let own = |text: &str, ink, font: &str| (text.to_string(), ink, false, font.to_string());
+        let painted = |text: &str, ink, font: &str, pos| (text.to_string(), ink, false, font.to_string(), pos);
         // कन ि, then न कन: नि is drawn in both.
         let (first, second) = ("\u{0915}\u{0928} \u{093F}", "\u{0928} \u{0915}\u{0928}");
         let typed = "\u{0915}\u{0928} \u{0928}\u{093F} \u{0915}\u{0928}";
         let runs = |b: &str, second_ink: &[usize]| {
             let fonts = [run(0, "F1", &[0, 7]), run(first.len(), b, second_ink)];
-            reordered_runs(&[own(first, 2, "F1"), own(second, 4, b)], &fonts, &format!("{first}{second}"), typed, std::iter::once(7..13).collect())
+            reordered_runs(
+                &[painted(first, 2, "F1", Some((0, 1))), painted(second, 4, b, Some((0, 3)))],
+                &fonts,
+                &format!("{first}{second}"),
+                typed,
+                std::iter::once(7..13).collect(),
+            )
         };
-        let split = |b: &str| runs(b, &[0, 4]);
+        let positions = runs("F20", &[0, 4]);
+        assert_eq!(positions.iter().map(|run| run.4).collect::<Vec<_>>(), [Some((0, 1)), None, Some((0, 3))]);
+        let plain = |runs: Vec<TextRun>| runs.into_iter().map(|(text, ink, spaced, font, _)| (text, ink, spaced, font)).collect::<Vec<_>>();
+        let split = |b: &str| plain(runs(b, &[0, 4]));
         assert_eq!(split("F20"), [own("\u{0915}\u{0928} ", 1, "F1"), own("\u{0928}\u{093F}", 3, ""), own(" \u{0915}\u{0928}", 4, "F20")]);
         assert_eq!(split("F1").get(1), Some(&own("\u{0928}\u{093F}", 3, "F1")));
         // No box starts with the second कन: the runs stay as drawn.
-        assert_eq!(runs("F20", &[0, 1]), [own(first, 2, "F1"), own(second, 4, "F20")]);
+        assert_eq!(plain(runs("F20", &[0, 1])), [own(first, 2, "F1"), own(second, 4, "F20")]);
     }
 }

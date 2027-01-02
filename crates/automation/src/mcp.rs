@@ -209,7 +209,7 @@ impl<S: Sessions> McpServer<S> {
                     return Ok(match session.call(&inner, &inner_args) {
                         Ok(content) => tool_content(&inner, content),
                         Err(ToolError::UnknownTool(t)) => tool_error(&format!("unknown tool {t:?}; use tool_search to find the right name")),
-                        Err(e) => tool_error(&e.to_string()),
+                        Err(e) => call_error(&e),
                     });
                 }
                 if let Some(def) = crate::tools::find(name) {
@@ -231,7 +231,7 @@ impl<S: Sessions> McpServer<S> {
                 match session.call(name, &args) {
                     Ok(content) => Ok(tool_content(name, content)),
                     Err(ToolError::UnknownTool(t)) => Err((INVALID_PARAMS, format!("unknown tool {t:?}"))),
-                    Err(e) => Ok(tool_error(&e.to_string())),
+                    Err(e) => Ok(call_error(&e)),
                 }
             }
             "resources/list" => Ok(json!({ "resources": self.resource_list()? })),
@@ -420,6 +420,25 @@ fn tool_content(name: &str, content: Vec<Content>) -> Value {
         object.insert("isError".into(), json!(failed));
     }
     result
+}
+
+/// Keep partial result data separate from the human-readable diagnostic.
+fn call_error(error: &ToolError) -> Value {
+    let mut result = tool_error(&error.to_string());
+    if let Some(partial) = error.partial_result() {
+        result["structuredContent"] = partial.clone();
+    }
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn partial_tool_error_uses_only_the_structured_data_channel() {
+    let payload = json!({"findings":[{"covered_text":"example document content"}]});
+    let result = call_error(&ToolError::FailedWithPartial { message: "incomplete audit".into(), result: payload.clone() });
+    assert_eq!(result["isError"], true);
+    assert_eq!(result["structuredContent"], payload);
+    assert_eq!(result["content"], json!([{"type":"text","text":"incomplete audit"}]));
 }
 
 /// A failed tool call, as the agent should read it.
