@@ -1805,14 +1805,15 @@ mod tests {
     }
 
     /// Beside a named add-on, "automatic" brings Tesseract along only for a language it reads as
-    /// named: a code it does not list (`pl`, `deu`, `pt-br`), alone or in a set, would be read as
+    /// named: a code it does not list (`zz`, `deu`, `pt-br`), alone or in a set, would be read as
     /// English and mixed into the add-on's text.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn tesseract_joins_an_addon_only_for_languages_it_reads_as_named() {
         let with = |engine, language: &str| second_engine_joins(&OcrSettings { engine, language: language.into(), ..Default::default() });
         assert!(with(EngineChoice::Auto, "en") && with(EngineChoice::Auto, "en+fr"));
-        for unread in ["pl", "deu", "pt-br", "pl+en", "en+deu"] {
+        assert!(with(EngineChoice::Auto, "pl") && with(EngineChoice::Auto, "pl+en"));
+        for unread in ["zz", "deu", "pt-br", "zz+en", "en+deu"] {
             assert!(!with(EngineChoice::Auto, unread), "{unread}");
         }
         assert!(!with(EngineChoice::Ocrs, "en"), "a named engine never takes a second");
