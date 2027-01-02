@@ -40,10 +40,13 @@ pub(crate) fn draw_appearance(doc: &mut Document, r: ObjRef) -> Result<(), Annot
     apply_appearance(doc, r, &d, built)
 }
 
-/// Whether [`set_appearance`] can draw the annotation `d`: read as the display reads it, with
-/// references followed and the same fallback. Edits check this before changing anything.
-pub(crate) fn can_draw(doc: &Document, d: &Dict) -> bool {
-    build_appearance(doc, d, &with_direct_values(doc, d), None).is_some()
+/// Whether [`set_appearance`] can draw the annotation `d`, which page `page` lists: read as the
+/// display reads it, with references followed and the same fallback, and with the page's visible
+/// region as [`build_listed_by`] reads it, so a callout whose leader line reaches past `/Rect` is
+/// checked in the box it is drawn in. Edits check this before changing anything.
+pub(crate) fn can_draw(doc: &Document, d: &Dict, page: ObjRef) -> bool {
+    let crop = is_drawn_from_points(doc, d).then(|| page_with_inherited_boxes(doc, page).crop(doc));
+    build_appearance(doc, d, &with_direct_values(doc, d), crop).is_some()
 }
 
 /// The appearance for `d`, an annotation that page `page` lists, built but not stored: with
