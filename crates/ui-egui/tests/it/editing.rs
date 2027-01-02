@@ -426,6 +426,62 @@ fn temp_path(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn organize_repeated_control_arrows_move_and_reveal_the_selected_page() {
+    let mut h = organize(40);
+    h.get_by_label("Page 1").click();
+    h.run_steps(2);
+    let modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    // The harness runs queued key presses in separate frames. Supply all repeats
+    // in the same raw input so they must produce a single undoable move.
+    for i in 0..39 {
+        h.input_mut().events.push(egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: i != 0, modifiers });
+    }
+    h.input_mut().events.push(egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: false, repeat: false, modifiers });
+    h.run_steps(5);
+    assert_eq!(h.state().views[0].selected.items.to_vec(), [39]);
+    assert_eq!(page_texts(h.state()).last().unwrap(), "Page 1");
+    assert!(h.ctx.content_rect().intersects(h.get_by_label("Page 40").rect()));
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert_eq!(page_texts(h.state()).first().unwrap(), "Page 1");
+}
+
+#[test]
+fn organize_control_arrows_move_the_same_pages_and_stop_at_the_ends() {
+    let mut h = organize(4);
+    h.get_by_label("Page 1").click();
+    h.run_steps(2);
+    h.get_by_label("Page 2").click_modifiers(Modifiers::SHIFT);
+    h.run_steps(2);
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    h.key_press_modifiers(ctrl, Key::ArrowUp);
+    h.run_steps(3);
+    assert!(!dirty(&h), "the first pages cannot move up");
+    h.key_press_modifiers(ctrl, Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(page_texts(h.state()), ["Page 3", "Page 1", "Page 2", "Page 4"]);
+    assert_eq!(h.state().views[0].selected.items.to_vec(), [1, 2]);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Selected pages").value().as_deref(), Some("2-3"));
+    for _ in 0..2 {
+        h.key_press_modifiers(ctrl, Key::ArrowDown);
+        h.run_steps(3);
+    }
+    assert_eq!(page_texts(h.state()), ["Page 3", "Page 4", "Page 1", "Page 2"]);
+    h.key_press_modifiers(ctrl, Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(page_texts(h.state()), ["Page 3", "Page 1", "Page 2", "Page 4"]);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert_eq!(page_texts(h.state()), ["Page 3", "Page 4", "Page 1", "Page 2"]);
+    h.get_by_role_and_label(Role::TextInput, "Selected pages").click();
+    h.run_steps(2);
+    h.key_press_modifiers(ctrl, Key::ArrowUp);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Selected pages").is_focused());
+    assert_eq!(page_texts(h.state()), ["Page 3", "Page 4", "Page 1", "Page 2"]);
+}
+
+#[test]
 fn shift_click_selects_a_range_and_moves_it() {
     let mut h = organize(4);
     h.get_by_label("Page 1").click();
