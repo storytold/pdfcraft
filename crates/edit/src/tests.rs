@@ -614,6 +614,7 @@ fn settings_a_file_makes_up_are_not_listed() {
         ("a colour out of range", Box::new(|_, d| d.set(b"Color".to_vec(), Object::Array(vec![Object::Real(2.0); 3])))),
         ("an unknown face", Box::new(|_, d| d.set(b"Font".to_vec(), Object::name("Comic")))),
         ("a negative start", Box::new(|_, d| d.set(b"Start".to_vec(), Object::Int(-1)))),
+        ("a swap that is no choice", Box::new(|_, d| d.set(b"SwapEven".to_vec(), Object::Int(1)))),
     ];
     for (what, change) in cases {
         let (mut doc, mark) = one_recorded_header();
@@ -739,6 +740,82 @@ fn the_newest_header_on_a_page_is_the_one_added_last() {
     assert_eq!(newest_header_footer(&doc, 0), Some(Some(second)));
     assert_eq!(newest_header_footer(&doc, 1), Some(Some(first)));
     assert_eq!(newest_header_footer(&doc, 9), None);
+}
+
+/// A header and footer with all six boxes and uneven side margins, swapped on even pages.
+fn swapping() -> HeaderFooter {
+    let text = ["<<1>>", "Top", "Right of <<n>>", "<<Page 1>>", "Bottom", "<<Bates Number#6#7#X-#>>"].map(String::from);
+    HeaderFooter { text, margins: [36.0, 40.0, 20.0, 90.0], swap_even: true, ..HeaderFooter::default() }
+}
+
+/// #6976: one header and footer puts page numbers on the outside edge of every page of a booklet.
+/// Page 2 is drawn as if its left and right had been typed the other way round, the others as typed,
+/// whichever pages the header goes on and whatever numbers they show.
+#[test]
+fn swapping_sides_mirrors_the_even_pages_whatever_their_number() {
+    let plain = HeaderFooter { swap_even: false, ..swapping() };
+    let mut mirrored = plain.clone();
+    mirrored.text.swap(0, 2);
+    mirrored.text.swap(3, 5);
+    mirrored.margins.swap(2, 3);
+    // Page 2 (rotated) shows 2, 1 and 5 in turn.
+    for (pages, start_number) in [(vec![0, 1, 2], 1), (vec![1, 2], 1), (vec![1], 5)] {
+        let drawn = |hf: &HeaderFooter| {
+            let mut doc = fixture();
+            add_header_footer(&mut doc, &pages, &HeaderFooter { start_number, ..hf.clone() }, false, &cx()).unwrap();
+            pages.iter().map(|&p| streams(&reopen(&doc), p)).collect::<Vec<_>>()
+        };
+        let (swapped, plain, mirrored) = (drawn(&swapping()), drawn(&plain), drawn(&mirrored));
+        for (k, page) in pages.iter().enumerate() {
+            assert_ne!(plain[k], mirrored[k]);
+            let expected = if *page == 1 { &mirrored[k] } else { &plain[k] };
+            assert_eq!(&swapped[k], expected, "page {} of {pages:?}, numbered from {start_number}", page + 1);
+        }
+    }
+}
+
+/// Swapped sides are one header and footer to Update and Remove, and still swapped after a save.
+/// Without the choice, the settings are recorded as they were before there was one.
+#[test]
+fn swapped_sides_are_kept_by_a_save_and_changed_by_update() {
+    let mut doc = fixture();
+    let original = streams(&doc, 1);
+    add_header_footer(&mut doc, &[0, 1, 2], &swapping(), false, &cx()).unwrap();
+    let mut doc = reopen(&doc);
+    let found = header_footers(&doc);
+    assert_eq!(found.iter().map(|m| (&m.settings, &m.pages[..])).collect::<Vec<_>>(), [(&swapping(), &[0, 1, 2][..])]);
+
+    let plain = HeaderFooter { swap_even: false, ..swapping() };
+    assert!(!plain.to_object().as_dict().unwrap().contains(b"SwapEven"));
+    let swapped = streams(&doc, 1);
+    update_header_footer(&mut doc, &swapping(), &[0, 1, 2], &plain, &cx()).unwrap();
+    assert_ne!(streams(&doc, 1), swapped);
+    assert_eq!(header_footers(&doc).iter().map(|m| &m.settings).collect::<Vec<_>>(), [&plain]);
+    remove_marks(&mut doc, &[0, 1, 2], MarkKind::HeaderFooter).unwrap();
+    assert_eq!(streams(&doc, 1), original);
+}
+
+/// Pages that move keep the sides they were drawn with until Update, which draws each page as if the
+/// header and footer had been added where the page is now.
+#[test]
+fn update_sets_the_swapped_sides_again_after_pages_move() {
+    let second_page_first = |doc: &mut Document| {
+        let kids = [4, 3, 5].map(|n| Object::Ref(pdfcraft_cos::ObjRef::new(n, 0))).to_vec();
+        doc.update_dict(pdfcraft_cos::ObjRef::new(2, 0), |d| d.set(b"Kids".to_vec(), Object::Array(kids))).unwrap();
+    };
+    let drawn = |doc: &Document| [0, 1, 2].map(|p| streams(doc, p));
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0, 1, 2], &swapping(), false, &cx()).unwrap();
+    let [first, second, third] = drawn(&doc);
+    second_page_first(&mut doc);
+    let mut doc = reopen(&doc);
+    assert_eq!(drawn(&doc), [second, first, third]);
+
+    let mut added_after = fixture();
+    second_page_first(&mut added_after);
+    add_header_footer(&mut added_after, &[0, 1, 2], &swapping(), false, &cx()).unwrap();
+    update_header_footer(&mut doc, &swapping(), &[0, 1, 2], &swapping(), &cx()).unwrap();
+    assert_eq!(drawn(&reopen(&doc)), drawn(&added_after));
 }
 
 /// The six numbers of the first `… cm` in `content`.

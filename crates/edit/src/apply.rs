@@ -272,7 +272,7 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
         let base = hf.font.base_font(false, false);
         let resource = free_font_name(doc, &page_fonts(doc, page), preferred, base);
         // Bates slots get a stream of their own, so removing Bates numbers leaves the rest.
-        let draw = Slots { hf, size: page.display_size(doc), number, count, bates, cx, resource: &resource, thai: &thai };
+        let draw = Slots { hf: &hf.on_page(i), size: page.display_size(doc), number, count, bates, cx, resource: &resource, thai: &thai };
         let streams: Vec<(bool, Vec<u8>)> = [false, true]
             .into_iter()
             .filter_map(|b| draw.body(|t| bates_start(t).is_some() == b).map(|body| (b, body)))

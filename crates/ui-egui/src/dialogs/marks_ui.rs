@@ -596,6 +596,7 @@ fn opening_fields(d: &MarksDraft, kind: MarkKind, m: &MarginUnits) -> DialogFiel
             f.set("page_format", FieldValue::Text(d.page_format.to_string()));
             f.set("date_format", FieldValue::Text(d.date_format.to_string()));
             f.set("hf.start", FieldValue::Int(i64::from(d.hf.start_number)));
+            f.set("hf.swap_even", FieldValue::Bool(d.hf.swap_even));
             f.set("shrink", FieldValue::Bool(d.hf.shrink));
             if let Some(which) = d.updating.filter(|_| d.replace) {
                 f.set("hf.which", FieldValue::Text(which.id()));
@@ -668,6 +669,7 @@ fn read_fields(d: &mut MarksDraft, f: &DialogFields, kind: MarkKind, m: &MarginU
             d.date_format = f.text("date_format").and_then(|k| k.parse().ok()).filter(|k| *k < DATE_FORMATS.len()).unwrap_or(d.date_format);
             // Up to what applying accepts, not what the row steps to: an existing header and footer keeps its number.
             d.hf.start_number = f.int("hf.start").map_or(d.hf.start_number, |n| n.clamp(1, i64::from(u32::MAX)) as u32);
+            d.hf.swap_even = f.bool("hf.swap_even").unwrap_or(d.hf.swap_even);
             d.hf.shrink = f.bool("shrink").unwrap_or(d.hf.shrink);
             if d.replace {
                 let which = f.text("hf.which").and_then(Updating::from_id);
@@ -869,7 +871,9 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
             rows.push(Param::new("page_format", tl!("Page number format"), choice(list(&PAGE_FORMATS), "0")));
             rows.push(Param::new("date_format", tl!("Date format"), choice(list(&DATE_FORMATS), "0")).beside_previous());
             rows.push(Param::new("hf.start", tl!("Start page number"), ParamKind::int(Some(1), Some(999_999), 1)).beside_previous());
-            rows.push(Param::new("shrink", tl!("Shrink the page content to make room for the header and footer"), ParamKind::bool(false)));
+            rows.push(Param::new("hf.swap_even", tl!("Swap left and right on even pages"), ParamKind::bool(false)));
+            let shrink = Param::new("shrink", tl!("Shrink the page content to make room for the header and footer"), ParamKind::bool(false));
+            rows.push(shrink.beside_previous());
         }
         MarkKind::Watermark => {
             let source = [("text".to_string(), tl!("Text").to_string()), ("file".to_string(), tl!("File").to_string())];
@@ -1230,11 +1234,18 @@ fn file_layer(on_top: bool, behind: bool, sheet: impl FnOnce() -> Option<egui::T
     }
 }
 
-/// The marks laid out on the preview's page: what the preview closure drew over the picture, and
+/// The marks laid out on the preview's `page` (0-based): what the preview closure drew over the picture, and
 /// `over` over them, the picture of what OK keeps drawn over an updated header and footer.
 /// `file` is Source ▸ File's picture, once rendered, and where it goes.
-fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::TextureId>, file: Option<(Picture, Layer)>) -> SharedOverlay {
-    let hf = d.hf.clone();
+fn overlay(
+    kind: MarkKind,
+    d: &MarksDraft,
+    page: usize,
+    size: (f64, f64),
+    over: Option<egui::TextureId>,
+    file: Option<(Picture, Layer)>,
+) -> SharedOverlay {
+    let hf = d.hf.on_page(page).into_owned();
     let (bg_scale, bg_opacity) = (d.bg.scale, d.bg.opacity);
     let (wm, fit, use_file) = (d.wm.clone(), d.fit, d.use_file);
     let file_name = d.file.as_ref().map(|f| f.0.clone());
@@ -1538,7 +1549,7 @@ impl PdfCraftApp {
             Some(p) => file_layer(on_top, behind, || preview.glass_page(ctx, doc, d.replace, replace_backdrops, target)).map(|layer| (p, layer)),
             None => None,
         };
-        let overlay = size.map(|size| overlay(kind, d, size, over, file));
+        let overlay = size.map(|size| overlay(kind, d, target, size, over, file));
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             for (key, value) in refill.iter().flat_map(DialogFields::iter) {
                 dialog.set_field(key, value.clone());
