@@ -318,7 +318,7 @@ impl Interp<'_> {
                 // Number pictures: `9` digit, `z` optional digit, `,` separator, `.` point, `$`.
                 let pic = self.arg_str(args, 0)?;
                 let v = self.arg(args, 1)?;
-                if pic.to_ascii_uppercase().contains("YY") || pic.to_ascii_uppercase().contains("DD") {
+                if pic.to_ascii_uppercase().contains("YY") || pic.to_ascii_uppercase().contains("DD") || matches!(pic.as_str(), "J" | "JJJ") {
                     let text = self.to_str(&v);
                     let days = parse_num(&text).filter(|d| is_numeric_text(&text) && d.abs() < MAX_DAYS).map(|d| d as i64);
                     return Ok(match days {

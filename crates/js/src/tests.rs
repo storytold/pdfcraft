@@ -1820,6 +1820,21 @@ mod formcalc {
     }
 
     #[test]
+    fn ordinal_date_pictures_round_trip_leap_days_and_reject_nonexistent_days() {
+        let leap = calc(r#"IsoDate2Num("2024-02-29")"#);
+        assert_eq!(calc(r#"Num2Date(IsoDate2Num("2024-02-29"), "YYYY-JJJ")"#), "2024-060");
+        assert_eq!(calc(r#"Format("J", "2024-02-29")"#), "60");
+        assert_eq!(calc(r#"Date2Num("2024-060", "YYYY-JJJ")"#), leap);
+        assert_eq!(calc(r#"Parse("JYYYY", "602024")"#), "2024-02-29");
+        assert_eq!(calc(r#"Parse("J/YYYY", "366/2024")"#), "2024-12-31");
+        assert_eq!(calc(r#"Parse("YYYYJJJ", "2023001")"#), "2023-01-01");
+        for bad in ["2023-366", "2024-000", "2024-0600", "2024-60"] {
+            assert_eq!(calc(&format!(r#"Date2Num("{bad}", "YYYY-JJJ")"#)), "0", "{bad}");
+        }
+        assert_eq!(calc(r#"Parse("YYYY-JJJ-DD", "2024-060-29") == null"#), "1");
+    }
+
+    #[test]
     fn date_pictures_render_the_weekday_letters() {
         assert_eq!(calc(r#"Num2Date(45350, DateFmt(4))"#), "Thursday, February 29, 2024");
         assert_eq!(calc(r#"Num2Date(45350, "EEE, YYYY-MM-DD")"#), "Thu, 2024-02-29");
