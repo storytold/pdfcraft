@@ -13460,6 +13460,150 @@ fn low_resolution_printing_keeps_colours_as_black() {
     assert!(only_black_and_white(&black), "only black and white");
 }
 
+/// A 600 × 800 pt multi-page PDF where each page carries a solid black rectangle at `rects[i]`.
+fn label_crop_pages_pdf(rects: &[[f64; 4]]) -> Vec<u8> {
+    let kids: Vec<String> = (0..rects.len()).map(|i| format!("{} 0 R", 3 + 2 * i)).collect();
+    let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj(format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        rects.len()
+    ));
+    for (i, &[x0, y0, x1, y1]) in rects.iter().enumerate() {
+        let content_obj = 4 + 2 * i;
+        pdf = pdf
+            .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents {content_obj} 0 R >>"))
+            .stream("", format!("0 g {x0} {y0} {} {} re f", x1 - x0, y1 - y0));
+    }
+    pdf.build()
+}
+
+/// The placement matrix (`cm`) and clipping rectangle (`re`, `[x, y, w, h]`) written to each
+/// output sheet by `pdfcraft_print::impose`.
+fn imposed_sheet_placements(bytes: &[u8]) -> Vec<([f64; 6], [f64; 4])> {
+    let doc = pdfcraft_cos::Document::open(Arc::new(bytes.to_vec())).unwrap();
+    pdfcraft_model::pages(&doc)
+        .iter()
+        .map(|page| {
+            let contents = doc.resolve(page.dict.get(b"Contents").unwrap());
+            let pdfcraft_cos::Object::Stream(stream) = &*contents else { panic!("sheet content stream") };
+            let data = stream.decoded().unwrap();
+            let parsed = pdfcraft_content::parse(&data);
+            assert_eq!(parsed.skipped, 0);
+            let matrix = parsed.ops.iter().find(|op| op.is("cm")).unwrap().nums::<6>().unwrap();
+            let clip = parsed.ops.iter().find(|op| op.is("re")).unwrap().nums::<4>().unwrap();
+            (matrix, clip)
+        })
+        .collect()
+}
+
+fn assert_placements_match(got: &[([f64; 6], [f64; 4])], want: &[([f64; 6], [f64; 4])], label: &str) {
+    assert_eq!(got.len(), want.len(), "{label}: sheet count");
+    for (sheet, (&(gm, gc), &(wm, wc))) in got.iter().zip(want).enumerate() {
+        for (a, b) in gm.into_iter().zip(wm) {
+            assert!((a - b).abs() < 1e-6, "{label} sheet {sheet}: matrix {gm:?} != {wm:?}");
+        }
+        for (a, b) in gc.into_iter().zip(wc) {
+            assert!((a - b).abs() < 1e-6, "{label} sheet {sheet}: clip {gc:?} != {wc:?}");
+        }
+    }
+}
+
+/// Every output sheet renders solid black at its centre: the cropped black label fills it.
+fn assert_sheet_centres_black(bytes: Vec<u8>, sheets: usize, label: &str) {
+    let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(bytes), Default::default());
+    for sheet in 0..sheets {
+        let r = renderer.render(pdfcraft_render::RenderRequest { page: sheet, scale: 1.0, ..Default::default() });
+        assert!(r.error.is_none(), "{label} sheet {sheet}: {:?}", r.error);
+        let idx = ((r.height as usize / 2) * r.width as usize + (r.width as usize / 2)) * 4;
+        let px = &r.rgba[idx..idx + 3];
+        assert!(px.iter().all(|&c| c < 10), "{label} sheet {sheet}: expected black centre, got {px:?}");
+    }
+}
+
+/// #12098: printing a later page as a shipping label with rasterization (Print as Image,
+/// `black_only`, or a low-resolution-only PDF) remaps `settings.crops` to the rasterized
+/// document's page indices instead of dropping the crop.
+#[test]
+fn label_printing_as_image_keeps_per_page_crop_for_later_page() {
+    let crop0 = print::Crop { rect: [20.0, 40.0, 260.0, 360.0], text_up: false };
+    let crop1 = print::Crop { rect: [60.0, 460.0, 540.0, 740.0], text_up: true };
+    let crop2 = print::Crop { rect: [280.0, 60.0, 560.0, 260.0], text_up: false };
+    let pdf = label_crop_pages_pdf(&[crop0.rect, crop1.rect, crop2.rect]);
+
+    let mut s = Session::new();
+    let id = s.open("labels.pdf", None, Arc::new(pdf.clone()), None).unwrap();
+
+    let base = print::Settings {
+        pages: vec![1],
+        paper: print::PAPERS[print::LABEL_PAPER].1,
+        layout: print::Layout::Label { flip: false },
+        crops: vec![None, Some(crop1), None],
+        ..Default::default()
+    };
+    let vector = s.print_pdf(id, &base).unwrap();
+    let want = imposed_sheet_placements(&vector);
+    assert_eq!(want[0].1, [60.0, 460.0, 480.0, 280.0], "vector print crops page 2");
+
+    for (label, black_only) in [("as_image", false), ("black_only", true)] {
+        let settings = print::Settings { raster: Some(print::Raster { dpi: 72.0, black_only, ..Default::default() }), ..base.clone() };
+        let printed = s.print_pdf(id, &settings).unwrap();
+        assert_placements_match(&imposed_sheet_placements(&printed), &want, label);
+        assert_sheet_centres_black(printed, 1, label);
+    }
+
+    // A document that only permits low-resolution printing forces rasterization even when
+    // `settings.raster` is `None`.
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(pdf)).unwrap();
+    cos.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ (1 << 11),
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let low_bytes = pdfcraft_cos::write_full(&cos, &Default::default()).unwrap();
+    let low = s.open("low-labels.pdf", None, Arc::new(low_bytes), None).unwrap();
+    let printed = s.print_pdf(low, &base).unwrap();
+    assert_placements_match(&imposed_sheet_placements(&printed), &want, "low_res");
+    assert_sheet_centres_black(printed, 1, "low_res");
+}
+
+/// #12098: printing reordered or repeated pages as shipping labels with rasterization keeps
+/// each output sheet paired with its own source page's crop and text orientation.
+#[test]
+fn label_printing_as_image_remaps_crops_for_reordered_and_repeated_pages() {
+    let crop0 = print::Crop { rect: [20.0, 40.0, 260.0, 360.0], text_up: false };
+    let crop1 = print::Crop { rect: [60.0, 460.0, 540.0, 740.0], text_up: true };
+    let crop2 = print::Crop { rect: [280.0, 60.0, 560.0, 260.0], text_up: false };
+    let pdf = label_crop_pages_pdf(&[crop0.rect, crop1.rect, crop2.rect]);
+
+    let mut s = Session::new();
+    let id = s.open("labels.pdf", None, Arc::new(pdf), None).unwrap();
+
+    for pages in [vec![1, 0], vec![2, 0, 2]] {
+        let base = print::Settings {
+            pages: pages.clone(),
+            paper: print::PAPERS[print::LABEL_PAPER].1,
+            layout: print::Layout::Label { flip: false },
+            crops: vec![Some(crop0), Some(crop1), Some(crop2)],
+            ..Default::default()
+        };
+        let vector = s.print_pdf(id, &base).unwrap();
+        let want = imposed_sheet_placements(&vector);
+        assert_ne!(want[0].1, want[1].1, "distinct crops per source page");
+
+        for (mode, black_only) in [("as_image", false), ("black_only", true)] {
+            let label = format!("{mode} pages={pages:?}");
+            let settings = print::Settings { raster: Some(print::Raster { dpi: 72.0, black_only, ..Default::default() }), ..base.clone() };
+            let printed = s.print_pdf(id, &settings).unwrap();
+            assert_placements_match(&imposed_sheet_placements(&printed), &want, &label);
+            assert_sheet_centres_black(printed, pages.len(), &label);
+        }
+    }
+}
+
 /// #6269: with app-managed colour the printed pictures carry the printer profile's values, not
 /// sRGB's: a pure green page converted into a wider-gamut RGB profile gains red; without it the
 /// pictures stay sRGB.
