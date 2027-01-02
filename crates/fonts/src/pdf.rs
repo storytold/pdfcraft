@@ -320,22 +320,23 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
 }
 
 /// The CIDs (below 65 536) of a subset Type 0 font over an embedded TrueType program whose glyph
-/// has outline data, plus whether the font is a shared-glyph placeholder font. Decodes
-/// `FontFile2` and `/CIDToGIDMap` at most once each against `reads`.
+/// has outline data, whether the font is a shared-glyph placeholder font, and whether the subset's
+/// program is a bold face ([`program_is_bold`]). Decodes `FontFile2` and `/CIDToGIDMap` at most
+/// once each against `reads`.
 fn composite_outlines_and_glyphless(
     doc: &Document,
     font: &Dict,
     is_subset: bool,
     known_glyphless: Option<bool>,
     reads: &mut Reads<'_>,
-) -> (Vec<u64>, bool) {
+) -> (Vec<u64>, bool, bool) {
     use skrifa::raw::TableProvider as _;
     if known_glyphless == Some(true) {
-        return (Vec::new(), true);
+        return (Vec::new(), true, false);
     }
     let Some(descendant) = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref())
     else {
-        return (Vec::new(), false);
+        return (Vec::new(), false, false);
     };
     let font_file2 = |doc: &Document, reads: &mut Reads<'_>| {
         let program = dict(doc, descendant.get(b"FontDescriptor")).and_then(|d| d.get(b"FontFile2").cloned())?;
@@ -345,28 +346,30 @@ fn composite_outlines_and_glyphless(
     };
     if !is_subset {
         if known_glyphless == Some(false) {
-            return (Vec::new(), false);
+            return (Vec::new(), false, false);
         }
         let cid_to_gid = descendant.get(b"CIDToGIDMap").map(|o| doc.resolve(o));
-        let Some(Object::Stream(map)) = cid_to_gid.as_deref() else { return (Vec::new(), false) };
-        let Some(map) = reads.decode(map, MAX_CID_TO_GID) else { return (Vec::new(), false) };
-        let Some(mapped_gid) = shared_single_gid(&map) else { return (Vec::new(), false) };
-        let Some(bytes) = font_file2(doc, reads) else { return (Vec::new(), false) };
+        let Some(Object::Stream(map)) = cid_to_gid.as_deref() else { return (Vec::new(), false, false) };
+        let Some(map) = reads.decode(map, MAX_CID_TO_GID) else { return (Vec::new(), false, false) };
+        let Some(mapped_gid) = shared_single_gid(&map) else { return (Vec::new(), false, false) };
+        let Some(bytes) = font_file2(doc, reads) else { return (Vec::new(), false, false) };
         let glyphless = skrifa::FontRef::from_index(&bytes, 0).ok().and_then(|face| only_outlined_gid(&face)) == Some(mapped_gid);
-        return (Vec::new(), glyphless);
+        return (Vec::new(), glyphless, false);
     }
-    let Some(bytes) = font_file2(doc, reads) else { return (Vec::new(), false) };
-    let Some(loca) = skrifa::FontRef::from_index(&bytes, 0).ok().and_then(|face| face.loca(None).ok()) else { return (Vec::new(), false) };
+    let Some(bytes) = font_file2(doc, reads) else { return (Vec::new(), false, false) };
+    let Ok(face) = skrifa::FontRef::from_index(&bytes, 0) else { return (Vec::new(), false, false) };
+    let bold = program_is_bold(&face);
+    let Ok(loca) = face.loca(None) else { return (Vec::new(), false, bold) };
     let outlined = |gid: u32| loca.get_raw(gid as usize).zip(loca.get_raw(gid as usize + 1)).is_some_and(|(start, end)| end > start);
     match descendant.get(b"CIDToGIDMap").map(|o| doc.resolve(o)).as_deref() {
-        None | Some(Object::Name(_)) => (bit_set_below_64k((0..loca.len().min(0x1_0000) as u32).filter(|&gid| outlined(gid))), false),
+        None | Some(Object::Name(_)) => (bit_set_below_64k((0..loca.len().min(0x1_0000) as u32).filter(|&gid| outlined(gid))), false, bold),
         Some(Object::Stream(map)) => {
-            let Some(map) = reads.decode(map, MAX_CID_TO_GID) else { return (Vec::new(), false) };
+            let Some(map) = reads.decode(map, MAX_CID_TO_GID) else { return (Vec::new(), false, bold) };
             if known_glyphless.is_none()
                 && let Some(single_gid) = only_outlined_gid_from_loca(&loca)
                 && shared_single_gid(&map) == Some(single_gid)
             {
-                return (Vec::new(), true);
+                return (Vec::new(), true, bold);
             }
             let cids = bit_set_below_64k(
                 map.as_chunks::<2>()
@@ -376,10 +379,19 @@ fn composite_outlines_and_glyphless(
                     .filter(|(_, gid)| outlined(u32::from(u16::from_be_bytes(**gid))))
                     .map(|(cid, _)| cid as u32),
             );
-            (cids, false)
+            (cids, false, bold)
         }
-        Some(_) => (Vec::new(), false),
+        Some(_) => (Vec::new(), false, bold),
     }
+}
+
+/// Whether an embedded program is a bold face by its own tables: an OS/2 weight of 600 (semibold)
+/// or more, or the bold bit of `head.macStyle`. A printing subset may carry no other sign of it:
+/// Chromium and Edge can name a family's bold and regular subsets alike, with no `/FontWeight`
+/// or force-bold flag, and a bold run read as regular joins the regular text beside it (#10957).
+pub(crate) fn program_is_bold(face: &skrifa::FontRef<'_>) -> bool {
+    use skrifa::raw::TableProvider as _;
+    face.os2().is_ok_and(|os2| os2.us_weight_class() >= 600) || face.head().is_ok_and(|head| head.mac_style().bits() & 1 != 0)
 }
 
 /// A simple font with no `/Widths` is drawn (and found by text search) with its embedded
@@ -1225,9 +1237,10 @@ impl Metrics {
         m.base_font = base;
         m.glyphless = has_glyphless_font_name(doc, font);
         if m.composite && !m.glyphless {
-            let (outlines, structural_glyphless) = composite_outlines_and_glyphless(doc, font, m.subset, known_glyphless, &mut reads);
+            let (outlines, structural_glyphless, program_bold) = composite_outlines_and_glyphless(doc, font, m.subset, known_glyphless, &mut reads);
             m.outlined_cids = outlines;
             m.glyphless = structural_glyphless;
+            m.bold |= program_bold;
         }
         m.code_len = match &m.codes {
             Codes::One => 1,
@@ -2653,3 +2666,4 @@ mod encoding_tests {
 mod thai;
 use thai::composite_glyph_maps;
 pub use thai::{ExistingThaiRun, LegacyThaiFont, recovered_thai_map};
+pub(crate) use thai::{is_thai_mark, require_pua};

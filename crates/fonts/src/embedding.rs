@@ -20,6 +20,12 @@ pub fn face_key(name: &str) -> String {
     name.rsplit('+').next().unwrap_or(name).chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_lowercase).collect()
 }
 
+/// Whether a font program is a bold face by its own tables (OS/2 weight, `head.macStyle`), whatever
+/// its PDF names say: a producer may name a family's bold and regular subsets alike (#10957).
+pub fn is_bold(bytes: &[u8]) -> bool {
+    FontRef::new(bytes).is_ok_and(|face| crate::pdf::program_is_bold(&face))
+}
+
 /// Full, approved faces of the source family. This never silently selects another family.
 pub fn matching_faces(name: &str) -> Vec<&'static crate::EmbeddedFace> {
     let key = face_key(name);

@@ -154,7 +154,7 @@ const PUA_BASES: [char; 27] = ['ฐ', 'ิ', 'ี', 'ึ', 'ื', '่', '้', 
 
 /// Whether a Thai character is a vowel or tone mark set above or below its base, with no advance
 /// of its own (U+0E31, U+0E34–U+0E3A, U+0E47–U+0E4E). Sara Am and the other vowels advance.
-fn is_thai_mark(ch: char) -> bool {
+pub(crate) fn is_thai_mark(ch: char) -> bool {
     matches!(u32::from(ch), 0x0e31 | 0x0e34..=0x0e3a | 0x0e47..=0x0e4e)
 }
 
@@ -357,7 +357,8 @@ impl LegacyThaiFont {
         // Only the legacy shaper needs the PUA alternates; a positioned program moves its marks.
         if !self.positioned {
             let face = skrifa::FontRef::new(&self.bytes).map_err(|e| e.to_string())?;
-            require_pua(&face.charmap(), text)?;
+            let charmap = face.charmap();
+            require_pua(|pua| charmap.map(pua).is_some(), text)?;
         }
         let mut shaped = crate::source_shaping::ShapedRun { glyphs: Vec::new(), advance: 0.0 };
         let mut codes = Vec::new();
@@ -401,7 +402,8 @@ impl LegacyThaiFont {
 
 /// Verify every context-dependent PUA alternate before asking the legacy shaper to use it.
 /// Otherwise a subset missing an alternate would silently draw the wrong high/left mark.
-fn require_pua(cmap: &skrifa::charmap::Charmap<'_>, text: &str) -> Result<(), String> {
+/// `mapped` says whether the face's cmap has a glyph for a PUA form.
+pub(crate) fn require_pua(mapped: impl Fn(char) -> bool, text: &str) -> Result<(), String> {
     let mut base = 0u32;
     let mut above = false;
     let mut chars = text.chars().peekable();
@@ -429,7 +431,7 @@ fn require_pua(cmap: &skrifa::charmap::Charmap<'_>, text: &str) -> Result<(), St
             0xe33 if ascender => Some(0xf711),
             _ => None,
         };
-        if pua.is_some_and(|p| char::from_u32(p).is_none_or(|c| cmap.map(c).is_none())) {
+        if pua.is_some_and(|p| char::from_u32(p).is_none_or(|c| !mapped(c))) {
             return Err(format!(
                 "the Thai subset lacks a required contextual mark for {ch} (U+{c:04X}); load the complete original face or explicitly select a replacement font"
             ));

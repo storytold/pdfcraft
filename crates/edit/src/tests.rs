@@ -19987,6 +19987,27 @@ fn legacy_thai_font(doc: &mut Document, base_font: &str, program: &[u8], unicode
     font
 }
 
+/// A bold run in a subset that nothing but its program calls bold (Chromium and Edge can name a
+/// family's bold and regular subsets alike, with no `/FontWeight` or force-bold flag) reads as
+/// bold. Read as regular, it joined the regular text beside it into one line, which took the bold
+/// run's font, so the editor drew that text bold too (#10957).
+#[test]
+fn a_subset_whose_program_is_bold_reads_as_bold() {
+    let regular = include_bytes!("../../../assets/fonts/Inter-Regular.ttf").to_vec();
+    let mut bold = regular.clone();
+    let os2 = sfnt_table(&bold, b"OS/2");
+    bold[os2 + 4..os2 + 6].copy_from_slice(&700u16.to_be_bytes());
+    let unicode = b"1 beginbfrange <0001> <0010> <0041> endbfrange";
+    let mut doc = text_page("BT /F1 16 Tf 50 650 Td <00010002> Tj /F2 16 Tf <00030004> Tj ET");
+    let first = legacy_thai_font(&mut doc, "ABCDEF+SampleSans", &bold, unicode);
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(first));
+    let second = legacy_thai_font(&mut doc, "GHIJKL+SampleSans", &regular, unicode);
+    doc.set(pdfcraft_cos::ObjRef::new(6, 0), Object::Dict(second));
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let shown: Vec<_> = lines.iter().map(|l| (l.font.as_str(), l.text.as_str(), l.bold)).collect();
+    assert_eq!(shown, [("F1", "AB", true), ("F2", "CD", false)], "the bold run is a line of its own");
+}
+
 /// The intact ToUnicode of a legacy THSarabunPSK subset: nominal Thai and two tone alternates.
 const LEGACY_THAI_UNICODE: &[u8] =
     b"2 beginbfrange <00d6> <010f> <0e01> <0110> <012a> <0e3f> endbfrange 2 beginbfchar <0160> <0e48> <0161> <0e49> endbfchar";

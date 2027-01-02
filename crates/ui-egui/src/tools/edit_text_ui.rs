@@ -21,7 +21,6 @@ use craft::text::ui::editor::{
 };
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props as _, Show as _};
-use craft::ui::fonts::FontRef;
 use craft::ui::runtime::focus::FocusRequest;
 use egui::epaint::text::CharIndex;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
@@ -48,7 +47,7 @@ pub(crate) use image::{
 pub(crate) use layout::editor_font;
 #[cfg(test)]
 use layout::{DARK_EDITOR_FILL, contrast, editor_fill, editor_job, source_face_keys};
-use layout::{color32, editor_galley, look_of, source_look};
+use layout::{SourceFace, color32, editor_galley, look_of, source_look};
 
 /// What an edit box shows text for: a page paragraph, or text added in this session.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1257,7 +1256,7 @@ fn width_frame(
 struct ParagraphHost<'a> {
     ctx: &'a egui::Context,
     ed: &'a mut LineEditor,
-    faces: &'a BTreeMap<String, FontRef>,
+    faces: &'a BTreeMap<String, SourceFace>,
     view: CanvasView,
     /// Screen pixels per page point.
     scale: f32,
@@ -1539,7 +1538,9 @@ pub(crate) fn finished_edit(ed: LineEditor) -> Option<Edit> {
 
 #[cfg(test)]
 mod tests {
+    use super::layout::run_face;
     use super::*;
+    use craft::ui::fonts::FontRef;
     use craft::ui::primitives::textures::{Revision, TextureState};
     use egui::Color32;
     use pdfcraft_engine::TextAlign::{Center, Right};
@@ -2038,6 +2039,75 @@ mod tests {
         assert!(sizes.iter().all(|size| (size - 11.0).abs() < 0.05), "every word at the phrase's 11 pt: {sizes:?}");
     }
 
+    /// A run is drawn in its own subset only where the subset's tables place the run's Thai marks.
+    /// Printed without them (#10957), a tone mark on an upper vowel would be drawn over the vowel
+    /// or not at all: typed Thai takes the face's approved complete program, else the interface
+    /// family. Text without marks stays in the subset.
+    #[test]
+    fn thai_marks_take_a_face_that_places_them() {
+        let Some(thai) = pdfcraft_fonts::document_thai_font() else {
+            eprintln!("skipping thai_marks_take_a_face_that_places_them: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
+            return;
+        };
+        // The complete face without its layout tables, as a browser prints a subset of it.
+        let mut printed = thai.bytes.to_vec();
+        let count = usize::from(u16::from_be_bytes([printed[4], printed[5]]));
+        let tables: Vec<Vec<u8>> =
+            printed[12..12 + count * 16].chunks(16).filter(|t| !matches!(&t[..4], b"GSUB" | b"GPOS" | b"GDEF")).map(<[u8]>::to_vec).collect();
+        printed[4..6].copy_from_slice(&u16::try_from(tables.len()).unwrap().to_be_bytes());
+        for (i, table) in tables.iter().enumerate() {
+            printed[12 + i * 16..28 + i * 16].copy_from_slice(table);
+        }
+        let subset = FontRef::named("printed subset");
+        let mut faces = BTreeMap::from([("F1".to_owned(), SourceFace::new(subset.clone(), "SampleThai", &printed))]);
+        assert_eq!(run_face(&faces, "F1", "เรา 2569"), Some(&subset), "no marks: the subset draws it");
+        assert_eq!(run_face(&faces, "F1", "ที่ประชุม"), None, "the interface family draws it");
+        let complete = FontRef::named("complete");
+        faces.insert("PCApprovedSampleThai".into(), SourceFace::new(complete.clone(), "SampleThai", thai.bytes));
+        faces.insert("F2".into(), SourceFace::new(FontRef::named("other face"), "OtherThai", thai.bytes));
+        assert_eq!(run_face(&faces, "F1", "ที่ประชุม"), Some(&complete), "the same face's complete program");
+        assert_eq!(run_face(&faces, "F1", "เรา"), Some(&subset));
+    }
+
+    /// A Latin-only subset has no Thai to place, and typed Thai can't be drawn in it either way: the
+    /// run keeps the subset, so its Latin letters keep the page's glyphs and only the Thai
+    /// characters fall back per glyph (#10957).
+    #[test]
+    fn a_latin_face_keeps_a_run_with_thai_marks() {
+        let subset = FontRef::named("latin subset");
+        let faces = BTreeMap::from([("F1".to_owned(), SourceFace::new(subset.clone(), "Inter", pdfcraft_fonts::INTER_REGULAR))]);
+        assert_eq!(run_face(&faces, "F1", "Hello"), Some(&subset));
+        assert_eq!(run_face(&faces, "F1", "Hello ที่ ทำ"), Some(&subset), "Latin letters keep the page's glyphs");
+    }
+
+    /// A run in a stand-in face is spaced out to the width it has on the page, whatever its
+    /// script. Letter spacing goes between clusters, not between a Thai letter and its vowel and
+    /// tone marks, so spread over every character a Thai run missed its width, and a changed
+    /// paragraph rewrapped where the page did not (#10957).
+    #[test]
+    fn a_thai_run_takes_its_width_on_the_page() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let mut block = doc.text_blocks(0).remove(0);
+        let mut lines = doc.text_lines(0);
+        let index = block.lines[0];
+        let thai = "ที่ประชุมเพื่อพิจารณาเรื่องที่สำคัญ";
+        lines[index].text = thai.into();
+        let width = (lines[index].rect[2] - lines[index].rect[0]) as f32;
+        (block.editor_text, block.spans, block.lines, block.rows) = (thai.into(), vec![(0..thai.len(), index)], vec![index], vec![vec![index]]);
+        (ed.text, ed.original) = (thai.into(), thai.into());
+        ed.source = Some((block, lines));
+        let ctx = egui::Context::default();
+        let mut laid = 0.0;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let job = editor_job(ui.ctx(), &ed, &BTreeMap::new(), &ed.text, 1.0, f32::INFINITY);
+            laid = ui.ctx().fonts_mut(|f| f.layout_job(job)).size().x;
+        })
+        .textures_delta
+        .clear();
+        assert!((laid - width).abs() < width * 0.02, "laid out {laid} wide where the page has {width}");
+    }
+
     #[test]
     fn a_refused_paragraph_stays_open_with_its_text() {
         let (mut app, mut ed) = preview_app();
@@ -2127,6 +2197,20 @@ mod tests {
         let page = chained("F7", second);
         assert_eq!(page[0].chain, [page[1].key.clone()]);
         assert_eq!(page[1].chain, [page[0].key.clone()]);
+    }
+
+    /// A family's bold and regular subsets named alike (#10957) are two faces: neither chains to the
+    /// other, so a character typed into regular text that its subset lacks is not drawn bold.
+    #[test]
+    fn subsets_of_two_weights_named_alike_do_not_chain() {
+        let regular = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").to_vec();
+        let bold = include_bytes!("../../../../assets/fonts/Inter-SemiBold.ttf").as_slice();
+        let page = source_face_keys([("SampleSans", "F1", bold), ("SampleSans", "F2", regular.as_slice())]);
+        assert!(page.iter().all(|face| face.chain.is_empty()), "no chain across weights");
+        let mut subset = regular.clone();
+        subset.push(0);
+        let page = source_face_keys([("SampleSans", "F2", regular.as_slice()), ("SampleSans", "F3", subset.as_slice())]);
+        assert_eq!(page[0].chain, [page[1].key.clone()], "subsets of one weight still chain");
     }
 
     /// A face found by its key keeps the chain it was loaded with, so one key must always mean one

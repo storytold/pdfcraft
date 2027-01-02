@@ -71,17 +71,45 @@ pub(crate) fn editor_fill(text: Color32) -> Color32 {
     if contrast(text, Color32::WHITE) >= contrast(text, DARK_EDITOR_FILL) { Color32::WHITE } else { DARK_EDITOR_FILL }
 }
 
+/// A page font program's face, ready to draw, and what the editor needs to know to draw a run in it.
+#[derive(Clone)]
+pub(crate) struct SourceFace {
+    pub(crate) font: FontRef,
+    /// The face it is a subset (or the approved complete program) of: [`face_group`].
+    face: String,
+    /// What its own tables do with Thai marks: a printed subset may have lost the tables that place them.
+    thai: pdfcraft_fonts::source_shaping::ThaiMarks,
+}
+
+impl SourceFace {
+    pub(crate) fn new(font: FontRef, face: &str, bytes: &[u8]) -> SourceFace {
+        SourceFace { font, face: face_group(face, bytes), thai: pdfcraft_fonts::source_shaping::ThaiMarks::of(bytes) }
+    }
+}
+
+/// The face to draw `text`, a run of source resource `resource`, in: the resource's own face when its
+/// tables place the run's marks as the page shows them, else another program of the same face that
+/// does (the approved complete face), else none, and the interface family draws it. A subset printed
+/// without its layout tables would draw a tone mark over the vowel under it, or not at all (#10957).
+pub(super) fn run_face<'a>(faces: &'a BTreeMap<String, SourceFace>, resource: &str, text: &str) -> Option<&'a FontRef> {
+    let own = faces.get(resource)?;
+    if !own.thai.has_thai || own.thai.places(text) {
+        return Some(&own.font);
+    }
+    faces.values().find(|other| other.face == own.face && other.thai.places(text)).map(|other| &other.font)
+}
+
 /// The faces of `page`'s embedded font programs that are ready to draw, by the page's font resource.
-/// One editor lays out every source run, so each run takes the face of its own resource. A face still
-/// being added (or one that cannot load) is left out, and its runs use the interface family for that
-/// pass. Bundled replacement selectors are menu choices, never source resource names, so they are
-/// never asked for.
+/// One editor lays out every source run, so each run takes the face of its own resource ([`run_face`]).
+/// A face still being added (or one that cannot load) is left out, and its runs use the interface
+/// family for that pass. Bundled replacement selectors are menu choices, never source resource names,
+/// so they are never asked for.
 ///
 /// The key names the program by its content ([`source_face_keys`]).
 /// Word-created PDFs often split one face into several subsets: each face chains the page's other
 /// subsets of the same face, so a character one subset lacks takes a sibling's glyph before the
 /// interface family's.
-pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, page: usize) -> BTreeMap<String, FontRef> {
+pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, page: usize) -> BTreeMap<String, SourceFace> {
     let programs: Vec<_> = doc.text_editor_fonts(page).into_iter().filter(|font| !font.choice_only).collect();
     let keys = source_face_keys(programs.iter().map(|p| (p.face.as_str(), p.resource.as_str(), p.bytes.as_slice())));
     let mut faces = BTreeMap::new();
@@ -92,10 +120,18 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
             move || Some(face)
         });
         if let FaceState::Ready(face) = state {
-            faces.insert(program.resource.clone(), face);
+            faces.insert(program.resource.clone(), SourceFace::new(face, &program.face, &program.bytes));
         }
     }
     faces
+}
+
+/// Which face a program named `face` is a subset of: its name without the subset tag, and its weight
+/// from its own tables. A producer may name a family's bold and regular subsets alike (#10957): as
+/// one face, each would draw what the other lacks, so typed regular text could come out bold.
+fn face_group(face: &str, bytes: &[u8]) -> String {
+    let weight = if pdfcraft_fonts::embedding::is_bold(bytes) { "bold" } else { "regular" };
+    format!("{}/{weight}", pdfcraft_fonts::embedding::face_key(face))
 }
 
 /// A source font program's document-face key, and the keys of the page's other subsets of its face,
@@ -120,7 +156,7 @@ pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, 
         .map(|(face, resource, bytes)| {
             let mut content = DefaultHasher::new();
             content.write(bytes);
-            (pdfcraft_fonts::embedding::face_key(face), resource, content.finish())
+            (face_group(face, bytes), resource, content.finish())
         })
         .collect();
     // Each program's group: the page's subsets of its face, itself included, by index in the page's order.
@@ -155,10 +191,21 @@ pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, 
         .collect()
 }
 
+/// The letter spacing, in points, a run is laid out with once more to count the gaps it widens.
+const GAP_PROBE: f32 = 64.0;
+
+fn source_spacing(before: &str, run: &str, target: f32, native: f32, probe: f32) -> f32 {
+    let mut gaps = ((probe - native) / GAP_PROBE).round();
+    if !before.is_empty() && !before.ends_with('\n') && !run.starts_with('\n') {
+        gaps += 1.0;
+    }
+    (target - native) / gaps.max(1.0)
+}
+
 pub(super) fn editor_job(
     ctx: &egui::Context,
     ed: &LineEditor,
-    faces: &BTreeMap<String, FontRef>,
+    faces: &BTreeMap<String, SourceFace>,
     text: &str,
     scale: f32,
     width: f32,
@@ -209,16 +256,24 @@ pub(super) fn editor_job(
             let mut font = editor_font(&look, (look.size as f32 * scale).clamp(1.0, 300.0));
             let original_face =
                 ed.look.family == ed.look0.family && !ed.family_chosen && ed.look.bold == ed.look0.bold && ed.look.italic == ed.look0.italic;
-            let source_face = faces.get(&line.font).filter(|_| original_face);
+            let run = text.get(range).unwrap_or_default();
+            let source_face = run_face(faces, &line.font, run).filter(|_| original_face);
             let embedded = source_face.is_some();
             if let Some(face) = source_face {
                 font.family = face.family();
             }
-            let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
+            let spaced = |spacing: f32| {
+                let format = egui::TextFormat { font_id: font.clone(), extra_letter_spacing: spacing, ..Default::default() };
+                ctx.fonts_mut(|f| f.layout_job(egui::text::LayoutJob::single_section(line.text.clone(), format)).size().x)
+            };
+            let native_width = spaced(0.0);
             let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
-            let spacing = if original_face { (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32 } else { 0.0 };
+            // Letter spacing goes between clusters, never between a letter and its marks: a Thai
+            // run has far fewer gaps than characters, so spread over every character the run came
+            // out narrower or wider than the page's and rewrapped (#10957). Measure the gaps.
+            let spacing = if original_face { source_spacing(&job.text, run, target_width, native_width, spaced(GAP_PROBE)) } else { 0.0 };
             job.append(
-                text.get(range).unwrap_or_default(),
+                run,
                 0.0,
                 egui::TextFormat {
                     font_id: font,
@@ -249,7 +304,7 @@ pub(super) fn editor_job(
 pub(super) fn editor_galley(
     ctx: &egui::Context,
     ed: &LineEditor,
-    faces: &BTreeMap<String, FontRef>,
+    faces: &BTreeMap<String, SourceFace>,
     text: &str,
     scale: f32,
     width: f32,
@@ -461,5 +516,28 @@ fn place_on_source_words(g: &mut egui::Galley, block: &pdfcraft_engine::TextBloc
             }
         }
         row.size.x = row.glyphs.iter().map(|g| g.pos.x + g.advance_width).fold(row.size.x.min(0.0), f32::max);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_latin_run_keeps_its_face_when_thai_text_is_added() {
+        let font = FontRef::named("Latin subset");
+        let source = SourceFace { font: font.clone(), face: "Latin".into(), thai: Default::default() };
+        let faces = BTreeMap::from([("F1".into(), source)]);
+        assert_eq!(run_face(&faces, "F1", "Latin กิ"), Some(&font));
+    }
+
+    #[test]
+    fn a_later_section_counts_the_gap_before_its_first_cluster() {
+        let width = 12.0;
+        let probe = width + GAP_PROBE;
+        assert_eq!(source_spacing("", "กิข", 16.0, width, probe), 4.0);
+        assert_eq!(source_spacing("A", "กิข", 16.0, width, probe), 2.0);
+        assert_eq!(source_spacing("A\n", "กิข", 16.0, width, probe), 4.0);
+        assert_eq!(source_spacing("A", "\nกิข", 16.0, width, probe), 4.0);
     }
 }

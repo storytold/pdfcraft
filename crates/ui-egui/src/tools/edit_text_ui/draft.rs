@@ -6,13 +6,12 @@ use std::sync::Arc;
 
 use craft::behavior::{Input, Sense};
 use craft::ui::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, NoValue, Outcome, PaintUi, Role};
-use craft::ui::fonts::FontRef;
 use craft::ui::primitives::FacesCx;
 use craft::ui::style::{ComponentStyle, Metrics, StyleCx};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Shape, Vec2, vec2};
 
 use super::LineEditor;
-use super::layout::{color32, editor_fill, editor_galley, editor_job, source_faces};
+use super::layout::{SourceFace, color32, editor_fill, editor_galley, editor_job, source_faces};
 
 /// The style of the paragraph's paint: it paints the document's own colours and nothing of the theme.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -24,7 +23,7 @@ pub struct ParagraphPaintStyle {
 
 /// The open paragraph laid out for this pass.
 struct Laid {
-    faces: BTreeMap<String, FontRef>,
+    faces: BTreeMap<String, SourceFace>,
     width: f32,
     overflow: bool,
     live: Rect,
@@ -34,7 +33,7 @@ struct Laid {
 pub(super) struct ParagraphCoverOutput {
     response: Response,
     /// The faces of the page's embedded font programs that are ready, by the page's font resource.
-    pub(super) faces: BTreeMap<String, FontRef>,
+    pub(super) faces: BTreeMap<String, SourceFace>,
     /// The layout width, in screen pixels.
     pub(super) width: f32,
     /// The changed text no longer fits the source box.
