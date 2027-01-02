@@ -269,6 +269,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     let acrobat_doc = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4)
         .accessor(js_string!("numPages"), Some(page_count), None, rw)
+        .property(js_string!("hidden"), JsValue::from(!doc.has_viewer), Attribute::READONLY)
         .build();
     let event_object = |ctx: &mut Context, name: &str, kind: Option<&str>, target: JsValue| {
         let mut o = ObjectInitializer::new(ctx);

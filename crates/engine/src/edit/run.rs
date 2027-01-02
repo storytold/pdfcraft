@@ -368,6 +368,7 @@ pub(crate) struct EditCtx {
     pub(crate) pages: usize,
     /// Whether the viewer highlights form fields, for `app.runtimeHighlight`.
     pub(crate) highlight: bool,
+    pub(crate) has_viewer: bool,
     pub(crate) date: Option<String>,
     /// Today in local time, for date tokens.
     pub(crate) today: (i64, u32, u32),
@@ -445,6 +446,7 @@ impl EditCtx {
             xfa_removed: Vec::new(),
             pages: 0,
             highlight: false,
+            has_viewer: false,
             date: now.map(pdfcraft_cos::pdf_date),
             today: (1970, 1, 1),
             seed,
@@ -981,6 +983,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 datasets: cx.xfa_datasets,
                 ran_away: false,
                 highlight,
+                has_viewer: cx.has_viewer,
                 time_scale: cx.xfa_time_scale,
                 answers: std::mem::take(&mut cx.xfa_answers),
                 relaid: false,

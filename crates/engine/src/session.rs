@@ -54,6 +54,8 @@ pub struct Session {
     /// Highlight fields, as the viewer shows it: what forms' scripts read as
     /// `app.runtimeHighlight` (off by default, as in a session without a viewer).
     pub(crate) field_highlight: bool,
+    /// Whether the host presents this session's documents in a viewer window.
+    pub(crate) has_viewer: bool,
     /// What the XFA scripts' time limits are multiplied by (`None`: 1); see
     /// [`Session::with_xfa_time_scale`].
     pub(crate) xfa_time_scale: Option<u32>,

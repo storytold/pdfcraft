@@ -293,7 +293,7 @@ impl PdfCraftApp {
             command_states: Default::default(),
             rail_side: craft::behavior::DockSide::End,
             rail_controls_top: false,
-            session: Session::new(),
+            session: Session::new_with_viewer(),
             status_captions_lang: None,
             views: Vec::new(),
             pages_panel_pass: 0,

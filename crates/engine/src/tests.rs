@@ -7612,6 +7612,28 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn document_hidden_distinguishes_batch_and_viewer_scripts() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="go" w="2in" h="0.3in"><ui><button/></ui>
+<event activity="initialize"><script contentType="application/x-javascript">console.println("open " + event.target.hidden);</script></event>
+<event activity="click"><script contentType="application/x-javascript">event.target.hidden = !event.target.hidden; console.println("click " + event.target.hidden);</script></event>
+</field></subform></template>"#;
+    for (mut session, hidden) in [(Session::new(), true), (Session::new_with_viewer(), false)] {
+        let id = session.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+        let out = session
+            .run_javascript(id, "var before = this.hidden; this.hidden = !before; console.println('doc ' + before + '/' + this.hidden);", None)
+            .unwrap();
+        assert!(out.console.contains(&format!("doc {hidden}/{hidden}")), "{out:?}");
+        let id = session.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+        let open = session.take_js_output(id);
+        assert!(open.console.contains(&format!("open {hidden}")), "{open:?}");
+        let click = session.run_javascript(id, "", Some("go")).unwrap();
+        assert!(click.console.contains(&format!("click {hidden}")), "{click:?}");
+    }
+}
+
 /// AcroForm field scripts validate, calculate and format through edits, and a button script's
 /// changes, messages and requests come back.
 #[test]
@@ -8992,6 +9014,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         datasets: None,
         ran_away: true,
         highlight: false,
+        has_viewer: false,
         time_scale: 1,
         answers: Default::default(),
         relaid: false,
@@ -9006,6 +9029,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         datasets: None,
         ran_away: false,
         highlight: false,
+        has_viewer: false,
         time_scale: 1,
         answers: Default::default(),
         relaid: false,

@@ -564,6 +564,11 @@ fn num_pages_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     Ok(JsValue::from(host(ctx)?.borrow().doc.num_pages as f64))
 }
 
+/// Windowless sessions, including batch runs, have no document window.
+fn document_hidden_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(!host(ctx)?.borrow().doc.has_viewer))
+}
+
 /// Read the current file name, including a completed Save As in this retained realm.
 fn document_file_name_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(s(&host(ctx)?.borrow().doc.file_name))
@@ -630,6 +635,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     for (name, getter) in [
         ("numPages", num_pages_get as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>),
         ("documentFileName", document_file_name_get),
+        ("hidden", document_hidden_get),
         ("info", document_info_get),
     ] {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));

@@ -8,6 +8,12 @@ impl Session {
         Self::default()
     }
 
+    /// A session hosted by the viewer. Scripts can distinguish it from windowless
+    /// sessions even when they run during document loading.
+    pub fn new_with_viewer() -> Self {
+        Self { has_viewer: true, ..Self::default() }
+    }
+
     /// Use a fixed clock (tests) instead of the system time.
     pub fn with_clock(mut self, clock: fn() -> i64) -> Self {
         self.clock = Some(clock);
