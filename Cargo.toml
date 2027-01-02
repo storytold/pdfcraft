@@ -59,6 +59,7 @@ craft-wordmodel = { git = "https://github.com/storytold/craft-libs", version = "
 craft-pptx = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-drawingml = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-opc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+craft-svg = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df", default-features = false }
 # Shared MCP stdio framing and JSON-RPC 2.0 envelopes (storytold/craft-libs#778).
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-jsonrpc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
@@ -92,6 +93,7 @@ pdfcraft-preflight = { path = "crates/preflight", version = "0.24.0" }
 pdfcraft-export = { path = "crates/export", version = "0.24.0" }
 pdfcraft-edit = { path = "crates/edit", version = "0.24.0" }
 pdfcraft-create = { path = "crates/create", version = "0.24.0" }
+pdfcraft-svg-import = { path = "crates/svg-import", version = "0.24.0" }
 pdfcraft-forms = { path = "crates/forms", version = "0.24.0" }
 pdfcraft-xfa = { path = "crates/xfa", version = "0.24.0" }
 pdfcraft-render = { path = "crates/render", version = "0.24.0" }
@@ -121,6 +123,9 @@ hayro-jbig2 = "0.3"
 
 # foundation
 thiserror = "2"
+svgtypes = "0.16"
+# The CSS parser usvg itself reads stylesheets with (the version its own dependency resolves to).
+simplecss = "0.2"
 zeroize = "1"
 # Linear-time matching (no backtracking) for caller-supplied redaction patterns. `perf-dfa` gives
 # the lazy-DFA cache that `RegexBuilder::dfa_size_limit` bounds (the limit is inert without it).

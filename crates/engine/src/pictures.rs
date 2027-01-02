@@ -23,6 +23,11 @@ pub(crate) fn embed_image(
     pdfcraft_create::image_xobject(doc, name, bytes)
 }
 
+/// Read an SVG drawing that is placed on a page. `name` is only for the message.
+pub(crate) fn import_svg(name: &str, bytes: &[u8]) -> Result<pdfcraft_svg_import::ImportedSvg, crate::EditError> {
+    pdfcraft_svg_import::import(bytes).map_err(|e| crate::EditError::Source(format!("{name}: {e}")))
+}
+
 /// The largest box of `w`:`h` shape inside `rect`, centred in it: a stamp's picture keeps its
 /// shape in a box of any other shape. A box that is already that shape (to within rounding) is
 /// kept exactly, so callers that size it themselves get their box back. An empty or non-finite
