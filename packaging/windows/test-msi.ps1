@@ -46,6 +46,49 @@ $Installer.UILevel = 2
 $manufacturer = Read-Row 'SELECT `Value` FROM `Property` WHERE `Property` = ''Manufacturer''' 1
 Assert-Equal $manufacturer[0] 'Learning Machines LLC' 'MSI manufacturer'
 
+# A command-line opt-out is scoped to the installed copy. Evaluate the compiled conditions
+# with simulated AppSearch results, without installing anything or touching the registry.
+$securePolicy = Read-Row 'SELECT `Value` FROM `Property` WHERE `Property` = ''SecureCustomProperties''' 1
+if (($securePolicy[0] -split ';') -notcontains 'DISABLEUPDATECHECK') { throw 'DISABLEUPDATECHECK must survive elevation' }
+$policy = Read-Row 'SELECT `Root`, `Value`, `Component_` FROM `Registry` WHERE `Key` = ''Software\PdfCraft'' AND `Name` = ''DisableUpdateCheck''' 3
+Assert-Equal $policy[0] '-1' 'Update policy follows the installation scope'
+Assert-Equal $policy[1] '[INSTALLFOLDER]' 'Update policy identifies the installation'
+$component = Read-Row ('SELECT `Condition` FROM `Component` WHERE `Component` = ''' + $policy[2] + '''') 1
+Assert-Equal $component[0] 'DISABLEUPDATECHECK = 1' 'Opt-in update policy'
+$restore = Read-Row 'SELECT `Source`, `Target` FROM `CustomAction` WHERE `Action` = ''PdfcraftKeepUpdatePolicy''' 2
+Assert-Equal $restore[0] 'DISABLEUPDATECHECK' 'Restored property'
+Assert-Equal $restore[1] '1' 'Restored value'
+foreach ($scope in @('USER', 'MACHINE')) {
+  $search = Read-Row ('SELECT `Root`, `Key`, `Name` FROM `RegLocator`, `AppSearch` WHERE `AppSearch`.`Signature_` = `RegLocator`.`Signature_` AND `AppSearch`.`Property` = ''PDFCRAFT_UPDATE_POLICY_' + $scope + '''') 3
+  $root = if ($scope -eq 'USER') { '1' } else { '2' }
+  Assert-Equal $search[0] $root "$scope policy lookup"
+  Assert-Equal $search[1] 'Software\PdfCraft' "$scope policy key"
+  Assert-Equal $search[2] 'DisableUpdateCheck' "$scope policy value"
+}
+$session = $Installer.OpenPackage((Resolve-Path -LiteralPath $Path).Path, 1)
+try {
+  foreach ($sequence in @('InstallUISequence', 'InstallExecuteSequence')) {
+    $action = Read-Row ('SELECT `Condition` FROM `' + $sequence + '` WHERE `Action` = ''PdfcraftKeepUpdatePolicy''') 1
+    # Scope, previous product, user marker, machine marker, explicit override, expected installation.
+    foreach ($case in @(
+      @('', '', '', '', '', 0), @('1', '', '', '', '1', 1),
+      @('', 'old', 'folder', '', '', 1), @('1', 'old', '', 'folder', '', 1),
+      @('', 'old', '', 'folder', '', 0), @('1', 'old', 'folder', '', '', 0),
+      @('', 'old', 'folder', '', '0', 0), @('1', 'old', '', '', '1', 1)
+    )) {
+      $session.Property('ALLUSERS') = $case[0]
+      $session.Property('WIX_UPGRADE_DETECTED') = $case[1]
+      $session.Property('PDFCRAFT_UPDATE_POLICY_USER') = $case[2]
+      $session.Property('PDFCRAFT_UPDATE_POLICY_MACHINE') = $case[3]
+      $session.Property('DISABLEUPDATECHECK') = $case[4]
+      if ($session.EvaluateCondition($action[0]) -eq 1) { $session.Property('DISABLEUPDATECHECK') = $restore[1] }
+      Assert-Equal ($session.EvaluateCondition($component[0])) $case[5] "$sequence update policy $case"
+    }
+  }
+} finally {
+  [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($session)
+}
+
 # Embedded craft-fonts must ship their OFL notices; a build without them must not claim any.
 # Check the compiled File table, not only the WiX source, so a staging or component-group mistake
 # cannot silently omit the licences.

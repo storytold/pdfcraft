@@ -7,6 +7,15 @@ checks and directory costing. An update uses the existing context's remembered e
 chosen folder reaches the elevated installer. Silent machine updates pass `ALLUSERS=1`.
 A cross-context copy is refused; changing context means uninstalling the old copy first.
 
+To suppress PdfCraft's startup update check on a managed installation, pass
+`DISABLEUPDATECHECK=1` to `msiexec`, for example
+`msiexec /i PdfCraft.msi /quiet DISABLEUPDATECHECK=1`. The setting applies to that
+installation, including all users for a machine installation. An upgrade keeps the
+choice unless you pass `DISABLEUPDATECHECK=0` to restore the usual preference-controlled
+startup check. Manual checks remain available. The installer stores the folder in
+`Software\PdfCraft\DisableUpdateCheck` under the selected account or machine registry
+hive and removes the entry on uninstall.
+
 App registration follows the selected context. Existing optional shortcuts and file-handler
 choices stay app-owned. No new cleanup operation or model/settings migration is introduced.
 Packaged resources remain package-owned; separately downloaded shared models are not caches
