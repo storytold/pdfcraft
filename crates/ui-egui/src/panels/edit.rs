@@ -384,7 +384,7 @@ impl PdfCraftApp {
         self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..d.style.clone() };
         let (page, item, raw_text, rect, next_style) = (d.page, d.index, d.text.clone(), d.rect, d.style.clone());
         // Text the selected font can't draw stays in the box, unwritten, until it is corrected (#125).
-        let blocked = view.session.content.blocked().is_some();
+        let blocked = self.session.get(view.id).is_some_and(|doc| view.session.content.blocked(doc).is_some());
         let text = raw_text.trim_end().to_string();
         let Some(item) = item.filter(|_| !text.trim().is_empty() && !blocked) else { return };
         let aligns = pdfcraft_engine::paragraph_align::remap(&raw_text, &text, &next_style.aligns);

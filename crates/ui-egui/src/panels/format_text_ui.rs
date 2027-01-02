@@ -1059,9 +1059,13 @@ mod tests {
         let mut draft = open_draft(&mut app);
         draft.text = "γραφή φ".into();
         app.views[0].session.content.draft = Some(draft.clone());
-        assert_eq!(app.views[0].session.content.blocked(), None, "the default font draws Greek phi with bundled Inter");
+        assert_eq!(
+            app.views[0].session.content.blocked(app.session.get(app.views[0].id).unwrap()),
+            None,
+            "the default font draws Greek phi with bundled Inter"
+        );
         apply(&ctx, &mut app, 0, Target::Draft(Box::new(draft)), &pick);
-        assert_eq!(app.views[0].session.content.blocked(), None, "custom font keeps Greek phi unblocked");
+        assert_eq!(app.views[0].session.content.blocked(app.session.get(app.views[0].id).unwrap()), None, "custom font keeps Greek phi unblocked");
         assert_eq!(item(&app).text, "γραφή φ");
         assert_eq!(item(&app).font_resource.as_deref(), Some(font.resource.as_str()));
 

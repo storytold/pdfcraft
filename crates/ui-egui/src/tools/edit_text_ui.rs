@@ -910,8 +910,8 @@ pub(crate) fn page_parts(
 
 /// Whether a drag may move a paragraph on `page`: not while a paragraph there is open for typing, nor
 /// while text that can't be drawn where it is being typed (#125) keeps the box where it is.
-fn movable(session: &PageSession, page: usize) -> bool {
-    session.line_editor.as_ref().is_none_or(|e| e.page != page) && session.content.blocked().is_none()
+fn movable(session: &PageSession, doc: &pdfcraft_engine::Document, page: usize) -> bool {
+    session.line_editor.as_ref().is_none_or(|e| e.page != page) && session.content.blocked(doc).is_none()
 }
 
 /// A press on a paragraph's part. A click opens the paragraph (or, when another has changes, applies
@@ -928,7 +928,7 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
     if *click {
         return open_by_click(session, doc, page, block, geo);
     }
-    if !movable(session, page) {
+    if !movable(session, doc, page) {
         return None;
     }
     let delta = *pos - start.origin;
@@ -958,7 +958,7 @@ fn open_by_click(session: &mut PageSession, doc: &pdfcraft_engine::Document, pag
     // Text being typed is finished first; text that can't be drawn stays where it is being typed (#125).
     let mut finished = None;
     if session.content.draft.is_some() {
-        if session.content.hold_blocked() {
+        if session.content.hold_blocked(doc) {
             return None;
         }
         finished = session.content.queue_draft(doc.added());
@@ -1072,7 +1072,7 @@ pub(crate) fn paragraph_controls(
         outline_closed(ui, body, session, page, &boxes, clip);
         let masks: Vec<Rect> = blocks.iter().filter(|l| l.clips).map(|l| text_box(&xf, &doc.info, page, l)).filter(|m| m.is_positive()).collect();
         outline_masks(ui, body, page, &masks, clip, hovered.is_some_and(|(p, _)| p == page));
-        draw_move(ui, body, session, page, &boxes, press);
+        draw_move(ui, body, session, doc, page, &boxes, press);
         let held = blocks
             .iter()
             .enumerate()
@@ -1173,11 +1173,19 @@ fn outline_masks(ui: &mut egui::Ui, body: &PageBody<'_>, page: usize, masks: &[R
 }
 
 /// The box of the paragraph being dragged, where the pass's press has taken it.
-fn draw_move(ui: &mut egui::Ui, body: &PageBody<'_>, session: &PageSession, page: usize, boxes: &[Rect], press: Option<&PagePress>) {
+fn draw_move(
+    ui: &mut egui::Ui,
+    body: &PageBody<'_>,
+    session: &PageSession,
+    doc: &pdfcraft_engine::Document,
+    page: usize,
+    boxes: &[Rect],
+    press: Option<&PagePress>,
+) {
     let Some(press) = press.filter(|p| p.page == page) else { return };
     let Owner::Paragraph { block } = press.owner else { return };
     let (PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. }) = &press.phase else { return };
-    if !movable(session, page) {
+    if !movable(session, doc, page) {
         return;
     }
     let Some(b) = boxes.get(block) else { return };
