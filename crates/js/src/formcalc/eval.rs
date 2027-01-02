@@ -381,6 +381,12 @@ impl Interp<'_> {
                 }
                 _ => Ok(Val::Null),
             },
+            Val::Config(_) => {
+                for arg in args {
+                    self.eval(arg)?;
+                }
+                Ok(Val::Null)
+            }
             Val::Event | Val::Sink | Val::List(_) => Ok(Val::Null),
             Val::Null => Err(format!("no object to call {method} on")),
             Val::Num(_) | Val::Str(_) => Err(format!("{} has no method {method}", self.to_str(&base))),
