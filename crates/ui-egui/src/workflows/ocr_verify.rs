@@ -517,7 +517,7 @@ impl OcrVerify {
             return false;
         }
         if language != self.dictionary_language {
-            self.message = "The dictionary language differs from the captured recognition".into();
+            self.message = tl!("The dictionary language differs from the captured recognition").into();
             return false;
         }
         let lower = word.trim().to_lowercase();
@@ -534,7 +534,7 @@ impl OcrVerify {
                 true
             }
             Err(why) => {
-                self.message = format!("OCR dictionary: {why}");
+                self.message = crate::i18n::fmt(tl!("OCR dictionary: {why}"), &[("why", tl!(&why))]);
                 false
             }
         }
@@ -566,13 +566,13 @@ impl OcrVerify {
         let path = match dictionary_path(dir, &self.dictionary_language) {
             Ok(path) => path,
             Err(why) => {
-                self.message = why;
+                self.message = tl!(&why).into();
                 return;
             }
         };
         match read_dictionary(&path).and_then(|text| pdfcraft_engine::ocr::dictionary::words(&text)) {
             Ok(words) => self.review.dictionary = words,
-            Err(why) => self.message = format!("OCR dictionary: {why}"),
+            Err(why) => self.message = crate::i18n::fmt(tl!("OCR dictionary: {why}"), &[("why", tl!(&why))]),
         }
     }
 
@@ -604,7 +604,7 @@ impl OcrVerify {
             Op::Dictionary { word } => match self.updated_dictionary(&[], &[&word]) {
                 Ok((entries, _)) => self.review.dictionary = entries,
                 Err(why) => {
-                    self.message = format!("OCR dictionary: {why}");
+                    self.message = crate::i18n::fmt(tl!("OCR dictionary: {why}"), &[("why", tl!(&why))]);
                     self.review.history.push(Op::Dictionary { word });
                     return false;
                 }
