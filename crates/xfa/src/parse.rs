@@ -222,6 +222,7 @@ fn parse_font(n: Option<XmlNode>) -> FontSpec {
 fn parse_para(n: Option<XmlNode>) -> ParaSpec {
     let Some(n) = n else { return ParaSpec::default() };
     ParaSpec {
+        preserve_all: n.attribute("preserve").map(|v| v == "all"),
         h_align: HAlign::parse(n.attribute("hAlign")),
         v_align: VAlign::parse(n.attribute("vAlign")),
         line_height: attr_measure(n, "lineHeight").filter(|v| *v > 0.0),

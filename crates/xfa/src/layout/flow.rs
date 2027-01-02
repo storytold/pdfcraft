@@ -5,6 +5,28 @@ use super::{
     subform_instances,
 };
 
+type Leaf = (usize, usize, f64, f64);
+
+/// A paragraph is recorded before its enclosing field or draw. Keep both
+/// ranges so a shorter area can release the outer one alone.
+#[derive(Clone, Copy, Default)]
+struct Kept<'a> {
+    outer: Option<&'a Leaf>,
+    inner: Option<&'a Leaf>,
+}
+
+impl Kept<'_> {
+    fn fit(&mut self, height: f64) {
+        while self.outer.is_some_and(|&(_, _, top, bottom)| bottom - top > height + 0.01) {
+            self.outer = self.inner.take();
+        }
+    }
+
+    fn extent(&self) -> Option<(f64, f64)> {
+        self.outer.map(|&(_, _, top, bottom)| (top, bottom))
+    }
+}
+
 impl Layouter<'_> {
     /// Place `node` as one block of size (`w`, `h`) at the cursor: in this content area when it fits,
     /// in the next when it fits there, and across as many as it takes when it is taller than a
@@ -144,13 +166,13 @@ impl Layouter<'_> {
         };
         // Each item with the extent of the field or draw it belongs to: such a leaf moves
         // whole (its border with its text), unless it is taller than a content area.
-        let area_h = self.cursor().0.h;
-        let mut extents: Vec<Option<(f64, f64)>> = vec![None; items.len()];
-        for (start, end, top, bottom) in std::mem::take(&mut self.leaves) {
-            if bottom - top <= area_h + 0.01
-                && let Some(slots) = start.checked_sub(first).and_then(|s| extents.get_mut(s..end.saturating_sub(first)))
-            {
-                slots.fill(Some((top, bottom)));
+        let leaves = std::mem::take(&mut self.leaves);
+        let mut extents = vec![Kept::default(); items.len()];
+        for leaf @ &(start, end, _, _) in &leaves {
+            if let Some(slots) = start.checked_sub(first).and_then(|s| extents.get_mut(s..end.saturating_sub(first))) {
+                for kept in slots {
+                    kept.inner = kept.outer.replace(leaf);
+                }
             }
         }
         // The empty field being split: its widget is no solid item, so the break may go through it.
@@ -159,7 +181,7 @@ impl Layouter<'_> {
             None => (None, None),
         };
         let loose = |item: &Item| matches!((item, &som), (Item::Widget(w), Some(som)) if w.som == *som);
-        let mut rest: Vec<(Item, Option<(f64, f64)>)> = items.into_iter().zip(extents).collect();
+        let mut rest: Vec<_> = items.into_iter().zip(extents).collect();
         let origin_x = self.cursor().0.x;
         // An item's place on the current page is its drawn place moved by (dx, -shift).
         let (mut dx, mut shift) = (0.0, 0.0);
@@ -194,11 +216,16 @@ impl Layouter<'_> {
                     f.lost = true;
                 }
             }
+            // A group moved intact from a taller area may no longer fit.
+            // Release it before choosing the cut and distributing its items.
+            for (_, kept) in &mut rest {
+                kept.fit(rect.h);
+            }
             let cut = if rect.h < 1.0 {
                 // No room to split into: leave the rest here.
                 f64::INFINITY
             } else {
-                let solid = rest.iter().filter(|(item, _)| !loose(item)).filter_map(|(item, kept)| kept.or_else(|| solid_extent(item)));
+                let solid = rest.iter().filter(|(item, _)| !loose(item)).filter_map(|(item, kept)| kept.extent().or_else(|| solid_extent(item)));
                 lowest_break(solid, limit, seg_top, first_segment && placed && seg_top > rect.y + 0.01)
             };
             let mut here = Vec::new();
@@ -220,13 +247,13 @@ impl Layouter<'_> {
                 if loose(&item) {
                     let (upper, whole, rest_box) = split_widget(item, cut);
                     here.extend(upper);
-                    below.extend(whole.map(|it| (it, None)));
+                    below.extend(whole.map(|it| (it, Kept::default())));
                     if rest_box.is_some() {
                         widget_rest = rest_box;
                     }
                     continue;
                 }
-                if let Some((top, _)) = kept {
+                if let Some((top, _)) = kept.extent() {
                     if top < cut - 0.01 {
                         here.push(item)
                     } else {
@@ -236,10 +263,10 @@ impl Layouter<'_> {
                 }
                 match divide(item, cut) {
                     (Some(a), None) => here.push(a),
-                    (None, Some(b)) => below.push((b, None)),
+                    (None, Some(b)) => below.push((b, Kept::default())),
                     (Some(a), Some(b)) => {
                         here.push(a);
-                        below.push((b, None));
+                        below.push((b, Kept::default()));
                     }
                     (None, None) => {}
                 }

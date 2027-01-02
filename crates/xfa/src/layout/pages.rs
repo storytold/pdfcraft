@@ -174,7 +174,21 @@ impl Layouter<'_> {
     }
 
     pub(super) fn push_block(&mut self, b: Block) -> Result<(), XfaError> {
-        for s in b.spans {
+        // Keep a paragraph's actual page items together, including its underlines.
+        // split_block already releases a group taller than a fresh content area.
+        let mut starts = b.kept_paragraphs.into_iter().peekable();
+        let mut paragraph = None;
+        for (index, s) in b.spans.into_iter().enumerate() {
+            if starts.next_if_eq(&index).is_some() {
+                if let Some((start, top, bottom)) = paragraph {
+                    self.leaves.push((start, self.item_count(), top, bottom));
+                }
+                paragraph = Some((self.item_count(), f64::INFINITY, f64::NEG_INFINITY));
+            }
+            if let Some((_, top, bottom)) = &mut paragraph {
+                *top = top.min(s.baseline - s.face.size * 0.8);
+                *bottom = bottom.max(s.baseline + s.face.size * 0.2);
+            }
             if s.face.underline {
                 let w = s.face.width(&s.text);
                 let y = s.baseline + s.face.size * UNDERLINE_DROP;
@@ -183,6 +197,9 @@ impl Layouter<'_> {
             if !s.text.trim().is_empty() {
                 self.push(Item::Text(s))?;
             }
+        }
+        if let Some((start, top, bottom)) = paragraph {
+            self.leaves.push((start, self.item_count(), top, bottom));
         }
         Ok(())
     }

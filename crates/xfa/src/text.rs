@@ -173,6 +173,8 @@ pub struct Span {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Block {
     pub spans: Vec<Span>,
+    /// First span of each paragraph to keep intact across a page break.
+    pub(crate) kept_paragraphs: Vec<usize>,
     /// Height used, from the top of the box.
     pub height: f64,
 }
@@ -339,8 +341,12 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         crate::model::VAlign::Bottom => rect.y + (rect.h - total).max(0.0),
     };
     let mut spans = Vec::new();
+    let mut kept_paragraphs = Vec::new();
     let mut y = start_y + para.space_above;
     for ((line, align), lh) in lines.into_iter().zip(heights) {
+        if para.preserve_all && line.first && kept_paragraphs.last() != Some(&spans.len()) {
+            kept_paragraphs.push(spans.len());
+        }
         let indent = if line.first { first_indent } else { 0.0 };
         // Trailing spaces don't count for alignment: those of the last word with ink, and any
         // words of spaces alone after it.
@@ -380,7 +386,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         }
         y += lh;
     }
-    Block { spans, height: total }
+    Block { spans, kept_paragraphs, height: total }
 }
 
 /// The width `rich` takes with no line wrapped (its longest paragraph, with the paragraph's

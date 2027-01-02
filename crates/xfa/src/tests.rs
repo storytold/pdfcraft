@@ -122,6 +122,52 @@ fn bare_font_size_is_inches_in_template_and_points_in_rich_text_css() {
     assert!((twelve_pt.face.size - 12.0).abs() < 0.01, "laid-out CSS font-size:12 should stay 12pt: {}", twelve_pt.face.size);
 }
 
+#[test]
+fn preserve_all_moves_a_wrapped_paragraph_whole_when_it_fits_a_fresh_area() {
+    let pages = |preserve: &str, body: &str| {
+        let xml = one_area_form(
+            r#"layout="tb""#,
+            &format!(
+                r#"
+            <draw w="30pt"><font typeface="Courier" size="10pt"/>
+            <para lineHeight="12pt" preserve="{preserve}"/>
+            <value><text>{body}</text></value></draw>"#
+            ),
+        )
+        .replace("h=\"10in\"", "h=\"52pt\"");
+        layout_xml(&xml).unwrap().pages.iter().map(|p| texts(p).concat().replace(' ', "")).collect::<Vec<_>>()
+    };
+    let body = "aaa bbb ccc\nddd eee fff";
+    assert!(pages("0", body)[0].contains("ddd"));
+    assert_eq!(pages("all", body), ["aaabbbccc", "dddeeefff"]);
+    let long = pages("all", "aaa bbb ccc ddd eee fff ggg hhh iii");
+    assert!(long.len() > 1 && long.iter().all(|p| !p.is_empty()));
+    assert_eq!(long.concat(), "aaabbbcccdddeeefffggghhhiii");
+
+    let mixed = one_area_form(
+        r#"layout="tb""#,
+        &format!(
+            r#"
+        <draw w="30pt"><font typeface="Courier" size="10pt"/>
+        <para lineHeight="12pt" preserve="all"/><value><text>{body}</text></value></draw>"#
+        ),
+    )
+    .replace(r#"h="10in"/>"#, r#"h="52pt"/><contentArea y="100pt" w="7.5in" h="24pt"/>"#);
+    // A draw in a positioned block fits the initial area on its own. Once
+    // moved to the shorter area it must still split between paragraphs.
+    let moved = mixed
+        .replace(r#"h="52pt"/><contentArea y="100pt" w="7.5in" h="24pt""#, r#"h="100pt"/><contentArea y="160pt" w="7.5in" h="52pt""#)
+        .replace(r#"<draw w="30pt">"#, r#"<subform h="122pt"><draw y="50pt" w="30pt">"#)
+        .replace("</draw>", "</draw></subform>");
+    let moved = layout_xml(&moved).unwrap();
+    assert_eq!(moved.pages.iter().map(|p| texts(p).concat().replace(' ', "")).collect::<Vec<_>>(), ["aaabbbccc", "dddeeefff"]);
+
+    let form = layout_xml(&mixed).unwrap();
+    let first = texts(&form.pages[0]).concat().replace(' ', "");
+    assert!(first.contains("ddd") && !first.contains("fff"), "{first}");
+    assert_eq!(form.pages.iter().flat_map(texts).collect::<String>().replace(' ', ""), "aaabbbcccdddeeefff");
+}
+
 /// Two draws of the same text, one at `fontHorizontalScale="80%"`, each 90% as wide as the
 /// text is at full width, and a rich-text draw condensed to half by its span style.
 fn scaled_text_template() -> (String, &'static str) {

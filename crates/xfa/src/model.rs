@@ -296,6 +296,7 @@ impl Anchor {
 /// Paragraph properties as written on an element; `None` inherits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParaSpec {
+    pub preserve_all: Option<bool>,
     pub h_align: Option<HAlign>,
     pub v_align: Option<VAlign>,
     pub line_height: Option<f64>,
@@ -308,6 +309,7 @@ pub struct ParaSpec {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Para {
+    pub preserve_all: bool,
     pub h_align: HAlign,
     pub v_align: VAlign,
     /// `None`: 1.15 × the font size.
@@ -322,6 +324,7 @@ pub struct Para {
 impl Para {
     pub fn apply(&self, spec: &ParaSpec) -> Para {
         Para {
+            preserve_all: spec.preserve_all.unwrap_or(self.preserve_all),
             h_align: spec.h_align.unwrap_or(self.h_align),
             v_align: spec.v_align.unwrap_or(self.v_align),
             line_height: spec.line_height.or(self.line_height),
