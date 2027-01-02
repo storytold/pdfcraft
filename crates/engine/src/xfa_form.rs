@@ -369,15 +369,16 @@ fn xfa_updates(
                 // its saved value (an older viewer may have written it). Empty data means no
                 // selection, distinct from a selected option whose export value is empty.
                 // An export value is taken before shown text, whichever option comes first.
-                let saved = |v: &str| {
-                    f.options
-                        .iter()
-                        .find(|(e, _)| e == v)
-                        .or_else(|| f.options.iter().find(|(_, s)| s == v))
-                        .map_or(v.to_string(), |(e, _)| e.clone())
-                };
+                let option =
+                    |v: &str| f.options.iter().find(|(e, _)| e == v).or_else(|| f.options.iter().find(|(_, s)| s == v)).map(|(e, _)| e.clone());
+                let saved = |v: &str| option(v).unwrap_or_else(|| v.to_string());
                 let picked: Vec<String> = if f.has(pdfcraft_forms::flags::MULTI_SELECT) {
                     t.lines().map(str::trim).filter(|l| !l.is_empty()).map(saved).collect()
+                } else if !t.is_empty()
+                    && let Some(exact) = option(&t)
+                {
+                    // Surrounding spaces can distinguish two different options.
+                    vec![exact]
                 } else {
                     let v = t.trim();
                     if v.is_empty() { if f.value.len() == 1 && f.value[0].is_empty() { f.value.clone() } else { Vec::new() } } else { vec![saved(v)] }

@@ -134,6 +134,72 @@ fn items_of(doc: &Document, f: &FieldDatum) -> (String, String) {
     (on, off)
 }
 
+/// Resolve the nearest valid flags before deciding whether a choice can be
+/// mapped. A broken or cyclic parent chain is not safe to reinterpret.
+fn inherited_flags(doc: &Document, mut field: ObjRef) -> Option<u32> {
+    for _ in 0..super::MAX_DEPTH {
+        let object = doc.get(field);
+        let d = object.as_dict()?;
+        if let Some(flags) = d.get(b"Ff").and_then(|v| doc.resolve(v).as_int()).and_then(|v| u32::try_from(v).ok()) {
+            return Some(flags);
+        }
+        let Some(parent) = d.get(b"Parent") else { return Some(0) };
+        field = parent.as_ref()?;
+    }
+    None
+}
+
+/// The field's type: the nearest `/FT` up its parent chain, as the form reader inherits it. A
+/// broken or cyclic chain names none.
+fn inherited_type(doc: &Document, mut field: ObjRef) -> Option<Vec<u8>> {
+    for _ in 0..super::MAX_DEPTH {
+        let object = doc.get(field);
+        let d = object.as_dict()?;
+        if let Some(ft) = d.name(b"FT") {
+            return Some(ft.to_vec());
+        }
+        field = d.get(b"Parent")?.as_ref()?;
+    }
+    None
+}
+
+/// A static choice with only labels in the PDF, but distinct saved values
+/// in the template. Require a reversible mapping and leave export pairs,
+/// editable choices, multiple selections and generated fields alone.
+fn static_choice<'a>(doc: &Document, f: &FieldDatum, tpl: Option<&'a Template>, som: &str) -> Option<&'a crate::model::Field> {
+    let field = doc.get(f.obj);
+    let d = field.as_dict()?;
+    const EDIT_OR_MULTI: u32 = (1 << 18) | (1 << 21);
+    if d.contains(crate::SOM_KEY)
+        || inherited_type(doc, f.obj).as_deref() != Some(b"Ch".as_slice())
+        || inherited_flags(doc, f.obj)? & EDIT_OR_MULTI != 0
+    {
+        return None;
+    }
+    let choice = super::template_field(tpl?, som)?;
+    if choice.ui != crate::model::Ui::ChoiceList
+        || choice.choice.multi
+        || choice.choice.editable
+        || choice.items.is_empty()
+        || choice.items.len() != choice.item_values.len()
+    {
+        return None;
+    }
+    let options = doc.resolve(d.get(b"Opt")?);
+    let options = options.as_array()?;
+    if options.len() != choice.items.len() {
+        return None;
+    }
+    let mut labels = std::collections::HashSet::new();
+    let mut codes = std::collections::HashSet::new();
+    for ((opt, label), code) in options.iter().zip(&choice.items).zip(&choice.item_values) {
+        if label.is_empty() || code.is_empty() || !labels.insert(label) || !codes.insert(code) || doc.resolve(opt).as_string()?.to_text() != *label {
+            return None;
+        }
+    }
+    Some(choice)
+}
+
 /// The Acrobat date pattern a field's value is kept in: what its keystroke action names
 /// (`AFDate_KeystrokeEx("yyyy-mm-dd")`, the edit picture's), else its format action (a field laid
 /// out before the format action took the display picture names the same pattern in both).
@@ -219,6 +285,9 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 Some(old) if shows_data_time(&old, t, &ps[0]) => old,
                 _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).unwrap_or_else(|| t.clone()),
             },
+            FieldData::Text(t) if let Some(choice) = static_choice(doc, f, tpl, &som) => {
+                choice.items.iter().position(|label| label == t).and_then(|i| choice.item_values.get(i)).unwrap_or(t).clone()
+            }
             FieldData::Text(t) => match date_pattern_of(doc, f) {
                 Some(p) => match pattern_to_iso(t, &p) {
                     // The date goes into the data in the field's data picture, or as an ISO date.
@@ -271,6 +340,16 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         let text = text.as_str();
         let value = match &f.data {
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
+            FieldData::Text(_) if let Some(choice) = static_choice(doc, f, tpl, &som) => {
+                // The exact text first (two codes may differ only by outer spaces), then the text
+                // without the indentation other tools put around a value.
+                let by_code = |wanted: &str| choice.item_values.iter().position(|code| code == wanted);
+                // Text that is one of the labels as written is that option, whatever it trims to.
+                let shown = by_code(text)
+                    .or_else(|| (!choice.items.iter().any(|label| label == text)).then(|| by_code(text.trim())).flatten())
+                    .and_then(|i| choice.items.get(i));
+                FieldData::Text(shown.map_or(text, String::as_str).to_owned())
+            }
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
                 None => text.to_string(),
