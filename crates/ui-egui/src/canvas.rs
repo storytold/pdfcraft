@@ -1266,10 +1266,10 @@ struct BodyOut {
     link_arrow: Option<(craft::behavior::NavMove, craft::behavior::MoveMods)>,
 }
 
-/// The part list of a pass, in paint order: pictures, paragraphs and added items, links and text links (only under
-/// Select and Link), comments and fields (only under Select), sign tabs (painted over their fields), then prepare fields,
-/// selected objects and the frame band. A later part outranks an earlier one of the same layer, so this order is the
-/// stacking order hit testing ranks on.
+/// The part list of a pass, in paint order: pictures, clipping masks (hover only), paragraphs and added items, links and
+/// text links (only under Select and Link), comments and fields (only under Select), sign tabs (painted over their
+/// fields), then prepare fields, selected objects and the frame band. A later part outranks an earlier one of the same
+/// layer, so this order is the stacking order hit testing ranks on.
 fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSession, cx: &PageBodyCx<'_>) -> Vec<PagePart> {
     let geo = cx.geometry(body);
     let mut parts = Vec::new();
@@ -1284,6 +1284,11 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
             for placed in body.pages {
                 parts.extend(crate::edit_text_ui::picture_parts(session, cx.doc, placed.page, placed, geo, pointer));
             }
+        }
+        // The clipping masks' tooltips, wherever the masks are outlined: under any tool, on a document that can't be
+        // changed and on a page whose picture is being cropped. They sense hover alone, so they take no press.
+        for placed in body.pages {
+            parts.extend(crate::edit_text_ui::mask_parts(session, cx.doc, placed.page, placed, geo));
         }
         // A picture being cropped holds every press on its page: its paragraphs and added text take none there.
         let cropping = session.image_selection.as_ref().filter(|s| s.crop.is_some()).map(|s| s.page);
@@ -1503,7 +1508,7 @@ fn route_press(
                 session.sign.field = Some(field.name.clone());
             }
         }
-        Owner::Badge { .. } => {}
+        Owner::Badge { .. } | Owner::Mask { .. } => {}
         // PLAN: assumed `prepare::tool::field_press(session, form, press)` (pdf-forms-w9).
         Owner::PrepareField { .. } => crate::prepare::tool::field_press(session, cx.form, press),
         // The Edit text families' presses, a modified press first taking it for the objects selected together.
@@ -1620,7 +1625,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         _ => None,
     };
     out.link_arrow = parts_out.arrow;
-    out.over_part = parts_out.hovered.is_some_and(|(owner, _)| !matches!(owner, Owner::Badge { .. }));
+    out.over_part = parts_out.hovered.is_some_and(|(owner, _)| !matches!(owner, Owner::Badge { .. } | Owner::Mask { .. }));
     // The pointer entering or leaving a form widget runs its Mouse Enter and Exit scripts, once per real run.
     if body.pass.is_some() {
         let widget = crate::forms_ui::hovered(cx.form, parts_out.hovered.as_ref().map(|(owner, _)| owner));
