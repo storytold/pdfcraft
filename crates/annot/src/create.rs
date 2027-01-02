@@ -315,7 +315,6 @@ pub(crate) fn on_side(rect: [f64; 4], side: Side, end: [f64; 2]) -> bool {
     }
 }
 
-/// Add a comment; returns its index in the page's `/Annots`.
 fn set_text_markup_properties(d: &mut Dict, style: &Style, kind: Markup, quads: &[[f64; 8]]) {
     d.set(b"C".to_vec(), rgb(style.color));
     d.set(b"QuadPoints".to_vec(), num_array(&quads.concat()));
@@ -335,6 +334,7 @@ fn apply_part_opacities(d: &mut Dict, style: &Style) -> Result<(), AnnotError> {
     Ok(())
 }
 
+/// Add a comment; returns its index in the page's `/Annots`.
 pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> Result<usize, AnnotError> {
     let page = page_ref(doc, new.page)?;
     let style = &new.style;

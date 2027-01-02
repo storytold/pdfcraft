@@ -6640,14 +6640,20 @@ fn highlight_round_corners_appearance_and_persistence() {
     // Turn off round corners on round_idx
     let change = StyleChange { round_corners: Some(false), ..Default::default() };
     set_style(&mut doc3, 0, round_idx, change, &meta("")).unwrap();
-    let p_after = props(&doc3, 0, round_idx).unwrap();
-    assert_eq!(p_after.round_corners, Some(false));
 
     // Turn on round corners on square_idx
     let change2 = StyleChange { round_corners: Some(true), ..Default::default() };
     set_style(&mut doc3, 0, square_idx, change2, &meta("")).unwrap();
-    let p2_after = props(&doc3, 0, square_idx).unwrap();
-    assert_eq!(p2_after.round_corners, Some(true));
+
+    // Each edit redraws the highlight, and both the setting and the drawing survive a save
+    let saved = reopen(&doc3);
+    for (doc, when) in [(&doc3, "after the edit"), (&saved, "after reopening")] {
+        let all = list(doc, 0);
+        assert_eq!(props(doc, 0, round_idx).unwrap().round_corners, Some(false), "{when}");
+        assert_eq!(ap_content(doc, &all[round_idx]), square_ap, "turned square, {when}");
+        assert_eq!(props(doc, 0, square_idx).unwrap().round_corners, Some(true), "{when}");
+        assert_eq!(ap_content(doc, &all[square_idx]), round_ap, "turned round, {when}");
+    }
 
     // CCW QuadPoints (§12.5.6.10): TL, BL, BR, TR normalized to Acrobat Z-order without a bow-tie
     let ccw_q = [72.0, 712.0, 72.0, 700.0, 200.0, 700.0, 200.0, 712.0];
