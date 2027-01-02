@@ -2682,6 +2682,77 @@ fn a_sum_and_a_notation_are_written_as_their_af_calls() {
     }
 }
 
+#[test]
+fn chained_validation_passes_values_in_order_and_stops_on_rejection() {
+    struct Validator(Vec<(String, String)>);
+    impl Scripts for Validator {
+        fn run(&mut self, event: FieldEvent, script: &str, _: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
+            assert_eq!(event, FieldEvent::Validate);
+            self.0.push((script.into(), value.into()));
+            ScriptResult {
+                rc: script != "reject()",
+                value: format!("{value}!"),
+                value_set: true,
+                changes: Vec::new(),
+                message: Some("refused by a later action".into()),
+            }
+        }
+    }
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [5 0 R] >>".into(),
+        "<< /FT /Tx /T (code) /V (original) /Kids [5 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [20 20 120 50] /AA << /V 6 0 R >> >>".into(),
+        "<< /S /JavaScript /JS (first()) /Next [7 0 R 9 0 R 10 0 R] >>".into(),
+        "<< /S /Named /N /NextPage /Next 8 0 R >>".into(),
+        "<< /S /JavaScript /JS (second()) /Next 6 0 R >>".into(),
+        "<< /S /JavaScript /JS (reject()) >>".into(),
+        "<< /S /JavaScript /JS (late()) >>".into(),
+    ]);
+    let mut scripts = Validator(Vec::new());
+    let result = set_value_with(&mut doc, "code", &FieldValue::Text("new".into()), &mut scripts);
+    assert_eq!(result, Err(FormError::Rejected("refused by a later action".into())));
+    assert_eq!(scripts.0, [("first()".into(), "new".into()), ("second()".into(), "new!".into()), ("reject()".into(), "new!!".into())]);
+    assert_eq!(field(&fields(&doc), "code").value, ["original"]);
+
+    // V now reaches the first action through an alias, but the back edge
+    // still names that action directly.
+    let alias = doc.add(Object::Ref(ObjRef::new(6, 0)));
+    doc.update_dict(ObjRef::new(5, 0), |d| {
+        let mut aa = pdfcraft_cos::Dict::new();
+        aa.set(b"V".to_vec(), Object::Ref(alias));
+        d.set(b"AA".to_vec(), Object::Dict(aa));
+    })
+    .unwrap();
+    let direct = std::mem::take(&mut scripts.0);
+    assert_eq!(set_value_with(&mut doc, "code", &FieldValue::Text("new".into()), &mut scripts), result);
+    assert_eq!(scripts.0, direct);
+
+    // A non-script entry point still reaches the rest of the chain.
+    doc.update_dict(ObjRef::new(6, 0), |d| {
+        d.remove(b"JS");
+        d.set(b"S".to_vec(), Object::name("Named"));
+        d.set(b"N".to_vec(), Object::name("NextPage"));
+    })
+    .unwrap();
+    scripts.0.clear();
+    assert!(matches!(set_value_with(&mut doc, "code", &FieldValue::Text("new".into()), &mut scripts), Err(FormError::Rejected(_))));
+    assert_eq!(scripts.0, [("second()".into(), "new".into()), ("reject()".into(), "new!".into())]);
+
+    // The first route is too long. Its last alias must still be usable
+    // when the next entry reaches the same rejection in two lookups.
+    let short = doc.add(Object::Ref(ObjRef::new(9, 0)));
+    let long = (0..32).fold(short, |next, _| doc.add(Object::Ref(next)));
+    doc.update_dict(ObjRef::new(6, 0), |d| {
+        d.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(long), Object::Ref(short)]));
+    })
+    .unwrap();
+    scripts.0.clear();
+    assert_eq!(set_value_with(&mut doc, "code", &FieldValue::Text("new".into()), &mut scripts), result);
+    assert_eq!(scripts.0, [("reject()".into(), "new".into())]);
+}
+
 /// An unsupported first AF call keeps the entire script and reaches the caller's interpreter.
 #[test]
 fn unsupported_first_validation_call_preserves_custom_script_dispatch() {

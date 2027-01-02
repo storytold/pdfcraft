@@ -120,6 +120,23 @@ impl Scripts for NoScripts {
     }
 }
 
+/// Resolve a validation chain only for the field being edited. The field reader
+/// already handled the first action (possibly as a native range check).
+fn validation_tail(doc: &Document, f: &Field) -> Vec<String> {
+    let object = doc.get(f.obj);
+    let Some(d) = object.as_dict() else { return Vec::new() };
+    let widget = match f.widgets.as_slice() {
+        [w] => Some(w.obj),
+        _ => None,
+    };
+    let Some(aa) = crate::read::field_actions_dict(doc, d, widget) else { return Vec::new() };
+    let Some(first) = aa.get(b"V") else { return Vec::new() };
+    let mut seen = HashSet::new();
+    let Some(action) = resolve_action(doc, first, &mut seen) else { return Vec::new() };
+    let Some(next) = action.as_dict().and_then(|d| d.get(b"Next")) else { return Vec::new() };
+    walk_scripts(doc, Some(next.clone()), seen)
+}
+
 /// Run the Keystroke (commit) and Validate scripts for a new text value. Returns the value to
 /// store, or why it is rejected.
 pub(crate) fn accept(doc: &mut Document, f: &Field, value: &str, scripts: &mut dyn Scripts) -> Result<(String, bool), FormError> {
@@ -129,20 +146,22 @@ pub(crate) fn accept(doc: &mut Document, f: &Field, value: &str, scripts: &mut d
         (FieldEvent::Keystroke, &f.actions.scripts.keystroke, "The value entered does not match the format of the field"),
         (FieldEvent::Validate, &f.actions.scripts.validate, "The value entered is not valid for the field"),
     ] {
-        let Some(js) = script else { continue };
-        let all = fields(doc);
-        let r = scripts.run(event, js, f, &v, &all, doc);
-        refresh_field |= r.changes.iter().any(|change| change.name == f.name && change.object.is_none_or(|id| id == f.obj));
-        apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
-        if !r.rc {
-            let message = r.message.unwrap_or_else(|| format!("{default} [ {} ]", f.name));
-            // A keystroke refusal is about the typing; a validate refusal is about the value.
-            return Err(match event {
-                FieldEvent::Validate => FormError::Rejected(message),
-                _ => FormError::Invalid(message),
-            });
+        let tail = if event == FieldEvent::Validate { validation_tail(doc, f) } else { Vec::new() };
+        for js in script.iter().chain(&tail) {
+            let all = fields(doc);
+            let r = scripts.run(event, js, f, &v, &all, doc);
+            refresh_field |= r.changes.iter().any(|change| change.name == f.name && change.object.is_none_or(|id| id == f.obj));
+            apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
+            if !r.rc {
+                let message = r.message.unwrap_or_else(|| format!("{default} [ {} ]", f.name));
+                // A keystroke refusal is about the typing; a validate refusal is about the value.
+                return Err(match event {
+                    FieldEvent::Validate => FormError::Rejected(message),
+                    _ => FormError::Invalid(message),
+                });
+            }
+            v = r.value;
         }
-        v = r.value;
     }
     Ok((v, refresh_field))
 }
@@ -661,8 +680,8 @@ const MAX_CHAINED_ACTIONS: usize = 256;
 
 /// The JavaScript of the catalog actions for `trigger`, in the order a viewer runs them: the
 /// action, then its `/Next` actions depth first (§12.6.2). Actions of other types (a `/GoTo`
-/// open action, say) are skipped; their `/Next` chains are still followed. Bounded: each object
-/// is read once and at most [`MAX_CHAINED_ACTIONS`] actions are visited.
+/// open action, say) are skipped; their `/Next` chains are still followed. Bounded: each resolved action
+/// runs once and at most [`MAX_CHAINED_ACTIONS`] actions are visited.
 pub fn document_action_scripts(doc: &Document, trigger: DocumentTrigger) -> Vec<String> {
     let Some(root) = doc.root() else { return Vec::new() };
     let cat = doc.get(root);
@@ -679,11 +698,34 @@ pub fn document_action_scripts(doc: &Document, trigger: DocumentTrigger) -> Vec<
 
 /// The JavaScript of action `first` and of the actions chained after it, in the order they run:
 /// the action, then its `/Next` actions depth first (ISO 32000-2 §12.6.2). Actions of other
-/// types are skipped; their `/Next` chains are still followed. Bounded: each object is read
+/// types are skipped; their `/Next` chains are still followed. Bounded: each resolved action runs
 /// once and at most [`MAX_CHAINED_ACTIONS`] actions are visited.
 pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<String> {
+    walk_scripts(doc, first, HashSet::new())
+}
+
+/// Record every alias, including the terminal action that a later Next can
+/// reference directly. Match Document::resolve's limit after the first lookup.
+fn resolve_action(doc: &Document, raw: &Object, seen: &mut HashSet<u32>) -> Option<std::sync::Arc<Object>> {
+    let Some(mut id) = raw.as_ref() else { return Some(doc.resolve(raw)) };
+    // A chain past the lookup bound may still have a shorter route later.
+    let mut aliases = HashSet::new();
+    for _ in 0..=32 {
+        if seen.contains(&id.num) || !aliases.insert(id.num) {
+            return None;
+        }
+        let action = doc.get(id);
+        let Some(next) = action.as_ref().as_ref() else {
+            seen.extend(aliases);
+            return Some(action);
+        };
+        id = next;
+    }
+    None
+}
+
+fn walk_scripts(doc: &Document, first: Option<Object>, mut seen: HashSet<u32>) -> Vec<String> {
     let mut budget = crate::script_budget();
-    let mut seen: HashSet<u32> = HashSet::new();
     let mut pending: Vec<Object> = first.into_iter().collect();
     let mut visited = 0usize;
     let mut out = Vec::new();
@@ -692,12 +734,7 @@ pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<Stri
         if visited > MAX_CHAINED_ACTIONS {
             break;
         }
-        if let Some(r) = raw.as_ref()
-            && !seen.insert(r.num)
-        {
-            continue;
-        }
-        let action = doc.resolve(&raw);
+        let Some(action) = resolve_action(doc, &raw, &mut seen) else { continue };
         if let Some(list) = action.as_array() {
             // Pushed in reverse so they run in the order listed.
             pending.extend(list.iter().take(MAX_CHAINED_ACTIONS).rev().cloned());
@@ -705,7 +742,7 @@ pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<Stri
         }
         let Some(d) = action.as_dict() else { continue };
         if d.name(b"S") == Some(b"JavaScript".as_slice())
-            && let Some(js) = crate::script(doc, &raw, &mut budget)
+            && let Some(js) = crate::script(doc, &action, &mut budget)
         {
             out.push(js);
         }

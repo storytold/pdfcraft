@@ -165,15 +165,22 @@ pub(crate) fn script(doc: &Document, action: &Object, budget: &mut DecodeBudget)
     }
 }
 
-/// A field's format/keystroke, validate and calculate scripts (field dictionary, or its only
-/// widget's when the field has none).
+/// A field's own actions, falling back to its only widget's actions.
+pub(super) fn field_actions_dict(doc: &Document, d: &Dict, widget: Option<ObjRef>) -> Option<Dict> {
+    let actions = |d: &Dict| d.get(b"AA").and_then(|a| doc.resolve(a).as_dict().cloned());
+    actions(d).or_else(|| actions(doc.get(widget?).as_dict()?))
+}
+
+/// A field's format/keystroke, validate and calculate scripts.
 fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget) -> af::Actions {
-    let aa = d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()).or_else(|| {
-        (widgets.len() == 1)
-            .then(|| doc.get(widgets[0]))
-            .and_then(|w| w.as_dict().and_then(|wd| wd.get(b"AA").map(|a| doc.resolve(a))))
-            .and_then(|a| a.as_dict().cloned())
-    });
+    let aa = field_actions_dict(
+        doc,
+        d,
+        match widgets {
+            [w] => Some(*w),
+            _ => None,
+        },
+    );
     let mut out = af::Actions {
         // A date field the XFA layout generated: what its format doesn't read is kept as typed.
         xfa_date: matches!(d.get(b"PCXfaDate").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true))),
