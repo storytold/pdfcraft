@@ -171,7 +171,7 @@ fn saved_radius_and_diameter_list_as_themselves_until_their_line_moves() {
     let (_, radius) = crate::annot(&doc, 0, 0).unwrap();
     let [from, to] = numbers(&doc, &radius, b"L").unwrap()[..] else { panic!("a radius is one line") };
     assert!(distance(from, [200.0, 300.0]) < 1e-6 && distance(to, [240.0, 300.0]) < 1e-6, "centre to rim: {from:?} {to:?}");
-    // Moved off its points (as dragging the comment moves `/L` only), the diameter is a plain
+    // When another editor moves only the line off its points, the diameter is a plain
     // distance along its line: the same length, no longer claimed as a circle.
     let (r, mut d) = crate::annot(&doc, 0, 1).unwrap();
     d.set(b"L".to_vec(), crate::nums([160.0, 320.0, 240.0, 320.0]));
@@ -180,6 +180,36 @@ fn saved_radius_and_diameter_list_as_themselves_until_their_line_moves() {
     let m = moved.measurements.get(1).unwrap();
     assert_eq!(m.reading.kind, Kind::Distance);
     assert!((m.reading.value - listed.measurements.get(1).unwrap().reading.value).abs() < 1e-9);
+}
+
+#[test]
+fn moving_a_circle_measurement_keeps_its_kind_and_moves_only_its_own_points() {
+    let mut doc = page();
+    let points = arc([200.0, 300.0], 40.0, TAU / 2.0, 4);
+    let meta = Meta::default();
+    for kind in [Kind::Radius, Kind::Diameter, Kind::Radius] {
+        add(&mut doc, &new(kind, points.clone()), &meta).unwrap();
+    }
+    let shared = doc.add(points_object(&points));
+    for index in [0, 2] {
+        let (r, _) = crate::annot(&doc, 0, index).unwrap();
+        doc.update_dict(r, |d| d.set(b"PCMeasurePoints".to_vec(), Object::Ref(shared))).unwrap();
+    }
+    let before = list(&doc);
+    for index in [0, 1] {
+        pdfcraft_annot::move_annotation(&mut doc, 0, index, 15.0, -10.0, &meta).unwrap();
+    }
+    let after = list(&doc);
+    assert_eq!(after.measurements.len(), before.measurements.len());
+    for (index, (old, moved)) in before.measurements.iter().zip(&after.measurements).enumerate() {
+        assert_eq!(moved.reading.kind, old.reading.kind);
+        assert!((moved.reading.value - old.reading.value).abs() < 1e-9);
+        let offset = if index == 2 { [0.0, 0.0] } else { [15.0, -10.0] };
+        assert_eq!(moved.points.len(), old.points.len());
+        for (p, q) in old.points.iter().zip(&moved.points) {
+            assert!(distance(*q, [p[0] + offset[0], p[1] + offset[1]]) < 1e-9);
+        }
+    }
 }
 
 /// Many annotations sharing one maximal `/PCMeasurePoints` array: the array is fitted once to
