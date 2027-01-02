@@ -4048,6 +4048,14 @@ fn push_buttons_read_set_layer_actions() {
         ocg(32),
     ]));
     assert_eq!(button(&mut doc, Some(Object::Ref(state)), Some(Object::Int(0))), layers(&[(Off, 30), (Toggle, 32)], true));
+    // A group named through an object that is only a reference to it is that group, as in the
+    // layer list; a reference that leads back to itself stays as written.
+    let group = doc.add(Object::Dict(Dict::new()));
+    let alias = doc.add(Object::Ref(group));
+    let looped = doc.add(Object::Null);
+    doc.set(looped, Object::Ref(looped));
+    let state = Object::Array(vec![Object::name("OFF"), Object::Ref(alias), Object::Ref(looped)]);
+    assert_eq!(button(&mut doc, Some(state), None), layers(&[(Off, group.num), (Off, looped.num)], true));
     // No /State: an action that changes nothing (the button still has an action).
     assert_eq!(button(&mut doc, None, None), layers(&[], true));
 }
