@@ -116,6 +116,8 @@ pub(crate) struct PrintTasks {
     papers_cache: std::collections::HashMap<String, PaperInfo>,
     /// The last printer list, which the dialog offers at once the next time it opens.
     pub(crate) listed: Vec<craft::print::ui::Printer>,
+    /// The document as the open dialog's previews draw it.
+    pub(crate) printed: crate::canvas::pictures::PrintedCopy,
     /// Wakes the app when a job reports.
     pub(crate) wake: Wake,
     /// The browser print being drawn, a sheet a frame (`web_print`).
@@ -151,6 +153,7 @@ impl PrintTasks {
                 next_ticket: 0,
                 papers_cache: std::collections::HashMap::new(),
                 listed: Vec::new(),
+                printed: Default::default(),
                 wake,
             }
         }
@@ -158,7 +161,14 @@ impl PrintTasks {
         {
             // A browser has no threads to queue on.
             let _ = jobs;
-            Self { listed: Vec::new(), wake, web_job: None, web_failed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), web_last: None }
+            Self {
+                listed: Vec::new(),
+                printed: Default::default(),
+                wake,
+                web_job: None,
+                web_failed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                web_last: None,
+            }
         }
     }
 

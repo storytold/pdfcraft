@@ -149,7 +149,7 @@ impl Layout {
 pub const MAX_GRID: usize = 99;
 
 /// Acrobat's Comments & Forms choices.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Default)]
 pub enum Content {
     /// Page content and form fields.
     Document,

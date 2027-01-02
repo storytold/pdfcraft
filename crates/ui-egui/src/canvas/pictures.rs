@@ -2,12 +2,13 @@
 //! framework's texture contract for. Revisions say when a picture is out of date; render jobs own what they read.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use craft::behavior::kurbo::Size;
 use craft::pages::ui::{PageRevision, PageSource};
 use craft::ui::primitives::textures::{LoadFailure, LoadedPicture, Revision, ThumbRender, ThumbRequest, ThumbSource};
 use egui::{Color32, ColorImage, Rect};
+use pdfcraft_engine::print::{self, Content};
 use pdfcraft_engine::{DocId, Session};
 use pdfcraft_render::DocInfo;
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, RenderWarning, RequestKind, Tile};
@@ -24,6 +25,53 @@ pub struct PrintPage {
     pub page: usize,
     /// Converted to luminance, as Print ▸ Print in grayscale prints it.
     pub grayscale: bool,
+    /// The comments and fields it shows: those that print with this Comments & Forms choice.
+    pub content: Content,
+}
+
+/// What a copy was made for: the document, its edit generation and the choice.
+type PrintedKey = (DocId, u64, Content);
+
+/// The bytes print previews draw, once a render job has made them.
+type PrintedBytes = Arc<OnceLock<Arc<Vec<u8>>>>;
+
+/// The copy of a document that print previews draw: [`printed_bytes`], made by the first render job that needs it and
+/// kept for the others until another document, edit or Comments & Forms choice is previewed.
+#[derive(Clone, Default)]
+pub struct PrintedCopy(Arc<Mutex<Option<(PrintedKey, PrintedBytes)>>>);
+
+impl PrintedCopy {
+    /// The copy for `key`.
+    fn of(&self, key: PrintedKey) -> PrintedBytes {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((k, bytes)) = &*kept
+            && *k == key
+        {
+            return bytes.clone();
+        }
+        let bytes = PrintedBytes::default();
+        *kept = Some((key, bytes.clone()));
+        bytes
+    }
+
+    /// Lets the copy go: the Print dialog closed.
+    pub fn clear(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// `display` with only the comments and fields that print with `content`, as Print as image draws it. `display` itself
+/// when there is nothing to take out, or when the copy can't be made.
+fn printed_bytes(display: &Arc<Vec<u8>>, password: Option<&str>, content: Content) -> Arc<Vec<u8>> {
+    let copy = || {
+        let mut doc = pdfcraft_cos::Document::open_with_password(display.clone(), password).ok()?;
+        if content != Content::FormFieldsOnly && !pdfcraft_model::pages(&doc).iter().any(|p| p.dict.contains(b"Annots")) {
+            return None;
+        }
+        print::keep_printed(&mut doc, content);
+        pdfcraft_cos::write_incremental(&doc, &pdfcraft_cos::SaveOptions::default()).ok().map(Arc::new)
+    };
+    pdfcraft_engine::guard(copy).ok().flatten().unwrap_or_else(|| display.clone())
 }
 
 /// Which generation of each page's picture is current: a base for the whole document and a bump per page. A picture's
@@ -136,6 +184,7 @@ pub struct DocPages<'a> {
     rotation: u16,
     revisions: Option<&'a PageRevisions>,
     reports: Option<RenderReports>,
+    printed: PrintedCopy,
 }
 
 impl<'a> DocPages<'a> {
@@ -151,7 +200,15 @@ impl<'a> DocPages<'a> {
             rotation: 0,
             revisions: None,
             reports: None,
+            printed: PrintedCopy::default(),
         }
+    }
+
+    /// Shares `copy` between the print previews of several passes, so it is made once.
+    #[must_use]
+    pub fn printed(mut self, copy: &PrintedCopy) -> Self {
+        self.printed = copy.clone();
+        self
     }
 
     /// Shows the pages turned by the view's rotation (degrees clockwise).
@@ -175,14 +232,14 @@ impl<'a> DocPages<'a> {
         self
     }
 
-    fn revision_of(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> Revision {
+    fn revision_of(&self, page: usize, request: &ThumbRequest, print: Option<PrintPage>) -> Revision {
         let generation = self.revisions.map_or((self.generation, 0), |r| r.of(page));
         let region = request.region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()]);
         Revision::of(&(self.id, generation, request.side, region, self.rotation, print))
     }
 
-    /// The job making `page` at `request`; `print` is `Some(grayscale)` for a print preview.
-    fn render_page(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> ThumbRender {
+    /// The job making `page` at `request`; `print` is the picture's key for a print preview.
+    fn render_page(&self, page: usize, request: &ThumbRequest, print: Option<PrintPage>) -> ThumbRender {
         let reports = self.reports.clone();
         let Some(info) = self.info.and_then(|i| i.pages.get(page)) else {
             return ThumbRender::Later(Box::new(|_| Err(LoadFailure::Missing)));
@@ -202,14 +259,20 @@ impl<'a> DocPages<'a> {
             h: (part.1 * f64::from(scale)).ceil().max(1.0) as u32,
         });
         let (bytes, rotation) = (self.bytes.clone(), self.rotation);
-        // Installed faces draw on screen only: a print preview must match the printout.
-        let config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
+        // Installed faces draw on screen only: a print preview must match the printout. Hide all comments is the
+        // view's own too: the comments print, so the preview shows them.
+        let config = if print.is_some() { RenderConfig { hide_comments: false, ..self.config.clone() } } else { self.config.clone().on_screen() };
+        let printed = print.map(|p| (self.printed.of((self.id, self.generation, p.content)), p.content));
         let tag = if print.is_some() { PRINT_TAG } else { 0 };
         let whole_page = tile.is_none();
         ThumbRender::Later(Box::new(move |cancel| {
             if cancel.is_cancelled() {
                 return Err(LoadFailure::Missing);
             }
+            let bytes = match &printed {
+                Some((copy, content)) => copy.get_or_init(|| printed_bytes(&bytes, config.password.as_deref(), *content)).clone(),
+                None => bytes,
+            };
             let mut renderer = PageRenderer::new(bytes, config);
             let out = renderer.render(RenderRequest { page, kind: RequestKind::Pixels, tile, scale, tag, preview: false });
             if cancel.is_cancelled() {
@@ -240,7 +303,7 @@ impl<'a> DocPages<'a> {
                 return Err(LoadFailure::Unreadable);
             }
             let image = turned(texture_image(size, out.rgba), rotation);
-            Ok(LoadedPicture::Image(if print == Some(true) { grayscale(image) } else { image }))
+            Ok(LoadedPicture::Image(if print.is_some_and(|p| p.grayscale) { grayscale(image) } else { image }))
         }))
     }
 }
@@ -278,11 +341,11 @@ impl ThumbSource<usize> for DocPages<'_> {
 
 impl ThumbSource<PrintPage> for DocPages<'_> {
     fn revision(&self, key: &PrintPage, request: &ThumbRequest) -> Revision {
-        self.revision_of(key.page, request, Some(key.grayscale))
+        self.revision_of(key.page, request, Some(*key))
     }
 
     fn render(&self, key: &PrintPage, request: &ThumbRequest) -> ThumbRender {
-        self.render_page(key.page, request, Some(key.grayscale))
+        self.render_page(key.page, request, Some(*key))
     }
 }
 
@@ -340,9 +403,91 @@ mod tests {
         reports.clear();
         assert!(reports.warned_pages().is_empty());
     }
+
+    /// A 100 × 500 pt page in five bands, from the top: page content, a field, a stamp, a comment, and a comment
+    /// that shows on screen but has no Print flag.
+    fn banded_pdf() -> Vec<u8> {
+        let annot = |entries: &str, y: u32, appearance: u32| {
+            format!("<< /Type /Annot {entries} /P 3 0 R /Rect [0 {y} 100 {}] /AP << /N {appearance} 0 R >> >>", y + 100)
+        };
+        let mut pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 500] /Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R] >>")
+            .stream("", "0 0 1 rg 0 400 100 100 re f")
+            .obj(annot("/Subtype /Widget /FT /Tx /T (Field) /F 4", 300, 9))
+            .obj(annot("/Subtype /Stamp /F 4", 200, 10))
+            .obj(annot("/Subtype /Square /F 4", 100, 11))
+            .obj(annot("/Subtype /Square /F 0", 0, 12));
+        for colour in ["0 1 0", "1 0 0", "1 1 0", "1 0 1"] {
+            pdf = pdf.stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", format!("{colour} rg 0 0 100 100 re f"));
+        }
+        pdf.build()
+    }
+
+    /// The colour in the middle of each band of [`banded_pdf`], in `key`'s picture.
+    fn bands<K>(pages: &DocPages<'_>, key: &K) -> Vec<Color32>
+    where
+        for<'a> DocPages<'a>: ThumbSource<K>,
+    {
+        let ThumbRender::Later(job) = pages.render(key, &ThumbRequest::for_cell(500.0, 1.0)) else { panic!("a render job") };
+        let Ok(LoadedPicture::Image(image)) = job(&craft::host::queue::Cancel::new()) else { panic!("a picture") };
+        let [w, h] = image.size;
+        (0..5).map(|band| image.pixels[h * (2 * band + 1) / 10 * w + w / 2]).collect()
+    }
+
+    /// The print preview shows the comments and fields that come out on paper: those of the Comments & Forms choice,
+    /// also while Hide all comments keeps them off the page view.
+    #[test]
+    fn print_previews_show_the_comments_and_fields_that_print() {
+        let mut session = Session::new();
+        let id = session.open_new("bands.pdf", Arc::new(banded_pdf())).expect("document");
+        for hidden in [false, true] {
+            session.set_hide_comments(id, hidden);
+            // One copy for all the choices, as the dialog shares it: a choice must not get the one before it.
+            let copy = PrintedCopy::default();
+            let mut seen = Vec::new();
+            for content in [Content::DocumentAndMarkups, Content::Document, Content::DocumentAndStamps, Content::FormFieldsOnly] {
+                let key = PrintPage { doc: id, page: 0, grayscale: false, content };
+                let preview = bands(&DocPages::new(&session, id).printed(&copy), &key);
+                let settings = print::Settings {
+                    pages: vec![0],
+                    paper: (100.0, 500.0),
+                    layout: print::Layout::Size(print::SizeMode::Actual),
+                    content,
+                    ..Default::default()
+                };
+                let sheet = Arc::new(session.print_pdf(id, &settings).expect("prints"));
+                let mut out = Session::new();
+                let printed = out.open_new("print.pdf", sheet).expect("the print");
+                assert_eq!(preview, bands(&DocPages::new(&out, printed), &0usize), "{content:?}, comments hidden in the view: {hidden}");
+                assert!(!seen.contains(&preview), "{content:?} prints like another choice");
+                seen.push(preview);
+            }
+        }
+    }
+
     use crate::PdfCraftApp;
     use craft::host::{AppInfo, Host, ManualJobs, Wake};
     use egui_kittest::Harness;
+
+    /// The words of a signature's state are drawn in the copy: a language change while the Print dialog is open makes
+    /// a new one.
+    #[test]
+    fn new_signature_captions_drop_the_print_previews_copy() {
+        use crate::i18n::Lang;
+        let mut app = PdfCraftApp::for_unit_tests();
+        let words = |w: &str| pdfcraft_engine::StatusCaptions { valid: w.into(), unknown: w.into(), invalid: w.into() };
+        // Words of no language, so that applying one changes them with or without the catalogs.
+        assert!(app.session.set_signature_captions(words("Old")));
+        app.status_captions_lang = None;
+        let copy = app.print_tasks.printed.clone();
+        let key = (DocId(1), 0, Content::Document);
+        let old = copy.of(key);
+        assert!(Arc::ptr_eq(&old, &copy.of(key)), "kept between pictures");
+        app.apply_status_captions(Lang::EN);
+        assert!(!Arc::ptr_eq(&old, &copy.of(key)), "made again with the new words");
+    }
 
     /// Runs frames and the queued jobs until every picture has landed.
     fn settle(h: &mut Harness<'static, PdfCraftApp>, jobs: &ManualJobs) {

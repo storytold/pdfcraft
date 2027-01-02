@@ -696,6 +696,8 @@ impl PdfCraftApp {
         if !self.session.set_signature_captions(status_captions(lang)) {
             return;
         }
+        // The Print dialog's copy of the document has the old words in it.
+        self.print_tasks.printed.clear();
         for view in self.views.iter_mut().filter(|v| drawing.contains(&v.id)) {
             view.invalidate_content();
         }
