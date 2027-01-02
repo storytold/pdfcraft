@@ -1501,6 +1501,12 @@ pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mu
     for ev in &initialize {
         r.run(ev, "")?;
     }
+    // Initial validationState is a notification even for objects without a
+    // validate script. It does not request a null test (XFA 3.3, p. 396).
+    // Visit children before containers, as for initialize.
+    for ev in &children_first(r.events_named("validationState")) {
+        r.run(ev, "")?;
+    }
     // The calculations, before form:ready (XFA 3.3 fires the form ready event once they have run;
     // another viewer runs them there too).
     r.calculates()?;

@@ -14419,6 +14419,31 @@ fn a_forms_layout_ready_scripts_run_once_it_is_laid_out() {
     assert!(s.take_js_output(id).requests.is_empty());
 }
 
+#[test]
+fn xfa_initial_validation_state_reaches_active_objects_before_ready() {
+    let handler = r#"<event activity="validationState"><script contentType="application/x-javascript">
+var log = xfa.form.form.log;
+log.rawValue = log.rawValue + "|" + this.name + ":" + xfa.event.name;
+</script></event>"#;
+    let xml = format!(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="log" w="5in" h="0.3in"><ui><textEdit/></ui>
+<event activity="initialize"><script>$ = "start"</script></event>
+<event activity="ready" ref="$form"><script>$ = Concat($, "|ready")</script></event></field>
+<subform name="section" layout="tb">{handler}
+<field name="entry" w="1in" h="0.3in"><ui><textEdit/></ui>{handler}</field>
+<exclGroup name="radio" w="1in" h="0.3in">{handler}
+<field name="pick" w="0.2in" h="0.2in"><ui><checkButton shape="round"/></ui></field></exclGroup>
+<subform name="off" presence="inactive"><field name="ignored">{handler}</field></subform>
+</subform></subform></template>"#
+    );
+    let mut s = Session::new();
+    let id = s.open("state.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xml)), None).unwrap();
+    let log = s.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.join("");
+    assert_eq!(log, "start|entry:validationState|radio:validationState|section:validationState|ready");
+}
+
 /// The ready events run on opening in the order another viewer ran them on a synthetic form:
 /// initialize children first, form:ready and layout:ready parents first, docReady after the first
 /// layout:ready. A click that lays the form out again (showing a tall section: a second page)
