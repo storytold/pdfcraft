@@ -486,6 +486,31 @@ fn stroke_op(fill: &str) -> String {
     }
 }
 
+/// A widget's `/BS /D` dash array (ISO 32000-2 Table 168). The default is `[3]` when
+/// absent; an invalid pattern is drawn solid, as an annotation's border is.
+fn widget_dash(doc: &Document, bs: Option<&Dict>) -> String {
+    let Some(raw) = bs.and_then(|b| b.get(b"D")) else { return "[3] 0 d\n".into() };
+    let held = raw.as_ref().map(|_| doc.resolve(raw));
+    let value = held.as_deref().unwrap_or(raw);
+    if matches!(value, Object::Null) {
+        return "[3] 0 d\n".into();
+    }
+    let Some(values) = value.as_array().filter(|a| !a.is_empty() && a.len() <= 64) else { return String::new() };
+    let lengths: Option<Vec<_>> = values
+        .iter()
+        .map(|v| {
+            let held = v.as_ref().map(|_| doc.resolve(v));
+            held.as_deref().unwrap_or(v).as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(|x| {
+                // Preserve positive sub-millipoint dash lengths rather than emitting all zeros.
+                let rounded = n(x);
+                if x > 0.0 && rounded == "0" { x.to_string() } else { rounded }
+            })
+        })
+        .collect();
+    let Some(lengths) = lengths.filter(|a| a.iter().any(|x| x != "0")) else { return String::new() };
+    format!("[{}] 0 d\n", lengths.join(" "))
+}
+
 /// Background and border from `/MK` and `/BS`; returns (content, border width). A round XFA
 /// check button's ([`is_round`]) are a circle inside the widget instead of its rectangle.
 fn frame(doc: &Document, wd: &Dict, w: f64, h: f64) -> (String, f64) {
@@ -513,7 +538,7 @@ fn frame(doc: &Document, wd: &Dict, w: f64, h: f64) -> (String, f64) {
             "{}\n{} w\n{}{} {} {} {} re S\n[] 0 d\n",
             stroke_op(&bc),
             n(bw),
-            if dashed { "[3] 0 d\n" } else { "" },
+            if dashed { widget_dash(doc, bs.as_ref()) } else { String::new() },
             n(bw / 2.0),
             n(bw / 2.0),
             n(w - bw),
@@ -593,7 +618,12 @@ fn round_frame(doc: &Document, wd: &Dict, mk: Option<&Dict>, w: f64, h: f64) -> 
             let dashed = style == b"D";
             // The stroke is centred on the path: inset by half its width, it stays inside.
             let path = circle_path(cx, cy, r - bw / 2.0);
-            c.push_str(&format!("{}\n{} w\n{}{path}S\n[] 0 d\n", stroke_op(&bc), n(bw), if dashed { "[3] 0 d\n" } else { "" }));
+            c.push_str(&format!(
+                "{}\n{} w\n{}{path}S\n[] 0 d\n",
+                stroke_op(&bc),
+                n(bw),
+                if dashed { widget_dash(doc, bs.as_ref()) } else { String::new() }
+            ));
             (c, bw)
         }
         _ => (c, 0.0),

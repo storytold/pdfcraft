@@ -9088,3 +9088,44 @@ fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
     }
     assert_eq!(cache.hits(), 1, "the second round came from the cache");
 }
+
+#[test]
+fn filling_a_widget_preserves_its_specified_border_dash_array() {
+    for (style, array, expected) in [
+        ("D", "/D [1 5 2 5]", Some("[1 5 2 5] 0 d")),
+        ("D", "/D [0 5]", Some("[0 5] 0 d")),
+        ("D", "", Some("[3] 0 d")),
+        ("D", "/D null", Some("[3] 0 d")),
+        ("D", "/D 6 0 R", Some("[3] 0 d")),
+        ("D", "/D [0.0001]", Some("[0.0001] 0 d")),
+        ("S", "/D [1 5]", None),
+        ("D", "/D [0 0]", None),
+    ] {
+        let mut d = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+            "<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) >>".into(),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (input) /Rect [20 200 200 224] /P 3 0 R /MK << /BC [0 0 0] >> /BS << /W 1 /S /{style} {array} >> >>"
+            ),
+            "null".into(),
+        ]);
+        set_value(&mut d, "input", &FieldValue::Text("Sample".into())).unwrap();
+        let back = reopen(&d);
+        let fields = fields(&back);
+        let w = back.get(field(&fields, "input").widgets[0].obj);
+        let ap = back.resolve(w.as_dict().unwrap().get(b"AP").unwrap());
+        let normal = back.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+        let Object::Stream(stream) = normal.as_ref() else { panic!("normal appearance") };
+        let content = String::from_utf8(stream.decoded().unwrap()).unwrap();
+        assert!(content.contains("Sample"));
+        if let Some(expected) = expected {
+            assert!(content.contains(expected), "{style} {array}: {content}");
+        } else {
+            for line in content.lines().filter(|line| line.trim_end().ends_with(" d")) {
+                assert_eq!(line.trim(), "[] 0 d", "{style} {array}: {content}");
+            }
+        }
+    }
+}
