@@ -89,6 +89,7 @@ fn reopened(app: &mut PdfCraftApp) -> PdfCraftApp {
 
 fn check_placement(case: &str, rotation: u16, cropped: bool, view_rotation: u16, shared: bool, existing_added: bool, collision: bool) {
     let mut h = harness(fixture_at(rotation, cropped, shared, collision));
+    h.set_option("mode", "edit").unwrap();
     if existing_added {
         let mut png = Vec::new();
         image::RgbImage::from_pixel(40, 40, image::Rgb([0, 0, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
@@ -139,6 +140,67 @@ fn check_placement(case: &str, rotation: u16, cropped: bool, view_rotation: u16,
     if shared {
         assert!(remaining.iter().any(|image| image.name == "RedAgain"));
     }
+}
+
+#[test]
+fn view_paste_saves_a_commentable_stamp_at_the_pointer_on_a_rotated_crop() {
+    let mut h = harness(fixture(90, true, false));
+    let at = [250.0, 400.0];
+    let id = h.state().views[0].id;
+    let original_images = h.state().session.get(id).unwrap().page_images(0).len();
+    right_click(&mut h, at);
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Paste").click();
+    deliver_image(&mut h);
+
+    assert_eq!(h.state().mode, pdfcraft_ui_egui::Mode::AllTools);
+    assert_ne!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::EditText);
+    let doc = h.state().session.get(id).unwrap();
+    let stamp = doc.info.annotations.iter().find(|a| a.subtype == "Stamp").unwrap();
+    let [x0, y0, x1, y1] = stamp.rect.map(f64::from);
+    assert!(((x0 + x1) / 2.0 - at[0]).abs() < 0.01 && ((y0 + y1) / 2.0 - at[1]).abs() < 0.01);
+    assert!(y1 - y0 > x1 - x0, "wide image sits upright on the turned page");
+    assert_eq!(doc.page_images(0).len(), original_images);
+    let edit = Edit::SetAnnotationContents { page: 0, index: stamp.index, text: "Check this figure".into() };
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, edit));
+    let saved = reopened(h.state_mut());
+    let saved_doc = saved.session.get(saved.views[0].id).unwrap();
+    assert!(saved_doc.info.annotations.iter().any(|a| a.subtype == "Stamp" && a.contents.as_deref() == Some("Check this figure")));
+    assert!(h.execute("edit.undo"));
+    assert!(h.execute("edit.undo"));
+    assert!(!h.state().session.get(id).unwrap().info.annotations.iter().any(|a| a.subtype == "Stamp"));
+}
+
+#[test]
+fn comment_permission_allows_pasting_a_stamp_but_keeps_page_content_read_only() {
+    let ctx = egui::Context::default();
+    let mut app = crate::control::new_app();
+    app.open_bytes(&ctx, "source.pdf", None, fixture(0, true, false)).unwrap();
+    assert!(app.apply_edit(
+        &ctx,
+        Edit::Protect(pdfcraft_engine::Protection {
+            permissions_password: Some("owner".into()),
+            changes: pdfcraft_engine::Changes::CommentFillSign,
+            ..Default::default()
+        })
+    ));
+    let bytes = app.session.save_bytes(app.views[0].id).unwrap();
+    let mut h = harness(bytes.as_ref().clone());
+    let id = h.state().views[0].id;
+    let doc = h.state().session.get(id).unwrap();
+    assert!(doc.allows_annotation() && !doc.allows_modification());
+    deliver_image(&mut h);
+    let doc = h.state().session.get(id).unwrap();
+    let stamp = doc.info.annotations.iter().find(|a| a.subtype == "Stamp").unwrap();
+    let [x0, y0, x1, y1] = stamp.rect;
+    let [left, bottom, right, top] = doc.info.pages[0].crop;
+    assert!(((x0 + x1) - (left + right)).abs() < 0.01 && ((y0 + y1) - (bottom + top)).abs() < 0.01);
+    let images = doc.page_images(0).len();
+    h.set_option("mode", "edit").unwrap();
+    deliver_image(&mut h);
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.page_images(0).len(), images);
+    assert_eq!(doc.info.annotations.iter().filter(|a| a.subtype == "Stamp").count(), 1);
 }
 
 #[test]
