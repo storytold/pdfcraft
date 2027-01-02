@@ -99,6 +99,52 @@ fn page_actions_close_annotations_before_the_page_and_then_open_the_next_page() 
 }
 
 #[test]
+fn rendition_null_scripts_report_unavailable_playback() {
+    for script in ["null", "4 0 R"] {
+        let bytes = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /AA << /O << /S /Rendition /JS {script} /OP 0 >> >> >>"),
+            "null".into(),
+        ]);
+        let mut s = Session::new();
+        let id = s.open("media.pdf", None, Arc::new(bytes), None).unwrap();
+        let out = s.show_page(id, 0, 0.0).output;
+        assert!(out.errors.iter().any(|e| e.contains("playback")), "{out:?}");
+        assert!(!out.errors.iter().any(|e| e.contains("rendition script")), "{out:?}");
+    }
+}
+
+#[test]
+fn page_renditions_run_scripts_in_order_and_report_unavailable_media() {
+    // Original two-page document. A page passes state to a Screen annotation's stream.
+    let script = "console.println(label + ' screen');";
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /AA << /O << /S /Rendition /JS (var label = 'first';) >> >> >>".into(),
+        r"<< /Type /Annot /Subtype /Screen /Rect [20 20 80 80] /AA << /PO << /S /Rendition /JS 5 0 R /OP 0 >>
+           /PV << /S /Rendition /OP 2 >> /PC << /S /Rendition /JS 42 /OP 0 >> /PI << /S /URI /JS (console.println('wrong');) >> >> >>"
+            .into(),
+        format!("<< /Length {} >>\nstream\n{script}\nendstream", script.len()),
+        r"<< /Type /Page /Parent 2 0 R /AA << /O << /S /JavaScript /JS (console.println('next');) >> >> >>".into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("media.pdf", None, Arc::new(bytes), None).unwrap();
+    s.set_javascript(false);
+    assert!(s.show_page(id, 0, 0.0).is_empty());
+    s.set_javascript(true);
+    let opened = s.show_page(id, 0, 1.0).output;
+    assert_eq!(opened.console, ["first screen"]);
+    assert_eq!(opened.errors.len(), 1, "only the action without JS needs playback");
+    assert!(opened.errors[0].contains("playback"));
+    assert!(s.show_page(id, 0, 2.0).is_empty());
+    let changed = s.show_page(id, 1, 3.0).output;
+    assert_eq!(changed.console, ["next"]);
+    assert!(changed.errors.iter().any(|e| e.contains("rendition script")), "{changed:?}");
+}
+
+#[test]
 fn page_actions_start_timers_that_turn_an_animations_frames_without_changing_the_document() {
     let mut s = Session::new();
     let id = s.open("animation.pdf", None, Arc::new(animation_pdf()), None).unwrap();

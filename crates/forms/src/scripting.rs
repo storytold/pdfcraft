@@ -745,14 +745,26 @@ pub struct PageScript {
     pub script: String,
 }
 
+/// Collect at most one notice of each kind per page transition, even for repeated actions.
+#[derive(Default)]
+pub struct RenditionIssues {
+    pub playback_unavailable: bool,
+    pub unreadable_script: bool,
+}
+
 /// Most annotations of one page whose actions are read.
 const MAX_PAGE_ANNOTATIONS: usize = 10_000;
 
 /// The JavaScript page `page` (0-based) runs for `event`, in execution order. On open, its own
 /// `/AA /O` precedes each annotation's `/PO` then `/PV` in the page's `/Annots` order. On close,
-/// each annotation's `/PC` then `/PI` precedes the page's own `/C`. Other kinds of action, and
-/// actions chained with `/Next`, are left out.
+/// each annotation's `/PC` then `/PI` precedes the page's own `/C`. Includes rendition scripts.
+/// Actions chained with `/Next` are left out.
 pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageScript> {
+    page_scripts_with_issues(doc, page, event, &mut RenditionIssues::default())
+}
+
+/// As [`page_scripts`], also reporting rendition actions that cannot run.
+pub fn page_scripts_with_issues(doc: &Document, page: usize, event: PageEvent, issues: &mut RenditionIssues) -> Vec<PageScript> {
     let Some(page_ref) = crate::page_refs(doc).get(page).copied() else { return Vec::new() };
     let page_obj = doc.get(page_ref);
     let Some(pd) = page_obj.as_dict() else { return Vec::new() };
@@ -763,13 +775,13 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
     let additional = |d: &pdfcraft_cos::Dict| d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned());
     let mut budget = crate::script_budget();
     let mut out = Vec::new();
-    let own_script = |budget: &mut pdfcraft_cos::DecodeBudget| {
+    let own_script = |budget: &mut pdfcraft_cos::DecodeBudget, issues: &mut RenditionIssues| {
         let action = additional(pd).and_then(|aa| aa.get(own).cloned())?;
-        let script = javascript(doc, &action, budget)?;
+        let script = page_javascript(doc, &action, budget, issues)?;
         Some(PageScript { field: None, script })
     };
     if event == PageEvent::Open {
-        out.extend(own_script(&mut budget));
+        out.extend(own_script(&mut budget, issues));
     }
     let annots = pd.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
     for item in annots.iter().take(MAX_PAGE_ANNOTATIONS) {
@@ -782,25 +794,35 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
         };
         for k in keys {
             if let Some(action) = aa.get(k)
-                && let Some(script) = javascript(doc, action, &mut budget)
+                && let Some(script) = page_javascript(doc, action, &mut budget, issues)
             {
                 out.push(PageScript { field: field.clone(), script });
             }
         }
     }
     if event == PageEvent::Close {
-        out.extend(own_script(&mut budget));
+        out.extend(own_script(&mut budget, issues));
     }
     out
 }
 
-/// The script of a JavaScript action (`/S /JavaScript`); `None` for any other action.
-fn javascript(doc: &Document, action: &Object, budget: &mut pdfcraft_cos::DecodeBudget) -> Option<String> {
+/// A rendition's script takes precedence over its media operation (ISO 32000-2 §12.6.4.14).
+fn page_javascript(doc: &Document, action: &Object, budget: &mut pdfcraft_cos::DecodeBudget, issues: &mut RenditionIssues) -> Option<String> {
     let a = doc.resolve(action);
-    if a.as_dict()?.name(b"S")? != b"JavaScript" {
-        return None;
+    let d = a.as_dict()?;
+    match d.name(b"S")? {
+        b"JavaScript" => crate::script(doc, action, budget),
+        b"Rendition" if d.get(b"JS").is_none_or(|v| matches!(&*doc.resolve(v), Object::Null)) => {
+            issues.playback_unavailable = true;
+            None
+        }
+        b"Rendition" => {
+            let script = crate::script(doc, action, budget);
+            issues.unreadable_script |= script.is_none();
+            script
+        }
+        _ => None,
     }
-    crate::script(doc, action, budget)
 }
 
 /// Add (or replace) a document-level JavaScript named `name`.

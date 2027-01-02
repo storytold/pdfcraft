@@ -2487,8 +2487,8 @@ milestone = "M12"
 status = "planned"
 commands = []
 tools = []
-evidence = []
-notes = ""
+evidence = ["crates/engine/src/live_scripts_tests.rs::page_renditions_run_scripts_in_order_and_report_unavailable_media"]
+notes = "Playback is unavailable. Page and annotation transitions run rendition scripts with JavaScript enabled. The console and js_page report unavailable playback and unreadable scripts."
 
 [[feature]]
 id = "edit.header-footer-add"
