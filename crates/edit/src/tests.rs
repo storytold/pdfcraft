@@ -20862,16 +20862,18 @@ fn typing_a_space_in_a_mixed_cmap_subset_with_code_32_reassigned() {
 }
 
 /// Some producers show Arabic in typing order, stepping back over each glyph with `TJ`, so the
-/// first letter is the rightmost one. Codes 1 to 3 are sheen, reh and feh.
+/// first letter is the rightmost one. Codes 1 to 4 are sheen, reh, feh and a fatha.
 fn backwards_arabic_page(content: &str) -> Document {
-    let cmap =
-        stream("", "begincmap 1 begincodespacerange <00> <ff> endcodespacerange 3 beginbfchar <01> <0634> <02> <0631> <03> <0641> endbfchar endcmap");
+    let cmap = stream(
+        "",
+        "begincmap 1 begincodespacerange <00> <ff> endcodespacerange 4 beginbfchar <01> <0634> <02> <0631> <03> <0641> <04> <064E> endbfchar endcmap",
+    );
     build(&[
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
         &stream("", content),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 1 /LastChar 3 /Widths [500 500 500] /ToUnicode 6 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 1 /LastChar 4 /Widths [500 500 500 500] /ToUnicode 6 0 R >>",
         &cmap,
     ])
 }
@@ -20895,4 +20897,40 @@ fn a_run_shown_backwards_is_boxed_around_all_its_glyphs() {
     let doc = backwards_arabic_page("BT /F1 10 Tf 90 100 Td <030201> Tj ET");
     let forwards = text::text_lines(&doc, 0).unwrap()[0].rect;
     assert!(close(backwards, forwards), "{backwards:?} vs {forwards:?}");
+}
+
+/// A mark can have a width in the font, and is stepped back onto its letter in either order.
+#[test]
+fn marks_stepped_back_onto_their_letters_do_not_show_typing_order() {
+    let doc = backwards_arabic_page("BT /F1 10 Tf 90 100 Td [<03> 600 <04> -100 <01> 600 <04>] TJ ET");
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "شَفَ");
+}
+
+/// A run of one letter or of a space has no direction of its own, so it takes its line's.
+#[test]
+fn a_backwards_word_split_over_show_operators_is_one_line() {
+    for content in ["BT /F1 10 Tf 100 100 Td [<01> 1000 <02>] TJ [1000 <03>] TJ ET", "BT /F1 10 Tf 100 100 Td <01> Tj [1000 <02> 1000 <03>] TJ ET"] {
+        let doc = backwards_arabic_page(content);
+        let lines: Vec<_> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+        assert_eq!(lines, ["شرف"], "{content}");
+    }
+}
+
+/// Underlining changes no letter, so the line stays where it was shown.
+#[test]
+fn formatting_a_backwards_line_keeps_it_in_place() {
+    for (content, shape) in
+        [("BT /F1 10 Tf 100 100 Td [<01> 1000 <02> 1000 <03>] TJ ET", "backwards"), ("BT /F1 10 Tf 90 100 Td <030201> Tj ET", "forwards")]
+    {
+        for align in [None, Some(crate::added::Align::Left), Some(crate::added::Align::Right)] {
+            let mut doc = backwards_arabic_page(content);
+            let before = text::text_blocks(&doc, 0).unwrap()[0].rect;
+            let style = BlockStyle { underline: Some(true), align, ..Default::default() };
+            text::rewrite_block(&mut doc, 0, 0, None, &style).unwrap();
+            let after = text::text_blocks(&reopen(&doc), 0).unwrap();
+            assert_eq!(after[0].text, "شرف", "{shape} {align:?}");
+            let moved = (after[0].rect[0] - before[0]).abs().max((after[0].rect[2] - before[2]).abs());
+            assert!(moved < 0.5, "{shape} {align:?}: {before:?} became {:?}", after[0].rect);
+        }
+    }
 }

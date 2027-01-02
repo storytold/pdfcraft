@@ -548,6 +548,8 @@ pub(super) struct Shown {
     pub(super) paint: Paint,
     pub(super) containers: Vec<usize>,
     pub(super) logical_order: bool,
+    /// Nothing in the run shows its order, so it takes that of the line it continues.
+    pub(super) order_unknown: bool,
     pub(super) actual_text: bool,
     /// Set when a `/PCSoft` or `/PCHard` marker was seen since the previous text line.
     pub(super) soft_break: bool,
@@ -880,6 +882,7 @@ impl MarkedContent {
                     // Only right-to-left ActualText is already in typing order and must stay out of
                     // bidi recovery. Word and Chrome also wrap Latin ligatures mid-word.
                     first.logical_order = logical.chars().any(crate::bidi::is_rtl);
+                    first.order_unknown = false;
                     first.actual_text = true;
                     first.visual_order |= indic_visual;
                     first.text = logical;
@@ -921,9 +924,9 @@ struct TypingOrder {
 
 impl TypingOrder {
     /// A glyph showing `text` at `start`, `advance` wide along the run (negative when the font size
-    /// or `Tz` is). Marks have no width of their own and are placed either side of their letter.
+    /// or `Tz` is). Marks are placed either side of their letter, so only letters count.
     fn glyph(&mut self, text: &str, start: f64, advance: f64) {
-        if advance == 0.0 || !text.chars().any(crate::bidi::is_rtl) {
+        if advance == 0.0 || !text.chars().any(|c| crate::bidi::is_rtl(c) && !crate::bidi::is_mark(c)) {
             return;
         }
         if let Some(last) = self.last.replace(start) {
@@ -938,6 +941,11 @@ impl TypingOrder {
 
     fn shown(&self) -> bool {
         self.back > self.forward
+    }
+
+    /// Fewer than two letters: nothing shows which way the run goes.
+    fn unknown(&self) -> bool {
+        self.back == 0 && self.forward == 0
     }
 }
 
@@ -1189,6 +1197,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         paint: Paint { layers: marked.layers.iter().flatten().cloned().collect(), gs: ts.gs.clone(), shape: ts.shape.clone() },
         containers: Vec::new(),
         logical_order: typing_order.shown(),
+        order_unknown: typing_order.unknown(),
         actual_text: false,
         soft_break: state.soft_break,
         hard_break: state.hard_break,

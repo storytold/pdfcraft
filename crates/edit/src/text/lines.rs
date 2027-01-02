@@ -524,7 +524,7 @@ fn text_lines_in(
             let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
             piece == si
                 && lines.last().is_some_and(|l| {
-                    l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order
+                    l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && same_order(l, &s)
                 })
                 && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
                 && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
@@ -556,6 +556,8 @@ fn text_lines_in(
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
             l.decodable &= s.decodable;
+            l.logical_order |= s.logical_order;
+            l.order_unknown &= s.order_unknown;
             l.actual_text |= s.actual_text;
             l.clips |= s.state.render_mode >= 4;
             l.hides |= s.state.render_mode == 3;
@@ -587,6 +589,7 @@ fn text_lines_in(
                 paint: s.paint.clone(),
                 containers: s.containers.clone(),
                 logical_order: s.logical_order,
+                order_unknown: s.order_unknown,
                 actual_text: s.actual_text,
                 clips: s.state.render_mode >= 4,
                 hides: s.state.render_mode == 3,
@@ -848,12 +851,19 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
         && a.fill.iter().zip(&b.fill).all(|(a, b)| a.op == b.op && a.operands == b.operands)
 }
 
+/// Whether `s` can continue `line` as far as the order of their text goes: both are in typing order
+/// or both in drawing order, or one of them doesn't show which. `/ActualText` is always known, and
+/// keeps a line of its own.
+fn same_order(line: &TextLine, s: &Shown) -> bool {
+    line.logical_order == s.logical_order || (!line.actual_text && !s.actual_text && (line.order_unknown || s.order_unknown))
+}
+
 /// The line `s` continues, or a new one: `last` is the previous run of the same stream
 /// (`bt`, baseline, end x, size).
 fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize) {
     let joins = last.is_some_and(|pen| {
         let bt = pen.bt;
-        lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order)
+        lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && same_order(l, &s))
             && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
             && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
             && (s.text.trim().is_empty()
@@ -881,6 +891,8 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
         l.decodable &= s.decodable;
+        l.logical_order |= s.logical_order;
+        l.order_unknown &= s.order_unknown;
         l.actual_text |= s.actual_text;
         l.clips |= s.state.render_mode >= 4;
         l.hides |= s.state.render_mode == 3;
@@ -911,6 +923,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             paint: s.paint.clone(),
             containers: s.containers.clone(),
             logical_order: s.logical_order,
+            order_unknown: s.order_unknown,
             actual_text: s.actual_text,
             clips: s.state.render_mode >= 4,
             hides: s.state.render_mode == 3,

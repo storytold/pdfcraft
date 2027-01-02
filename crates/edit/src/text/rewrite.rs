@@ -789,6 +789,8 @@ struct Alignment {
     anchored_right: bool,
     right_edge: f64,
     rtl: bool,
+    /// The left edge from where the text is written: a run that steps back reaches left of it.
+    start: f64,
 }
 
 impl Alignment {
@@ -796,7 +798,7 @@ impl Alignment {
     /// alignment; the offset is in text space.
     fn offset(&self, visible: f64, align: Option<crate::added::Align>) -> f64 {
         let free = (self.width - visible).max(0.0) / self.k;
-        match align {
+        let aligned = match align {
             Some(crate::added::Align::Center) => free / 2.0,
             // A right-to-left line anchored at its right edge may start left of the old box.
             Some(crate::added::Align::Right) if self.anchored_right => (self.right_edge - visible) / self.k,
@@ -804,7 +806,8 @@ impl Alignment {
             // A justified right-to-left paragraph ends its last line at the right edge.
             Some(crate::added::Align::Justify) if self.rtl => free,
             _ => 0.0,
-        }
+        };
+        aligned + self.start / self.k
     }
 }
 
@@ -902,7 +905,7 @@ impl LineWriter<'_> {
         let interior = body.matches(' ').count();
         let tw = self.stretch(body, pos.last, line_align == Some(crate::added::Align::Justify));
         let (shown, visible) = self.shown(line, body, tw);
-        let dx = if tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) };
+        let dx = if tw > 0.0 { self.alignment.start / self.alignment.k } else { self.alignment.offset(visible, line_align) };
         // The line step, plus the gap before a paragraph's first line.
         let step = if index > 0 { self.lead + pos.gap } else { 0.0 };
         if index > 0 {
@@ -1255,6 +1258,8 @@ pub(crate) fn rewrite_block_from(
         if centred { Some(crate::added::Align::Center) } else { style.align.or((rtl || anchored_right).then_some(crate::added::Align::Right)) };
     // Where a right-aligned line ends, from the paragraph's left edge (user space).
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
+    // A run that steps back is written from its right end, so its left edge is left of the origin.
+    let start_at = if upright && first.logical_order && !first.actual_text { (first.rect[0] - o.x).min(0.0) } else { 0.0 };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
     let tm = emit_text_matrix(o, emit)?;
     let type3 = if !reuse && needs_type3(&flat) {
@@ -1316,7 +1321,7 @@ pub(crate) fn rewrite_block_from(
         source_name: &font_name,
         partial_chars: partial_reuse.then_some(&source_chars),
         advance: &advance,
-        alignment: Alignment { width, k, anchored_right, right_edge, rtl },
+        alignment: Alignment { width, k, anchored_right, right_edge, rtl, start: start_at },
         encode: &font.encode,
         source: source.metrics.as_ref().filter(|_| reuse || partial_reuse),
         align,
