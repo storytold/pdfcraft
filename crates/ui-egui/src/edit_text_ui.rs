@@ -358,9 +358,22 @@ pub struct ImageSelection {
     drag: Option<(Pos2, Option<Pos2>)>,
     /// Crop mode (Acrobat's crop handles): the box kept so far.
     pub crop: Option<CropMode>,
-    /// A move or resize applied on release: the frame it had and the one it got, in the page's
-    /// 0..1 coordinates, while the page raster still has the picture where it was.
-    settled: Option<(Rect, Rect)>,
+    /// A move or resize applied on release, while the page raster still has the picture where it
+    /// was.
+    settled: Option<Settled>,
+}
+
+/// What the screen still shows of an applied move or resize, in the page's 0..1 coordinates.
+/// Three things differ once a second drag starts before the page is drawn again: the frames to
+/// keep blanked, where the raster has the picture's pixels and where the picture went.
+#[derive(Clone, Debug, PartialEq)]
+struct Settled {
+    /// Every frame the page may still show the picture at.
+    blank: Vec<Rect>,
+    /// Where the page's whole-page raster has the picture until it is replaced.
+    held: Rect,
+    /// Where the picture went.
+    to: Rect,
 }
 
 /// Cropping a page image: the handles trim instead of resizing, the part that will go is
@@ -733,14 +746,15 @@ pub(crate) fn image_input(
         // picture where it went, and that is where they come from.
         let (out_of_date, raster_old, raster) = (view.page_out_of_date(page), view.page_raster_out_of_date(page), view.page_raster(page));
         let screen = |r: Rect| Rect::from_two_pos(xf.norm_to_screen(r.min.x, r.min.y), xf.norm_to_screen(r.max.x, r.max.y));
-        // Where the screen may still show the picture from before an applied move, while the page
+        // What the screen may still show of the picture from before an applied move, while the page
         // isn't drawn again yet. Another drag keeps it blanked too.
-        let left_at = view.image_selection.as_ref().and_then(|s| s.settled).filter(|_| out_of_date).map(|(from, _)| from);
+        let left_at = view.image_selection.as_ref().and_then(|s| s.settled.clone()).filter(|_| out_of_date);
         if let Some(s) = view.image_selection.as_mut().filter(|s| s.drag.is_none()) {
-            match (s.settled, raster) {
-                (Some((from, to)), Some(tex)) if out_of_date => {
-                    let source = if raster_old { from } else { to };
-                    stretched_picture(painter, xf, tex, &[screen(from)], screen(source), screen(to));
+            match (&s.settled, raster) {
+                (Some(st), Some(tex)) if out_of_date => {
+                    let source = if raster_old { st.held } else { st.to };
+                    let blank: Vec<Rect> = st.blank.iter().map(|r| screen(*r)).collect();
+                    stretched_picture(painter, xf, tex, &blank, screen(source), screen(st.to));
                 }
                 _ => s.settled = None,
             }
@@ -803,8 +817,8 @@ pub(crate) fn image_input(
                     && let Some(tex) = view.page_raster(page)
                 {
                     // Its pixels: where the whole-page raster has it.
-                    let source = left_at.filter(|_| raster_old).map_or(b, screen);
-                    let blank: Vec<Rect> = left_at.map(screen).into_iter().chain(std::iter::once(b)).collect();
+                    let source = left_at.as_ref().filter(|_| raster_old).map_or(b, |st| screen(st.held));
+                    let blank: Vec<Rect> = left_at.iter().flat_map(|st| st.blank.iter().map(|r| screen(*r))).chain(std::iter::once(b)).collect();
                     stretched_picture(painter, xf, tex, &blank, source, preview);
                 }
                 painter.rect_filled(visible, CornerRadius::ZERO, ACCENT.gamma_multiply(0.04));
@@ -818,7 +832,19 @@ pub(crate) fn image_input(
                         let ((u0, v0), (u1, v1)) = (xf.screen_to_norm(r.min), xf.screen_to_norm(r.max));
                         Rect::from_two_pos(Pos2::new(u0, v0), Pos2::new(u1, v1))
                     };
-                    s.settled = (preview != b).then(|| (left_at.unwrap_or_else(|| norm(b)), norm(preview)));
+                    // A drag that changes nothing leaves what an earlier one settled as it was.
+                    if preview != b {
+                        let here = norm(b);
+                        // The frame it is leaving is blanked on top of those already. While the
+                        // raster is the old one it still has the picture at its first place, which
+                        // stays the source; a fresh one has it where it is now.
+                        let mut blank = left_at.as_ref().map_or_else(Vec::new, |st| st.blank.clone());
+                        if !blank.contains(&here) {
+                            blank.push(here);
+                        }
+                        let held = left_at.as_ref().filter(|_| raster_old).map_or(here, |st| st.held);
+                        s.settled = Some(Settled { blank, held, to: norm(preview) });
+                    }
                 }
                 if preview != b {
                     view.pending_edit =

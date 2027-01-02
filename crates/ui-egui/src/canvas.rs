@@ -1058,6 +1058,22 @@ impl DocView {
         self.page_raster_out_of_date(page) || self.stale_tiles.iter().any(|k| k.0 == page)
     }
 
+    /// Drops the stale tiles of a page whose `wanted` tiles are all here and fresh. A stale tile
+    /// of an earlier zoom (or one off the viewport) is drawn only where a wanted tile is missing, so
+    /// once none is it shows nothing; kept, it would hold `page_out_of_date` true for good. Its
+    /// texture goes too: a kept tile that is no longer marked stale would come back showing the
+    /// page as it was.
+    fn retire_superseded_tiles(&mut self, wanted: &HashSet<(usize, u64, u32, u32)>) {
+        let pages: HashSet<usize> = wanted.iter().map(|k| k.0).collect();
+        let waiting: HashSet<usize> = wanted.iter().filter(|k| !self.tiles.contains_key(k) || self.stale_tiles.contains(k)).map(|k| k.0).collect();
+        let retired: Vec<(usize, u64, u32, u32)> =
+            self.stale_tiles.iter().filter(|k| pages.contains(&k.0) && !waiting.contains(&k.0)).copied().collect();
+        for key in retired {
+            self.tiles.remove(&key);
+            self.stale_tiles.remove(&key);
+        }
+    }
+
     /// The print preview's picture of `page`: the sheet raster when it has arrived, otherwise the
     /// thumbnail.
     pub(crate) fn page_preview(&self, page: usize) -> Option<egui::TextureId> {
@@ -3810,6 +3826,7 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     // first, and admission keeps them inside `TILE_BYTES`.
     let missing: HashSet<usize> = wanted.iter().filter(|w| w.3.is_some()).map(|w| w.0).collect();
     let on_screen: HashSet<usize> = visible_now.iter().copied().collect();
+    view.retire_superseded_tiles(&wanted.iter().filter_map(|&(p, _, t, tile)| tile.map(|tile| (p, t, tile.x, tile.y))).collect());
     view.tiles.retain(|(p, t, _, _), _| p.abs_diff(cur) <= 2 && (*t == tag || missing.contains(p) || on_screen.contains(p)));
     let mut older: Vec<(f32, (usize, u64, u32, u32))> =
         view.tiles.keys().filter(|k| k.1 != tag).map(|k| ((tag_scale(k.1) / scale).ln().abs(), *k)).collect();
@@ -5925,6 +5942,36 @@ trailer << /Root 1 0 R >>
         assert_eq!(v.pages.get(&0).unwrap().tag, STALE_TAG);
     }
 
+    /// A tile of an earlier zoom that was stale when the page changed is drawn only where a tile of
+    /// the zoom now is missing: once they are all here, the page is no longer out of date.
+    #[test]
+    fn stale_tiles_of_an_earlier_zoom_retire_once_the_current_tiles_are_fresh() {
+        let ctx = egui::Context::default();
+        let mut v = view(2, PageLayout::Single, true);
+        let texture = |name| ctx.load_texture(name, egui::ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR);
+        v.pages.insert(0, PageTex { tag: 5, tex: texture("page") });
+        v.tiles.insert((0, 1, 0, 0), texture("old"));
+        v.stale_tiles.insert((0, 1, 0, 0));
+        v.tiles.insert((1, 1, 0, 0), texture("other-page"));
+        v.stale_tiles.insert((1, 1, 0, 0));
+        // The current tile is not there yet: the old one still shows.
+        let wanted: HashSet<(usize, u64, u32, u32)> = [(0, 2, 0, 0)].into_iter().collect();
+        v.retire_superseded_tiles(&wanted);
+        assert!(v.page_out_of_date(0), "the old tile shows where the new one is missing");
+        // The current tile is stale itself: it is the one to wait for.
+        v.tiles.insert((0, 2, 0, 0), texture("current"));
+        v.stale_tiles.insert((0, 2, 0, 0));
+        v.retire_superseded_tiles(&wanted);
+        assert!(v.page_out_of_date(0), "a wanted tile is still stale");
+        // It arrives.
+        v.stale_tiles.remove(&(0, 2, 0, 0));
+        v.retire_superseded_tiles(&wanted);
+        assert!(!v.page_out_of_date(0), "nothing shows the old picture any more");
+        assert!(!v.tiles.contains_key(&(0, 1, 0, 0)), "the old tile is not kept unmarked");
+        assert!(v.tiles.contains_key(&(0, 2, 0, 0)), "the fresh tile stays");
+        assert!(v.page_out_of_date(1) && v.tiles.contains_key(&(1, 1, 0, 0)), "a page with no wanted tiles is left alone");
+    }
+
     /// #1858: a released drawing stays painted from its points until a raster that has it
     /// arrives. A page raster that lands before the drawing's edit is applied (in full screen the
     /// edit waits for the next frame, and a render already under way can finish first) is of the
@@ -6610,6 +6657,16 @@ trailer << /Root 1 0 R >>
         let moving = Rect::from_two_pos(at(182.0, 172.0), at(238.0, 228.0));
         assert!(red(&pixels, moving) > 100, "the dragged picture is drawn from the fresh raster");
         assert_eq!(red(&pixels, old), 0, "nothing shows where it first was");
+        // Released there, with the page out of date again: the fresh raster has the picture where
+        // the first edit put it, and both places it left stay blank.
+        h.state_mut().views[0].hold_rasters = true;
+        h.drop_at(further);
+        h.step();
+        h.run_steps(2);
+        let pixels = h.render().unwrap();
+        assert!(red(&pixels, moving) > 100, "the picture shows where the second drag put it");
+        assert_eq!(red(&pixels, old), 0, "nothing shows where it first was");
+        assert_eq!(red(&pixels, new), 0, "nor where the first edit put it");
         h.state_mut().views[0].stale_tiles.clear();
         h.state_mut().views[0].tiles.clear();
     }
