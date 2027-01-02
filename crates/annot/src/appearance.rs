@@ -921,7 +921,8 @@ fn drawn_points(doc: &Document, d: &Dict) -> Option<(Vec<f64>, f64)> {
             }
             // How far each quad's stroke reaches past it: half the line's width, and a squiggle's
             // peaks above a quad lower than they are (`draw_markup`).
-            let margin = quads.iter().map(|q| markup_overreach(subtype, (q[0] - q[4]).hypot(q[1] - q[5]))).fold(0.0, f64::max);
+            let width = underline_width(d);
+            let margin = quads.iter().map(|q| markup_overreach(width, subtype, (q[0] - q[4]).hypot(q[1] - q[5]))).fold(0.0, f64::max);
             (quads.into_iter().flatten().collect(), margin)
         }
         b"Ink" => {
@@ -1027,7 +1028,8 @@ fn point_reach(doc: &Document, d: &Dict, rect: [f64; 4], page: [f64; 4]) -> Opti
     }
     let inside = |b: [f64; 4]| rect[0] <= b[0] && rect[1] <= b[1] && b[2] <= rect[2] && b[3] <= rect[3];
     let on_page = shown[0] <= shown[2] && shown[1] <= shown[3];
-    if inside(if on_page { shown } else { stroked }) {
+    // A thick underline can extend below its quad even when the quad fits /Rect.
+    if inside(if on_page && underline_width(d).is_none() { shown } else { stroked }) {
         return None;
     }
     let reach = stroked;
@@ -1105,9 +1107,19 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
     Some(form(context.rect, &out, drawing.resources))
 }
 
-/// The line width of an underline or strike-out over a quad `h` high.
-fn markup_line_width(h: f64) -> f64 {
-    (h * 0.07).clamp(0.5, 3.0)
+/// Text markup has no border style. Keep an explicit underline thickness separately. Absent or zero
+/// means the stroke follows each line of text, as it does for a strike-out.
+pub(crate) fn underline_width(d: &Dict) -> Option<f64> {
+    if d.name(b"Subtype") != Some(b"Underline") {
+        return None;
+    }
+    d.get(b"PCUnderlineWidth")?.as_f64().filter(|w| w.is_finite() && *w > 0.0)
+}
+
+pub(crate) const UNDERLINE_INSET: f64 = 0.08;
+
+fn markup_line_width(width: Option<f64>, h: f64) -> f64 {
+    width.unwrap_or_else(|| (h * 0.07).clamp(0.5, 3.0))
 }
 
 /// A squiggle's line width and amplitude over a quad `h` high: its peaks stand twice the
@@ -1118,9 +1130,9 @@ fn squiggle(h: f64) -> (f64, f64) {
 
 /// How far a text markup of `subtype` drawn over a quad `h` high reaches past the quad: half its
 /// line's width, and for a squiggle, how far its peaks stand above a quad lower than they are.
-fn markup_overreach(subtype: &[u8], h: f64) -> f64 {
+fn markup_overreach(width: Option<f64>, subtype: &[u8], h: f64) -> f64 {
     match subtype {
-        b"Underline" | b"StrikeOut" => markup_line_width(h) / 2.0,
+        b"Underline" | b"StrikeOut" => markup_line_width(width, h) / 2.0,
         b"Squiggly" => {
             let (lw, amp) = squiggle(h);
             lw / 2.0 + (amp * 2.0 - h).max(0.0)
@@ -1141,6 +1153,7 @@ fn draw_markup(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing)
     let col = stroke?;
     // Zigzag vertices for all the squiggly quads together: a file can list tens of thousands of
     // long, thin areas, and each alone is within its own cap.
+    let width = underline_width(context.dict);
     let mut vertices = MAX_SQUIGGLY_VERTICES;
     let mut remaining = q.len();
     // Range edits accept at most 50,000 quads: three vertices each need only 150,000.
@@ -1160,8 +1173,8 @@ fn draw_markup(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing)
                 c.push_str(&format!("{} {} m {} {} l {} {} l {} {} l h f\n", n(p1.0), n(p1.1), n(p2.0), n(p2.1), n(p4.0), n(p4.1), n(p3.0), n(p3.1)));
             }
             b"Underline" | b"StrikeOut" => {
-                let lw = markup_line_width(h);
-                let t = if subtype == b"Underline" { 0.08 } else { 0.42 };
+                let lw = markup_line_width(width, h);
+                let t = if subtype == b"Underline" { UNDERLINE_INSET } else { 0.42 };
                 let (a, b) = (at(p3, p1, t), at(p4, p2, t));
                 c.push_str(&format!("{}{} w\n{} {} m {} {} l S\n", rg_stroke(col), n(lw), n(a.0), n(a.1), n(b.0), n(b.1)));
             }

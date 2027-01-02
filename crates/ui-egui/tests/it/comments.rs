@@ -793,6 +793,29 @@ fn a_highlights_range_is_changed_to_the_selected_text() {
 }
 
 #[test]
+fn underline_thickness_in_properties_can_become_the_tool_default() {
+    use pdfcraft_ui_egui::comments::CommentTool;
+    let mut h = harness(|_| {});
+    h.state_mut().views[0].select_text(0, 4, 8);
+    h.run_steps(3);
+    h.get_by_label("Underline").click();
+    h.run_steps(3);
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Slider, "Thickness (0 = automatic)");
+    let width = 3.5;
+    set_prop(&mut h, "width", FieldValue::Number(width));
+    set_prop(&mut h, "make_default", FieldValue::Bool(true));
+    accept_props(&mut h);
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    assert_eq!(doc.comment_props(0, 0).unwrap().width, Some(width));
+    let mut fresh = crate::control::new_app();
+    fresh.apply_settings(&s.settings_snapshot());
+    assert_eq!(fresh.comment_prefs.style(CommentTool::Underline).width, width);
+}
+
+#[test]
 fn selected_text_shows_actions_and_underlines_without_changing_tools() {
     let mut h = harness(|_| {});
     h.state_mut().views[0].select_text(0, 4, 8);

@@ -588,7 +588,7 @@ pub struct Style {
     pub color: Rgb,
     /// 0–1 (`/CA`).
     pub opacity: f64,
-    /// Border / stroke width in points (0 = none).
+    /// Border / stroke width in points (0 = automatic for an underline, none otherwise).
     pub width: f64,
     /// Interior fill for rectangles and ovals (`/IC`), background for text boxes.
     pub fill: Option<Rgb>,
@@ -738,7 +738,7 @@ impl Style {
         let (color, width) = match shape {
             Shape::Note { .. } => ([1.0, 0.82, 0.0], 1.0),
             Shape::TextMarkup { kind: Markup::Highlight, .. } => ([1.0, 0.94, 0.0], 1.0),
-            Shape::TextMarkup { kind: Markup::Underline, .. } => ([0.0, 0.47, 0.84], 1.0),
+            Shape::TextMarkup { kind: Markup::Underline, .. } => ([0.0, 0.47, 0.84], 0.0),
             Shape::TextMarkup { kind: Markup::StrikeOut, .. } => ([0.89, 0.13, 0.13], 1.0),
             Shape::TextMarkup { kind: Markup::Squiggly, .. } => ([0.18, 0.62, 0.36], 1.0),
             Shape::Rectangle { .. } | Shape::Oval { .. } | Shape::Line { .. } | Shape::Polygon { .. } | Shape::PolyLine { .. } => {

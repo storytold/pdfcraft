@@ -736,6 +736,35 @@ fn set_quads_redraw_failure_preserves_inline_and_indirect_annotations_byte_for_b
     }
 }
 
+#[test]
+fn an_underline_keeps_its_thickness_or_follows_each_lines_height() {
+    let mut doc = fixture();
+    let quads = vec![[72., 710., 200., 710., 72., 700., 200., 700.], [72., 680., 200., 680., 72., 650., 200., 650.]];
+    let mut mark = new(0, Shape::TextMarkup { kind: Markup::Underline, quads });
+    mark.style = Style::default_for(&mark.shape);
+    let automatic = add_annotation(&mut doc, &mark, &meta("auto")).unwrap();
+    let strokes = |doc: &Document, index: usize| {
+        let stream = ap_content(doc, &list(doc, 0)[index]);
+        stream.lines().filter_map(|line| line.strip_suffix(" w")?.split_whitespace().last()?.parse::<f64>().ok()).collect::<Vec<_>>()
+    };
+    let natural = strokes(&doc, automatic);
+    assert_eq!(natural.len(), 2);
+    assert!(natural[0] < natural[1]);
+    mark.style.width = 4.0;
+    let fixed = add_annotation(&mut doc, &mark, &meta("fixed")).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(strokes(&doc, fixed), [mark.style.width; 2]);
+    let thicker = mark.style.width * 2.0;
+    set_style(&mut doc, 0, fixed, StyleChange::new(None, None, Some(thicker), None), &meta("edit")).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(props(&doc, 0, fixed).unwrap().width, Some(thicker));
+    assert_eq!(strokes(&doc, fixed), [thicker; 2]);
+    let rect = list(&doc, 0)[fixed].get(b"Rect").unwrap().as_array().unwrap().to_vec();
+    assert!(rect[1].as_f64().unwrap() < 650.0 - mark.style.width / 2.0, "room below the lower line for the thicker stroke");
+    set_style(&mut doc, 0, fixed, StyleChange::new(None, None, Some(0.0), None), &meta("reset")).unwrap();
+    assert_eq!(strokes(&reopen(&doc), fixed), natural);
+}
+
 /// #4824: what is refused changes nothing.
 #[test]
 fn set_quads_refuses_other_comments_locked_markup_and_bad_areas() {

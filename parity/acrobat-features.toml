@@ -3783,9 +3783,9 @@ tier = "P0"
 milestone = "M5"
 status = "shipped"
 commands = ["comment.underline"]
-tools = ["comment_add"]
-evidence = ["crates/annot/src/tests.rs::every_tool_creates_a_drawable_comment", "crates/ui-egui/tests/it/comments.rs::a_selection_made_first_is_marked_when_a_tool_is_picked"]
-notes = "A TextMarkup annotation over the selected text quads, with a drawn appearance: a line near the bottom of each quad (0.5 to 3 pt thick, 7% of the quad's height) in the default blue. The cited tests are generic ones (every tool makes a drawable comment); none checks the line's position on a rendered page. Squiggly is a separate tool."
+tools = ["comment_add", "comment_edit"]
+evidence = ["crates/annot/src/tests.rs::every_tool_creates_a_drawable_comment", "crates/ui-egui/tests/it/comments.rs::a_selection_made_first_is_marked_when_a_tool_is_picked", "crates/annot/src/tests.rs::an_underline_keeps_its_thickness_or_follows_each_lines_height", "crates/ui-egui/tests/it/comments.rs::underline_thickness_in_properties_can_become_the_tool_default"]
+notes = "An underline runs near the bottom of each marked text quad. Thickness in points can be set for new and existing underlines. Zero uses 7% of the quad height, clamped to 0.5–3 points. Squiggly is a separate tool."
 
 [[feature]]
 id = "comment.strikeout"

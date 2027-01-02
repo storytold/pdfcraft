@@ -315,6 +315,21 @@ pub(crate) fn on_side(rect: [f64; 4], side: Side, end: [f64; 2]) -> bool {
     }
 }
 
+fn set_underline_width(d: &mut Dict, rect: [f64; 4], quads: &[[f64; 8]], width: f64) -> Result<(), AnnotError> {
+    d.set(b"PCUnderlineWidth".to_vec(), Object::Real(width));
+    // New annotations have no listing page for point_reach yet. A horizontal
+    // stroke with butt caps fits when its lower half fits the inset.
+    let half = width / 2.0;
+    if quads.iter().any(|q| q[5] != q[7] || q[1] != q[3] || half > (q[1] - q[5]).abs() * appearance::UNDERLINE_INSET) {
+        let padded = grow(rect, half);
+        if !finite(&padded) {
+            return Err(AnnotError::Invalid("invalid underline bounds".into()));
+        }
+        d.set(b"Rect".to_vec(), num_array(&padded));
+    }
+    Ok(())
+}
+
 /// Add a comment; returns its index in the page's `/Annots`.
 pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> Result<usize, AnnotError> {
     let page = page_ref(doc, new.page)?;
@@ -345,7 +360,10 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             d.set(b"Open".to_vec(), Object::Bool(false));
             popup = Some([rect[2] + 10.0, rect[3] - 120.0, rect[2] + 210.0, rect[3]]);
         }
-        Shape::TextMarkup { quads, .. } => {
+        Shape::TextMarkup { kind, quads } => {
+            if *kind == Markup::Underline && style.width > 0.0 {
+                set_underline_width(&mut d, rect, quads, style.width)?;
+            }
             d.set(b"C".to_vec(), rgb(style.color));
             d.set(b"QuadPoints".to_vec(), num_array(&quads.concat()));
         }

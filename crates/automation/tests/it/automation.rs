@@ -3336,6 +3336,21 @@ fn a_markups_marked_text_can_be_changed() {
     assert_eq!(get(&mut a, &id)["rect"], whole["rect"]);
 }
 
+#[test]
+fn underline_thickness_survives_a_range_change_through_tools() {
+    let dir = workdir("underline-width");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let added = ok(&mut a, "comment_add", json!({ "doc": doc, "page": 2, "type": "underline", "find": "page 2", "width": 4 }));
+    let id = &added["comment"]["id"];
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "id": id, "find": "Page", "width": 6 }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "marked.pdf" }));
+    let mut session = pdfcraft_engine::Session::new();
+    let bytes = std::sync::Arc::new(std::fs::read(dir.join("marked.pdf")).unwrap());
+    let saved = session.open("marked.pdf", None, bytes, None).unwrap();
+    assert_eq!(session.get(saved).unwrap().comment_props(1, 0).unwrap().width, Some(6.0));
+}
+
 /// A bad range in a compound comment edit keeps the annotation, document bytes and undo
 /// history, even when another property was queued before its invalid geometry.
 #[test]

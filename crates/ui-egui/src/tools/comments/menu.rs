@@ -376,7 +376,8 @@ pub(crate) fn quick_bar_controls(
             |ui| IconButton::new(IconId::new("adjustments")).label(tl!("Line thickness")).show(ui).response,
             |ui| {
                 let mut w = style.width;
-                SliderField::new(tl!("Line thickness"), Bind::bound(&mut w), tool.min_width()..=super::MAX_LINE_WIDTH).step(0.5).unit("pt").show(ui);
+                let label = if tool == CommentTool::Underline { tl!("Line thickness (0 = automatic)") } else { tl!("Line thickness") };
+                SliderField::new(label, Bind::bound(&mut w), tool.min_width()..=super::MAX_LINE_WIDTH).step(0.5).unit("pt").show(ui);
                 if w != style.width {
                     prefs.set_width(tool, w);
                 }
