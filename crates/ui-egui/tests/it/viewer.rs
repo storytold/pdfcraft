@@ -1638,6 +1638,57 @@ fn a_placeholder_title_leaves_the_file_name_on_the_tab_and_window() {
     assert!(h.query_by_label_contains("about:blank").is_none());
 }
 
+/// #7210: Properties ▸ Advanced ▸ Location has a button that shows the file in the file manager,
+/// as the tab's Reveal does, and the dialog stays open. The file here is gone, so the reveal
+/// reports that instead of starting a file manager.
+#[test]
+fn the_location_in_document_properties_reveals_the_file() {
+    let missing = std::env::temp_dir().join("pdfcraft-7210-no-such-dir").join("located.pdf");
+    let path = missing.to_string_lossy().into_owned();
+    let mut h = harness();
+    h.state_mut().open_bytes(&egui::Context::default(), "located.pdf", Some(path.clone()), fixture(1)).unwrap();
+    h.run_steps(2);
+    open_properties(&mut h, PropsTab::Advanced);
+    // Let the dialog finish centering before the button is clicked.
+    h.run_steps(2);
+    assert!(crate::support::shown_notice(&h).is_none());
+    h.get_by_label(path.as_str());
+    let reveal = if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in File Explorer" };
+    h.get_by_label(reveal).click();
+    // The reveal runs as a job; its failure comes back on a later pass.
+    for _ in 0..100 {
+        h.run_steps(1);
+        if crate::support::shown_notice(&h).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(crate::support::shown_notice(&h).is_some(), "the click asked for a reveal");
+    assert_eq!(shown_properties_tab(&h), Some(PropsTab::Advanced.index()), "the dialog stays open");
+}
+
+/// #7210: a Location path long enough to wrap leaves the Reveal button its full label: the button
+/// is as wide as it is beside a short path.
+#[test]
+fn a_long_location_leaves_the_reveal_button_its_label() {
+    let reveal = if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in File Explorer" };
+    let button_width = |dir: std::path::PathBuf| {
+        let path = dir.join("located.pdf").to_string_lossy().into_owned();
+        let mut h = harness();
+        h.state_mut().open_bytes(&egui::Context::default(), "located.pdf", Some(path.clone()), fixture(1)).unwrap();
+        h.run_steps(2);
+        open_properties(&mut h, PropsTab::Advanced);
+        h.run_steps(2);
+        let width = h.get_by_label(reveal).rect().width();
+        (width, h.get_by_label(path.as_str()).rect().height())
+    };
+    let base = std::env::temp_dir().join("pdfcraft-7210");
+    let (short, short_path_height) = button_width(base.clone());
+    let (long, long_path_height) = button_width(base.join("a folder with a rather long name, nested ".repeat(12)));
+    assert!(long_path_height > short_path_height, "the long path wraps ({long_path_height} vs {short_path_height})");
+    assert!(long >= short - 0.5, "the button keeps its width beside a wrapping path ({long} vs {short})");
+}
+
 #[test]
 fn an_earlier_revision_opens_from_document_properties() {
     use pdfcraft_engine::Edit;
