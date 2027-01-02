@@ -6,5 +6,6 @@ mod support {
 }
 
 mod malformed;
+mod move_path;
 mod properties;
 mod round_trip;

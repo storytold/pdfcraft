@@ -55,6 +55,13 @@ deterministic; the engine supplies them.
   when an edit needs a reference to them.
 - `set_style` refuses when it cannot redraw the comment, e.g. a stamp
   whose appearance cannot be regenerated, instead of leaving a stale appearance.
+- `move_annotation` moves every entry that places the comment: `/Rect`, `/QuadPoints`, `/L`,
+  `/CL`, `/Vertices`, `/InkList`, the pop-up's `/Rect`, and the PDF 2.0 `/Path` of a polygon,
+  polyline or drawing (ISO 32000-2 Tables 181 and 185), whose curves keep their control points.
+  An entry held in indirect objects is written back as the comment's own direct arrays, so an
+  object another comment also names stays as it was. An entry that cannot be read (for `/Path`:
+  an entry that is not two or six numbers, or a coordinate that is not finite) refuses the move
+  before anything is written. Resizing, reshaping and erasing do not update `/Path` yet.
 - Replies get the parent's `/Rect` and an empty appearance: they appear in comment lists but
   never paint a second icon.
 - Resizing a stamp changes its `/Rect` and preserves its original appearance and resources;
