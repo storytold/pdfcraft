@@ -202,6 +202,9 @@ fn english_names(text: &str, fmt: &str, lists: [&[&str]; 4]) -> String {
         }
         j = j.saturating_add(run);
     }
+    // A name the format has no field for is not one: in "2027年01月05日", read as yyyy年mm月dd日,
+    // "1月" is no month name, nor is the Japanese "日" a Sunday.
+    names.retain(|(_, month, _)| expected.contains(month));
     let mut slot = 0;
     // A name's first letter may not continue a word; its last may not run on into a letter, nor
     // (a digit) into a number.

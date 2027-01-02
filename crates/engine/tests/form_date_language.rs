@@ -117,7 +117,9 @@ fn every_date_language_reads_back_what_it_writes() {
         use_form_date_language(l.code);
         for m in 1..=12u32 {
             let dt = DateTime { y: 2026, m, d: 18, hh: 0, mm: 0, ss: 0 };
-            for fmt in ["dd-mmm-yy", "d mmmm yyyy", "dddd, mmmm d, yyyy", "ddd d mmm yyyy", "mmm d, yyyy ddd", "yyyymmmdd"] {
+            for fmt in
+                ["dd-mmm-yy", "d mmmm yyyy", "dddd, mmmm d, yyyy", "ddd d mmm yyyy", "mmm d, yyyy ddd", "yyyymmmdd", "yyyy年mm月dd日", "yyyymm月dd日"]
+            {
                 let text = format_date(dt, fmt);
                 // A short month ending in a number ("Thg 1") glued to the day is ambiguous
                 // ("Thg 118": January 18 or November 8): nothing can read it back.
@@ -137,6 +139,25 @@ fn every_date_language_reads_back_what_it_writes() {
     }
     use_form_date_language("en");
     assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// A month typed as a number with a leading zero, in a language whose month names are numbers
+/// too ("1月"), into a field that writes the name (#10744).
+#[test]
+fn a_leading_zero_before_a_numbered_month_name_is_part_of_the_number() {
+    let _names = names_lock();
+    for language in ["zh-hans", "zh-hant", "ja"] {
+        use_form_date_language(language);
+        assert_eq!(format_date(DateTime { y: 2027, m: 1, d: 5, hh: 0, mm: 0, ss: 0 }, "mmm"), "1月");
+        for m in 1..=12 {
+            let read = parse_date(&format!("2027年{m:02}月05日"), "yyyy年mmmd日");
+            assert_eq!(read.map(|t| (t.y, t.m, t.d)), Some((2027, m, 5)), "{language}");
+            // What the format itself writes, through `util.scand`, which reads it strictly.
+            let written = format!("2027年{m}月5日");
+            assert_eq!(scanned("yyyy年mmmd日", &written), format!("2027-{m:02}-05"), "{language}");
+        }
+    }
+    use_form_date_language("en");
 }
 
 /// A form whose text fields are each `(name, font, format script)`: `/Helv` is Helvetica with
