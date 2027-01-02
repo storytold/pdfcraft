@@ -98,6 +98,8 @@ pub enum AuditError {
     TooDeep,
     #[error("content walk entered more form XObjects than the audit follows")]
     TooManyForms,
+    #[error("the page tree is too large to follow, so some pages were not checked")]
+    PageTreeTruncated,
     #[error("page has a malformed /Annots entry")]
     BadAnnots,
     #[error("page has more covers and text lines than the audit compares")]
@@ -265,7 +267,13 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
     let copying = doc.permissions().is_none_or(|p| p.copy());
     let mut budget = Budget { limits, comparisons: 0, lines: Vec::new(), text_bounds: None, covered_text: 0 };
     let mut out = Vec::new();
-    for (n, page) in pdfcraft_model::pages(doc).iter().enumerate() {
+    // A page the walk gave up before cannot be checked, and an audit that skipped it must not
+    // pass: fail closed.
+    let (pages, truncated) = pdfcraft_model::pages_checked(doc);
+    if truncated {
+        return Err(AuditError::PageTreeTruncated);
+    }
+    for (n, page) in pages.iter().enumerate() {
         let crop = page.crop(doc);
         // The glyphs themselves: `/ActualText` is the file's own claim about them, and an empty
         // or substitute one must not hide text a cover sits on.
@@ -287,6 +295,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                 Mark::Redact => (FindingKind::UnappliedMark, None),
                 Mark::Square(rgb) if luminance(rgb) >= WHITE_LUMINANCE => (FindingKind::HiddenUnderWhite, None),
                 Mark::Highlight(rgb) | Mark::Square(rgb) => (FindingKind::CoveredText, Some(rgb)),
+                Mark::Appearance => (FindingKind::CoveredText, None),
             };
             if let Some(covered) = budget.hidden_text(&lines, copying, &mark.areas, |line| {
                 mark.areas.iter().any(|a| covers(a, line)) && hides.is_none_or(|rgb| contrast(line.color, rgb) < COVER_CONTRAST)
@@ -459,6 +468,9 @@ enum Mark {
     Highlight([f64; 3]),
     /// An opaque filled square, with its interior color (`/IC`).
     Square([f64; 3]),
+    /// A filled square whose appearance stream paints an opaque shape: what shows is the
+    /// appearance, whose colour `/IC` does not tell, so any text under it counts as covered.
+    Appearance,
 }
 
 struct Annot {
@@ -522,15 +534,22 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
                 // decides, not the annotation's keys. Without one, the fill's opacity is `/ca`,
                 // or `/CA` when `/ca` is absent; `/CA` alone is then for the border (as
                 // pdfcraft-annot reads the pair).
-                let fill_alpha = if dict.get(b"AP").is_some() {
+                if dict.get(b"AP").is_some() {
                     let checker = appearances.get_or_insert_with(|| cover::AppearanceCheck::new(doc));
-                    if checker.paints_opaque(doc, dict) { 1.0 } else { 0.0 }
+                    if !drawn || !checker.paints_opaque(doc, dict) {
+                        continue;
+                    }
+                    // The appearance paints the cover, not `/IC`: a pale `/IC` over a dark
+                    // appearance (or none at all) would otherwise clear the text it hides.
+                    match opaque(b"IC", 1.0) {
+                        Some(rgb) if luminance(rgb) >= WHITE_LUMINANCE => Mark::Square(rgb),
+                        _ => Mark::Appearance,
+                    }
                 } else {
-                    alpha(b"ca").or_else(|| alpha(b"CA")).unwrap_or(1.0)
-                };
-                match opaque(b"IC", fill_alpha) {
-                    Some(rgb) if drawn => Mark::Square(rgb),
-                    _ => continue,
+                    match opaque(b"IC", alpha(b"ca").or_else(|| alpha(b"CA")).unwrap_or(1.0)) {
+                        Some(rgb) if drawn => Mark::Square(rgb),
+                        _ => continue,
+                    }
                 }
             }
             _ => continue,

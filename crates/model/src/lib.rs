@@ -130,7 +130,16 @@ pub fn view_matrix_for(rotation: i64, crop: [f64; 4]) -> [f64; 6] {
 /// trees are cut off rather than followed, as is a tree whose inherited values would take more
 /// than [`MAX_INHERITED_COPIES`] bytes to copy into its leaves.
 pub fn pages(doc: &Document) -> Vec<Page> {
-    PageTree::new(doc).collect()
+    pages_checked(doc).0
+}
+
+/// [`pages`], and whether the walk was cut short (more than a million nodes, or more inherited
+/// values to copy than [`MAX_INHERITED_COPIES`]), so pages are missing from the list. A caller
+/// that must see every page (an audit, a sanitizer) refuses the document when this is `true`.
+pub fn pages_checked(doc: &Document) -> (Vec<Page>, bool) {
+    let mut tree = PageTree::new(doc);
+    let pages: Vec<Page> = tree.by_ref().collect();
+    (pages, tree.truncated)
 }
 
 /// Leaf page `index` (0-based), walking the page tree only as far as it.
@@ -139,11 +148,11 @@ pub fn page_at(doc: &Document, index: usize) -> Option<Page> {
 }
 
 /// Approximate bytes of inherited values copied into leaf dictionaries by one page walk.
-pub const MAX_INHERITED_COPIES: usize = 1 << 30;
+pub const MAX_INHERITED_COPIES: usize = 1 << 29;
 
 /// Approximate heap bytes of `o`: one [`Object`] per node plus string, name and key bytes.
 /// Values nested deeper than the parser allows weigh as too large.
-fn weight(o: &Object, depth: usize) -> usize {
+pub fn weight(o: &Object, depth: usize) -> usize {
     if depth > 256 {
         return usize::MAX;
     }
@@ -166,6 +175,7 @@ type Inherited = [Option<(std::sync::Arc<Object>, usize)>; 4];
 struct Children {
     owner: std::sync::Arc<Object>,
     next: usize,
+    indirect: Option<ObjRef>,
     inherited: Inherited,
 }
 
@@ -187,6 +197,11 @@ struct PageTree<'a> {
     // Weight left for copying inherited values into leaves. A large direct value on an
     // ancestor of many leaves would otherwise be copied once per leaf.
     budget: usize,
+    // Next unvisited slot in each indirect array. A nested reference continues
+    // from that slot with the nearer ancestor's attributes, without rescanning.
+    kids_scanned: std::collections::HashMap<ObjRef, usize>,
+    // Set when the walk gave up before the end of the tree.
+    truncated: bool,
 }
 
 impl<'a> PageTree<'a> {
@@ -198,9 +213,14 @@ impl<'a> PageTree<'a> {
         let top = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|d| d.reference(b"Pages")));
         let pending = top
             .into_iter()
-            .map(|r| Children { owner: std::sync::Arc::new(Object::Array(vec![Object::Ref(r)])), next: 0, inherited: Default::default() })
+            .map(|r| Children {
+                owner: std::sync::Arc::new(Object::Array(vec![Object::Ref(r)])),
+                next: 0,
+                indirect: None,
+                inherited: Default::default(),
+            })
             .collect();
-        Self { doc, seen: Default::default(), pending, budget }
+        Self { doc, seen: Default::default(), pending, budget, kids_scanned: Default::default(), truncated: false }
     }
 }
 
@@ -209,21 +229,25 @@ impl Iterator for PageTree<'_> {
 
     fn next(&mut self) -> Option<Page> {
         while let Some(parent) = self.pending.last_mut() {
-            let Some(child) = parent.kids().and_then(|kids| kids.get(parent.next)) else {
+            let next = parent.indirect.map(|r| self.kids_scanned.entry(r).or_default());
+            let index = next.as_deref().copied().unwrap_or(parent.next);
+            let Some(child) = parent.kids().and_then(|kids| kids.get(index)) else {
                 self.pending.pop();
                 continue;
             };
             let node = child.as_ref();
             // A successful get means next is strictly below the allocated array length.
-            parent.next += 1;
+            *next.unwrap_or(&mut parent.next) += 1;
             let Some(node) = node else { continue };
-            if self.seen.len() >= 1_000_000 {
-                self.pending.clear();
-                return None;
-            }
-            if !self.seen.insert(node) {
+            if self.seen.contains(&node) {
                 continue;
             }
+            if self.seen.len() >= 1_000_000 {
+                self.pending.clear();
+                self.truncated = true;
+                return None;
+            }
+            self.seen.insert(node);
             let obj = self.doc.get(node);
             let Some(d) = obj.as_dict() else { continue };
             let mut inherited = parent.inherited.clone();
@@ -239,7 +263,7 @@ impl Iterator for PageTree<'_> {
                     Some(Object::Array(_)) => obj.clone(),
                     _ => continue,
                 };
-                self.pending.push(Children { owner, next: 0, inherited });
+                self.pending.push(Children { owner, next: 0, indirect: d.reference(b"Kids"), inherited });
             } else {
                 let mut dict = d.clone();
                 for (key, owner) in INHERITABLE.iter().zip(&inherited) {
@@ -250,6 +274,7 @@ impl Iterator for PageTree<'_> {
                         // Past the budget the walk is cut off, like a tree too large to follow.
                         let Some(left) = self.budget.checked_sub(*weight) else {
                             self.pending.clear();
+                            self.truncated = true;
                             return None;
                         };
                         self.budget = left;
@@ -408,6 +433,48 @@ mod tests {
         assert!(copied <= budget, "{copied} bytes of inherited values copied into {} pages", pages.len());
         assert_eq!(pages.len(), budget / each);
         assert_eq!(super::pages(&d).len(), 200);
+    }
+
+    #[test]
+    fn nested_reference_to_active_kids_uses_nearest_ancestor() {
+        let d = doc_from(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Rotate 0 /Kids 5 0 R /Count 1 >>".to_string(),
+            "<< /Type /Pages /Rotate 90 /Kids 5 0 R /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 3 0 R >>".to_string(),
+            "[3 0 R 4 0 R]".to_string(),
+        ]);
+        let (pages, cut) = pages_checked(&d);
+        assert!(!cut);
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].rotation(&d), 90);
+    }
+
+    /// Many `/Pages` nodes pointing at one indirect `/Kids` array walk that array once, and a
+    /// walk cut short says so.
+    #[test]
+    fn a_kids_array_shared_by_many_nodes_is_walked_once_and_a_cut_walk_is_reported() {
+        let mut d = doc(0);
+        let root = ObjRef { num: 2, generation: 0 };
+        let shared = d.add(Object::Array((0..50).map(|_| Object::Ref(ObjRef { num: 3, generation: 0 })).collect()));
+        let nodes: Vec<Object> = (0..200)
+            .map(|_| {
+                let mut n = Dict::new();
+                n.set(b"Type".to_vec(), Object::name("Pages"));
+                n.set(b"Kids".to_vec(), Object::Ref(shared));
+                Object::Ref(d.add(n))
+            })
+            .collect();
+        d.update_dict(root, |dict| dict.set(b"Kids".to_vec(), Object::Array(nodes))).unwrap();
+        let mut tree = PageTree::new(&d);
+        assert_eq!(tree.by_ref().count(), 1);
+        assert!(!tree.truncated);
+        // All 200 nodes used one shared cursor.
+        assert_eq!(tree.kids_scanned.len(), 1);
+        assert!(!pages_checked(&d).1);
+        let mut cut = PageTree::with_budget(&d, 0);
+        assert_eq!(cut.by_ref().count(), 0);
+        assert!(cut.truncated);
     }
 
     #[test]

@@ -200,7 +200,7 @@ struct Targets {
 
 impl Targets {
     fn new(doc: &Document) -> Self {
-        let pages = walk(doc).unwrap_or_default().into_iter().enumerate().map(|(i, (r, _))| (r, i)).collect();
+        let pages = crate::destination_pages(doc).enumerate().map(|(i, r)| (r, i)).collect();
         Self { pages, names: None }
     }
 

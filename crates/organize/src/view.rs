@@ -127,11 +127,11 @@ pub fn initial_view(doc: &Document) -> InitialView {
         _ => None,
     });
     if let Some(d) = dest {
-        let pages = crate::walk(doc).unwrap_or_default();
+        let mut pages = crate::destination_pages(doc);
         v.page = d
             .first()
             .and_then(|p| match p {
-                Object::Ref(r) => pages.iter().position(|(pr, _)| pr == r),
+                Object::Ref(r) => pages.position(|pr| pr == *r),
                 Object::Int(i) => usize::try_from(*i).ok(),
                 _ => None,
             })

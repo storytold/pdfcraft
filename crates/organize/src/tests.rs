@@ -5930,3 +5930,37 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
 }
 
 mod separation;
+
+/// Many `/Pages` nodes sharing one indirect `/Kids` array walk it once, and a walk that gives up
+/// is an error rather than a shorter list of pages.
+#[test]
+fn a_kids_array_shared_by_many_nodes_is_walked_once_and_a_cut_walk_is_an_error() {
+    let nodes = 200;
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count 1 /Resources << /Font << >> >> >>",
+            (0..nodes).map(|i| format!("{} 0 R", 5 + i)).collect::<Vec<_>>().join(" ")
+        ),
+        "<< /Type /Page /Parent 2 0 R >>".to_string(),
+        "[3 0 R 3 0 R]".to_string(),
+    ];
+    objs.extend((0..nodes).map(|_| "<< /Type /Pages /Parent 2 0 R /Kids 4 0 R /Count 1 >>".to_string()));
+    let doc = open(build(&objs, "/Root 1 0 R"));
+    let mut walk = PageWalk::new(&doc, pages_root(&doc).unwrap());
+    assert_eq!(walk.by_ref().count(), 1);
+    assert_eq!(walk.kids_scanned.len(), 1, "the shared array is queued once");
+    assert!(!walk.truncated);
+    assert_eq!(page_count(&doc), Ok(1));
+
+    let mut cut = PageWalk::new(&doc, pages_root(&doc).unwrap());
+    cut.budget = 0;
+    assert_eq!(cut.by_ref().count(), 0);
+    assert!(cut.truncated, "a walk over the inherited-copy budget reports it");
+
+    let mut identities = PageWalk::new(&doc, pages_root(&doc).unwrap());
+    identities.budget = 0;
+    identities.identities_only = true;
+    assert_eq!(identities.by_ref().count(), 1);
+    assert!(!identities.truncated);
+}

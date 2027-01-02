@@ -52,13 +52,14 @@ pub fn combine_field_conflicts(sources: &[&Document]) -> Vec<Vec<(String, String
 /// bytes, so one name written in two encodings (PDFDocEncoding, UTF-16BE) is one name.
 /// Read-only: returns (node, new `/T`, old name, new name). Cycle- and depth-safe.
 fn plan_renames(doc: &Document, roots: &[ObjRef], taken: &mut std::collections::HashSet<String>) -> Vec<(ObjRef, String, String, String)> {
+    let root_set = roots.iter().copied().collect();
     let mut reserved = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
     for &root in roots {
-        collect_names(doc, root, "", &mut seen, 0, &mut reserved);
+        collect_names(doc, root, "", &mut seen, 0, &mut reserved, &root_set);
     }
     let mut planned = Vec::new();
-    let mut walk = RenameWalk { reserved, ..RenameWalk::default() };
+    let mut walk = RenameWalk { reserved, roots: root_set, ..RenameWalk::default() };
     for &root in roots {
         plan_renames_under(doc, root, "", taken, &mut walk, 0, &mut planned);
     }
@@ -70,10 +71,16 @@ fn plan_renames(doc: &Document, roots: &[ObjRef], taken: &mut std::collections::
 /// name the suffix to try next.
 #[derive(Default)]
 struct RenameWalk {
+    roots: HashSet<ObjRef>,
     seen: HashSet<ObjRef>,
     reserved: HashSet<String>,
     next: HashMap<String, u32>,
+    renamed: HashMap<ObjRef, String>,
 }
+
+/// How deep a field tree is followed: as deep as the form reader reads (`pdfcraft-forms`), so a
+/// field the reader shows is one that is named, renamed and kept apart here too.
+const FIELD_DEPTH: u8 = 64;
 
 /// One node of [`plan_renames`].
 fn plan_renames_under(
@@ -85,7 +92,7 @@ fn plan_renames_under(
     depth: u8,
     planned: &mut Vec<(ObjRef, String, String, String)>,
 ) {
-    if depth > 32 || !walk.seen.insert(node) {
+    if depth > FIELD_DEPTH || !walk.seen.insert(node) {
         return;
     }
     let Some(d) = doc.get(node).as_dict().cloned() else { return };
@@ -108,6 +115,7 @@ fn plan_renames_under(
                 n = n.saturating_add(1);
             }
             walk.next.insert(fqn.clone(), n.saturating_add(1));
+            walk.renamed.insert(node, variant.clone());
             planned.push((node, variant.clone(), fqn, candidate.clone()));
             taken.insert(candidate);
             name = variant;
@@ -118,6 +126,10 @@ fn plan_renames_under(
     let prefix = qualified_optional(prefix, &name);
     let kids = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
     for kid in kids.iter().filter_map(|k| k.as_ref()) {
+        if depth >= FIELD_DEPTH || walk.seen.contains(&kid) {
+            continue;
+        }
+        let Some(prefix) = child_prefix(doc, &walk.roots, node, kid, &prefix, Some(&walk.renamed)) else { continue };
         plan_renames_under(doc, kid, &prefix, taken, walk, depth + 1, planned);
     }
 }
@@ -127,8 +139,10 @@ fn plan_renames_under(
 fn taken_field_names(dst: &Document) -> Result<std::collections::HashSet<String>, OrganizeError> {
     let mut taken = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
-    for root in field_roots(dst)? {
-        collect_names(dst, root, "", &mut seen, 0, &mut taken);
+    let roots = field_roots(dst)?;
+    let root_set = roots.iter().copied().collect();
+    for root in roots {
+        collect_names(dst, root, "", &mut seen, 0, &mut taken, &root_set);
     }
     Ok(taken)
 }
@@ -159,10 +173,10 @@ fn field_roots(doc: &Document) -> Result<Vec<ObjRef>, OrganizeError> {
             // Walk up to the field the widget belongs to, however deep it sits; a widget that
             // is its own field is its own root.
             let Some(mut root) = a.as_ref() else { continue };
-            let mut up = 0;
+            let mut up = 0u8;
             let mut visited = HashSet::from([root]);
             while let Some(parent) = doc.get(root).as_dict().and_then(|p| p.reference(b"Parent")) {
-                if up >= 32 || !visited.insert(parent) || doc.get(parent).as_dict().is_none() {
+                if up >= FIELD_DEPTH || !visited.insert(parent) || doc.get(parent).as_dict().is_none() {
                     break;
                 }
                 root = parent;
@@ -174,6 +188,45 @@ fn field_roots(doc: &Document) -> Result<Vec<ObjRef>, OrganizeError> {
     Ok(roots)
 }
 
+// Mirror the form reader: listing a separate root in /Kids does not
+// make it a child in the absence of the corresponding /Parent.
+fn child_prefix<'a>(
+    doc: &Document,
+    roots: &HashSet<ObjRef>,
+    parent: ObjRef,
+    kid: ObjRef,
+    prefix: &'a str,
+    renamed: Option<&HashMap<ObjRef, String>>,
+) -> Option<std::borrow::Cow<'a, str>> {
+    let mut current = doc.get(kid).as_dict().and_then(|d| d.reference(b"Parent"));
+    if current == Some(parent) {
+        return Some(prefix.into());
+    }
+    if roots.contains(&kid) {
+        return None;
+    }
+    // An unlisted field still inherits its name from its own /Parent chain.
+    let mut seen = HashSet::new();
+    let mut parts = Vec::new();
+    while let Some(r) = current {
+        if seen.len() > usize::from(FIELD_DEPTH) || !seen.insert(r) {
+            break;
+        }
+        let owner = doc.resolve(&Object::Ref(r));
+        let Some(d) = owner.as_dict() else { break };
+        // The plan is applied only after this traversal. A mismatched
+        // parent can already have a new partial name in that plan.
+        if let Some(name) = renamed.and_then(|names| names.get(&r)) {
+            parts.push(name.clone());
+        } else if let Some(name) = d.get(b"T").and_then(|t| doc.resolve(t).as_string().map(|s| s.to_text())) {
+            parts.push(name);
+        }
+        current = d.reference(b"Parent").filter(|p| doc.get(*p).as_dict().is_some());
+    }
+    parts.reverse();
+    Some(parts.join(".").into())
+}
+
 /// Record the fully-qualified names of one field tree. Cycle- and depth-safe.
 fn collect_names(
     dst: &Document,
@@ -182,8 +235,9 @@ fn collect_names(
     seen: &mut std::collections::HashSet<ObjRef>,
     depth: u8,
     out: &mut std::collections::HashSet<String>,
+    roots: &HashSet<ObjRef>,
 ) {
-    if depth > 32 || !seen.insert(node) {
+    if depth > FIELD_DEPTH || !seen.insert(node) {
         return;
     }
     let Some(d) = dst.get(node).as_dict().cloned() else { return };
@@ -194,7 +248,12 @@ fn collect_names(
     }
     let kids = d.get(b"Kids").map(|k| dst.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
     for kid in kids.iter().filter_map(|k| k.as_ref()) {
-        collect_names(dst, kid, &prefix, seen, depth + 1, out);
+        if depth >= FIELD_DEPTH || seen.contains(&kid) {
+            continue;
+        }
+        if let Some(prefix) = child_prefix(dst, roots, node, kid, &prefix, None) {
+            collect_names(dst, kid, &prefix, seen, depth + 1, out, roots);
+        }
     }
 }
 
@@ -1237,5 +1296,23 @@ mod tests {
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (orphan) /Rect [0 0 10 10] >>",
         ]);
         assert_eq!(field_name_conflicts(&dst, &src), [("orphan".to_string(), "orphan-1".to_string())]);
+    }
+
+    #[test]
+    fn a_child_named_through_an_unlisted_parent_uses_its_renamed_ancestor() {
+        let doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /T (a) /Kids [6 0 R 6 0 R 7 0 R] >>",
+            "<< /Parent 4 0 R >>",
+            "<< /T (b) /Parent 5 0 R >>",
+            "<< /T (b) /Parent 4 0 R >>",
+        ]);
+        let plan = plan_renames(&doc, &[ObjRef::new(4, 0)], &mut HashSet::from(["a".to_owned()]));
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].3, "a-1");
+        assert_eq!(plan[1].0, ObjRef::new(7, 0));
+        assert_eq!(plan[1].3, "a-1.b-1");
     }
 }

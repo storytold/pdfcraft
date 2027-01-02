@@ -88,8 +88,26 @@ fn pages_root(doc: &Document) -> Result<ObjRef, OrganizeError> {
 }
 
 /// All leaf pages in order, with their effective inherited attributes.
+///
+/// A tree too large to follow (see [`PageWalk`]) is an error, never a shorter list: an edit or a
+/// check that saw only some of the pages would act on them as if they were all.
 fn walk(doc: &Document) -> Result<Vec<(ObjRef, Dict)>, OrganizeError> {
-    Ok(PageWalk::new(doc, pages_root(doc)?).collect())
+    let mut walk = PageWalk::new(doc, pages_root(doc)?);
+    let pages: Vec<(ObjRef, Dict)> = walk.by_ref().collect();
+    if walk.truncated {
+        return Err(OrganizeError::Invalid("the page tree is too large to follow, so some pages cannot be listed".into()));
+    }
+    Ok(pages)
+}
+
+/// Destination lookup only needs the page identities. A large inherited
+/// resource must not make a reachable page appear to be missing.
+fn destination_pages(doc: &Document) -> impl Iterator<Item = ObjRef> + '_ {
+    pages_root(doc).into_iter().flat_map(move |root| {
+        let mut pages = PageWalk::new(doc, root);
+        pages.identities_only = true;
+        pages.map(|(r, _)| r)
+    })
 }
 
 /// For each of `INHERITABLE`, the nearest node that sets it, shared rather than copied.
@@ -103,13 +121,29 @@ type Owners = [Option<std::sync::Arc<Object>>; 4];
 struct PageWalk<'a> {
     doc: &'a Document,
     seen: std::collections::HashSet<ObjRef>,
-    pending: Vec<(std::sync::Arc<Object>, usize, Owners)>,
+    pending: Vec<(std::sync::Arc<Object>, usize, Owners, Option<ObjRef>)>,
+    /// Shared next slots allow a nested reference to finish an active array with
+    /// its own inherited attributes, without scanning any slot twice.
+    kids_scanned: std::collections::HashMap<ObjRef, usize>,
+    identities_only: bool,
+    /// Weight left for copying inherited values into the leaves' attributes.
+    budget: usize,
+    /// Set when the walk gave up before the end of the tree.
+    truncated: bool,
 }
 
 impl<'a> PageWalk<'a> {
     fn new(doc: &'a Document, top: ObjRef) -> Self {
         let top = std::sync::Arc::new(Object::Array(vec![Object::Ref(top)]));
-        Self { doc, seen: Default::default(), pending: vec![(top, 0, Default::default())] }
+        Self {
+            doc,
+            seen: Default::default(),
+            pending: vec![(top, 0, Default::default(), None)],
+            kids_scanned: Default::default(),
+            identities_only: false,
+            budget: pdfcraft_model::MAX_INHERITED_COPIES,
+            truncated: false,
+        }
     }
 }
 
@@ -117,7 +151,8 @@ impl Iterator for PageWalk<'_> {
     type Item = (ObjRef, Dict);
 
     fn next(&mut self) -> Option<(ObjRef, Dict)> {
-        while let Some((kids, next, inherited)) = self.pending.last_mut() {
+        while let Some((kids, direct, inherited, indirect)) = self.pending.last_mut() {
+            let next = indirect.map(|r| self.kids_scanned.entry(r).or_default()).unwrap_or(direct);
             let Some(kid) = kids.as_array().and_then(|a| a.get(*next)) else {
                 self.pending.pop();
                 continue;
@@ -125,13 +160,15 @@ impl Iterator for PageWalk<'_> {
             let node = kid.as_ref();
             *next += 1;
             let Some(node) = node else { continue };
-            if self.seen.len() >= 1_000_000 {
-                self.pending.clear();
-                return None;
-            }
-            if !self.seen.insert(node) {
+            if self.seen.contains(&node) {
                 continue;
             }
+            if self.seen.len() >= 1_000_000 {
+                self.pending.clear();
+                self.truncated = true;
+                return None;
+            }
+            self.seen.insert(node);
             let obj = self.doc.get(node);
             let Some(d) = obj.as_dict() else { continue };
             let mut owners = inherited.clone();
@@ -143,12 +180,22 @@ impl Iterator for PageWalk<'_> {
             let is_pages = d.name(b"Type") == Some(b"Pages") || (d.contains(b"Kids") && d.name(b"Type") != Some(b"Page"));
             if is_pages {
                 if let Some(kids) = d.get(b"Kids") {
-                    self.pending.push((self.doc.resolve(kids), 0, owners));
+                    self.pending.push((self.doc.resolve(kids), 0, owners, kids.as_ref()));
                 }
             } else {
+                if self.identities_only {
+                    return Some((node, Dict::new()));
+                }
                 let mut attrs = Dict::new();
                 for (k, owner) in INHERITABLE.iter().zip(&owners) {
                     if let Some(v) = owner.as_ref().and_then(|o| o.as_dict()).and_then(|o| o.get(k)) {
+                        // Past the budget the walk is cut off, like a tree too large to follow.
+                        let Some(left) = self.budget.checked_sub(pdfcraft_model::weight(v, 0)) else {
+                            self.pending.clear();
+                            self.truncated = true;
+                            return None;
+                        };
+                        self.budget = left;
                         attrs.set(k.to_vec(), v.clone());
                     }
                 }
@@ -218,8 +265,10 @@ fn rebuild(doc: &mut Document, order: &[(ObjRef, Dict)]) -> Result<(), OrganizeE
 /// scanning the file, in file order, and edits must address those same pages. Returns how many
 /// pages were gathered; 0 leaves the document unchanged.
 pub fn recover_page_tree(doc: &mut Document) -> Result<usize, OrganizeError> {
-    if walk(doc).is_ok_and(|pages| !pages.is_empty()) {
-        return Ok(0);
+    match walk(doc) {
+        Ok(pages) if !pages.is_empty() => return Ok(0),
+        Ok(_) | Err(OrganizeError::NoPageTree) => {}
+        Err(error) => return Err(error),
     }
     let catalog = doc.root().ok_or(OrganizeError::NoPageTree)?;
     let position = |num: u32| match doc.xref_entry(num) {
@@ -697,6 +746,15 @@ pub fn replace_pages(doc: &mut Document, targets: &[usize], src: &Document, src_
     if targets.len() != src_pages.len() || targets.is_empty() {
         return Err(OrganizeError::Invalid(format!("{} pages can't replace {}", src_pages.len(), targets.len())));
     }
+    // The combined tree, including temporary pages, may exceed the walk
+    // budget even if both original trees fit. Commit only after cleanup.
+    let mut staged = doc.clone();
+    replace_pages_in(&mut staged, targets, src, src_pages, n)?;
+    *doc = staged;
+    Ok(())
+}
+
+fn replace_pages_in(doc: &mut Document, targets: &[usize], src: &Document, src_pages: &[usize], n: usize) -> Result<(), OrganizeError> {
     let imported = import::import_pages_for_content(doc, src, src_pages, n)?;
     let all = walk(doc)?;
     const SHOWN: [&[u8]; 8] = [b"Contents", b"Resources", b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox", b"Rotate"];
@@ -885,10 +943,13 @@ pub fn remove_standard_id(doc: &mut Document, standard: Standard) -> Result<(), 
         Standard::PdfA => (&["pdfaid:part", "pdfaid:conformance", "pdfaid:amd", "pdfaid:rev"], &[]),
         Standard::PdfX => (&["pdfxid:GTS_PDFXVersion", "pdfxid:GTS_PDFXConformance"], &["GTS_PDFXVersion", "GTS_PDFXConformance"]),
     };
-    let mut removed = xmp::remove_properties(doc, props)?;
+    // An excessive number of custom copies can still refuse the edit after
+    // the primary declaration and /Info entries have been removed.
+    let mut working = doc.clone();
+    let mut removed = xmp::remove_properties(&mut working, props)?;
     for key in info_keys {
         if info(doc, key).is_some() {
-            set_info_entry(doc, key.as_bytes(), None)?;
+            set_info_entry(&mut working, key.as_bytes(), None)?;
             removed = true;
         }
     }
@@ -896,7 +957,8 @@ pub fn remove_standard_id(doc: &mut Document, standard: Standard) -> Result<(), 
         return Err(OrganizeError::Invalid(format!("the document doesn't declare {}", standard.label())));
     }
     // The information entries' custom-property copies go with them.
-    xmp::remove_custom_properties(doc, info_keys)?;
+    xmp::remove_custom_properties(&mut working, info_keys)?;
+    *doc = working;
     Ok(())
 }
 
