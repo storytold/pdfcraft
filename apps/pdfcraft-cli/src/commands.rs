@@ -182,9 +182,10 @@ fn page_list(s: &str) -> Result<Vec<usize>, String> {
 }
 
 /// The options `edit` understands, for its "unknown option" message.
-const EDIT_OPTIONS: &str = "--out, --password, --full, --rotate, --delete, --move, --insert-blank, --title, --author";
+const EDIT_OPTIONS: &str = "--out, --password, --full, --linearize, --rotate, --delete, --move, --insert-blank, --title, --author";
 
-/// Apply page and metadata edits through the engine and save (incrementally unless `--full`).
+/// Apply page and metadata edits through the engine and save (incrementally unless `--full`;
+/// `--linearize` is a full rewrite laid out for web viewing).
 ///
 /// Every argument is parsed before the file is opened: an option this command does not know
 /// (a typo like `--rotat`) is an error, not something to skip — skipping it would write an
@@ -195,13 +196,15 @@ pub(crate) fn edit(args: &[String]) -> Result<(), CliError> {
     let mut out: Option<&str> = None;
     let mut password: Option<&str> = None;
     let mut full = false;
+    let mut linearize = false;
     let mut edits = Vec::new();
     let mut i = 0;
     while let Some(arg) = args.get(i).map(String::as_str) {
         // Options that take no value, and the input file.
         match arg {
-            "--full" => {
-                full = true;
+            "--full" | "--linearize" => {
+                full |= arg == "--full";
+                linearize |= arg == "--linearize";
                 i += 1;
                 continue;
             }
@@ -288,10 +291,25 @@ pub(crate) fn edit(args: &[String]) -> Result<(), CliError> {
         }
         session.apply(id, e).map_err(|e| e.to_string())?;
     }
-    let bytes = if full { session.save_full_bytes(id) } else { session.save_bytes(id) }.map_err(|e| e.to_string())?;
+    let bytes = saved_bytes(&session, id, full, linearize).map_err(|e| e.to_string())?;
     // As the app's Save: the file must reopen with its pages before it replaces anything (#1698).
     session.check_save(id, &bytes).map_err(|e| e.to_string())?;
     write_pdf(Path::new(out), &bytes)
+}
+
+/// The bytes `edit` writes: an incremental update, a full rewrite, or a full rewrite laid out for
+/// web viewing.
+fn saved_bytes(
+    session: &pdfcraft_engine::Session,
+    id: pdfcraft_engine::DocId,
+    full: bool,
+    linearize: bool,
+) -> Result<std::sync::Arc<Vec<u8>>, pdfcraft_engine::EditError> {
+    match (linearize, full) {
+        (true, _) => session.save_linearized_bytes(id),
+        (false, true) => session.save_full_bytes(id),
+        (false, false) => session.save_bytes(id),
+    }
 }
 
 /// Write a PDF a command produced, through a staging file beside the target (#2166): a write

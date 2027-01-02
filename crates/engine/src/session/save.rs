@@ -1,7 +1,7 @@
 use super::{
     Arc, DocId, Document, EditError, Keys, OpenError, RecoverySnapshot, RenderPool, SaveOptions, Session, SignOptions, StatusCaptions, TrustStore,
     check_reopens, display_bytes, display_config, editor_signatures, guard, render_threads, writable, write_full, write_incremental,
-    xfa_sync_datasets,
+    write_linearized, xfa_sync_datasets,
 };
 
 impl Session {
@@ -42,6 +42,23 @@ impl Session {
 
     /// A compact, garbage-collected rewrite (Save As ▸ "Optimized" / Reduce File Size groundwork).
     pub fn save_full_bytes(&self, id: DocId) -> Result<Arc<Vec<u8>>, EditError> {
+        self.rewrite_bytes(id, write_full)
+    }
+
+    /// A full rewrite laid out for web viewing (a linearized file, ISO 32000-2 Annex F). A signed
+    /// document is refused, as for [`Self::save_full_bytes`]. The file has classic
+    /// cross-reference tables and no object streams. Check the bytes with [`Self::check_save`]
+    /// before writing them and call `mark_saved` after: a later Save appends to them, and the
+    /// update no longer reads as linearized.
+    pub fn save_linearized_bytes(&self, id: DocId) -> Result<Arc<Vec<u8>>, EditError> {
+        self.rewrite_bytes(id, write_linearized)
+    }
+
+    fn rewrite_bytes(
+        &self,
+        id: DocId,
+        write: fn(&pdfcraft_cos::Document, &SaveOptions) -> Result<Vec<u8>, pdfcraft_cos::CosError>,
+    ) -> Result<Arc<Vec<u8>>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if doc.is_signed() {
             return Err(EditError::Signed);
@@ -49,10 +66,10 @@ impl Session {
         let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         let opts = SaveOptions { mod_date: self.now().map(pdfcraft_cos::pdf_date), ..SaveOptions::default() };
         let cos = writable(&editor.cos)?;
-        guard(|| write_full(&cos, &opts)).map_err(EditError::Write)?.map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
+        guard(|| write(&cos, &opts)).map_err(EditError::Write)?.map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
     }
 
-    /// Check that `bytes`, from [`Self::save_bytes`] or [`Self::save_full_bytes`], reopen as this
+    /// Check that `bytes`, from [`Self::save_bytes`], [`Self::save_full_bytes`] or [`Self::save_linearized_bytes`], reopen as this
     /// document before they are written (#1698): [`Self::mark_saved`] only finds out after the
     /// file has been replaced. Same error as `mark_saved`.
     pub fn check_save(&self, id: DocId, bytes: &Arc<Vec<u8>>) -> Result<(), EditError> {
