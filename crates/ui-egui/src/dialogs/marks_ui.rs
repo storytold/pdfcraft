@@ -182,6 +182,9 @@ pub struct MarksDraft {
     /// The range is still the one filled in for [`Self::updating`]. It can only approximate pages
     /// such as 1, 2 and 5: until the range is changed, OK means those pages.
     pub range_kept: bool,
+    /// The range from before Update filled one in, put back when a dialog next opens, unless the
+    /// range was changed by hand.
+    pub range_before: Option<PageRange>,
     /// Which header/footer box Insert Page Number / Insert Date type into.
     pub focused_box: usize,
     pub page_format: usize,
@@ -212,6 +215,7 @@ impl Default for MarksDraft {
             update_doc: None,
             updating: None,
             range_kept: false,
+            range_before: None,
             focused_box: 1,
             page_format: 0,
             date_format: 0,
@@ -278,7 +282,11 @@ impl MarksDraft {
     /// last. With none to choose (or for Add, `None`), the draft is left as it is.
     pub fn update_choices(&mut self, choices: Option<UpdateChoices>) {
         self.updating = None;
-        self.range_kept = false;
+        // A range the last Update filled in is that header and footer's, not one chosen for other marks.
+        let filled_in = std::mem::take(&mut self.range_kept);
+        if let Some(range) = self.range_before.take().filter(|_| filled_in) {
+            self.range = range;
+        }
         let Some(UpdateChoices { doc, found, older_pages, newest }) = choices else {
             self.update_doc = None;
             self.header_footers.clear();
@@ -317,10 +325,10 @@ impl MarksDraft {
     /// Fill the dialog with header and footer `i`.
     pub fn choose_header_footer(&mut self, i: usize) {
         let Some(mark) = self.header_footers.get(i) else { return };
+        let range = range_around(&mark.pages);
         self.hf = mark.settings.clone();
-        self.range = range_around(&mark.pages);
         self.updating = Some(Updating::Recorded(i));
-        self.range_kept = true;
+        self.fill_range(range);
         self.preview = None;
     }
 
@@ -330,10 +338,16 @@ impl MarksDraft {
         if self.older_pages.is_empty() {
             return;
         }
-        self.range = range_around(&self.older_pages);
         self.updating = Some(Updating::Older);
-        self.range_kept = true;
+        self.fill_range(range_around(&self.older_pages));
         self.preview = None;
+    }
+
+    /// Show the range of the header and footer chosen, keeping the one from before Update.
+    fn fill_range(&mut self, range: PageRange) {
+        self.range_before.get_or_insert(self.range);
+        self.range = range;
+        self.range_kept = true;
     }
 
     /// Whether `which` is one of the choices Update offers.
@@ -1697,6 +1711,28 @@ mod tests {
         assert_eq!(d.removed_alone(MarkKind::Watermark), None);
         d.replace = false;
         assert_eq!(d.removed_alone(MarkKind::HeaderFooter), None, "Add takes nothing away");
+    }
+
+    /// The range of a header and footer Update read, recorded or older, is not left for the next
+    /// dialog; one changed by hand is.
+    #[test]
+    fn a_range_update_filled_in_is_not_left_for_the_next_dialog() {
+        let chosen = PageRange { scope: PageScope::Range, from: 2, to: Some(4), subset: Subset::All };
+        let choices = || UpdateChoices { doc: DocId(1), found: vec![mark(vec![0], "First")], older_pages: vec![2], newest: Some(None) };
+        let mut d = MarksDraft { replace: true, range: chosen, ..MarksDraft::default() };
+        d.update_choices(Some(choices()));
+        assert_eq!(d.pages(5, 0, &[]), [2], "the older one's page");
+        d.choose_header_footer(0);
+        assert_eq!(d.pages(5, 0, &[]), [0], "then the recorded one's");
+        d.update_choices(Some(choices()));
+        d.update_choices(None);
+        assert_eq!(d.range, chosen, "the range from before Update, opened twice");
+        d.update_choices(Some(choices()));
+        let by_hand = PageRange { to: Some(5), ..chosen };
+        d.range = by_hand;
+        d.range_changed();
+        d.update_choices(None);
+        assert_eq!(d.range, by_hand, "changed by hand, it carries over as any other setting");
     }
 
     #[test]
