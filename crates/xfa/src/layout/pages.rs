@@ -176,8 +176,11 @@ impl Layouter<'_> {
     pub(super) fn push_block(&mut self, b: Block, baseline_shift: f64) -> Result<(), XfaError> {
         for mut s in b.spans {
             // Page coordinates increase downwards. Shift only the finished line so wrapping
-            // and line spacing stay unchanged and links and underlines follow the glyphs.
+            // and line spacing stay unchanged and links and underlines follow the glyphs. The
+            // span remembers the lift so a page break still falls where the unshifted text
+            // would have broken, and the shift is not cancelled on the next page.
             s.baseline -= baseline_shift;
+            s.lift = baseline_shift;
             if s.face.underline {
                 let w = s.face.width(&s.text);
                 let y = s.baseline + s.face.size * UNDERLINE_DROP;

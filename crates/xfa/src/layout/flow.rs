@@ -1,4 +1,6 @@
-use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
+use super::common::{
+    WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, shifted_underline_extent, solid_extent, split_line, split_widget, widget_box,
+};
 use super::items::Item;
 use super::{
     Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_ITEMS, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
@@ -151,6 +153,14 @@ impl Layouter<'_> {
                 && let Some(slots) = start.checked_sub(first).and_then(|s| extents.get_mut(s..end.saturating_sub(first)))
             {
                 slots.fill(Some((top, bottom)));
+            }
+        }
+        // The underline of text the template shifted goes with that text, on the side of the
+        // break its unshifted place is.
+        let tails: Vec<Option<(f64, f64)>> = items.windows(2).map(|w| if let [a, b] = w { shifted_underline_extent(a, b) } else { None }).collect();
+        for (slot, tail) in extents.iter_mut().zip(tails) {
+            if slot.is_none() {
+                *slot = tail;
             }
         }
         // The empty field being split: its widget is no solid item, so the break may go through it.

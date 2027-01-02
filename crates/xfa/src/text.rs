@@ -162,6 +162,9 @@ pub struct Span {
     pub x: f64,
     /// Baseline, top-left based (y grows downwards).
     pub baseline: f64,
+    /// How far the template's `baselineShift` already moved `baseline` up, in points. Page
+    /// breaks go by the position without it, so the shift survives onto the next page.
+    pub lift: f64,
     pub text: String,
     pub face: Face,
     /// Where the text links to (its run's `<a href>`), as the template writes it, shared with the
@@ -371,7 +374,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                         x += s.face.width(&s.text);
                         spans.push(s);
                     }
-                    run = Some(Span { x, baseline, text: w.text, face: w.face, link: w.link });
+                    run = Some(Span { x, baseline, lift: 0.0, text: w.text, face: w.face, link: w.link });
                 }
             }
         }

@@ -208,6 +208,51 @@ fn template_baseline_shift_moves_text_and_underlines_without_reflow() {
     }
 }
 
+/// A text block that runs over into the next content area keeps its baseline shift there: the
+/// break is found without the shift, so the next page's text and underlines sit the same
+/// distance above the unshifted ones as the first page's.
+#[test]
+fn template_baseline_shift_survives_a_page_break() {
+    let pages = |shift: &str| {
+        let words = (0..30).map(|i| format!("w{i:02}")).collect::<Vec<_>>().join(" ");
+        let xdp = format!(
+            r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="36pt" y="36pt" w="200pt" h="100pt"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <draw name="long" w="30pt"><font typeface="Courier" size="10pt" baselineShift="{shift}" underline="1"/><value><text>{words}</text></value></draw>
+</subform>
+</template></xdp:xdp>"##
+        );
+        let form = layout_xml(&xdp).unwrap();
+        form.pages
+            .iter()
+            .map(|p| {
+                let mut spans: Vec<(String, f64)> =
+                    p.items.iter().filter_map(|i| if let Item::Text(s) = i { Some((s.text.clone(), s.baseline)) } else { None }).collect();
+                spans.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut lines: Vec<f64> = p.items.iter().filter_map(|i| if let Item::Line { from, .. } = i { Some(from.1) } else { None }).collect();
+                lines.sort_by(f64::total_cmp);
+                (spans, lines)
+            })
+            .collect::<Vec<_>>()
+    };
+    let plain = pages("0pt");
+    let raised = pages("3pt");
+    assert!(plain.len() > 1, "the text runs over into another content area");
+    assert_eq!(plain.len(), raised.len());
+    for ((base, base_lines), (shifted, shifted_lines)) in plain.iter().zip(&raised) {
+        assert_eq!(base.len(), shifted.len());
+        assert_eq!(base_lines.len(), shifted_lines.len());
+        for ((a, y), (b, shifted_y)) in base.iter().zip(shifted) {
+            assert_eq!(a, b);
+            assert!((y - shifted_y - 3.0).abs() < 1e-6, "{a} moved by {}", y - shifted_y);
+        }
+        for (y, shifted_y) in base_lines.iter().zip(shifted_lines) {
+            assert!((y - shifted_y - 3.0).abs() < 1e-6);
+        }
+    }
+}
+
 /// A growing non-interactive field is measured in the face its text is drawn in: condensed,
 /// its text takes fewer lines and the field grows only to hold them.
 #[test]
