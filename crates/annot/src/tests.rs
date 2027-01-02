@@ -1988,6 +1988,40 @@ fn urls_keep_their_written_scheme_and_paired_brackets() {
     assert_eq!(found(&deep), ["https://example.com/"]);
 }
 
+/// A word processor turns typed quotation marks into typographic ones. The mark that closes a
+/// quotation was read as part of the address in it, which then opened a page that isn't there.
+#[test]
+fn typographic_quotation_marks_end_an_address_as_straight_ones_do() {
+    let found = |s: &str| -> Vec<(String, String)> {
+        let chars: Vec<char> = s.chars().collect();
+        crate::links::find_urls(&chars).into_iter().map(|(range, uri)| (chars.get(range).unwrap().iter().collect(), uri)).collect()
+    };
+    let (address, www) = ("https://example.com/guide", "www.example.org");
+    for (open, close) in [
+        ('"', '"'),
+        ('\'', '\''),
+        ('“', '”'),
+        ('‘', '’'),
+        ('„', '“'),
+        ('‚', '‘'),
+        ('‟', '”'),
+        ('‛', '’'),
+        ('«', '»'),
+        ('»', '«'),
+        ('‹', '›'),
+        ('›', '‹'),
+    ] {
+        // The full stop may come before the closing mark or after it.
+        let text = format!("See {open}{address}{close}, {open}{address}.{close} or {open}{www}{close}.");
+        let expected: [(String, String); 3] =
+            [(address.into(), address.into()), (address.into(), address.into()), (www.into(), format!("http://{www}"))];
+        assert_eq!(found(&text), expected, "{text}");
+    }
+    // Other characters outside ASCII are still the address's own.
+    let accented = "https://example.com/été/漢字";
+    assert_eq!(found(&format!("«\u{a0}{accented}\u{a0}»")), [(accented.into(), accented.into())]);
+}
+
 /// Review on #4472: brackets that never close in text without spaces (`https://a/(` again and
 /// again) made each address in it read the rest of the text, then start again one character on,
 /// a pass over the page per address. Each is read 2,048 characters at most now, and the

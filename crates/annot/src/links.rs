@@ -515,7 +515,8 @@ const MAX_URL_CHARS: usize = 2048;
 /// No other scheme is ever found, and a `www.` or e-mail address that is part of one written with
 /// another scheme (`ftp://www.example.com`, `smb://admin@example.org`) is not taken out of it:
 /// it would open with a scheme the text doesn't say. Brackets inside a web address belong to it
-/// when they pair up (`…/wiki/Mercury_(planet)`); an unpaired one ends it.
+/// when they pair up (`…/wiki/Mercury_(planet)`); an unpaired one ends it. So does a quotation
+/// mark, straight or typographic: it closes the quotation the address is written in.
 pub fn find_urls(chars: &[char]) -> Vec<(std::ops::Range<usize>, String)> {
     find_urls_with_scan_observer(chars, |_| {})
 }
@@ -523,7 +524,7 @@ pub fn find_urls(chars: &[char]) -> Vec<(std::ops::Range<usize>, String)> {
 /// Observe each candidate scan offset before reading it. The production caller is a no-op;
 /// regression tests assert the work bound directly, independent of machine speed.
 pub(crate) fn find_urls_with_scan_observer(chars: &[char], mut observe: impl FnMut(usize)) -> Vec<(std::ops::Range<usize>, String)> {
-    let url_char = |c: char| !c.is_whitespace() && !"<>\"'()[]{}".contains(c);
+    let url_char = |c: char| !c.is_whitespace() && !"<>\"'()[]{}“”„‟‘’‚‛«»‹›".contains(c);
     // Characters found inside an address but not between words: a `www.` after one is part of
     // a longer address, and so is an e-mail address after a slash.
     let inside_address = |i: usize, set: &str| i > 0 && chars.get(i - 1).is_some_and(|c| set.contains(*c));
