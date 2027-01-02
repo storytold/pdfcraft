@@ -77,6 +77,45 @@ fn bare_template_measurements_lay_out_as_inches() {
 }
 
 #[test]
+fn data_can_choose_a_typeface_when_the_form_is_merged() {
+    let xml = one_area_form(
+        "",
+        r#"<draw w="3in" h="1in"><font typeface="Courier"/>
+        <setProperty target="font.typeface" ref="$data.form.family[1]"/>
+        <value><text>Invoice</text></value></draw>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+        <xfa:data><form><family>Times</family><family>Arial</family></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let face = |xml: &str| {
+        let (tpl, _) = parse(xml).unwrap();
+        let common = tpl.root.children[0].common();
+        let font = common.props.elements.iter().find(|p| p.tag == "font").unwrap();
+        let script_name = font.attrs.iter().find(|(k, _)| k == "typeface").unwrap().1.as_str();
+        assert_eq!(common.font.typeface.as_deref(), Some(script_name));
+        let form = layout(&tpl, None).unwrap();
+        let width = form.pages[0]
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text(s) => Some(s.face.width("iiii")),
+                _ => None,
+            })
+            .unwrap();
+        (script_name.to_string(), width)
+    };
+    let (name, width) = face(&xml);
+    assert_eq!(name, "Arial");
+    for ignored in [xml.replace("[1]", "[*]"), xml.replace("[1]", "[8]"), xml.replace("target=", "connection=\"other\" target=")] {
+        let (name, fallback) = face(&ignored);
+        assert_eq!(name, "Courier");
+        assert!(width < fallback);
+    }
+}
+
+#[test]
 fn named_typeface_styles_measure_and_draw_like_explicit_styles() {
     let face = |name: &str, attrs: &str| {
         let body = format!(r#"<draw w="3in" h="1in"><font typeface="{name}" {attrs}/><value><text>Invoice</text></value></draw>"#);

@@ -336,6 +336,7 @@ const PROP_TAGS: &[&str] = &[
     "caption",
     "items",
     "calculate",
+    "setProperty",
 ];
 /// Most property elements kept for one object, all levels together. A field written by a form
 /// designer holds about 40 (four edges and corners with their colours, a fill, a font, a widget
@@ -1408,6 +1409,73 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// Snapshot local typeface assignments before saved state and scripts take effect.
+/// Scan at most a document's worth of data nodes across all references.
+fn merge_typefaces(nodes: &mut [Node], data: XmlNode, budget: &mut u32) {
+    fn source<'a>(mut data: XmlNode<'a>, path: &str, budget: &mut u32) -> Option<String> {
+        for step in path.strip_prefix("$data.")?.split('.') {
+            let (name, mut index) = match step.split_once('[') {
+                Some((name, rest)) => (name, rest.strip_suffix(']')?.parse::<usize>().ok()?),
+                None => (step, 0),
+            };
+            let mut children = data.children();
+            data = loop {
+                let child = children.next()?;
+                *budget = budget.checked_sub(1)?;
+                if child.is_element() && child.tag_name().name() == name {
+                    if index == 0 {
+                        break child;
+                    }
+                    index -= 1;
+                }
+            };
+        }
+        let mut value = String::new();
+        for part in data.children() {
+            *budget = budget.checked_sub(1)?;
+            if part.is_element() {
+                return None;
+            }
+            if part.is_text() {
+                let text = part.text()?;
+                if value.len() + text.len() > 256 {
+                    return None;
+                }
+                value.push_str(text);
+            }
+        }
+        (!value.trim().is_empty()).then(|| value.trim().to_string())
+    }
+    let apply = |common: &mut Common, budget: &mut u32| {
+        let Some(family) = common.props.elements.iter().filter(|p| p.tag == "setProperty").find_map(|p| {
+            let attr = |name| p.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+            if attr("target") != Some("font.typeface") || attr("connection").is_some() {
+                return None;
+            }
+            source(data, attr("ref")?, budget)
+        }) else {
+            return;
+        };
+        let mut props = (*common.props).clone();
+        let Some(font) = props.elements.iter_mut().find(|p| p.tag == "font") else { return };
+        let Some((_, name)) = font.attrs.iter_mut().find(|(k, _)| k == "typeface") else { return };
+        name.clone_from(&family);
+        if props_cost(&props).1 <= MAX_OBJECT_PROP_BYTES {
+            common.font.typeface = Some(family);
+            common.props = std::sync::Arc::new(props);
+        }
+    };
+    for node in nodes {
+        match node {
+            Node::Subform(s) => merge_typefaces(&mut s.children, data, budget),
+            Node::Area(a) => merge_typefaces(&mut a.children, data, budget),
+            Node::ExclGroup(g) => g.fields.iter_mut().for_each(|f| apply(&mut f.common, budget)),
+            Node::Field(f) => apply(&mut f.common, budget),
+            Node::Draw(d) => apply(&mut d.common, budget),
+        }
+    }
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1461,6 +1529,13 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     if root_sf.page_set.is_none() {
         // A page set may sit beside the root subform.
         root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0));
+    }
+    if root.tag_name().name() == "xdp"
+        && xml.contains("setProperty")
+        && let Some(data) = child(root, "datasets").and_then(|d| child(d, "data"))
+    {
+        let mut budget = MAX_NODES;
+        merge_typefaces(&mut root_sf.children, data, &mut budget);
     }
     // The form packet beside the template holds the state the form was saved in.
     let saved = root
