@@ -126,13 +126,31 @@ pub(crate) fn fallback(query: &FallbackFontQuery) -> Option<(FontData, u32)> {
     static CACHE: Mutex<Option<Faces>> = Mutex::new(None);
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     let found = cache.get_or_insert_with(HashMap::new).entry((script, bold, family)).or_insert_with(|| {
-        candidates(script, family, bold).iter().find_map(|c| {
-            read(c, script.probe(), bold).inspect(|(_, index)| {
-                log::info!("CJK font fallback for {script:?}/{family:?}: {} (face {index})", c.path.display());
-            })
-        })
+        let list = candidates(script, family, bold);
+        let (path, bytes, index) = choose_face(&list, script, bold)?;
+        log::info!("CJK font fallback for {script:?}/{family:?}: {} (face {index})", path.display());
+        Some((bytes, index))
     });
     found.as_ref().map(|(bytes, index)| (Arc::clone(bytes) as FontData, *index))
+}
+
+/// The first candidate's face that also has the Latin letters and digits CJK text is mixed with.
+/// Droid Sans Fallback has none (#9630): such a face is used only when no other is installed.
+fn choose_face(candidates: &[Candidate], script: Script, bold: bool) -> Option<(&Path, Arc<Vec<u8>>, u32)> {
+    let mut faces = candidates.iter().filter_map(|c| read(c, script.probe(), bold).map(|(bytes, index)| (c.path.as_path(), bytes, index)));
+    let first = faces.next()?;
+    if has_latin(&first.1, first.2) {
+        return Some(first);
+    }
+    Some(faces.find(|(_, bytes, index)| has_latin(bytes, *index)).unwrap_or(first))
+}
+
+/// Whether the face maps every ASCII letter and digit.
+fn has_latin(bytes: &[u8], index: u32) -> bool {
+    skrifa::FontRef::from_index(bytes, index).is_ok_and(|font| {
+        let charmap = font.charmap();
+        ('0'..='9').chain('A'..='Z').chain('a'..='z').all(|c| charmap.map(c).is_some())
+    })
 }
 
 /// Read a candidate through the bounded file cache and select a face that maps `probe`,
@@ -597,6 +615,59 @@ mod tests {
             assert_eq!(pick_face(inter, script.probe(), &[], false), None, "{script:?}");
         }
         assert_eq!(pick_face(inter, 'A', &[], false), Some(0));
+    }
+
+    /// A TrueType file with nothing but a `cmap` that maps `chars`.
+    fn font_mapping(chars: impl Iterator<Item = char>) -> Vec<u8> {
+        let groups: Vec<u8> = chars.flat_map(|c| [u32::from(c), u32::from(c), 1]).flat_map(u32::to_be_bytes).collect();
+        let count = groups.len() / 12;
+        // One platform 3, encoding 10 subtable of format 12, 12 bytes into the table.
+        let mut cmap: Vec<u8> = [0u16, 1, 3, 10, 0, 12, 12, 0].into_iter().flat_map(u16::to_be_bytes).collect();
+        cmap.extend([16 + groups.len(), 0, count].into_iter().flat_map(|n| (n as u32).to_be_bytes()));
+        cmap.extend(groups);
+        let mut font = b"\x00\x01\x00\x00\x00\x01\x00\x10\x00\x00\x00\x00cmap\x00\x00\x00\x00\x00\x00\x00\x1c".to_vec();
+        font.extend((cmap.len() as u32).to_be_bytes());
+        font.extend(cmap);
+        font
+    }
+
+    /// A face without Latin letters gives way to a later one that has them, in every script, and is
+    /// still used when it is the only one, or the only other lacks the script (#9630).
+    #[test]
+    fn a_face_without_latin_letters_is_the_last_resort() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-9630-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let latin = || ' '..='~';
+        let probes = || SCRIPTS.into_iter().map(Script::probe);
+        let sorted = |chars: Vec<char>| std::collections::BTreeSet::from_iter(chars).into_iter();
+        let candidate = |name: &str, bytes: Vec<u8>| {
+            let path = root.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            Candidate { path, region: &[] }
+        };
+        let chosen = |list: &[&Candidate], script: Script, bold: bool| {
+            let list: Vec<Candidate> = list.iter().map(|c| Candidate { path: c.path.clone(), region: c.region }).collect();
+            choose_face(&list, script, bold).map(|(path, ..)| path.to_path_buf())
+        };
+        let han_only = candidate("han.ttf", font_mapping(sorted(probes().collect())));
+        let no_digits = candidate("no-digits.ttf", font_mapping(sorted(probes().chain('A'..='Z').chain('a'..='z').collect())));
+        let both = candidate("both.ttf", font_mapping(sorted(probes().chain(latin()).collect())));
+        let other = candidate("other.ttf", font_mapping(sorted(probes().chain(latin()).collect())));
+        let latin_only = candidate("latin.ttf", font_mapping(latin()));
+        let broken = candidate("broken.ttf", b"not a font".to_vec());
+        for script in SCRIPTS {
+            for bold in [false, true] {
+                let chosen = |list: &[&Candidate]| chosen(list, script, bold);
+                assert_eq!(chosen(&[&han_only, &both]), Some(both.path.clone()), "{script:?}");
+                assert_eq!(chosen(&[&broken, &no_digits, &latin_only, &han_only, &both, &other]), Some(both.path.clone()), "{script:?}");
+                assert_eq!(chosen(&[&both, &other]), Some(both.path.clone()), "{script:?}: the order still decides");
+                assert_eq!(chosen(&[&han_only]), Some(han_only.path.clone()), "{script:?}: better than no text");
+                assert_eq!(chosen(&[&broken, &han_only, &no_digits, &latin_only]), Some(han_only.path.clone()), "{script:?}");
+                assert_eq!(chosen(&[&latin_only, &broken]), None, "{script:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Platform candidates are absolute TrueType paths and exclude the font families barred
