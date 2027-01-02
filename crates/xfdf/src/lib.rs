@@ -270,8 +270,9 @@ fn csv_text(cell: String) -> String {
 }
 
 // Inspect the first logical record: tabs within quoted CSV cells are data. A quote
-// in the middle of an unquoted TSV name stays literal, as in the TSV reader.
-fn has_tab_delimiter(text: &str) -> bool {
+// in the middle of an unquoted TSV name stays literal, as in the TSV reader. `delimiters` are the
+// characters a quoted CSV cell can start after.
+fn has_tab_delimiter(text: &str, delimiters: &[char]) -> bool {
     let mut quoted = false;
     let mut cell_start = true;
     let mut chars = text.chars().peekable();
@@ -286,12 +287,25 @@ fn has_tab_delimiter(text: &str) -> bool {
             }
             '\t' if !quoted => return true,
             '\r' | '\n' if !quoted => return false,
-            ',' | ';' if !quoted => cell_start = true,
+            c if !quoted && delimiters.contains(&c) => cell_start = true,
             _ => cell_start = false,
         }
     }
     // An unclosed quote can be a literal TSV field-name character.
     quoted && text.lines().next().is_some_and(|line| line.contains('\t'))
+}
+
+/// Whether `text` is tab-delimited. A tab in quotes that start after a semicolon is data of a CSV
+/// cell, unless the tabs give one of the form's field names: a field name can hold `;"` itself.
+fn is_tab_delimited(doc: &Document, text: &str) -> bool {
+    if has_tab_delimiter(text, &[',', ';']) {
+        return true;
+    }
+    has_tab_delimiter(text, &[','])
+        && text.lines().next().is_some_and(|head| {
+            let names: HashSet<String> = head.split('\t').map(|name| csv_text(name.to_string())).collect();
+            pdfcraft_forms::fields(doc).iter().any(|f| names.contains(&f.name))
+        })
 }
 
 /// The character between the cells of CSV `text`: a comma when every name it gives in the first
@@ -329,7 +343,7 @@ fn import_table(doc: &mut Document, text: &str, utf8: bool) -> Result<Report, Da
                 (name, vec![el_text(c)])
             })
             .collect()
-    } else if has_tab_delimiter(t) {
+    } else if is_tab_delimited(doc, t) {
         tab_delimited(t)?
     } else {
         let delimiter = csv_delimiter(doc, t);

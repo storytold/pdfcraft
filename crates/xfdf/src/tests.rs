@@ -935,6 +935,20 @@ fn csv_with_semicolons_keeps_quoted_tabs_and_replacement_characters() {
     assert_eq!(values(&dst)[0].1, ["Ada\u{fffd}"]);
 }
 
+/// A field name can hold a semicolon and quotes: its tab-delimited export still imports back.
+#[test]
+fn tab_delimited_names_with_a_quote_after_a_semicolon_import_back() {
+    let mut src = blank();
+    for (y, name) in [(500.0, "A;\"B"), (450.0, "C\"")] {
+        add_field(&mut src, 0, [50.0, y, 250.0, y + 20.0], &NewField::Text { multiline: false }, Some(name)).unwrap();
+    }
+    let mut dst = src.clone();
+    assert_eq!(import(&mut dst, b"A;\"B\tC\"\nAda\tParis\n").unwrap().fields, 2);
+    for (name, value) in [("A;\"B", "Ada"), ("C\"", "Paris")] {
+        assert!(values(&dst).contains(&(name.to_string(), vec![value.to_string()])), "{:?}", values(&dst));
+    }
+}
+
 /// Saved in a legacy code page, the accented letters of a file with semicolons can't be read: the
 /// file is refused with the reason, and the form keeps its values.
 #[test]

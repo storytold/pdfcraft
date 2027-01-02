@@ -63,11 +63,12 @@ including CDATA and character references. Nested-element and XFA interpretation 
 
 CSV export and spreadsheet merging quote tabs, and import distinguishes quoted tabs from TSV
 delimiters without changing field identities. Automatic detection of externally authored, ambiguous
-tables remains heuristic. A CSV file is read with semicolons between its cells, as spreadsheet
-programs set up for a decimal comma write it, when that finds more of the form's fields than commas
-do; such a file must be UTF-8. CSV export and spreadsheet merging write a cell that a spreadsheet would
-run as a formula (`=` or `@`, or `+` or `-` when it isn't a plain number) with a leading `'`; CSV import takes off the `'` that
-export added, so exported data imports back unchanged.
+tables remains heuristic. A CSV file whose first line doesn't split on commas into the form's field
+names is read with semicolons between its cells, as spreadsheet programs set up for a decimal comma
+write it, when that finds more of the form's fields; such a file must be UTF-8. CSV export and
+spreadsheet merging write a cell that a spreadsheet would run as a formula (`=` or `@`, or `+` or
+`-` when it isn't a plain number) with a leading `'`; CSV import takes off the `'` that export
+added, so exported data imports back unchanged.
 
 Import replaces comments with the same `/NM` (and drops the replaced comment's pop-up), keeps the
 appearance the file carries or draws one where PdfCraft can, and sets values through the form's own checks (formats,
