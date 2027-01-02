@@ -1845,6 +1845,52 @@ fn signed_attributes_must_bind_the_document() {
     }
 }
 
+/// The signed attributes hold at most one signing-certificate and one signing-certificate-v2
+/// attribute, each with one value (RFC 2634 §5.4, RFC 5035 §3): a repeat is refused, so a file
+/// cannot make validation hash the signer's certificate once per copy (#7926).
+#[test]
+fn a_repeated_signing_certificate_attribute_is_refused() {
+    use pdfcraft_sign::DigestAlg;
+    const SIGNING_CERT: &str = "1.2.840.113549.1.9.16.2.12";
+    const SIGNING_CERT_V2: &str = "1.2.840.113549.1.9.16.2.47";
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    let (a, b) = contents_span(&signed);
+    let digest = DigestAlg::Sha256.digest(&[&signed[..a - 1], &signed[b + 1..]]);
+    let base = [attribute(CONTENT_TYPE, &der::oid(DATA)), attribute(MESSAGE_DIGEST, &der::octets(&digest))];
+    // SigningCertificate(V2) { certs { ESSCertID(v2) { certHash } } }: SHA-1 for the first kind,
+    // the default SHA-256 for the second.
+    let names = |alg: DigestAlg| der::seq(&[&der::seq(&[&der::seq(&[&der::octets(&alg.digest(&[id.certificate.raw.as_slice()]))])])]);
+    let v1 = names(DigestAlg::Sha1);
+    let v2 = names(DigestAlg::Sha256);
+    let check = |extra: &[Vec<u8>]| {
+        let attrs: Vec<Vec<u8>> = base.iter().cloned().chain(extra.iter().cloned()).collect();
+        let pdf = resigned_with_attributes(&signed, &id, DATA, &attrs);
+        signatures(&open(&pdf), &pdf, &trust).into_iter().find(|s| s.signed).unwrap()
+    };
+    let refused = |s: &pdfcraft_sign::SignatureInfo| {
+        s.status == Status::Invalid
+            && s.details.iter().any(|d| d.pattern == "The signature could not be read ({})." && d.message.contains("with one value"))
+    };
+    // One of each kind, alone or together, is read.
+    for extra in [vec![attribute(SIGNING_CERT_V2, &v2)], vec![attribute(SIGNING_CERT, &v1), attribute(SIGNING_CERT_V2, &v2)]] {
+        let s = check(&extra);
+        assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    }
+    // A second attribute of a kind, even one naming the same certificate, and one value too many.
+    let twice = |oid: &str, value: &[u8]| der::seq(&[&der::oid(oid), &der::set_of(&[value, value])]);
+    for extra in [
+        vec![attribute(SIGNING_CERT_V2, &v2), attribute(SIGNING_CERT_V2, &v2)],
+        vec![attribute(SIGNING_CERT, &v1), attribute(SIGNING_CERT, &v1)],
+        vec![twice(SIGNING_CERT_V2, &v2)],
+        vec![twice(SIGNING_CERT, &v1)],
+    ] {
+        let s = check(&extra);
+        assert!(refused(&s), "{:?}", s.details);
+    }
+}
+
 /// `signed` with its `/SubFilter` written as `sub_filter` (or left out) and its signature made
 /// again by `id` with SHA-256 over the signed attributes a signer writes: detached, or, when
 /// `encapsulate`, over the document's SHA-1 digest carried as encapsulated content, the

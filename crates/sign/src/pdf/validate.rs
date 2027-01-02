@@ -329,6 +329,12 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     let Some(cert) = sd.signer_certificate().cloned() else {
         return invalid(info, Detail::plain("The signer's certificate is not in the signature."));
     };
+    // The SID and the carried certificates are outside the signature: only the signed attributes
+    // say which certificate the signer signed with. Another certificate for the same key, put in
+    // its place, must not lend the signature its name.
+    if !sd.signed_attrs_name(&cert) {
+        return invalid(info, Detail::plain("The signer's certificate is not the one the signature names."));
+    }
     let signed_with = s.scheme_digest.unwrap_or(s.digest);
     info.algorithm = Some(match sd.content {
         Some(_) => format!("{} with {}, over the document's {} digest", cert.public_key.describe(), signed_with.name(), binding.name()),
