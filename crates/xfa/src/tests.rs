@@ -2893,6 +2893,28 @@ fn script_buttons_carry_no_javascript_action_for_other_viewers() {
     assert!(add_row.get(b"A").is_none() && add_row.get(b"AA").is_none(), "no XFA source as a PDF JavaScript action");
 }
 
+#[test]
+fn code_39_checks_the_bound_value_against_the_selected_alphabet() {
+    let check = |kind: &str, value: &str, invalid: bool| {
+        let field = format!(r#"<field name="part" w="5in" h="0.5in"><ui><barcode type="{kind}"/></ui><value><text>bad!</text></value></field>"#);
+        let xml = one_area_form("", &field).replace(
+            "</xdp:xdp>",
+            &format!(r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><part>{value}</part></form></xfa:data></xfa:datasets></xdp:xdp>"#),
+        );
+        let form = layout_xml(&xml).unwrap();
+        let shown = texts(&form.pages[0]).concat();
+        assert_eq!(shown.contains("[!]"), invalid, "{shown}");
+        assert!(shown.contains(value), "{shown}");
+        assert_eq!(form.warnings.iter().any(|w| w.contains("Code 39")), invalid, "{:?}", form.warnings);
+    };
+    check("code3Of9", "ABC 12-$/.+%", false);
+    check("CODE3OF9", "Abc", true);
+    check("code3of9", "A*B", true);
+    check("code3Of9Extended", "Abc!", false);
+    check("code3of9extended", "café", true);
+    check("code128", "Abc!", false);
+}
+
 /// The generated fields' dictionaries by name (top-level fields only).
 fn top_fields(doc: &Document) -> Vec<(String, pdfcraft_cos::Dict)> {
     let root = doc.root().unwrap();

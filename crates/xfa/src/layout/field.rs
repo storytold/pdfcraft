@@ -5,6 +5,27 @@ use super::{
     XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
 };
 
+/// XFA 3.3 pp. 422, 617. Standard Code 39 reserves '*' for framing. The extended
+/// variant encodes all ASCII characters, including lower-case letters, as sequences.
+fn invalid_code39(f: &Field, value: &str) -> bool {
+    let kind = f
+        .common
+        .props
+        .elements
+        .iter()
+        .find(|p| p.tag == "ui")
+        .and_then(|ui| ui.children.iter().find(|p| p.tag == "barcode"))
+        .and_then(|b| b.attrs.iter().find(|(key, _)| key == "type"))
+        .map(|(_, kind)| kind.trim());
+    match kind {
+        Some(k) if k.eq_ignore_ascii_case("code3of9") => {
+            !value.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b" -.$/+%".contains(&b))
+        }
+        Some(k) if k.eq_ignore_ascii_case("code3of9extended") => !value.is_ascii(),
+        _ => false,
+    }
+}
+
 impl Layouter<'_> {
     /// Draw field `f` at `rect`: its border (a button's is its widget's box), its caption, then its
     /// widget, or its value as plain text when it is non-interactive, a barcode, or a text field
@@ -115,6 +136,12 @@ impl Layouter<'_> {
                     .or_else(|| f.value.plain())
                     .unwrap_or_default();
                 if !value.trim().is_empty() {
+                    let value = if invalid_code39(f, &value) {
+                        self.warn_once("A Code 39 barcode contains unsupported characters. See the field marked [!].");
+                        format!("[!] {value}")
+                    } else {
+                        value
+                    };
                     let mut para = fctx.para.clone();
                     para.h_align = HAlign::Center;
                     self.draw_value_text(&Value::Text(value), ui.inset(&f.ui_margin), &fctx.font, &para, &fctx.som)?;
