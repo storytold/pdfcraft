@@ -206,7 +206,7 @@ pub(super) fn field_event(activity: &str) -> (&str, Option<&'static str>) {
 }
 
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,
-/// `resolveNode` and more; `xfa.event`'s target is that node and its name the XFA event name), a
+/// `resolveNode` and more; `xfa.event` names the event and targets the node it came from), a
 /// separate global `event` named as [`field_event`] gives, whose target is a document offering
 /// `numPages` and `exportDataObject`, `app`, `console`, `util`, and the nodes in scope by name,
 /// with `_name` for each repeatable one's instance manager.
@@ -293,7 +293,9 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         }
         o.build()
     };
-    let ev = event_object(ctx, event.script_name(), None, this_node.clone());
+    let target = host(ctx)?.borrow().event_target;
+    let source = if target == current { this_node.clone() } else { node_object(ctx, target)? };
+    let ev = event_object(ctx, event.script_name(), None, source);
     let (name, kind) = field_event(event.script_name());
     let acrobat_ev = event_object(ctx, name, kind, acrobat_doc.into());
     let datasets = ObjectInitializer::new(ctx).property(js_string!("data"), form.clone(), rw).build();

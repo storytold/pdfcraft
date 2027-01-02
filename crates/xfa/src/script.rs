@@ -65,12 +65,20 @@ pub struct FormNode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptEvent {
     pub som: String,
+    /// Event source when the script listens to a different object.
+    pub source: Option<String>,
     /// `initialize`, `calculate`, `validate`, `click`, `change`, `exit`, …
     pub activity: String,
     pub script: String,
     pub formcalc: bool,
     /// Validate scripts: the message shown when they fail.
     pub message: Option<String>,
+}
+
+impl ScriptEvent {
+    pub fn listens_to(&self, som: &str, activity: &str) -> bool {
+        self.activity == activity && self.source.as_deref().unwrap_or(&self.som) == som
+    }
 }
 
 /// The live form as [`form_tree`] builds it.
@@ -245,7 +253,17 @@ impl<'a> Walker<'a> {
             if s.text.trim().is_empty() {
                 continue;
             }
-            let owned = s.text.len().saturating_add(som.len()).saturating_add(activity.len()).saturating_add(message.map_or(0, str::len));
+            let source = s.change_ref.as_ref().map(|(name, index)| {
+                let parent = som.rsplit_once('.').map_or("", |(parent, _)| parent);
+                child_som(parent, Some(name), *index)
+            });
+            let owned = s
+                .text
+                .len()
+                .saturating_add(som.len())
+                .saturating_add(activity.len())
+                .saturating_add(message.map_or(0, str::len))
+                .saturating_add(source.as_ref().map_or(0, String::len));
             if self.events.len() >= MAX_EVENTS {
                 self.truncated = true;
                 return;
@@ -254,6 +272,7 @@ impl<'a> Walker<'a> {
                 return;
             }
             self.events.push(ScriptEvent {
+                source,
                 som: som.to_string(),
                 activity: activity.to_string(),
                 script: s.text.clone(),
