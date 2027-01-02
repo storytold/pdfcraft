@@ -88,7 +88,6 @@ struct OcrReview {
     pages: Vec<pdfcraft_engine::ocr::OcrPage>,
 }
 
-/// One page's remembered `text_paragraphs` listing.
 /// One listed number an edit moved: slot `slot` of the listing of `(doc, page)` went from
 /// `before` to `after`.
 #[derive(Clone, Debug)]
@@ -103,6 +102,7 @@ pub(crate) struct ListingEffect {
     pub(crate) after: BlockKey,
 }
 
+/// One page's remembered `text_paragraphs` listing.
 pub(crate) struct Listing {
     /// Which `text_paragraphs` listing this is: none shares one.
     pub(crate) id: u64,

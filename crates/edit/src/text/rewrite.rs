@@ -470,8 +470,10 @@ fn paragraph_gaps(
     let sources = row_sources(b, lines, text, &ranges, &explicit);
     // A line spacing that is set replaces the source's line step, so the signed correction to that
     // step means nothing: only the space a row had beyond the ordinary step is kept, never less.
-    let gap = |row: usize| match style.line_spacing {
-        Some(_) => existing_gap(b, lines, source_row_step(b, lines, size * k * 1.5), row),
+    // Found once: it scans every source row, and `gap` runs for every typed break.
+    let set_step = style.line_spacing.map(|_| source_row_step(b, lines, size * k * 1.5));
+    let gap = |row: usize| match set_step {
+        Some(step) => existing_gap(b, lines, step, row),
         // Scaled with the size, as `line_lead` scales the step it corrects: a smaller size keeps
         // every row's step in proportion and never stacks rows on one baseline.
         None => kept_gap(b, lines, row) * size / old_size,
