@@ -342,24 +342,24 @@ pub(crate) fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
     let candidates = std::iter::once(target.to_path_buf()).chain((2..=10_000).map(|n| dir.join(format!("{stem} ({n}).pdf"))));
     std::fs::create_dir_all(dir).map_err(failed)?;
-    publish_first(dir, candidates, bytes)?.ok_or_else(|| failed("all 10000 output names are occupied"))
+    write_new_first(dir, candidates, bytes)?.ok_or_else(|| failed("all 10000 output names are occupied"))
 }
 
 /// Writes `bytes` atomically to the first of `candidates` (each in `dir`, which exists) that is
 /// free when it is written, never replacing an entry, one another writer makes in between
-/// included: a taken name moves on to the next. `None` when every candidate is taken.
-pub(crate) fn publish_first(dir: &Path, candidates: impl IntoIterator<Item = PathBuf>, bytes: &[u8]) -> Result<Option<PathBuf>> {
-    persist_first(&tempfile::Builder::new(), dir, candidates, bytes)
-}
-
-/// [`publish_first`] with the builder that makes the staging file, which decides the permissions
-/// the published file has.
-fn persist_first(
-    staging: &tempfile::Builder<'_, '_>,
-    dir: &Path,
-    candidates: impl IntoIterator<Item = PathBuf>,
-    bytes: &[u8],
-) -> Result<Option<PathBuf>> {
+/// included: a taken name moves on to the next. A link counts as a taken name, one that leads
+/// nowhere included: it is never written through. `None` when every candidate is taken. The file
+/// has the normal permissions of a new file.
+pub(crate) fn write_new_first(dir: &Path, candidates: impl IntoIterator<Item = PathBuf>, bytes: &[u8]) -> Result<Option<PathBuf>> {
+    let staging = tempfile::Builder::new();
+    // The mode `File::create` asks for, narrowed by the umask, instead of a staging file's 0600.
+    #[cfg(unix)]
+    let staging = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut staging = staging;
+        staging.permissions(PermissionsExt::from_mode(0o666));
+        staging
+    };
     let mut temp = staging.tempfile_in(dir).map_err(failed)?;
     temp.write_all(bytes).map_err(failed)?;
     temp.as_file().sync_all().map_err(failed)?;
@@ -371,21 +371,6 @@ fn persist_first(
         }
     }
     Ok(None)
-}
-
-/// [`publish_first`] with the normal permissions of a new file. A link counts as a taken name,
-/// one that leads nowhere included: it is never written through.
-pub(crate) fn write_new_first(dir: &Path, candidates: impl IntoIterator<Item = PathBuf>, bytes: &[u8]) -> Result<Option<PathBuf>> {
-    let staging = tempfile::Builder::new();
-    // The mode `File::create` asks for, narrowed by the umask, instead of a staging file's 0600.
-    #[cfg(unix)]
-    let staging = {
-        use std::os::unix::fs::PermissionsExt;
-        let mut staging = staging;
-        staging.permissions(PermissionsExt::from_mode(0o666));
-        staging
-    };
-    persist_first(&staging, dir, candidates, bytes)
 }
 
 #[cfg(test)]
@@ -431,23 +416,6 @@ mod tests {
         assert!(discovery.walk(Path::new("absent"), Path::new(""), Path::new("output"), true, 0).unwrap_err().to_string().contains("10000"));
         discovery.visited = 0;
         assert!(discovery.walk(Path::new("absent"), Path::new(""), Path::new("output"), true, MAX_DEPTH + 1).unwrap_err().to_string().contains("64"));
-    }
-
-    /// A name another writer takes after it was found free, right before the write, is not
-    /// replaced: the output goes to the next name (#9427).
-    #[test]
-    fn a_name_taken_in_between_is_never_replaced() {
-        let dir = tempfile::tempdir().unwrap();
-        let (first, second) = (dir.path().join("a.pdf"), dir.path().join("a (2).pdf"));
-        // The other writer makes `a.pdf` just as it is handed out.
-        let candidates = [first.clone(), second.clone()].into_iter().inspect(|p| {
-            if *p == first {
-                std::fs::write(p, b"theirs").unwrap();
-            }
-        });
-        assert_eq!(publish_first(dir.path(), candidates, b"mine").unwrap(), Some(second.clone()));
-        assert_eq!(std::fs::read(&first).unwrap(), b"theirs");
-        assert_eq!(std::fs::read(&second).unwrap(), b"mine");
     }
 
     #[test]

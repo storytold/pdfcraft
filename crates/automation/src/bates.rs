@@ -1,5 +1,3 @@
-use std::io::Write;
-
 use pdfcraft_engine::{Edit, HeaderFooter};
 use serde_json::{Value, json};
 
@@ -318,16 +316,10 @@ fn output_probe_name(path: &Path) -> std::io::Result<std::ffi::OsString> {
 /// Publish a PDF atomically while refusing a target created by another process after preflight.
 pub(super) fn publish_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or_else(|| failed("output has no parent directory"))?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(failed)?;
-    temp.write_all(bytes).map_err(failed)?;
-    temp.as_file().sync_all().map_err(failed)?;
-    temp.persist_noclobber(path).map(|_| ()).map_err(|error| {
-        if error.error.kind() == std::io::ErrorKind::AlreadyExists {
-            failed(format!("output appeared after preflight; refusing to replace it: {}", path.display()))
-        } else {
-            failed(error.error)
-        }
-    })
+    match super::batch::write_new_first(parent, [path.to_path_buf()], bytes)? {
+        Some(_) => Ok(()),
+        None => Err(failed(format!("output appeared after preflight; refusing to replace it: {}", path.display()))),
+    }
 }
 
 #[cfg(test)]

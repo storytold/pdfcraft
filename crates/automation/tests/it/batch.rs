@@ -55,6 +55,24 @@ fn batch_recurses_preserves_paths_continues_errors_and_never_replaces_outputs() 
     assert!(dir.path().join("input/output/a (2).pdf").exists());
 }
 
+/// Whoever can read a file made the usual way in the output folder can read the batch's copies.
+#[cfg(unix)]
+#[test]
+fn batch_outputs_have_the_permissions_of_a_new_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.pdf"), pdf()).unwrap();
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    let report = result(&mut auto, json!({"paths":["a.pdf"],"steps":["optimize"],"out_dir":"out"}));
+    assert_eq!(report["completed"], 1, "{report}");
+    auto.call("doc_bates_multi", &json!({"files":[{"input":"a.pdf","output":"out/numbered.pdf"}]})).unwrap();
+    std::fs::write(dir.path().join("out/plain"), b"x").unwrap();
+    let mode = |name: &str| std::fs::metadata(dir.path().join(name)).unwrap().permissions().mode() & 0o777;
+    for name in ["out/a.pdf", "out/numbered.pdf"] {
+        assert_eq!(mode(name), mode("out/plain"), "{name}: {:o}", mode(name));
+    }
+}
+
 #[test]
 fn batch_is_nonrecursive_by_default_and_stop_reports_unprocessed_files() {
     let dir = tempfile::tempdir().unwrap();
