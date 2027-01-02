@@ -13302,20 +13302,49 @@ fn assert_picture_sizes(pictures: Vec<u8>, want: &[(f64, f64)]) {
     }
 }
 
-/// #10195: one page too large for the renderer must not enlarge the others. At 600 dpi the
-/// 2880x720 banner is capped at 8192 px wide (204.8 dpi); the 200x200 square is not capped,
-/// but it prints 200x200, not about 586x586 as it did when it was rendered at 600 dpi and
-/// placed at the banner's resolution.
+/// Each picture's pixel size in the picture document (one image is added per page, in page order).
+fn picture_pixels(pictures: &[u8]) -> Vec<(i64, i64)> {
+    let doc = pdfcraft_cos::Document::open(Arc::new(pictures.to_vec())).unwrap();
+    doc.scan_objects()
+        .filter_map(|(_, o)| match &*o {
+            pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image") => Some((st.dict.int(b"Width")?, st.dict.int(b"Height")?)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Each picture is `dpis[i]` dots per inch over page `i` of `sizes` (within 1 %): a page keeps the
+/// resolution it was asked for unless it is too large for the renderer, whatever the other pages are.
+fn assert_picture_dpis(pictures: &[u8], sizes: &[(f64, f64)], dpis: &[f64]) {
+    let pixels = picture_pixels(pictures);
+    assert_eq!(pixels.len(), sizes.len(), "{pixels:?}");
+    for ((&(pw, ph), &(w, h)), &dpi) in pixels.iter().zip(sizes).zip(dpis) {
+        let want = (w * dpi / 72.0, h * dpi / 72.0);
+        assert!(
+            (pw as f64 - want.0).abs() <= want.0 * 0.01 + 1.0 && (ph as f64 - want.1).abs() <= want.1 * 0.01 + 1.0,
+            "{w}x{h} pt: {pw}x{ph} px, want {want:?} at {dpi} dpi"
+        );
+    }
+}
+
+/// The dpi at which a page `w` pt wide is 8192 px wide, the widest the renderer draws.
+fn capped_dpi(w: f64) -> f64 {
+    8192.0 * 72.0 / w
+}
+
+/// #10195: one page too large for the renderer must not enlarge the others, nor shrink them. At
+/// 600 dpi the 2880x720 banner is capped at 8192 px wide (204.8 dpi); the 200x200 square is not
+/// capped, so it prints 200x200 pt and keeps the 600 dpi asked for.
 #[test]
 fn print_as_image_keeps_each_pages_size_when_one_page_is_too_large() {
     let sizes = [(2880.0, 720.0), (200.0, 200.0)];
     let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
     let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
-    assert_picture_sizes(pictures, &sizes);
+    assert_picture_sizes(pictures.clone(), &sizes);
+    assert_picture_dpis(&pictures, &sizes, &[capped_dpi(2880.0), 600.0]);
 }
 
-/// The shared scale is the lowest over all pages, whichever page comes first: a fix that
-/// lowers it as it renders would leave the pages before the oversized one enlarged.
+/// Each page's resolution and size are the same whichever page comes first.
 #[test]
 fn print_as_image_sizes_do_not_depend_on_page_order() {
     let sizes = [(200.0, 200.0), (1000.0, 100.0)];
@@ -13323,67 +13352,93 @@ fn print_as_image_sizes_do_not_depend_on_page_order() {
     for order in [[0, 1], [1, 0]] {
         let pictures = rasterized(&sizes, &order, raster.clone(), pdfcraft_print::Content::Document).unwrap();
         let want: Vec<(f64, f64)> = order.iter().map(|&i| sizes[i]).collect();
-        assert_picture_sizes(pictures, &want);
+        assert_picture_sizes(pictures.clone(), &want);
+        let dpis: Vec<f64> = order.iter().map(|&i| if i == 0 { 600.0 } else { capped_dpi(1000.0) }).collect();
+        assert_picture_dpis(&pictures, &want, &dpis);
     }
 }
 
 /// 14400 pt is the largest page `pdfcraft_create` writes (it clamps larger ones, and refuses
 /// a dpi below 1): at 72 dpi the banner is capped at 8192 px wide (8192/14400 scale, 40.96
-/// dpi), and the 200x200 square must still print 200x200.
+/// dpi), and the 200x200 square must still print 200x200 pt at the 72 dpi asked for.
 #[test]
 fn print_as_image_keeps_sizes_for_a_page_at_the_largest_side() {
     let sizes = [(14_400.0, 100.0), (200.0, 200.0)];
     let raster = pdfcraft_print::Raster { dpi: 72.0, ..Default::default() };
     let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
-    assert_picture_sizes(pictures, &sizes);
+    assert_picture_sizes(pictures.clone(), &sizes);
+    assert_picture_dpis(&pictures, &sizes, &[capped_dpi(14_400.0), 72.0]);
 }
 
-/// A page index past the end is refused by the scale pass before any page is rendered. The
-/// first page is one the renderer rejects (a 0.4 pt box), so the old render-as-you-go code
-/// failed on it first with the renderer's message; this asserts the missing index instead.
+/// A page index past the end is refused before any page is rendered. The first page is one the
+/// renderer rejects (a 0.4 pt box), so rendering as the pages are listed would fail on it first
+/// with the renderer's message; this asserts the missing index instead.
 #[test]
 fn print_as_image_refuses_a_missing_page() {
-    // One page, so index 1 is past the end: pre-fix the renderer rejects page 1 first,
-    // post-fix the scale pass refuses index 1 before rendering anything.
+    // One page, so index 1 is past the end: the sizes are read first, so index 1 is refused
+    // before the renderer sees page 1.
     let err = rasterized(&[(0.4, 0.4)], &[0, 1], pdfcraft_print::Raster::default(), pdfcraft_print::Content::Document).unwrap_err();
     assert_eq!(err, "page 2 does not exist");
 }
 
-/// When every page fits, the shared scale is the requested one: no page is rendered below
-/// the chosen dpi. Each picture XObject's pixel size is checked against its page at 600 dpi
-/// (one image is added per page, in page order).
+/// When every page fits, each is rendered at the requested dpi: no page is rendered below
+/// the chosen dpi. Each picture XObject's pixel size is checked against its page at 600 dpi.
 #[test]
 fn print_as_image_keeps_the_requested_dpi_when_every_page_fits() {
     let sizes = [(200.0, 100.0), (100.0, 200.0)];
     let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
     let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
-    let doc = pdfcraft_cos::Document::open(Arc::new(pictures)).unwrap();
-    let pixels: Vec<(i64, i64)> = doc
-        .scan_objects()
-        .filter_map(|(_, o)| match &*o {
-            pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image") => Some((st.dict.int(b"Width")?, st.dict.int(b"Height")?)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(pixels.len(), sizes.len(), "{pixels:?}");
-    for (&(pw, ph), &(w, h)) in pixels.iter().zip(&sizes) {
-        let want = (w * 600.0 / 72.0, h * 600.0 / 72.0);
-        assert!(
-            (pw as f64 - want.0).abs() <= want.0 * 0.01 && (ph as f64 - want.1).abs() <= want.1 * 0.01,
-            "{w}x{h} pt: {pw}x{ph} px, want {want:?}"
-        );
-    }
+    assert_picture_dpis(&pictures, &sizes, &[600.0, 600.0]);
 }
 
 /// A low-resolution print - 150 dpi is the most a print-permission-limited file may use - in
 /// grey and black only: the paper and colour steps change pixels, never page sizes. The
-/// 6000x100 banner is capped at 8192 px wide (98.3 dpi); the square must still print 200x200.
+/// 6000x100 banner is capped at 8192 px wide (98.3 dpi); the square must still print 200x200 pt,
+/// at the 150 dpi asked for.
 #[test]
 fn print_as_image_keeps_sizes_in_monochrome_at_low_resolution() {
     let sizes = [(6000.0, 100.0), (200.0, 200.0)];
     let raster = pdfcraft_print::Raster { dpi: 150.0, grayscale: true, black_only: true, colour: None };
     let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
-    assert_picture_sizes(pictures, &sizes);
+    assert_picture_sizes(pictures.clone(), &sizes);
+    assert_picture_dpis(&pictures, &sizes, &[capped_dpi(6000.0), 150.0]);
+}
+
+/// A document that allows only low-resolution printing never prints a picture above 150 dpi,
+/// whatever resolution the print asks for and however large another page is: the 6000 pt banner
+/// is capped by the renderer below that, the 200 pt square sits at the 150 dpi limit, not above it
+/// and not lowered by the banner.
+#[test]
+fn low_resolution_printing_stays_within_150_dpi_beside_an_oversized_page() {
+    let sizes = [(6000.0, 100.0), (200.0, 200.0)];
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(sized_pages(&sizes))).unwrap();
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ (1 << 11),
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let mut s = Session::new();
+    let id = s.open("low.pdf", None, bytes, None).unwrap();
+    for raster in [None, Some(print::Raster { dpi: 600.0, ..Default::default() })] {
+        let settings =
+            print::Settings { pages: vec![0, 1], layout: print::Layout::Size(print::SizeMode::Actual), raster: raster.clone(), ..Default::default() };
+        let printed = s.print_pdf(id, &settings).unwrap();
+        let pixels = picture_pixels(&printed);
+        assert_eq!(pixels.len(), 2, "{raster:?}: {pixels:?}");
+        for (&(pw, ph), &(w, h)) in pixels.iter().zip(&sizes) {
+            assert!(
+                pw as f64 <= w * 150.0 / 72.0 + 1.0 && ph as f64 <= h * 150.0 / 72.0 + 1.0,
+                "{raster:?}: {pw}x{ph} px for {w}x{h} pt is above 150 dpi"
+            );
+        }
+        assert!(pixels[0].0 <= 8192, "{raster:?}: banner {pixels:?}");
+        assert!((415..=418).contains(&pixels[1].0), "{raster:?}: the square keeps 150 dpi: {pixels:?}");
+    }
 }
 
 /// Print colours as black: the printed pictures are pure black and white. Colour and light grey

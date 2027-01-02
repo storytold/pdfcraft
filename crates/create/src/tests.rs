@@ -104,6 +104,57 @@ fn image_resolution_override_changes_size_without_resampling() {
 }
 
 #[test]
+fn sized_image_pages_take_the_given_sizes_and_refuse_a_count_mismatch() {
+    let images = [("a.png".into(), png_bytes(true)), ("b.jpg".into(), jpeg_bytes())];
+    let doc = reopen(&from_images_sized(&images, &[(611.2, 300.4), (10.5, 7.25)]).unwrap());
+    for (page, size) in pages(&doc).iter().zip([(611.2, 300.4), (10.5, 7.25)]) {
+        let m = media(page);
+        assert!((m[2] - size.0).abs() < 0.001 && (m[3] - size.1).abs() < 0.001, "{m:?}");
+    }
+    for sizes in [
+        &[(611.2, 300.4)][..],
+        &[(1.0, 1.0); 3][..],
+        &[(0.0, 1.0), (1.0, 1.0)][..],
+        &[(f64::NAN, 1.0), (1.0, 1.0)][..],
+        &[(1e9, 1.0), (1.0, 1.0)][..],
+        &[(1.0, 1.0), (1.0, 1e9)][..],
+        &[(14_400.0, 1.0 / 4096.0), (1.0, 1.0)][..],
+    ] {
+        assert!(matches!(from_images_sized(&images, sizes), Err(CreateError::Invalid(_))), "{sizes:?}");
+    }
+}
+
+/// A size above the 14 400 pt page limit keeps its displayed size through `/UserUnit` instead of
+/// shrinking, so a picture printed at Actual Size is as large as the page it was rendered from.
+#[test]
+fn sized_image_pages_above_the_page_limit_keep_their_size() {
+    let images = [("a.png".into(), png_bytes(true))];
+    let doc = reopen(&from_images_sized(&images, &[(20_000.0, 100.0)]).unwrap());
+    let page = &pdfcraft_model::pages(&doc)[0];
+    let (w, h) = page.display_size(&doc);
+    assert!((w - 20_000.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "displayed {w} x {h}");
+    assert!(media(&page.dict)[2] <= MAX_SIDE, "the MediaBox stays within the limit");
+    let too_large = MAX_SIDE * pdfcraft_model::MAX_USER_UNIT * 2.0;
+    assert!(matches!(from_images_sized(&images, &[(too_large, 100.0)]), Err(CreateError::Invalid(_))));
+}
+
+/// A long thin picture whose `/UserUnit` is large still draws at its full size: the image matrix
+/// keeps enough digits that the drawn height, in points, is the one asked for.
+#[test]
+fn a_thin_image_on_a_large_user_unit_page_keeps_its_drawn_size() {
+    let images = [("a.png".into(), png_bytes(true))];
+    for (w, h) in [(1_080_000_000.0, 100.0), (1_000_000_000.0, 25.0), (1_000_000_000.0, 18.75)] {
+        let doc = reopen(&from_images_sized(&images, &[(w, h)]).unwrap());
+        let page = &pdfcraft_model::pages(&doc)[0];
+        let unit = page.display_size(&doc).0 / media(&page.dict)[2];
+        let content = page_contents(&doc).remove(0);
+        let numbers: Vec<f64> = content.split_whitespace().skip(1).take(6).map(|n| n.parse().unwrap()).collect();
+        let (dw, dh) = (numbers[0] * unit, numbers[3] * unit);
+        assert!((dw - w).abs() / w < 1e-5 && (dh - h).abs() / h < 1e-5, "{w} x {h} drew {dw} x {dh} from {content:?}");
+    }
+}
+
+#[test]
 fn text_is_wrapped_and_paginated() {
     let long: String = (0..200).map(|i| format!("Line {i} of a plain text file\n")).collect();
     let doc = reopen(&from_text("notes", &format!("{long}\u{c}After a form feed"), LETTER, 11.0).unwrap());
