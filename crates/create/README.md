@@ -41,9 +41,9 @@ private folder, with only the absolute entries of the `PATH`, so nothing in the 
 or the temporary folder around it is run in its place. LibreOffice is found through
 `PDFCRAFT_SOFFICE`, which must be a full path, without quotes and on Windows with its drive, the
 `PATH`, whose relative entries are skipped, then the usual install folders (`libreoffice()`; one
-built from a relative environment value is skipped). `office_to_pdf` reports a
-`PDFCRAFT_SOFFICE` that isn't a full path as an error that says so; `libreoffice()` on its own
-skips it without an error.
+built from a relative environment value is skipped). A nonempty `PDFCRAFT_SOFFICE` that isn't
+a full path stops the search. `office_to_pdf` reports the configuration error and
+`libreoffice()` returns `None`.
 A snap-installed LibreOffice is not among those folders: its private `/tmp` cannot see the work
 folder. Where `/snap/bin` is on the `PATH` it can still be found there, so point
 `PDFCRAFT_SOFFICE` at a non-snap install if conversions fail. It takes seconds, so callers keep it

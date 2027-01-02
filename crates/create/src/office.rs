@@ -51,8 +51,7 @@ pub fn office_to_pdf(name: &str, _bytes: &[u8]) -> Result<Vec<u8>, CreateError> 
 /// Convert the Office document `bytes` named `name` to PDF bytes with LibreOffice.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn office_to_pdf(name: &str, bytes: &[u8]) -> Result<Vec<u8>, CreateError> {
-    native::check_override(name, std::env::var_os("PDFCRAFT_SOFFICE").as_deref())?;
-    let program = native::libreoffice().ok_or_else(|| {
+    let program = native::libreoffice(name)?.ok_or_else(|| {
         CreateError::Office(format!(
             "{name}: opening Word, Excel and PowerPoint files needs LibreOffice, which isn't installed (get it free from libreoffice.org)"
         ))
@@ -61,12 +60,12 @@ pub fn office_to_pdf(name: &str, bytes: &[u8]) -> Result<Vec<u8>, CreateError> {
 }
 
 /// Where LibreOffice is installed, if it is: `PDFCRAFT_SOFFICE`, then the `PATH`, then the
-/// usual install folders. A `PDFCRAFT_SOFFICE` or `PATH` entry that isn't a full path is skipped
-/// here without an error; only [`office_to_pdf`] reports a `PDFCRAFT_SOFFICE` that isn't a full
-/// path as an error.
+/// usual install folders. A nonempty override that isn't a full path stops the search and
+/// returns `None`. [`office_to_pdf`] reports the configuration error. Relative `PATH` entries
+/// are skipped.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn libreoffice() -> Option<std::path::PathBuf> {
-    native::libreoffice()
+    native::libreoffice("LibreOffice").ok().flatten()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -84,9 +83,18 @@ mod native {
     #[cfg(not(windows))]
     const PATH_NAMES: &[&str] = &["soffice", "libreoffice"];
 
-    pub(super) fn libreoffice() -> Option<PathBuf> {
-        let defaults = default_locations(&|key| std::env::var_os(key));
-        candidates(std::env::var_os("PDFCRAFT_SOFFICE"), std::env::var_os("PATH"), defaults).into_iter().find(|p| p.is_file())
+    pub(super) fn libreoffice(name: &str) -> Result<Option<PathBuf>, CreateError> {
+        lookup(name, std::env::var_os("PDFCRAFT_SOFFICE"), std::env::var_os("PATH"), default_locations(&|key| std::env::var_os(key)))
+    }
+
+    pub(super) fn lookup(
+        name: &str,
+        override_path: Option<OsString>,
+        path: Option<OsString>,
+        defaults: Vec<PathBuf>,
+    ) -> Result<Option<PathBuf>, CreateError> {
+        check_override(name, override_path.as_deref())?;
+        Ok(candidates(override_path, path, defaults).into_iter().find(|p| p.is_file()))
     }
 
     /// A full path to soffice on this platform, for the advice in [`check_override`]'s error.
@@ -494,6 +502,16 @@ mod tests {
             let found = candidates(Some(OsString::from("./soffice")), Some(path), Vec::new());
             assert!(!found.is_empty() && found.iter().all(|p| p.is_absolute()), "{found:?}");
             assert!(found.iter().all(|p| p.starts_with(&abs)), "{found:?}");
+        }
+
+        #[test]
+        fn a_relative_override_stops_the_probe_even_with_an_install_on_the_path() {
+            let folder = WorkDir::new().unwrap();
+            let program = folder.0.join(if cfg!(windows) { "soffice.exe" } else { "soffice" });
+            std::fs::write(&program, []).unwrap();
+            let path = Some(folder.0.clone().into_os_string());
+            assert_eq!(lookup("probe", None, path.clone(), Vec::new()).unwrap(), Some(program));
+            assert!(lookup("probe", Some("./soffice".into()), path, Vec::new()).is_err());
         }
 
         #[test]
