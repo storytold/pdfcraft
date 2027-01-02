@@ -110,6 +110,10 @@ pub(crate) fn date_tokens(pattern: &str) -> Vec<String> {
 /// `2001-02-03` shown in `pattern` (`mm/dd/yyyy` → `02/03/2001`, `mmm d, yyyy` →
 /// `Feb 3, 2001`). Patterns with a token this doesn't know and non-dates come back as they are.
 pub fn iso_to_pattern(iso: &str, pattern: &str) -> String {
+    date_with_weekdays(iso, pattern, None)
+}
+
+pub(crate) fn date_with_weekdays(iso: &str, pattern: &str, week: Option<&[String; 7]>) -> String {
     let parts: Vec<&str> = iso.trim().splitn(3, '-').collect();
     let [y, m, d] = parts[..] else { return iso.to_string() };
     let (Ok(y), Ok(m), Ok(d)) = (y.parse::<u32>(), m.parse::<u32>(), d.parse::<u32>()) else { return iso.to_string() };
@@ -130,7 +134,14 @@ pub fn iso_to_pattern(iso: &str, pattern: &str) -> String {
                 }
             }
             "ddd" | "dddd" => {
-                let name = WEEKDAYS.get(weekday(y, m, d)).copied().unwrap_or_default();
+                let index = weekday(y, m, d);
+                if t == "dddd"
+                    && let Some(local) = week.and_then(|w| w.get(index))
+                {
+                    out.push_str(local);
+                    continue;
+                }
+                let name = WEEKDAYS.get(index).copied().unwrap_or_default();
                 match t.len() {
                     3 => out.push_str(name.get(..3).unwrap_or(name)),
                     _ => out.push_str(name),

@@ -2132,6 +2132,37 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
 }
 
 #[test]
+fn drawn_dates_use_the_selected_calendars_full_day_names() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+        <field name="due" locale="en_US" access="nonInteractive" w="4in" h="0.4in">
+        <ui><dateTimeEdit/></ui><format><picture>date(fr_FR){EEEE DD/MM}</picture></format></field>
+        <field locale="fr_FR" access="nonInteractive" w="4in" h="0.4in">
+        <ui><dateTimeEdit/></ui><format><picture>date{EEEE}</picture></format><value><date>20261019</date></value></field>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"
+        <localeSet><locale name="fr_FR"><calendarSymbols name="gregorian">
+        <dayNames abbr="1"><day>dim.</day></dayNames>
+        <dayNames><day>dimanche</day><day>lundi</day><day>mardi</day><day>mercredi</day>
+        <day>jeudi</day><day>vendredi</day><day>samedi</day></dayNames>
+        </calendarSymbols></locale></localeSet>
+        <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+        <form><due>2026-10-18</due></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let shown = |xml: &str| texts(&layout_xml(xml).unwrap().pages[0]).concat();
+    assert_eq!(shown(&xml), "dimanche 18/10lundi");
+    for head in ["DATE(fr_FR)", "date (fr_FR)"] {
+        let explicit =
+            xml.replace("date(fr_FR)", head).replace("date{EEEE}", &format!("{head}{{EEEE}}")).replace(r#"locale="fr_FR""#, r#"locale="en_US""#);
+        assert_eq!(shown(&explicit), "dimanche 18/10lundi");
+    }
+    assert_eq!(shown(&xml.replace("<day>samedi</day>", "")), "Sunday 18/10Monday");
+}
+
+#[test]
 fn non_interactive_date_defaults_follow_the_display_picture() {
     let shown = |date: &str, display: &str, bind: &str| {
         let field = format!(

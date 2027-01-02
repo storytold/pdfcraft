@@ -66,13 +66,14 @@ fn is_date_clause(clause: &str) -> bool {
         return false;
     }
     let head = head.trim();
-    match head.split_once('(') {
-        Some((category, qualifier)) => {
-            category.trim().eq_ignore_ascii_case("date")
-                && qualifier.strip_suffix(')').is_some_and(|locale| !locale.is_empty() && !locale.contains(['(', ')']))
-        }
-        None => head.eq_ignore_ascii_case("date"),
-    }
+    head.eq_ignore_ascii_case("date") || date_locale(head).is_some()
+}
+
+/// Explicit locale in the category before a date picture's opening brace.
+pub(crate) fn date_locale(head: &str) -> Option<&str> {
+    let (category, qualifier) = head.trim().split_once('(')?;
+    let locale = qualifier.strip_suffix(')')?;
+    (category.trim().eq_ignore_ascii_case("date") && !locale.is_empty() && !locale.contains(['(', ')'])).then_some(locale)
 }
 
 #[cfg(test)]

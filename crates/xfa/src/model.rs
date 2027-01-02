@@ -926,6 +926,8 @@ pub struct PageArea {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
     pub root: Subform,
+    /// Full Gregorian weekday names from the XDP locale set, Sunday first.
+    pub weekdays: std::collections::BTreeMap<String, [String; 7]>,
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
     pub page_roles: Vec<(String, PageRole)>,
