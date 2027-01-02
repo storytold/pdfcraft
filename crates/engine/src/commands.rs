@@ -235,6 +235,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.continuous", "Continuous scrolling", None, None, Document, "swap_vertical"),
     c("view.page_gaps", "Show gaps between pages", None, None, Document, "swap_vertical"),
     c("view.layout.cover", "Show cover page in two-page view", None, None, TwoPageView, "bookmark"),
+    // Right-to-left reading (#2339): the earlier page of each spread on the right; the file is unchanged.
+    c("view.layout.rtl", "Right-to-left page order", None, None, TwoPageView, "columns-2"),
     // Acrobat's view modes, a page display and a zoom at once (the rail's Page display menu).
     c("view.fit_width_scrolling", "Fit to width scrolling", None, None, Document, "swap_horizontal"),
     c("view.fit_one_page", "Fit one full page", None, None, Document, "maximize_2"),

@@ -399,6 +399,30 @@ fn the_arrows_still_move_the_page_from_a_tabbed_link() {
     assert!(h.state().views[0].current() > page, "Right turns to the next page");
 }
 
+/// In right-to-left two-page view (#2339) the arrows from a tabbed link turn the way the spreads
+/// run: Left forward to the next spread, Right back.
+#[test]
+fn the_arrows_from_a_tabbed_link_turn_right_to_left_spreads() {
+    let _gpu = gpu();
+    let mut h = harness_with(linked_pages(6, None));
+    for (name, value) in [("layout", "two-page"), ("rtl", "on")] {
+        h.state_mut().set_option(&egui::Context::default(), name, value).unwrap();
+    }
+    h.run_steps(8);
+    click_link_at(&mut h, 390.0);
+    assert_eq!(h.state().pending_link, None, "the click missed the link");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    let first = h.state().views[0].current();
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(3);
+    let next = h.state().views[0].current();
+    assert!(next > first, "Left turns forward from page {first}, to {next}");
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!(h.state().views[0].current() < next, "Right turns back");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_local_gotor_link_opens_in_a_tab_and_applies_its_destination() {

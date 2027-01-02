@@ -3257,6 +3257,7 @@ fn a_file_opened_again_shows_its_last_view() {
         view.view.display = PageDisplay::TwoUp;
         view.view.continuous = false;
         view.view.cover = true;
+        view.view.rtl = true;
         let now = view.current();
         view.view.go_to(now);
         view.go_to_page(2);
@@ -3274,8 +3275,8 @@ fn a_file_opened_again_shows_its_last_view() {
         });
         let v = &h.state().views[0];
         assert_eq!(
-            (v.current(), v.fit(), v.zoom(), v.view.display, v.view.continuous, v.view.cover),
-            (2, Fit::None, 0.5, PageDisplay::TwoUp, false, true),
+            (v.current(), v.fit(), v.zoom(), v.view.display, v.view.continuous, v.view.cover, v.view.rtl),
+            (2, Fit::None, 0.5, PageDisplay::TwoUp, false, true, true),
             "{label}"
         );
     }

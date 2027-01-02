@@ -1,5 +1,5 @@
 //! Restore last view settings when reopening documents (Acrobat's Preferences ▸ Documents
-//! option; #1767): the page, zoom and page display (with the two-page cover setting) a file was
+//! option; #1767): the page, zoom and page display (with the two-page cover and right-to-left settings) a file was
 //! last shown with, remembered by its path when its tab is closed or settings are saved, and
 //! applied when the file is opened again. Desktop only: a document without a file has nothing to be found by.
 
@@ -25,6 +25,10 @@ pub struct LastView {
     pub display: String,
     /// Whether two-page view showed a cover page (the first page on its own).
     pub cover: bool,
+    /// Whether two-page view put the earlier page of each spread on the right (#2339). `None` for
+    /// an entry written before the setting existed: it then leaves the file's own direction
+    /// (`/ViewerPreferences /Direction`) in place instead of turning it off.
+    pub rtl: Option<bool>,
 }
 
 /// As `last_session` keys files (and the web has no paths to remember).
@@ -62,6 +66,7 @@ impl PdfCraftApp {
             zoom: zoom_text(shown.fit, shown.zoom),
             display: canvas::display_token(shown.display, shown.continuous).to_string(),
             cover: shown.cover,
+            rtl: Some(shown.rtl),
         })
     }
 
@@ -100,7 +105,8 @@ impl PdfCraftApp {
                 let display = e["display"].as_str().filter(|d| canvas::parse_display_token(d).is_some())?.to_string();
                 let page = usize::try_from(e["page"].as_u64().unwrap_or(0)).unwrap_or(0);
                 let cover = e["cover"].as_bool().unwrap_or(false);
-                Some(LastView { path, page, zoom, display, cover })
+                let rtl = e["rtl"].as_bool();
+                Some(LastView { path, page, zoom, display, cover, rtl })
             })
             .collect();
     }
@@ -124,6 +130,9 @@ impl PdfCraftApp {
                 view.view.continuous = continuous;
             }
             view.view.cover = last.cover;
+            if let Some(rtl) = last.rtl {
+                view.view.rtl = rtl;
+            }
             if let Some(defaults) = ViewDefaults::default().with_zoom(&last.zoom) {
                 match defaults.fit {
                     canvas::Fit::None => {
