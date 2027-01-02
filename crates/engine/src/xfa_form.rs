@@ -272,6 +272,9 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
         // The next XFA run of a batch starts from the page count this one left.
         cx.pages = run.page_count;
         cx.xfa_relaid |= run.relaid;
+        if run.relaid && r.is_ok() {
+            cx.xfa_needs_relayout = false;
+        }
         // The next edit of a batch reads the highlight this one's scripts set.
         let on = run.highlight;
         cx.set_highlight(on);
@@ -656,4 +659,92 @@ pub(crate) fn xfa_share_bound_values(
         }
     }
     Ok(SharedWrite { warnings, skipped })
+}
+
+/// Result of syncing editable widget peers whose shared data nodes were reset via non-widget
+/// (drawn/embedded) XFA fields.
+#[derive(Default)]
+pub(crate) struct SharedResetSync {
+    pub(crate) warnings: Vec<String>,
+    pub(crate) written: Vec<WrittenField>,
+    pub(crate) skipped: std::collections::HashSet<pdfcraft_cos::ObjRef>,
+    pub(crate) changed_any: bool,
+}
+
+/// Update every editable widget bound to one of the shared `(DataPath, bind)` `nodes` from the
+/// current XFA datasets so that resetting a drawn/embedded copy immediately updates its editable
+/// peers and keeps them from writing their stale value back into datasets.
+pub(crate) fn sync_shared_widgets_from_datasets(
+    doc: &mut pdfcraft_cos::Document,
+    tpl: &pdfcraft_xfa::model::Template,
+    nodes: &std::collections::HashSet<(pdfcraft_xfa::DataPath, Option<String>)>,
+) -> Result<SharedResetSync, String> {
+    use std::collections::{HashMap, HashSet};
+    if nodes.is_empty() || !pdfcraft_xfa::has_shared_bindings(tpl) {
+        return Ok(SharedResetSync::default());
+    }
+    let node_paths: HashSet<&pdfcraft_xfa::DataPath> = nodes.iter().map(|(path, _)| path).collect();
+    let peers: Vec<pdfcraft_xfa::FieldDatum> = xfa_field_data(doc)
+        .into_iter()
+        .filter(|f| {
+            if matches!(f.data, pdfcraft_xfa::FieldData::None) {
+                return false;
+            }
+            let som = field_som(doc, f.obj, &f.name);
+            let path = pdfcraft_xfa::data_path(tpl, &som);
+            if path.is_empty() || !node_paths.contains(&path) {
+                return false;
+            }
+            pdfcraft_xfa::shared_bind(tpl, &som).is_some_and(|bind| nodes.contains(&(path, bind)))
+        })
+        .collect();
+    if peers.is_empty() {
+        return Ok(SharedResetSync::default());
+    }
+    let form_fields = pdfcraft_forms::fields(doc);
+    let on_states: HashMap<pdfcraft_cos::ObjRef, String> =
+        form_fields.iter().filter_map(|f| Some((f.obj, f.widgets.iter().find_map(|w| w.on_state.clone())?))).collect();
+    let update_of: HashMap<pdfcraft_cos::ObjRef, FieldValue> = xfa_updates_for_objects(doc, Some(tpl), &peers).into_iter().collect();
+    let changes: Vec<pdfcraft_forms::FieldChange> = peers
+        .iter()
+        .filter_map(|peer| {
+            let value = match update_of.get(&peer.obj)? {
+                FieldValue::Text(t) => vec![t.clone()],
+                FieldValue::Choice(v) => v.clone(),
+                FieldValue::Radio(v) => v.clone().into_iter().collect(),
+                FieldValue::Check(true) => vec![on_states.get(&peer.obj).cloned().unwrap_or_else(|| "1".into())],
+                FieldValue::Check(false) => Vec::new(),
+                FieldValue::Widget(_) | FieldValue::ChoiceIndices(_) => return None,
+            };
+            Some(pdfcraft_forms::FieldChange {
+                name: peer.name.clone(),
+                object: Some(peer.obj),
+                value: Some(value),
+                bound: true,
+                ..Default::default()
+            })
+        })
+        .collect();
+    let mut out = SharedResetSync::default();
+    if !changes.is_empty() {
+        let results = pdfcraft_forms::apply_script_changes_each(doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
+        for (c, res) in changes.into_iter().zip(results) {
+            match res {
+                Ok(()) => out.changed_any = true,
+                Err(pdfcraft_forms::FormError::Cos(e)) => return Err(e.to_string()),
+                Err(e) => {
+                    out.warnings.push(format!("shared copy could not take the reset value: {e}"));
+                    if let Some(obj) = c.object {
+                        out.skipped.insert(obj);
+                    }
+                }
+            }
+        }
+    }
+    for peer in peers {
+        if !out.skipped.contains(&peer.obj) {
+            out.written.push((peer.name, Some(peer.obj)));
+        }
+    }
+    Ok(out)
 }

@@ -484,6 +484,23 @@ pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
     (shown != raw).then_some(shown)
 }
 
+/// Whether a single-statement click script is a whole-form `resetData()` call (no field names
+/// and no guard around it), which maps to a native PDF `/ResetForm` action; anything else
+/// stays an XFA script so the scripting engine runs it.
+fn is_whole_form_reset(one: &str) -> bool {
+    let Some((prefix, rest)) = one.split_once("resetData") else { return false };
+    let prefix = prefix.trim();
+    let receiver_ok = prefix.is_empty() || matches!(prefix, "xfa.host." | "$host.");
+    if !receiver_ok {
+        return false;
+    }
+    let Some(args) = rest.trim_start().strip_prefix('(').and_then(|s| s.trim_end().strip_suffix(')')) else {
+        return false;
+    };
+    let args = args.trim();
+    args.is_empty() || args == "\"\"" || args == "''"
+}
+
 /// The native PDF action a button's click script amounts to (a reset, print, save or link),
 /// else the script itself to run; `None` without a click script.
 pub(super) fn button_action(scripts: &[Script]) -> Option<Action> {
@@ -496,8 +513,10 @@ pub(super) fn button_action(scripts: &[Script]) -> Option<Action> {
     if !single {
         return (!t.trim().is_empty()).then(|| Action::Script(t.clone()));
     }
-    if t.contains("resetData") {
+    if is_whole_form_reset(one) {
         Some(Action::Reset)
+    } else if one.contains("resetData") {
+        Some(Action::Script(t.clone()))
     } else if t.contains("host.print") || t.contains("execMenuItem(\"Print\")") {
         Some(Action::Print)
     } else if t.contains("SaveAs") || t.contains("execMenuItem(\"Save\")") {
@@ -521,4 +540,25 @@ pub(super) fn clean_name(name: &str) -> String {
     let s: String = name.chars().filter(|c| !c.is_control()).map(|c| if c == '.' { '_' } else { c }).collect();
     let s = s.trim().to_string();
     if s.is_empty() { "field".into() } else { s }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn click(text: &str) -> Option<Action> {
+        button_action(&[Script { activity: "click".into(), text: text.into(), formcalc: false }])
+    }
+
+    #[test]
+    fn button_action_restricts_reset_data_receiver_and_guards_shortcuts() {
+        assert_eq!(click("xfa.host.resetData()"), Some(Action::Reset));
+        assert_eq!(click("$host.resetData()"), Some(Action::Reset));
+        assert!(matches!(click("other.resetData()"), Some(Action::Script(_))));
+        assert!(matches!(click(r#"xfa.host.resetData("SaveAs");"#), Some(Action::Script(_))));
+        assert!(matches!(click(r#"xfa.host.resetData("host.print");"#), Some(Action::Script(_))));
+        assert!(matches!(click(r#"xfa.host.resetData("launchURL('https://example.test')");"#), Some(Action::Script(_))));
+        assert!(matches!(click(r#"xfa.host.resetData ("SaveAs");"#), Some(Action::Script(_))));
+        assert!(matches!(click(r#"xfa.host.resetData/**/("SaveAs");"#), Some(Action::Script(_))));
+    }
 }

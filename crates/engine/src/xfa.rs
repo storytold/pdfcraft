@@ -478,47 +478,114 @@ fn plain_som(som: &str) -> String {
     out
 }
 
-/// The names a script passed to a reset (`qty`, `page1.qty`, `xfa.form.form.page1.qty`, or a
-/// container such as `table`), indexed, so matching an object against them costs the same
-/// however many names there are.
+/// Parse one SOM step (`row[1]` -> `("row", Some("1"))`, `row` -> `("row", None)`,
+/// `row[*]` -> `("row", None)`). Unmatched brackets stay in the name so malformed selectors
+/// never match a valid field.
+fn parse_som_step(step: &str) -> (&str, Option<&str>) {
+    if let Some(open) = step.find('[')
+        && let Some(rest) = step[open + 1..].strip_suffix(']')
+        && !rest.contains('[')
+        && !rest.contains(']')
+    {
+        let idx = rest.trim();
+        let idx = (idx != "*").then_some(idx);
+        return (&step[..open], idx);
+    }
+    (step, None)
+}
+
+/// The names passed to a reset (`qty`, `page1.qty`, `xfa.form.form.page1.qty`, or a container
+/// such as `table`), indexed so matching an object against them depends on the SOM's depth
+/// rather than how many names there are.
 struct ResetTargets {
-    /// Each name's steps without indexes, joined by `.`.
-    wants: HashSet<String>,
+    /// Keyed by plain dot-joined step names (`form.row.T`). When `preserve_indexes` is false,
+    /// the vec is empty (any index matches). When `preserve_indexes` is true, each entry holds
+    /// per-step index constraints (`None` = any index, `Some("1")` = must match `[1]`).
+    wants: HashMap<String, Vec<Vec<Option<String>>>>,
+    /// Whether explicit SOM indexes in `names` must match the target SOM.
+    preserve_indexes: bool,
     /// The most steps of a name.
     longest: usize,
 }
 
 impl ResetTargets {
     fn new(names: &[String]) -> Self {
-        let mut wants = HashSet::new();
+        Self::build(names, false)
+    }
+
+    fn new_indexed(names: &[String]) -> Self {
+        Self::build(names, true)
+    }
+
+    fn build(names: &[String], preserve_indexes: bool) -> Self {
+        let mut wants: HashMap<String, Vec<Vec<Option<String>>>> = HashMap::new();
         let mut longest = 0;
         for name in names {
-            let n = plain_som(name.trim());
-            let n = n.strip_prefix("xfa.form.").or_else(|| n.strip_prefix("$form.")).unwrap_or(&n);
-            let steps: Vec<&str> = n.split('.').filter(|s| !s.is_empty()).collect();
+            let trimmed = name.trim();
+            if !preserve_indexes {
+                let plain = plain_som(trimmed);
+                let n = plain.strip_prefix("xfa.form.").or_else(|| plain.strip_prefix("$form.")).unwrap_or(&plain);
+                let steps: Vec<&str> = n.split('.').filter(|s| !s.is_empty()).collect();
+                if !steps.is_empty() {
+                    longest = longest.max(steps.len());
+                    wants.entry(steps.join(".")).or_default();
+                }
+                continue;
+            }
+            let raw_steps: Vec<(&str, Option<&str>)> = trimmed.split('.').filter(|s| !s.is_empty()).map(parse_som_step).collect();
+            let steps = if raw_steps.len() >= 2 && raw_steps[0].0 == "xfa" && raw_steps[1].0 == "form" {
+                &raw_steps[2..]
+            } else if !raw_steps.is_empty() && raw_steps[0].0 == "$form" {
+                &raw_steps[1..]
+            } else {
+                &raw_steps[..]
+            };
             if !steps.is_empty() {
                 longest = longest.max(steps.len());
-                wants.insert(steps.join("."));
+                let key = steps.iter().map(|(s, _)| *s).collect::<Vec<_>>().join(".");
+                let pattern: Vec<Option<String>> = steps.iter().map(|(_, idx)| idx.map(str::to_owned)).collect();
+                let entry = wants.entry(key).or_default();
+                if !entry.contains(&pattern) {
+                    entry.push(pattern);
+                }
             }
         }
-        ResetTargets { wants, longest }
+        ResetTargets { wants, preserve_indexes, longest }
     }
 
     /// Does a name name this SOM or one of its ancestors: is it a run of the SOM's steps? The
     /// runs are looked up, at most [`Self::longest`] steps each, so the work depends on the
     /// SOM's depth and not on how many names there are.
     fn matches(&self, som: &str) -> bool {
-        let plain = plain_som(som);
-        let have: Vec<&str> = plain.split('.').filter(|s| !s.is_empty()).collect();
+        self.matches_impl(som, self.preserve_indexes)
+    }
+
+    /// Like [`Self::matches`], ignoring explicit SOM indexes (used as a pre-filter for
+    /// template-level embedded fields before matching each concrete data path).
+    fn matches_plain(&self, som: &str) -> bool {
+        self.matches_impl(som, false)
+    }
+
+    fn matches_impl(&self, som: &str, check_indexes: bool) -> bool {
+        if self.longest == 0 {
+            return false;
+        }
+        let have: Vec<(&str, Option<&str>)> = som.split('.').filter(|s| !s.is_empty()).map(parse_som_step).collect();
         for start in 0..have.len() {
             let mut run = String::new();
-            for (k, step) in have.iter().skip(start).take(self.longest).enumerate() {
+            for (k, (step, _)) in have.iter().skip(start).take(self.longest).enumerate() {
                 if k > 0 {
                     run.push('.');
                 }
                 run.push_str(step);
-                if self.wants.contains(&run) {
-                    return true;
+                if let Some(patterns) = self.wants.get(&run) {
+                    if !check_indexes {
+                        return true;
+                    }
+                    let slice = &have[start..=start + k];
+                    if patterns.iter().any(|pat| pat.iter().zip(slice).all(|(want, (_, got))| want.is_none() || want.as_deref() == *got)) {
+                        return true;
+                    }
                 }
             }
         }
@@ -921,7 +988,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // Set before the layout: one that fails part way may already have replaced fields.
         self.run.relaid = true;
         self.embedded_changed = false;
-        let report = pdfcraft_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
+        let report = rerender_keeping_annots(self.doc, self.tpl)?;
         if report.pages != self.run.page_count {
             // Later scripts read the new page count (`xfa.layout.pageCount()`) from a new session.
             self.run.page_count = report.pages;
@@ -945,23 +1012,10 @@ impl<'a, 'b> Runner<'a, 'b> {
         let wanted = |som: &str| targets.as_ref().is_none_or(|t| t.matches(som));
         let listed: Option<Vec<String>> = targets.as_ref().map(|_| by_som.iter().filter(|(som, _)| wanted(som)).map(|(_, f)| f.clone()).collect());
         // Fields and exclusion groups of the live form with no widget yet (a row an opening
-        // script added, before the form is laid out again): their data goes back to the
-        // template's default too, or the value would stay and be laid out and saved.
-        let unshown: Vec<String> = {
-            let live = self.live();
-            let mut out = Vec::new();
-            let mut stack: Vec<&pdfcraft_xfa::FormNode> = vec![&live.root];
-            while let Some(n) = stack.pop() {
-                if matches!(n.kind, Some(pdfcraft_xfa::NodeKind::Field | pdfcraft_xfa::NodeKind::ExclGroup))
-                    && !by_som.contains_key(&n.som)
-                    && wanted(&n.som)
-                {
-                    out.push(n.som.clone());
-                }
-                stack.extend(n.children.iter());
-            }
-            out
-        };
+        // script added, before the form is laid out again, or a drawn field with no widget):
+        // their data goes back to the template's default too, or the value would stay and be
+        // laid out and saved.
+        let unshown = unshown_fields(self.live(), &by_som, targets.as_ref());
         for som in unshown {
             // A floating field rich text embeds goes back to its default with every row that
             // holds it (below).
@@ -1378,6 +1432,260 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
     }
 }
 
+/// SOM paths of fields and exclusion groups in `live` that have no widget in `by_som` and
+/// match `targets` (`None`: every object).
+fn unshown_fields(live: &LiveForm, by_som: &HashMap<String, String>, targets: Option<&ResetTargets>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&FormNode> = vec![&live.root];
+    while let Some(n) = stack.pop() {
+        if matches!(n.kind, Some(NodeKind::Field | NodeKind::ExclGroup)) && !by_som.contains_key(&n.som) && targets.is_none_or(|t| t.matches(&n.som))
+        {
+            out.push(n.som.clone());
+        }
+        stack.extend(n.children.iter());
+    }
+    out
+}
+
+/// Widget `(name, obj)` pairs in `doc` whose XFA SOM path matches `names` (including descendants
+/// of an ancestor target such as `form`), respecting explicit SOM indexes.
+pub(crate) fn matching_widget_objects(doc: &pdfcraft_cos::Document, names: &[String]) -> Vec<(String, pdfcraft_cos::ObjRef)> {
+    let targets = ResetTargets::new_indexed(names);
+    pdfcraft_xfa::field_objects_by_som(doc).into_iter().filter(|(som, _)| targets.matches(som)).map(|(_, pair)| pair).collect()
+}
+
+/// Returns the first name in `names` that matches neither any unshown field or exclusion group
+/// in the live form nor any embedded field in `tpl`, respecting explicit SOM indexes.
+pub(crate) fn missing_unshown_field(doc: &pdfcraft_cos::Document, tpl: &Template, names: &[String]) -> Option<String> {
+    let by_som = pdfcraft_xfa::fields_by_som(doc);
+    let data = pdfcraft_xfa::data_of(doc);
+    let ov = pdfcraft_xfa::overrides(doc);
+    let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
+    let live = pdfcraft_xfa::form_tree_paged(tpl, data.as_ref(), &ov, &uses);
+    let unshown = unshown_fields(&live, &by_som, None);
+    let embedded: Vec<String> = pdfcraft_xfa::embedded_fields(tpl).into_iter().map(|(som, _)| som).filter(|som| !by_som.contains_key(som)).collect();
+    names
+        .iter()
+        .find(|name| {
+            let target = ResetTargets::new_indexed(std::slice::from_ref(*name));
+            !unshown.iter().any(|som| target.matches(som)) && !embedded.iter().any(|som| target.matches(som))
+        })
+        .cloned()
+}
+
+/// Outcome of [`reset_unshown`].
+#[derive(Default)]
+pub(crate) struct ResetUnshown {
+    pub(crate) needs_relayout: bool,
+    pub(crate) written: Vec<crate::xfa_form::WrittenField>,
+    pub(crate) skipped: std::collections::HashSet<pdfcraft_cos::ObjRef>,
+}
+
+/// Reset a laid-out XFA form's non-widget fields (drawn non-interactive fields, barcodes,
+/// hidden fields, exclusion groups and embedded floating fields) to their template defaults
+/// in the XFA datasets, matching `names` (`None`: the whole form; `Some(&[])`: none).
+/// Also syncs any editable widget copies sharing a `match="global"` data node with a reset
+/// non-widget field so they reflect the default immediately and do not overwrite datasets back,
+/// unless an editable copy of that node was itself targeted by the same reset (`targeted_widgets`:
+/// `None` for a whole-form reset, `Some(names)` for the widget names targeted by a named reset).
+pub(crate) fn reset_unshown(
+    doc: &mut pdfcraft_cos::Document,
+    cached: Option<&Template>,
+    names: Option<&[String]>,
+    targeted_widgets: Option<&std::collections::HashSet<String>>,
+    datasets: &mut Option<pdfcraft_cos::ObjRef>,
+    warnings: &mut Vec<String>,
+    errors: &mut Vec<String>,
+) -> Result<ResetUnshown, String> {
+    if pdfcraft_xfa::existing_layout(doc).is_none() || names.is_some_and(<[String]>::is_empty) {
+        return Ok(ResetUnshown::default());
+    }
+    let tpl = match cached {
+        Some(tpl) => std::borrow::Cow::Borrowed(tpl),
+        None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(doc).map_err(|e| e.to_string())?),
+    };
+    let by_som = pdfcraft_xfa::fields_by_som(doc);
+    let data = pdfcraft_xfa::data_of(doc);
+    let ov = pdfcraft_xfa::overrides(doc);
+    let uses = pdfcraft_xfa::page_area_uses(doc, &tpl);
+    let live = pdfcraft_xfa::form_tree_paged(&tpl, data.as_ref(), &ov, &uses);
+    let targets = names.map(ResetTargets::new_indexed);
+    let has_shared = pdfcraft_xfa::has_shared_bindings(&tpl);
+    let targeted_widget_shared_nodes: std::collections::HashSet<(pdfcraft_xfa::DataPath, Option<String>)> = if has_shared {
+        by_som
+            .iter()
+            .filter(|(_, widget_name)| targeted_widgets.is_none_or(|w| w.contains(*widget_name)))
+            .filter_map(|(som, _)| {
+                let path = pdfcraft_xfa::data_path(&tpl, som);
+                if path.is_empty() {
+                    return None;
+                }
+                Some((path, pdfcraft_xfa::shared_bind(&tpl, som)?))
+            })
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+    let mut ops = Vec::new();
+    let mut shared_nodes: std::collections::HashSet<(pdfcraft_xfa::DataPath, Option<String>)> = std::collections::HashSet::new();
+    let mut needs_relayout = false;
+
+    for som in unshown_fields(&live, &by_som, targets.as_ref()) {
+        if pdfcraft_xfa::field_is_embedded(&tpl, &som) {
+            continue;
+        }
+        let Some(text) = pdfcraft_xfa::reset_default(&tpl, &som) else { continue };
+        let path = pdfcraft_xfa::data_path(&tpl, &som);
+        let shared = has_shared.then(|| pdfcraft_xfa::shared_bind(&tpl, &som)).flatten();
+        if let Some(bind) = &shared
+            && targeted_widget_shared_nodes.contains(&(path.clone(), bind.clone()))
+        {
+            needs_relayout |= pdfcraft_xfa::path_is_embedded(&tpl, &path) || pdfcraft_xfa::path_is_drawn(&tpl, &path);
+            continue;
+        }
+        let differs = data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text;
+        if differs {
+            needs_relayout |= pdfcraft_xfa::path_is_embedded(&tpl, &path) || pdfcraft_xfa::path_is_drawn(&tpl, &path);
+        }
+        if differs || shared.is_some() {
+            ops.push(pdfcraft_xfa::DataOp::Value { path: path.clone(), text });
+        }
+        if let Some(bind) = shared
+            && !path.is_empty()
+        {
+            shared_nodes.insert((path, bind));
+        }
+    }
+
+    for (som, default) in pdfcraft_xfa::embedded_fields(&tpl) {
+        if by_som.contains_key(&som) || !targets.as_ref().is_none_or(|t| t.matches_plain(&som)) {
+            continue;
+        }
+        let shared = has_shared.then(|| pdfcraft_xfa::shared_bind(&tpl, &som)).flatten();
+        let step_names: Vec<String> = pdfcraft_xfa::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
+        let paths = data.as_ref().map(|d| d.paths_named(&step_names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+        for path in paths {
+            if let Some(t) = targets.as_ref() {
+                let path_som = path.iter().map(|(n, i)| format!("{n}[{i}]")).collect::<Vec<_>>().join(".");
+                let all_zero = path.iter().all(|(_, i)| *i == 0);
+                if !(t.matches(&path_som) || (all_zero && t.matches(&som))) {
+                    continue;
+                }
+            }
+            if let Some(bind) = &shared
+                && targeted_widget_shared_nodes.contains(&(path.clone(), bind.clone()))
+            {
+                needs_relayout = true;
+                continue;
+            }
+            let differs = data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default;
+            if differs {
+                needs_relayout = true;
+            }
+            if differs || shared.is_some() {
+                ops.push(pdfcraft_xfa::DataOp::Value { path: path.clone(), text: default.clone() });
+            }
+            if let Some(bind) = &shared
+                && !path.is_empty()
+            {
+                shared_nodes.insert((path, bind.clone()));
+            }
+        }
+    }
+
+    if !ops.is_empty() {
+        let r = pdfcraft_xfa::write_data_ops(doc, &ops, *datasets).map_err(|e| e.to_string())?;
+        if r.stream.is_some() {
+            *datasets = r.stream;
+            warnings.extend(r.warnings);
+        } else if !r.warnings.is_empty() {
+            errors.extend(r.warnings);
+            return Ok(ResetUnshown::default());
+        }
+    }
+
+    let synced = crate::xfa_form::sync_shared_widgets_from_datasets(doc, &tpl, &shared_nodes)?;
+    errors.extend(synced.warnings);
+    if synced.changed_any {
+        needs_relayout |= shared_nodes.iter().any(|(path, _)| pdfcraft_xfa::path_is_embedded(&tpl, path) || pdfcraft_xfa::path_is_drawn(&tpl, path));
+    }
+    Ok(ResetUnshown { needs_relayout, written: synced.written, skipped: synced.skipped })
+}
+
+/// Non-widget, non-link annotations on each page, indexed by 0-based page position.
+fn non_widget_annots(doc: &pdfcraft_cos::Document) -> Vec<(usize, pdfcraft_cos::ObjRef)> {
+    let mut out = Vec::new();
+    for (page_index, page) in pdfcraft_model::pages(doc).into_iter().enumerate() {
+        let Some(annots) = page.dict.get(b"Annots").map(|a| doc.resolve(a)) else { continue };
+        for a in annots.as_array().map(Vec::as_slice).unwrap_or_default() {
+            let pdfcraft_cos::Object::Ref(r) = a else { continue };
+            let subtype = doc.get(*r).as_dict().and_then(|d| d.name(b"Subtype").map(<[u8]>::to_vec));
+            if !matches!(subtype.as_deref(), Some(b"Widget" | b"Link")) {
+                out.push((page_index, *r));
+            }
+        }
+    }
+    out
+}
+
+/// Lay out a laid-out XFA form again from its current data, preserving non-widget page
+/// annotations where their page still exists.
+fn rerender_keeping_annots(doc: &mut pdfcraft_cos::Document, tpl: &Template) -> Result<pdfcraft_xfa::Report, String> {
+    let kept_annots = non_widget_annots(doc);
+    let mut report = pdfcraft_xfa::rerender(doc, tpl).map_err(|e| e.to_string())?;
+    if !kept_annots.is_empty() {
+        let pages = pdfcraft_model::pages(doc);
+        let mut by_page: std::collections::HashMap<usize, Vec<pdfcraft_cos::ObjRef>> = std::collections::HashMap::new();
+        let mut dropped = 0usize;
+        for (page_index, annot_ref) in kept_annots {
+            if page_index < pages.len() {
+                by_page.entry(page_index).or_default().push(annot_ref);
+            } else {
+                dropped += 1;
+            }
+        }
+        for (page_index, refs) in by_page {
+            let page_ref = pages[page_index].obj;
+            let Some(mut page_dict) = doc.get(page_ref).as_dict().cloned() else { continue };
+            let mut annots = page_dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+            let mut changed = false;
+            for annot_ref in refs {
+                if !annots.iter().any(|o| o.as_ref() == Some(annot_ref)) {
+                    annots.push(pdfcraft_cos::Object::Ref(annot_ref));
+                    changed = true;
+                }
+                if let Some(mut ad) = doc.get(annot_ref).as_dict().cloned()
+                    && ad.contains(b"P")
+                    && ad.get(b"P").and_then(pdfcraft_cos::Object::as_ref) != Some(page_ref)
+                {
+                    ad.set(b"P".to_vec(), pdfcraft_cos::Object::Ref(page_ref));
+                    doc.set(annot_ref, pdfcraft_cos::Object::Dict(ad));
+                }
+            }
+            if changed {
+                page_dict.set(b"Annots".to_vec(), pdfcraft_cos::Object::Array(annots));
+                doc.set(page_ref, pdfcraft_cos::Object::Dict(page_dict));
+            }
+        }
+        if dropped > 0 {
+            report.warnings.push(format!("{dropped} comment(s) on removed page(s) were not kept after laying out the form again"));
+        }
+    }
+    Ok(report)
+}
+
+/// Lay out a laid-out XFA form again from its current data, preserving non-widget page
+/// annotations where their page still exists, and redraw its widget appearances.
+pub(crate) fn relayout(doc: &mut pdfcraft_cos::Document, cached: Option<&Template>) -> Result<Vec<String>, String> {
+    let template = match cached {
+        Some(tpl) => std::borrow::Cow::Borrowed(tpl),
+        None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(doc).map_err(|e| e.to_string())?),
+    };
+    let report = rerender_keeping_annots(doc, &template)?;
+    crate::xfa_redraw(doc)?;
+    Ok(report.warnings)
+}
+
 /// Reflow a laid-out XFA form when an edited multiline field can grow, or an edited text field,
 /// choice list, check box or radio group is embedded in rich text (a floating field, whose value
 /// that text shows) or shares its data with a field drawn as text. The datasets must
@@ -1424,7 +1732,7 @@ pub(crate) fn relayout_changed_text(
     if !reflow {
         return Ok(None);
     }
-    let report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
+    let report = rerender_keeping_annots(doc, &template)?;
     crate::xfa_redraw(doc)?;
     Ok(Some(report.warnings))
 }
@@ -1902,6 +2210,23 @@ mod tests {
             split_instance(&Template::default(), "form[0].table[0].row[2]").map(|(p, ps, n, i)| (p.len(), ps, n, i)),
             Some((2, "form[0].table[0]".into(), "row".into(), 2))
         );
+    }
+
+    #[test]
+    fn indexed_reset_targets_respect_explicit_som_indexes() {
+        let som_matches = |som: &str, name: &str| ResetTargets::new_indexed(&[name.to_string()]).matches(som);
+        assert!(som_matches("form[0].row[1].T[0]", "form[0].row[1].T[0]"));
+        assert!(!som_matches("form[0].row[0].T[0]", "form[0].row[1].T[0]"));
+        assert!(som_matches("form[0].row[1].T[0]", "form.row[1].T"));
+        assert!(!som_matches("form[0].row[0].T[0]", "form.row[7].T"));
+        assert!(!som_matches("form[0].row[1].T[0]", "form.row[7].T"));
+        assert!(som_matches("form[0].row[0].T[0]", "form"));
+        assert!(som_matches("form[0].row[1].T[0]", "row.T"));
+        assert!(som_matches("form[0].row[1].T[0]", "row[*].T"));
+        assert!(som_matches("form[0].row[1].T[0]", "xfa.form.form[0].row[1].T[0]"));
+        assert!(som_matches("form[0].row[1].T[0]", "$form.form[0].row[1]"));
+        assert!(!som_matches("form[0].row[0].T[0]", "form.row[bad].T"));
+        assert!(!som_matches("form[0].row[0].T[0]", "form.row[1.T"));
     }
 
     /// The scripts' snapshot shares the template's property trees: the next script's, and the

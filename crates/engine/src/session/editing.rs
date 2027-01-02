@@ -222,11 +222,12 @@ fn sync_script_history(doc: &Document, previous: &pdfcraft_cos::Document, restor
     }
 }
 
-/// Whether `edit`, or an edit it batches, imports a data file.
-fn imports_data(edit: &Edit) -> bool {
+/// Whether `edit`, or an edit it batches, imports a data file or resets the form (either of
+/// which can lay an XFA form out again and replace its pages' annotations).
+fn checks_comments(edit: &Edit) -> bool {
     match edit {
-        Edit::ImportData { .. } => true,
-        Edit::Batch { edits, .. } => edits.iter().any(imports_data),
+        Edit::ImportData { .. } | Edit::ResetForm { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(checks_comments),
         _ => false,
     }
 }
@@ -341,7 +342,7 @@ impl Session {
         // an import of data can take a comment with it, in the edit itself or in the layout that
         // follows it. Without the permission to comment (or change the document), the comments
         // are taken now and checked once the last layout is done, before the edit is kept.
-        let comments_before = if imports_data(&edit) { comments_without_permission(cx.permissions.as_ref(), &editor.cos) } else { None };
+        let comments_before = if checks_comments(&edit) { comments_without_permission(cx.permissions.as_ref(), &editor.cos) } else { None };
         let next = editor.cos.clone();
         if !js_off && uses_scripts(&edit) {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
@@ -439,7 +440,13 @@ impl Session {
         /// field given a value, typed or set by a script change, in the order the edit applies
         /// them, for sharing among copies, each with the field object a script change named (a
         /// form with duplicate field names); kept apart so script changes run no extra scripts.
-        fn collect(e: &Edit, changed: &mut Vec<String>, written: &mut Vec<crate::xfa_form::WrittenField>, reset: &mut bool) {
+        fn collect(
+            e: &Edit,
+            changed: &mut Vec<String>,
+            written: &mut Vec<crate::xfa_form::WrittenField>,
+            reset: &mut bool,
+            reset_written: &mut std::collections::VecDeque<Vec<crate::xfa_form::WrittenField>>,
+        ) {
             match e {
                 Edit::SetFieldValue { name, .. } => {
                     changed.push(name.clone());
@@ -449,22 +456,29 @@ impl Session {
                     written.extend(changes.iter().filter(|c| c.value.is_some()).map(|c| (c.name.clone(), c.object)));
                 }
                 // A reset gives its fields their defaults, in batch order: a named one shares the
-                // default it gave; a whole-form one undoes every value the batch gave before it.
+                // default it gave (using the widget targets resolved by `reset_form`); a
+                // whole-form one undoes every value the batch gave before it.
                 Edit::ResetForm { names } => {
                     *reset = true;
                     match names {
-                        Some(names) => written.extend(names.iter().map(|n| (n.clone(), None))),
+                        Some(names) => {
+                            if let Some(resolved) = reset_written.pop_front() {
+                                written.extend(resolved);
+                            } else {
+                                written.extend(names.iter().map(|n| (n.clone(), None)));
+                            }
+                        }
                         None => written.clear(),
                     }
                 }
-                Edit::Batch { edits, .. } => edits.iter().for_each(|e| collect(e, changed, written, reset)),
+                Edit::Batch { edits, .. } => edits.iter().for_each(|e| collect(e, changed, written, reset, reset_written)),
                 _ => {}
             }
         }
         let mut changed: Vec<String> = Vec::new();
         let mut written: Vec<crate::xfa_form::WrittenField> = Vec::new();
         let mut reset = false;
-        collect(&edit, &mut changed, &mut written, &mut reset);
+        collect(&edit, &mut changed, &mut written, &mut reset, &mut cx.xfa_reset_written);
         // Copies of a field that share one data node (`match="global"`) take the value the edit
         // gave one of them, before every field's value is written into the data (where an
         // unchanged copy would put the old value back) and before scripts read it. Scripts on or
@@ -477,6 +491,7 @@ impl Session {
             None
         };
         let mut xfa_skipped = share_bound_values(&mut next, shared_tpl.as_deref().filter(|_| is_xfa), &written, &mut cx)?;
+        xfa_skipped.extend(cx.xfa_reset_skipped.drain());
         let sync_skip = |cos: &pdfcraft_cos::Document, skipped: &std::collections::HashSet<pdfcraft_cos::ObjRef>| {
             let mut all = skipped.clone();
             if let Some(tpl) = shared_tpl.as_deref() {
@@ -520,6 +535,9 @@ impl Session {
                 // import before sharing) must not clear exclusions recorded after it.
                 if run.relaid {
                     xfa_skipped.clear();
+                    if ran.is_ok() {
+                        cx.xfa_needs_relayout = false;
+                    }
                 }
                 // The next edit of a batch reads the highlight this one's scripts set.
                 // The next XFA run of a batch starts from the page count this one left.
@@ -539,29 +557,12 @@ impl Session {
             scope = Scope::Full;
         }
         // XFA forms keep their values in the datasets packet too, for Adobe's viewers.
-        let mut xfa_notes = Vec::new();
-        if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
+        let xfa_notes = if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
             let skip = sync_skip(&next, &xfa_skipped);
-            let (tpl, datasets) = (shared_tpl.as_deref().or(cx.xfa.as_deref()), &mut cx.xfa_datasets);
-            xfa_notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, tpl, datasets, &skip))
-                .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
-                .map_err(EditError::Write)
-                .inspect_err(|_| discard_edit_callbacks(&cx))?;
-            // Rebuilding from stale data would discard accepted widget values.
-            if xfa_notes.is_empty() {
-                let reflow = guard(|| xfa::relayout_changed_text(&mut next, tpl, &doc.form))
-                    .unwrap_or_else(|m| Err(format!("laying out the XFA text failed unexpectedly ({m})")))
-                    .map_err(EditError::Write)
-                    .inspect_err(|_| discard_edit_callbacks(&cx))?;
-                if let Some(warnings) = reflow {
-                    xfa_notes.extend(warnings);
-                    // Layout replaces pages and widgets, even if the page count is unchanged.
-                    // Undo/redo must rebuild these too instead of refreshing only field values.
-                    scope = Scope::Full;
-                    rerun_layout_ready(&mut next, &mut cx);
-                }
-            }
-        }
+            sync_and_reflow_xfa(&mut next, shared_tpl.as_deref(), &mut cx, &skip, &doc.form, &mut scope)?
+        } else {
+            Vec::new()
+        };
         keep_comments(comments_before, &next).inspect_err(|_| discard_edit_callbacks(&cx))?;
         // Signed documents are only ever saved incrementally: an edit that needs a full rewrite
         // (applying redactions, changing security, sanitizing) would invalidate the signatures.
@@ -1076,6 +1077,44 @@ fn reindex_annots_3d(list: &mut [pdfcraft_render::Annot3d], cos: &pdfcraft_cos::
         a.index = n.index;
     }
     true
+}
+
+/// Synchronise XFA datasets and re-lay out the form if needed (either because an edit marked
+/// `xfa_needs_relayout` or because a text field grew).
+fn sync_and_reflow_xfa(
+    next: &mut pdfcraft_cos::Document,
+    shared_tpl: Option<&pdfcraft_xfa::model::Template>,
+    cx: &mut EditCtx,
+    skip: &std::collections::HashSet<pdfcraft_cos::ObjRef>,
+    form_before: &[pdfcraft_forms::Field],
+    scope: &mut Scope,
+) -> Result<Vec<String>, EditError> {
+    let cx_tpl = cx.xfa.clone();
+    let tpl = shared_tpl.or(cx_tpl.as_deref());
+    let mut xfa_notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(next, tpl, &mut cx.xfa_datasets, skip))
+        .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
+        .map_err(EditError::Write)
+        .inspect_err(|_| discard_edit_callbacks(cx))?;
+    // Rebuilding from stale data would discard accepted widget values.
+    if xfa_notes.is_empty() {
+        let reflow = if cx.xfa_needs_relayout {
+            guard(|| xfa::relayout(next, tpl).map(Some))
+        } else {
+            guard(|| xfa::relayout_changed_text(next, tpl, form_before))
+        }
+        .unwrap_or_else(|m| Err(format!("laying out the XFA text failed unexpectedly ({m})")))
+        .map_err(EditError::Write)
+        .inspect_err(|_| discard_edit_callbacks(cx))?;
+        if let Some(warnings) = reflow {
+            cx.xfa_needs_relayout = false;
+            xfa_notes.extend(warnings);
+            // Layout replaces pages and widgets, even if the page count is unchanged.
+            // Undo/redo must rebuild these too instead of refreshing only field values.
+            *scope = Scope::Full;
+            rerun_layout_ready(next, cx);
+        }
+    }
+    Ok(xfa_notes)
 }
 
 /// After a new layout: the form's `layout:ready` scripts run again, reading its page count, as
