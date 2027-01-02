@@ -48,6 +48,9 @@ icu_properties = "2.3"
 unicode-segmentation = "1.13"
 # Words of Thai, Lao, Khmer and Burmese; the same version and features as in pdfcraft-edit.
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
+# TIFF CCITT Group 4 page export (#8099): encode_g4 and the IFD writer.
+pdfcraft-filters = { workspace = true }
+craft-tiff = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Already in the graph through lopdf; used only for the local UTC offset ("today"). The workspace
@@ -66,7 +69,4 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 [dev-dependencies]
 # Synthetic printer profiles for the app-managed print colour tests.
 craft-cms = { workspace = true }
-craft-tiff = { workspace = true }
 pdfcraft-testkit = { workspace = true }
-# JBIG2 fixtures (`encode_jbig2_generic`).
-pdfcraft-filters = { workspace = true }
