@@ -2800,6 +2800,18 @@ fn a_separator_is_not_dropped_for_a_gap_that_ink_covers() {
     assert!(text.contains("hello world"), "{text:?}");
 }
 
+/// #5641: the text of a glyph is read once, not for every glyph it crosses. A replacement text can be very long.
+#[test]
+fn a_long_symbol_text_over_many_glyphs_is_laid_out_quickly() {
+    const GLYPHS: u16 = 20_000;
+    let mut v: Vec<TextGlyph> = (0..GLYPHS).map(|k| sized("a", 6.0 * f32::from(k), 0.0, 6.0, 10.0)).collect();
+    v.push(sized(&".".repeat(usize::from(GLYPHS)), 1.0, 0.0, 6.0 * f32::from(GLYPHS), 10.0));
+    v.push(sized("x", 6.0 * f32::from(GLYPHS), 0.0, 6.0, 10.0));
+    let started = std::time::Instant::now();
+    assert!(layout(v).plain_text().contains("aaaa"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(3), "took {:?}", started.elapsed());
+}
+
 /// A raised or lowered reference beside or over punctuation, a letter's edge or a space stays by its word (#5641 must
 /// not take it for a value drawn over a leader).
 #[test]
