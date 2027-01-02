@@ -6291,6 +6291,29 @@ fn transforming_page_images_through_tools() {
 }
 
 #[test]
+fn enhance_camera_image_keeps_the_displayed_size_on_a_user_unit_page() {
+    let dir = workdir("camera-user-unit");
+    let art = "q 100 0 0 75 0 0 cm /Photo Do Q";
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 75] /UserUnit 2 /Contents 4 0 R /Resources << /XObject << /Photo 5 0 R >> >> >>",
+        &format!("<< /Length {} >>\nstream\n{art}\nendstream", art.len()),
+        "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 4 >>\nstream\nABCD\nendstream",
+    ]);
+    std::fs::write(dir.join("photo.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "photo.pdf" }))["doc"].as_u64().unwrap();
+    let size = |a: &mut Automation| {
+        let (w, h, _) = a.render_pixels(doc, 1, 1.0).unwrap();
+        (w, h)
+    };
+    assert_eq!(size(&mut a), (200, 150));
+    ok(&mut a, "page_enhance_camera", json!({ "doc": doc, "page": 1, "corners": [0, 0, 200, 0, 200, 150, 0, 150] }));
+    assert_eq!(size(&mut a), (200, 150));
+}
+
+#[test]
 fn enhance_camera_image_through_tools() {
     let dir = workdir("enhance-camera");
     let mut a = auto(&dir);
@@ -7162,6 +7185,81 @@ fn an_inserted_field_keeps_its_font_when_filled() {
         assert_eq!(appearance_fonts(saved, "destination"), ["Helvetica"], "{source}");
         ok(&mut a, "doc_close", json!({ "doc": doc }));
     }
+}
+
+#[test]
+fn page_replace_restores_the_displayed_size_group_and_thumbnail_on_undo() {
+    let dir = workdir("replace-page-unit");
+    let old = "/UserUnit 1 /Group << /S /Transparency /CS /DeviceGray >> /Thumb 4 0 R";
+    for (name, settings) in [("old.pdf", old), ("source.pdf", "/UserUnit 2"), ("thumb.pdf", "/UserUnit 2 /Thumb 4 0 R")] {
+        let pdf = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] {settings} /Resources <<>> >>"),
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nX\nendstream",
+        ]);
+        std::fs::write(dir.join(name), pdf).unwrap();
+    }
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "old.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "page_replace", json!({ "doc": doc, "pages": [1], "path": "source.pdf" }));
+    let save = |a: &mut Automation, name: &str| {
+        ok(a, "doc_save", json!({ "doc": doc, "path": name }));
+        let saved = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+        let page = &pdfcraft_model::pages(&saved)[0].dict;
+        let mut reopened = auto(&dir);
+        let id = ok(&mut reopened, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap();
+        let (w, h, _) = reopened.render_pixels(id, 1, 1.0).unwrap();
+        (w, h, page.contains(b"Group"), page.contains(b"Thumb"))
+    };
+    let replaced = save(&mut a, "replaced.pdf");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert_eq!(save(&mut a, "undone.pdf"), (200, 150, true, true));
+    ok(&mut a, "page_replace", json!({ "doc": doc, "pages": [1], "path": "thumb.pdf" }));
+    let with_thumb = save(&mut a, "with-thumb.pdf");
+    assert_eq!([replaced, with_thumb], [(400, 300, false, false); 2]);
+}
+
+#[test]
+fn page_replace_takes_the_viewport_but_keeps_existing_measurements() {
+    let dir = workdir("replace-page-scale");
+    // Both pages use the same indirect viewport and measure. The two files reuse
+    // the object numbers, so a reference copied without remapping reads as cm.
+    for unit in ["cm", "m", "none"] {
+        let vp = if unit == "none" { "" } else { "/VP 5 0 R" };
+        let pdf = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources <<>> >>",
+            &format!("<< /Type /Page /Parent 2 0 R {vp} >>"),
+            "<< /Type /Page /Parent 2 0 R /VP 5 0 R >>",
+            "[<< /Type /Viewport /BBox [0 0 200 200] /Measure 6 0 R >>]",
+            &format!(
+                "<< /Type /Measure /Subtype /RL /R (1 pt = 1 {unit}) /X [<< /U ({unit}) /C 1 >>] /D [<< /U ({unit}) /C 1 >>] /A [<< /U ({unit}^2) /C 1 >>] >>"
+            ),
+        ]);
+        std::fs::write(dir.join(format!("{unit}.pdf")), pdf).unwrap();
+    }
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"cm.pdf"}))["doc"].as_u64().unwrap();
+    let scale = |a: &mut Automation, page: usize| ok(a, "measure_scale", json!({"doc":doc,"page":page,"at":[20,20]}))["scale"]["unit"].clone();
+    let comment = |a: &mut Automation| ok(a, "measure_list", json!({"doc":doc}))["measurements"][0].clone();
+    ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[20,20],[30,20]]}));
+    let before = comment(&mut a);
+    assert_eq!(before["reading"]["unit"], "cm");
+    assert_eq!(before["reading"]["value"], 10.0);
+    ok(&mut a, "page_replace", json!({"doc":doc,"pages":[1],"path":"m.pdf","from_pages":[1]}));
+    let unit = scale(&mut a, 1);
+    assert_eq!(scale(&mut a, 2), "cm");
+    assert_eq!(comment(&mut a), before);
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(scale(&mut a, 1), "cm");
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    let redone = scale(&mut a, 1);
+    ok(&mut a, "page_replace", json!({"doc":doc,"pages":[1],"path":"none.pdf","from_pages":[1]}));
+    // A page without a viewport uses the default true-size reading in inches.
+    assert_eq!([unit, redone, scale(&mut a, 1)], ["m", "m", "in"]);
+    assert_eq!(scale(&mut a, 2), "cm");
+    assert_eq!(comment(&mut a), before);
 }
 
 #[test]

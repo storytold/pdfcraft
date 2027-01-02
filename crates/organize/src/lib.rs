@@ -688,9 +688,10 @@ pub fn duplicate_pages(doc: &mut Document, indices: &[usize], at: Option<usize>)
 }
 
 /// Replace Pages: the content of `targets` (in order) is replaced by that of `src_pages` of
-/// `src`. As in Acrobat, only what the page shows changes (contents, resources and page boxes);
-/// the original pages' links, comments, form widgets and the bookmarks pointing at them stay, and
-/// no field, value or script of `src`'s form joins the document's.
+/// `src`. Take the contents, resources, page boxes, rotation, user unit, transparency group
+/// and measuring viewports from the replacement. Discard the old thumbnail. The original
+/// links, comments, form widgets and bookmarks stay, and no field, value or script of
+/// `src`'s form joins the document's.
 pub fn replace_pages(doc: &mut Document, targets: &[usize], src: &Document, src_pages: &[usize]) -> Result<(), OrganizeError> {
     let n = page_count(doc)?;
     check(targets, n)?;
@@ -699,7 +700,9 @@ pub fn replace_pages(doc: &mut Document, targets: &[usize], src: &Document, src_
     }
     let imported = import::import_pages_for_content(doc, src, src_pages, n)?;
     let all = walk(doc)?;
-    const SHOWN: [&[u8]; 8] = [b"Contents", b"Resources", b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox", b"Rotate"];
+    // Import skips /Thumb, so including it here always clears the old page's thumbnail.
+    const SHOWN: [&[u8]; 12] =
+        [b"Contents", b"Resources", b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox", b"Rotate", b"UserUnit", b"Group", b"VP", b"Thumb"];
     for (t, new) in targets.iter().zip(&imported) {
         // The imported page with its inherited attributes resolved.
         let (_, inherited) = all.iter().find(|(r, _)| r == new).cloned().unwrap_or((*new, Dict::new()));
