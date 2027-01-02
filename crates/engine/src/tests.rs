@@ -2074,6 +2074,19 @@ fn print_readiness_of_a_document_without_an_editor_is_not_a_clean_report() {
     assert!(err.contains("fonts and PDF/A-2b were not checked") && err.contains("syntax error at byte 9"), "{err}");
 }
 
+/// A document whose objects could not be read was not checked for print presets, so the read says
+/// so instead of returning the empty set a document with no print entries returns.
+#[test]
+fn print_presets_of_a_document_without_an_editor_is_an_error() {
+    let (mut s, id) = session_with(1);
+    assert!(s.get(id).unwrap().print_presets().unwrap().is_empty());
+    let d = s.doc_mut(id).unwrap();
+    d.editor = None;
+    d.read_only_reason = Some("syntax error at byte 9".into());
+    let err = s.get(id).unwrap().print_presets().unwrap_err().to_string();
+    assert!(err.contains("print presets were not checked") && err.contains("syntax error at byte 9"), "{err}");
+}
+
 /// A document whose objects could not be read (opened read-only) was not checked against PDF/A,
 /// so Verify says so instead of finding no problems (ISO 19005-2 rules are about the objects).
 #[test]
