@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
+use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
 
 use crate::PrintError;
 
@@ -70,7 +70,7 @@ impl Found {
     /// Note the program `font` draws with, and its descriptor when that is an object of its own;
     /// the program, if it has one to rename.
     fn add(&mut self, doc: &Document, font: &Dict) -> Option<ObjRef> {
-        if !font.name(b"Subtype").is_some_and(|s| DRAWN_WITH_A_PROGRAM.contains(&s)) {
+        if !font.get(b"Subtype").is_some_and(|s| doc.resolve(s).as_name().is_some_and(|s| DRAWN_WITH_A_PROGRAM.contains(&s))) {
             return None;
         }
         let descriptor = font.get(b"FontDescriptor")?;
@@ -103,29 +103,29 @@ pub(crate) fn distinct_within(pdf: &[u8], budget: &mut DecodeBudget) -> Result<O
     }
     for (descriptor, program) in &found.descriptors {
         let Some(about) = found.programs.get(program) else { continue };
-        doc.update_dict(*descriptor, |d| rename(d, b"FontName", &about.name))?;
+        rewrite_dict(&mut doc, *descriptor, |doc, d| rename(doc, d, b"FontName", &about.name))?;
     }
     for (font, program) in &found.fonts {
         let Some(about) = found.programs.get(program) else { continue };
-        doc.update_dict(*font, |d| rename_font(d, &about.name))?;
+        rewrite_dict(&mut doc, *font, |doc, d| rename_font(doc, d, &about.name))?;
     }
     // A Type 0 font is named after its CIDFont; renaming only the CIDFont would leave the old
     // name on the font the page uses.
     for (font, cid) in &found.type0 {
         let Some(about) = found.fonts.get(cid).and_then(|p| found.programs.get(p)) else { continue };
-        doc.update_dict(*font, |d| rename(d, b"BaseFont", &about.name))?;
+        rewrite_dict(&mut doc, *font, |doc, d| rename(doc, d, b"BaseFont", &about.name))?;
     }
     for (font, (array, program)) in &found.inline {
         let Some(about) = found.programs.get(program) else { continue };
-        doc.update_dict(*font, |d| {
-            rename(d, b"BaseFont", &about.name);
+        rewrite_dict(&mut doc, *font, |doc, d| {
+            rename(doc, d, b"BaseFont", &about.name);
             if let Some(Object::Array(descendants)) = d.get_mut(b"DescendantFonts") {
-                rename_first(descendants, &about.name);
+                rename_first(doc, descendants, &about.name);
             }
         })?;
         if let Some(array) = array {
             let Object::Array(mut descendants) = doc.get(*array).as_ref().clone() else { continue };
-            rename_first(&mut descendants, &about.name);
+            rename_first(&doc, &mut descendants, &about.name);
             doc.set(*array, Object::Array(descendants));
         }
     }
@@ -136,7 +136,7 @@ fn find(doc: &Document) -> Found {
     let mut found = Found::default();
     for (reference, object) in doc.scan_objects() {
         let Object::Dict(font) = object.as_ref() else { continue };
-        if font.name(b"Subtype") == Some(b"Type0") {
+        if font.get(b"Subtype").is_some_and(|s| doc.resolve(s).as_name() == Some(b"Type0")) {
             find_descendant(doc, reference, font, &mut found);
         } else if let Some(program) = found.add(doc, font) {
             found.fonts.insert(reference, program);
@@ -167,18 +167,26 @@ fn find_descendant(doc: &Document, font: ObjRef, d: &Dict, found: &mut Found) {
     }
 }
 
+/// Like update_dict, but allow lookups in the document while rewriting its cloned dictionary.
+fn rewrite_dict(doc: &mut Document, r: ObjRef, f: impl FnOnce(&Document, &mut Dict)) -> Result<(), CosError> {
+    let mut obj = (*doc.get(r)).clone();
+    let d = obj.as_dict_mut().ok_or(CosError::NotADictionary(r))?;
+    f(doc, d);
+    doc.set_existing(r, obj)
+}
+
 /// Rename a simple font or CIDFont, and its descriptor when that is written inline.
-fn rename_font(d: &mut Dict, name: &str) {
-    rename(d, b"BaseFont", name);
+fn rename_font(doc: &Document, d: &mut Dict, name: &str) {
+    rename(doc, d, b"BaseFont", name);
     if let Some(Object::Dict(descriptor)) = d.get_mut(b"FontDescriptor") {
-        rename(descriptor, b"FontName", name);
+        rename(doc, descriptor, b"FontName", name);
     }
 }
 
 /// Rename the CIDFont written inline at the head of `/DescendantFonts`.
-fn rename_first(descendants: &mut [Object], name: &str) {
+fn rename_first(doc: &Document, descendants: &mut [Object], name: &str) {
     if let Some(Object::Dict(cid)) = descendants.first_mut() {
-        rename_font(cid, name);
+        rename_font(doc, cid, name);
     }
 }
 
@@ -189,13 +197,14 @@ fn program(doc: &Document, descriptor: &Dict) -> Option<(ObjRef, bool)> {
         return Some((*program, true));
     }
     let Some(Object::Ref(program)) = descriptor.get(b"FontFile3") else { return None };
-    let open_type = matches!(doc.get(*program).as_ref(), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"OpenType"));
+    let open_type = matches!(doc.get(*program).as_ref(), Object::Stream(s) if s.dict.get(b"Subtype").is_some_and(|s| doc.resolve(s).as_name() == Some(b"OpenType")));
     open_type.then_some((*program, false))
 }
 
 /// Set `key` to `name`, keeping the subset tag the old name had.
-fn rename(d: &mut Dict, key: &[u8], name: &str) {
-    let mut renamed = d.name(key).and_then(subset_tag).map(<[u8]>::to_vec).unwrap_or_default();
+fn rename(doc: &Document, d: &mut Dict, key: &[u8], name: &str) {
+    let old = d.get(key).map(|v| doc.resolve(v));
+    let mut renamed = old.as_ref().and_then(|v| v.as_name()).and_then(subset_tag).map(<[u8]>::to_vec).unwrap_or_default();
     renamed.extend_from_slice(name.as_bytes());
     d.set(key.to_vec(), Object::Name(renamed));
 }

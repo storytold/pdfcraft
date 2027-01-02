@@ -505,3 +505,104 @@ fn damaged_programs_are_left_alone_and_never_panic() {
     tagged[tag_length..tag_length + 2].copy_from_slice(&u16::MAX.to_be_bytes());
     assert_eq!(renamed_sfnt(&tagged, "X"), None);
 }
+
+#[test]
+fn print_renaming_follows_indirect_font_subtype_names() {
+    for indirect in [false, true] {
+        let mut doc = fixture(1);
+        let program = program_stream(&mut doc);
+        let simple = true_type_font(&mut doc, "AAAAAA+Fixture", program);
+        let cid = doc.add(inline_cid_font("AAAAAA+Fixture", program));
+        let type0 = type0_font(&mut doc, "AAAAAA+Fixture", Object::Array(vec![Object::Ref(cid)]));
+        if indirect {
+            for (obj, kind) in [(simple, "TrueType"), (cid, "CIDFontType2"), (type0, "Type0")] {
+                let name = doc.add(Object::name(kind));
+                doc.update_dict(obj, |d| d.set(b"Subtype".to_vec(), Object::Ref(name))).unwrap();
+            }
+        }
+        let mut fonts = Dict::new();
+        fonts.set(b"F1".to_vec(), Object::Ref(simple));
+        fonts.set(b"F2".to_vec(), Object::Ref(type0));
+        let mut resources = Dict::new();
+        resources.set(b"Font".to_vec(), Object::Dict(fonts));
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+        let original = write_full(&doc, &SaveOptions::default()).unwrap();
+        let result = distinct(&original).unwrap().expect("embedded font must be renamed");
+        let before = Document::open(Arc::new(original)).unwrap();
+        let after = Document::open(Arc::new(result)).unwrap();
+        let read_fonts = |d: &Document| {
+            let page = d.dict(&Object::Ref(pdfcraft_model::pages(d)[0].obj)).unwrap();
+            d.dict(d.dict(page.get(b"Resources").unwrap()).unwrap().get(b"Font").unwrap()).unwrap()
+        };
+        let old_fonts = read_fonts(&before);
+        let new_fonts = read_fonts(&after);
+        let get_font = |d: &Document, fonts: &Dict, key: &[u8]| d.dict(fonts.get(key).unwrap()).unwrap();
+        assert_eq!(get_font(&before, &old_fonts, b"F1").name(b"BaseFont"), Some(b"AAAAAA+Fixture".as_slice()));
+        let new_simple = get_font(&after, &new_fonts, b"F1");
+        let new_type0 = get_font(&after, &new_fonts, b"F2");
+        let cid = after.resolve(new_type0.get(b"DescendantFonts").unwrap());
+        let cid = after.dict(&cid.as_array().unwrap()[0]).unwrap();
+        for font in [&new_simple, &new_type0, &cid] {
+            assert_eq!(font.name(b"BaseFont"), Some(b"AAAAAA+PdfCraftPrint1".as_slice()));
+        }
+        let descriptor = after.dict(new_simple.get(b"FontDescriptor").unwrap()).unwrap();
+        assert_eq!(descriptor.name(b"FontName"), Some(b"AAAAAA+PdfCraftPrint1".as_slice()));
+        let stream = after.resolve(descriptor.get(b"FontFile2").unwrap());
+        let Object::Stream(stream) = stream.as_ref() else { panic!("font stream") };
+        assert_eq!(name_of(&stream.decoded().unwrap(), StringId::FAMILY_NAME).as_deref(), Some("PdfCraftPrint1"));
+    }
+}
+
+#[test]
+fn print_renaming_preserves_indirect_subset_prefixes_and_opentype_subtype() {
+    for (font_ref, descriptor_ref, open_type) in [(true, false, false), (false, true, false), (true, true, false), (true, true, true)] {
+        let mut doc = fixture(1);
+        let program = program_stream(&mut doc);
+        let simple = true_type_font(&mut doc, "AAAAAA+Fixture", program);
+        let descriptor = doc.get(simple).as_dict().unwrap().reference(b"FontDescriptor").unwrap();
+        let name_ref = doc.add(Object::name("AAAAAA+Fixture"));
+        if font_ref {
+            doc.update_dict(simple, |d| d.set(b"BaseFont".to_vec(), Object::Ref(name_ref))).unwrap();
+        }
+        if descriptor_ref {
+            doc.update_dict(descriptor, |d| d.set(b"FontName".to_vec(), Object::Ref(name_ref))).unwrap();
+        }
+        if open_type {
+            let subtype = doc.add(Object::name("OpenType"));
+            doc.update_dict(program, |d| d.set(b"Subtype".to_vec(), Object::Ref(subtype))).unwrap();
+            doc.update_dict(descriptor, |d| {
+                d.remove(b"FontFile2");
+                d.set(b"FontFile3".to_vec(), Object::Ref(program));
+            })
+            .unwrap();
+        }
+        let mut fonts = Dict::new();
+        fonts.set(b"F1".to_vec(), Object::Ref(simple));
+        let mut resources = Dict::new();
+        resources.set(b"Font".to_vec(), Object::Dict(fonts));
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+        let original = write_full(&doc, &SaveOptions::default()).unwrap();
+        let result = distinct(&original).unwrap().expect("embedded font program must be renamed");
+        let before = Document::open(Arc::new(original)).unwrap();
+        let after = Document::open(Arc::new(result)).unwrap();
+        for (d, expected) in [(&before, "AAAAAA+Fixture"), (&after, "AAAAAA+PdfCraftPrint1")] {
+            let page = d.dict(&Object::Ref(pdfcraft_model::pages(d)[0].obj)).unwrap();
+            let fonts = d.dict(d.dict(page.get(b"Resources").unwrap()).unwrap().get(b"Font").unwrap()).unwrap();
+            let font = d.dict(fonts.get(b"F1").unwrap()).unwrap();
+            let descriptor = d.dict(font.get(b"FontDescriptor").unwrap()).unwrap();
+            assert_eq!(
+                d.resolve(font.get(b"BaseFont").unwrap()).as_name(),
+                Some(expected.as_bytes()),
+                "font_ref={font_ref}, descriptor_ref={descriptor_ref}, OpenType={open_type}"
+            );
+            assert_eq!(d.resolve(descriptor.get(b"FontName").unwrap()).as_name(), Some(expected.as_bytes()));
+            let key = if open_type { b"FontFile3" } else { b"FontFile2" };
+            let stream = d.resolve(descriptor.get(key).unwrap());
+            let Object::Stream(stream) = stream.as_ref() else { panic!("font stream") };
+            let expected = if expected == "AAAAAA+Fixture" { "Inter" } else { "PdfCraftPrint1" };
+            assert_eq!(name_of(&stream.decoded().unwrap(), StringId::FAMILY_NAME).as_deref(), Some(expected));
+        }
+    }
+}
