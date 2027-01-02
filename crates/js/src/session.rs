@@ -838,6 +838,17 @@ mod tests {
         reply.send(None).unwrap();
         assert!(matches!(receiver.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), InteractiveEvent::Complete(_)));
     }
+    #[test]
+    fn document_ids_follow_the_current_snapshot() {
+        let mut session = ScriptSession::default();
+        for revision in ["01", "02"] {
+            let mut current = job("docID.join('/');");
+            current.doc.doc_id = Some(["AB".into(), revision.into()]);
+            assert_eq!(session.run(current, &[]).result, Some(format!("AB/{revision}")));
+        }
+        assert_eq!(session.run(job("docID.length;"), &[]).result.as_deref(), Some("0"));
+    }
+
     /// A retained realm must expose current metadata without replaying document initialization.
     #[test]
     fn persistent_document_properties_follow_the_current_snapshot() {
