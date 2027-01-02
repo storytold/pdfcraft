@@ -301,7 +301,16 @@ impl<'a> Writer<'a> {
     }
 
     fn resolve(&mut self, expr: &str) -> Option<Node<'a>> {
-        let mut steps = expr.split('.').map(str::trim).peekable();
+        // A period escaped in a SOM name is part of that step (XFA 3.3, pp. 104–105).
+        let mut escaped = false;
+        let mut steps = expr
+            .split(|c| {
+                let separator = c == '.' && !escaped;
+                escaped = c == '\\' && !escaped;
+                separator
+            })
+            .map(str::trim)
+            .peekable();
         while steps.peek().is_some_and(|s| matches!(*s, "$template" | "template" | "template[0]" | "xfa" | "$xfa" | "xfa[0]")) {
             steps.next();
         }
@@ -314,6 +323,13 @@ impl<'a> Writer<'a> {
             if name.is_empty() || name == "#" {
                 return None;
             }
+            let unescaped;
+            let name = if name.contains(r"\.") {
+                unescaped = name.replace(r"\.", ".");
+                unescaped.as_str()
+            } else {
+                name
+            };
             let mut matches = Vec::new();
             self.step(at, name, index, &mut matches, 0);
             at = *matches.get(index)?;
