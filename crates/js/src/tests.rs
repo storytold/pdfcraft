@@ -1820,6 +1820,24 @@ mod formcalc {
     }
 
     #[test]
+    fn formcalc_date_clauses_select_the_date_reader_and_writer() {
+        let leap = calc(r#"IsoDate2Num("2024-02-29")"#);
+        assert_eq!(calc(r#"Format("date{D MMM YYYY}", "20240229")"#), "29 Feb 2024");
+        assert_eq!(calc(r#"Format("date{MMM YYYY}", "202402")"#), "Feb 2024");
+        assert_eq!(calc(r#"Format("date{YYYYMMDD}", "2024-02-29T14:00:00Z")"#), "20240229");
+        assert_eq!(calc(r#"Format("date{YYYYMMDD}", "20230229") == """#), "1");
+        assert_eq!(calc(r#"Parse("date{DD.MM.YYYY}", null) == null"#), "1");
+        assert_eq!(calc(r#"Format("date{MMM}", "2024-02-29")"#), "Feb");
+        assert_eq!(calc(r#"Parse("date{DD.MM.YYYY}", "29.02.2024")"#), "2024-02-29");
+        assert_eq!(calc(r#"Parse("date{DD.MM.YYYY}", "29.02.2023") == """#), "1");
+        assert_eq!(calc(r#"Parse("date{DD.MM.YYYY}", "29.02.2024x") == """#), "1");
+        assert_eq!(calc(r#"Date2Num("2024-02-29x", "date{YYYY-MM-DD}")"#), "0");
+        assert_eq!(calc(r#"Date2Num("29 February 2024", "date(en_US){D MMMM YYYY}")"#), leap);
+        assert_eq!(calc(&format!(r#"Num2Date({leap}, "date(en_US){{D MMMM YYYY}}")"#)), "29 February 2024");
+        assert_eq!(calc(r#"Format("date{YYYYMMDD}", "2024-02-29")"#), "20240229");
+    }
+
+    #[test]
     fn date_pictures_render_the_weekday_letters() {
         assert_eq!(calc(r#"Num2Date(45350, DateFmt(4))"#), "Thursday, February 29, 2024");
         assert_eq!(calc(r#"Num2Date(45350, "EEE, YYYY-MM-DD")"#), "Thu, 2024-02-29");
