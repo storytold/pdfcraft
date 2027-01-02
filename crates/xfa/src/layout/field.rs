@@ -283,7 +283,13 @@ impl Layouter<'_> {
                 // The data holds saved values (several on separate lines); shown text is taken
                 // too, as a user typing into an editable list leaves it.
                 let value = plain_value.as_ref().map(|v| f.saved_value(v));
-                let kind = WidgetKind::Choice { options, list_box: f.choice.list_box, multi: f.choice.multi, editable: f.choice.editable };
+                let kind = WidgetKind::Choice {
+                    options,
+                    list_box: f.choice.list_box,
+                    multi: f.choice.multi,
+                    editable: f.choice.editable,
+                    commit_on_exit: f.choice.commit_on_exit,
+                };
                 (kind, ui, widget_border(f.ui_border.as_ref(), false), value, f.tooltip.clone())
             }
             Ui::Signature => (WidgetKind::Signature, ui, widget_border(f.ui_border.as_ref(), false), None, f.tooltip.clone()),
