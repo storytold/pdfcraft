@@ -55,6 +55,8 @@ pub(crate) struct MenuRights {
     pub(crate) allowed: bool,
     /// The document's pages may change (Flatten comments draws into them).
     pub(crate) can_modify: bool,
+    /// The document permits text copying.
+    pub(crate) can_copy: bool,
     /// Comments are on the comment clipboard, to paste.
     pub(crate) can_paste: bool,
 }
@@ -121,7 +123,7 @@ fn mark_selection_row(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, a: 
 /// Rows of the canvas context menu for the selected comment (or the page), inside `Menu::context`.
 pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<CanvasAction> {
     let CommentMenuCx { view, info, deletable, prefs, rights, recent, tool } = cx;
-    let MenuRights { allowed, can_modify, can_paste } = rights;
+    let MenuRights { allowed, can_modify, can_copy, can_paste } = rights;
     let mut action = None;
     // Connected lines, a polygon or a cloud being drawn: finish it from the menu, as other editors do (Enter
     // and a double-click finish it too), take the last point back, or stop.
@@ -189,7 +191,7 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
             if row(ui, tl!(if marked { "Remove checkmark" } else { "Mark with checkmark" }), allowed) {
                 action = Some(CanvasAction::Edit(Box::new(Edit::MarkAnnotation { page, index, marked: !marked, author: prefs.author.clone() })));
             }
-            if row(ui, tl!("Copy text"), true) {
+            if row(ui, tl!("Copy text"), can_copy) {
                 action = Some(CanvasAction::CopyText(a.contents.clone().unwrap_or_default()));
             }
             if let Some(edit) = mark_selection_row(ui, view, info, a, allowed) {

@@ -171,6 +171,7 @@ impl PdfCraftApp {
         for e in &out.errors {
             self.js_console.log.push(format!("Error: {e}"));
         }
+        let mut saved = false;
         for r in out.requests {
             match r {
                 Request::Print => {
@@ -193,7 +194,8 @@ impl PdfCraftApp {
                     &[("u", &u)],
                 ),
                 Request::SaveAs => {
-                    if let Some(i) = view {
+                    if !saved && let Some(i) = view {
+                        saved = true;
                         self.save_view(ctx, i, crate::SaveTarget::As);
                     }
                 }

@@ -952,6 +952,64 @@ fn passes_to_clipboard(app: &mut PdfCraftApp, copied: &std::sync::Mutex<Vec<Stri
     passes
 }
 
+#[test]
+fn paged_copy_counts_only_the_selected_text_and_its_separators() {
+    use crate::state::append_copy_page;
+
+    let glyph = |text: &str, y| pdfcraft_render::TextGlyph {
+        text: text.into(), rect: [0.0, y, 1.0, y + 1.0], quad: [[0.0; 2]; 4], direction: [1.0, 0.0],
+    };
+    let page = PageText {
+        glyphs: vec![glyph("skip", 0.0), glyph("A", 0.0), glyph("footer", 90.0), glyph("éé", 0.0), glyph("B", 0.0)],
+        line_of: vec![0, 0, 2, 0, 1], space_before: vec![false, false, false, true, false], truncated: false,
+    };
+    let expected = "p\nA éé\nB";
+    let mut exact = String::from("p");
+    assert!(!append_copy_page(&mut exact, &page, 1..5, 80.0, expected.len()));
+    assert_eq!(exact, expected);
+    assert_eq!(exact, format!("p\n{}", page.text_above(1..5, 80.0)));
+    assert!(!append_copy_page(&mut exact, &page, 2..3, 80.0, expected.len()));
+    assert!(append_copy_page(&mut exact, &page, 4..5, 80.0, expected.len()));
+    assert_eq!(exact, expected);
+
+    let mut cut = String::from("p");
+    assert!(append_copy_page(&mut cut, &page, 1..5, 80.0, 7));
+    assert_eq!(cut, "p\nA é");
+    let mut no_room = String::from("p");
+    assert!(append_copy_page(&mut no_room, &page, 3..4, 80.0, 3));
+    assert_eq!(no_room, "p");
+}
+
+#[test]
+fn paged_copy_stops_before_a_later_page_that_would_fit() {
+    let mut v = text_view("x");
+    Arc::make_mut(v.session.texts.get_mut(&1).unwrap()).glyphs[0].text = "🌍".into();
+    let (text, cut) = v.cached_copy_text(None, &Default::default(), 4);
+    assert!(cut);
+    assert_eq!(text, "x");
+}
+
+#[test]
+fn cached_document_and_paged_selection_use_the_copy_job() {
+    let (mut app, copied) = web_copy_app();
+    let view = &mut app.views[0];
+    for page in 0..view.page_count {
+        view.want_text(&app.session, &[page], &[], true);
+    }
+    assert!(view.pages_without_text().is_empty());
+    let backward = TextSelection::new(1, craft::pages::ui::TextSpan::run(1, 0, 1));
+    for (selection, expected) in [(None, "fox\nfox"), (Some(backward), "ox\nfo")] {
+        app.views[0].session.all_text = selection.is_none();
+        app.views[0].session.text.selection = selection;
+        assert!(app.execute(&egui::Context::default(), "edit.copy"));
+        assert!(copied.lock().unwrap().is_empty());
+        assert_eq!(passes_to_clipboard(&mut app, &copied), 1);
+        let mut writes = copied.lock().unwrap();
+        assert_eq!(writes.as_slice(), [expected]);
+        writes.clear();
+    }
+}
+
 /// On the web, Copy after Select All of a document whose pages are not read yet reaches the clipboard: the app reads
 /// a page per pass and puts the whole text there once the last is read.
 #[test]

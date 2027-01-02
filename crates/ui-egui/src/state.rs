@@ -197,9 +197,50 @@ pub(crate) struct DocumentCopyJob {
     renderer: Option<pdfcraft_render::PageRenderer>,
 }
 
+/// Maximum number of UTF-8 bytes in a paged clipboard copy.
+pub(crate) const MAX_COPY_BYTES: usize = 256 << 20;
+
+/// Append the selected text of one page. Return true at the first text that does not fit.
+pub(crate) fn append_copy_page(out: &mut String, t: &pdfcraft_render::PageText, range: std::ops::Range<usize>, bottom: f32, max: usize) -> bool {
+    let mut new_page = !out.is_empty();
+    let mut prev_line = None;
+    for i in range {
+        let Some(g) = t.glyphs.get(i) else { break };
+        if !g.above(bottom) {
+            continue;
+        }
+        let line = t.line_of[i];
+        let gap = match prev_line {
+            Some(prev) if prev != line => "\n",
+            Some(_) if t.space_before[i] => " ",
+            _ => "",
+        };
+        prev_line = Some(line);
+        for text in [gap, g.text.as_str()] {
+            if text.is_empty() {
+                continue;
+            }
+            // Add the page break only if some text from this page fits after it.
+            let room = max.saturating_sub(out.len()).saturating_sub(usize::from(new_page));
+            let end = text.floor_char_boundary(room.min(text.len()));
+            if end > 0 {
+                if new_page {
+                    out.push('\n');
+                    new_page = false;
+                }
+                out.push_str(&text[..end]);
+            }
+            if end < text.len() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// What a run of a [`DocumentCopyJob`] left: the copy's text, or the job to go on with.
 pub(crate) enum CopyStep {
-    Done(String),
+    Done { text: String, cut: bool },
     More(Box<DocumentCopyJob>),
 }
 
@@ -254,8 +295,8 @@ impl DocumentCopyJob {
             }
             let page = self.next;
             self.next += 1;
-            let text = match std::mem::replace(&mut self.pages[page], CopyPage::Skip) {
-                CopyPage::Read(t) => self.part(page, &t),
+            let cut = match std::mem::replace(&mut self.pages[page], CopyPage::Skip) {
+                CopyPage::Read(t) => self.append_part(page, &t),
                 CopyPage::ToRead => {
                     read += 1;
                     let (bytes, password) = (&self.bytes, &self.password);
@@ -271,27 +312,24 @@ impl DocumentCopyJob {
                         tag: 0,
                         preview: false,
                     };
-                    r.render(req).text.map(|t| self.part(page, &t)).unwrap_or_default()
+                    r.render(req).text.is_some_and(|t| self.append_part(page, &t))
                 }
-                CopyPage::Skip => String::new(),
+                CopyPage::Skip => false,
             };
-            if !text.is_empty() {
-                if !self.out.is_empty() {
-                    self.out.push('\n');
-                }
-                self.out.push_str(&text);
+            if cut {
+                return Some(CopyStep::Done { text: self.out, cut: true });
             }
         }
-        Some(CopyStep::Done(self.out))
+        Some(CopyStep::Done { text: self.out, cut: false })
     }
 
     /// The glyphs taken from `page`: all of them, or the part a selection covers.
-    fn part(&self, page: usize, t: &pdfcraft_render::PageText) -> String {
+    fn append_part(&mut self, page: usize, t: &pdfcraft_render::PageText) -> bool {
         let range = match self.span {
             Some(span) => span.on(page, t.glyphs.len()).unwrap_or_default(),
             None => 0..t.glyphs.len(),
         };
-        t.text_above(range, self.bottoms.get(page).copied().unwrap_or(f32::INFINITY))
+        append_copy_page(&mut self.out, t, range, self.bottoms.get(page).copied().unwrap_or(f32::INFINITY), MAX_COPY_BYTES)
     }
 }
 

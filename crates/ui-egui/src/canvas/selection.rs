@@ -1,5 +1,6 @@
 use super::{Arc, DocInfo, DocView, Edit, PageGeometry, PageSession, PageText, Pos2, Range, Rect, comments};
 use crate::QuickTool;
+use crate::state::{MAX_COPY_BYTES, append_copy_page};
 use craft::behavior::kurbo::{self, Point};
 use craft::behavior::{IconId, Selection};
 use craft::pages::ui::{PageBody, PageTextSource, PageTexts, TextSelection, TextSpan as FwSpan};
@@ -398,12 +399,46 @@ impl DocView {
         Some(xf.view_rect(g.rect))
     }
 
+    fn multi_page_span(&self) -> Option<TextSpan> {
+        let span = reading_span(&self.session.text.selection?)?;
+        (span.start.0 != span.end.0).then_some(span)
+    }
+
+    /// Copy uses the page job for reading-order selections across pages and for unread selections.
+    pub(crate) fn paged_copy_span(&self) -> Option<TextSpan> {
+        self.multi_page_span().or_else(|| self.selection_waits_for_text())
+    }
+
+    /// Test the selection without collecting paged text. Let Copy report a permission refusal.
+    pub(crate) fn has_copy_selection(&self, can_copy: bool) -> bool {
+        if !can_copy {
+            return self.session.all_text || self.session.text.selection.is_some();
+        }
+        if self.session.all_text {
+            return self.cached_copy_text(None, &HashMap::new(), 0).1 || !self.pages_without_text().is_empty();
+        }
+        if self.selection_waits_for_text().is_some() {
+            return true;
+        }
+        if let Some(span) = self.multi_page_span() {
+            return self.cached_copy_text(Some(span), &HashMap::new(), 0).1;
+        }
+        self.selected_text().is_some()
+    }
+
     /// The selected text: of the pages read so far, after Select All of the document (Copy reads
     /// the others, [`DocView::pages_without_text`]). A selection across pages has each page's
-    /// part on a line of its own, as Select All of the document does.
+    /// part on a line of its own, as Select All of the document does. Paged text stops at the copy limit.
     pub fn selected_text(&self) -> Option<String> {
         if self.session.all_text {
             return Some(self.whole_text(&HashMap::new())).filter(|x| !x.is_empty());
+        }
+        if let Some(span) = self.multi_page_span() {
+            if self.selection_unread() {
+                return None;
+            }
+            let (text, _) = self.cached_copy_text(Some(span), &HashMap::new(), MAX_COPY_BYTES);
+            return (!text.is_empty()).then_some(text);
         }
         self.session.text.selection?.text(&self.doc_texts()).filter(|x| !x.is_empty())
     }
@@ -450,7 +485,7 @@ impl DocView {
         if self.continuous() && self.page_count > 1 {
             self.session.text.selection = None;
             self.session.all_text = true;
-            return self.selected_text().is_some();
+            return self.cached_copy_text(None, &HashMap::new(), 0).1;
         }
         self.session.all_text = false;
         let page = self.view.current;
@@ -475,20 +510,23 @@ impl DocView {
     /// The whole document's text in page order, one page after another on new lines, from the
     /// pages' text read so far and `more` (pages read for this, keyed by page).
     pub(crate) fn whole_text(&self, more: &HashMap<usize, Arc<PageText>>) -> String {
+        self.cached_copy_text(None, more, MAX_COPY_BYTES).0
+    }
+
+    /// A zero-byte limit reports the first available text without copying it.
+    pub(super) fn cached_copy_text(&self, span: Option<TextSpan>, more: &HashMap<usize, Arc<PageText>>, max: usize) -> (String, bool) {
         let mut out = String::new();
-        for p in 0..self.page_count {
+        let first = span.map_or(0, |s| s.start.0);
+        let end = span.map_or(self.page_count, |s| s.end.0.saturating_add(1).min(self.page_count));
+        for p in first..end {
             let Some(t) = self.session.texts.get(&p).or_else(|| more.get(&p)) else { continue };
+            let range = span.map_or(0..t.glyphs.len(), |s| s.on(p, t.glyphs.len()).unwrap_or_default());
             let height = self.page_sizes.get(p).map_or(0.0, |s| s.1);
-            let text = t.text_above(0..t.glyphs.len(), selection_bottom(height, self.session.selection_footer_percent));
-            if text.is_empty() {
-                continue;
+            if append_copy_page(&mut out, t, range, selection_bottom(height, self.session.selection_footer_percent), max) {
+                return (out, true);
             }
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(&text);
         }
-        out
+        (out, false)
     }
 }
 

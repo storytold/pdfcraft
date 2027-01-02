@@ -207,6 +207,18 @@ struct ExportTask<'a> {
     lang: crate::i18n::Lang,
 }
 
+/// A name for one output file in the selected folder, including a browser download.
+pub(super) fn output_name(name: &str) -> Result<&Path, String> {
+    use craft::docpath::names::{is_plain_file_name, is_reserved_device_name};
+
+    let invalid_on_windows = cfg!(windows) && (is_reserved_device_name(name) || name.contains(['<', '>', '"', '|', '?', '*']) || name.chars().any(char::is_control));
+    if is_plain_file_name(name) && !name.contains('\0') && !invalid_on_windows {
+        Ok(Path::new(name))
+    } else {
+        Err(format!("{name}: not a plain file name"))
+    }
+}
+
 /// Run one export, handing each file it makes to `sink` by name, and return the message that
 /// says how it went. The status shows how many pages are done while it runs.
 fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), String>) -> String {
@@ -405,7 +417,7 @@ impl PdfCraftApp {
         let shown = dir.display().to_string();
         self.export_jobs.submit(id, Priority::VISIBLE, move |_| {
             let sink = |name: &str, bytes: Vec<u8>| {
-                host.files().write(&dir.join(name), &bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| format!("{name}: {e}"))
+                host.files().write(&dir.join(output_name(name)?), &bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| format!("{name}: {e}"))
             };
             let msg = run(ExportTask { src, kind, dpi, format, min_side, pages, stem, status: &job_count, lang }, sink);
 
@@ -451,7 +463,18 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::export_start_folder;
+    use super::{export_start_folder, output_name};
+
+    #[test]
+    fn output_names_are_single_file_names() {
+        assert_eq!(output_name("June report.pdf"), Ok(Path::new("June report.pdf")));
+        assert!(output_name("reports/June.pdf").is_err());
+        assert!(output_name("reports\\June.pdf").is_err());
+        assert!(output_name("").is_err());
+        assert!(output_name("C:report.pdf").is_err());
+        assert_eq!(output_name("June: report.pdf").is_ok(), !cfg!(windows));
+        assert_eq!(output_name("NUL.pdf").is_ok(), !cfg!(windows));
+    }
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 

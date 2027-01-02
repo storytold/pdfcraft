@@ -26,6 +26,31 @@ pub(crate) fn document_watch(watch: FileWatch<DocId>) -> FileWatch<DocId> {
     watch.read(ReadPolicy::Whole { tail: TAIL, complete: Arc::new(|end: &[u8]| end.windows(5).any(|w| w == b"%%EOF")) })
 }
 
+/// An ordinary reload follows a link to a regular file. Recovery has a different policy.
+fn read_document_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
+
+    let not_regular = || Error::new(ErrorKind::InvalidInput, "not a regular file");
+    if !path.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A FIFO can replace the file between the metadata check and the open.
+        options.custom_flags((rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY).bits() as i32);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 impl PdfCraftApp {
     /// Each pass: reload what the notice bar's Reload asked for, tell the watch which files are
     /// open (it sends nothing when the list is the one sent last), and act on the new versions
@@ -114,7 +139,7 @@ impl PdfCraftApp {
         let path = Path::new(&path);
         // Taken before reading: a write that lands after the read is found as a new version.
         let stamp = FileStamp::at(path);
-        match std::fs::read(path) {
+        match read_document_file(path) {
             Ok(bytes) => {
                 self.watch.known_as(doc, path, stamp);
                 self.reload_view(ctx, i, Arc::new(bytes));
@@ -218,6 +243,20 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn ordinary_reload_reads_regular_files() {
+        let bytes = fixture(1);
+        let (dir, path) = TempDir::new("regular-read", &bytes);
+        assert_eq!(read_document_file(Path::new(&path)).unwrap(), bytes);
+        assert!(read_document_file(&dir.0).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.0.join("reader.pdf");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert_eq!(read_document_file(&link).unwrap(), bytes);
         }
     }
 

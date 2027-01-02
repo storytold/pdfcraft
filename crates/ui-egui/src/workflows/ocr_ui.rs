@@ -14,6 +14,8 @@ use craft::ui::runtime::env::Label;
 use pdfcraft_engine::DocId;
 use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::export_ui::output_name;
 use super::job_count::JobCount;
 // PLAN: assumed `crate::notices::{set_progress, end_progress, ProgressKey, ProgressNotice}` from pdf-chrome-w19 (free functions taking the app).
 use crate::PdfCraftApp;
@@ -771,7 +773,7 @@ impl PdfCraftApp {
             let hits: Vec<String> = files
                 .iter()
                 .filter_map(|(name, _)| {
-                    let target = dir.join(name);
+                    let target = dir.join(output_name(name).ok()?);
                     target.exists().then(|| target.to_string_lossy().into_owned())
                 })
                 .take(5)
@@ -863,7 +865,7 @@ impl PdfCraftApp {
         self.ocr_batches.submit((), craft::host::queue::Priority::default(), move |_| {
             crate::i18n::set_current(lang);
             let write = |name: &str, r: &pdfcraft_engine::ocr::FileResult| {
-                host.files().write(&dir.join(name), &r.bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string())
+                host.files().write(&dir.join(output_name(name)?), &r.bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string())
             };
             // A panic in the recognizer still ends the batch with a summary (#3919).
             let msg = pdfcraft_engine::guard(|| run_batch_files(files, settings, &recognizers, javascript, &counting, &wake, write))
@@ -1152,6 +1154,10 @@ pub(crate) fn run_batch_files(
         }
         count.set(i, total);
         wake.wake();
+        if let Err(e) = output_name(&name) {
+            failed.push(e);
+            continue;
+        }
         let r = pdfcraft_engine::ocr::recognize_file(&name, Arc::new(bytes), None, settings.clone(), recognizers, javascript, |_, _| true);
         match r {
             Ok(res) if res.skipped() => skipped += 1,

@@ -2417,6 +2417,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         body_out.link.take().map_or((None, None), |(target, next, js, pressed_at)| (Some((target, next, pressed_at)), js));
     // In full screen a secondary click turns the page, so the page menu must not open on it.
     let menu_for = view.session.menu_for.as_ref().map(|(_, owner)| *owner);
+    let can_copy = doc.allows_copying();
     let pick = if presenting {
         page_menu::PageMenuPick::default()
     } else {
@@ -2430,12 +2431,12 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 doc,
                 info,
                 prefs: &app.comment_prefs,
-                rights: comments::MenuRights { allowed, can_modify, can_paste: app.comment_clipboard.is_some() },
+                rights: comments::MenuRights { allowed, can_modify, can_copy, can_paste: app.comment_clipboard.is_some() },
                 recent: &app.recent_colours,
                 tool,
                 preparing,
                 form: &form,
-                can_copy: doc.allows_copying(),
+                can_copy,
                 can_paste_image,
                 can_paste_comments: app.comment_clipboard.is_some(),
                 jobs: app.host.jobs_shared(),
@@ -2458,8 +2459,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         Some(comments::CanvasAction::Properties(p, i)) => open_props = Some((p, i)),
         Some(comments::CanvasAction::Colour(c)) => recolour = Some(c),
         Some(comments::CanvasAction::CopyText(text)) => {
-            // A refused write says why itself.
-            app.put_text(&text);
+            if app.session.get(doc_id).is_some() && app.may_copy(doc_id) {
+                app.put_text(&text);
+            }
         }
         // Other…: the picker's answer colours every selected comment, as a colour cell does.
         Some(comments::CanvasAction::ColourRequest(request)) => {
@@ -2667,9 +2669,11 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     }
     match page_action {
         Some(PageMenuAction::Copy) => {
+            let view = &app.views[index];
+            let can_copy = app.session.get(view.id).is_some_and(|d| d.allows_copying());
             if let Some(sel) = app.views[index].session.image_selection.clone() {
                 app.copy_page_image(sel.page, sel.index);
-            } else if app.views[index].selected_text().is_some() || app.views[index].selection_waits_for_text().is_some() {
+            } else if view.has_copy_selection(can_copy) {
                 app.execute(ctx, "edit.copy");
             } else if let Some((page, at)) = app.views[index].session.comments.context_at
                 && let Some(doc) = app.session.get(app.views[index].id)

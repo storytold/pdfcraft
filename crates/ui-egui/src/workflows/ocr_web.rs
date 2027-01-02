@@ -492,6 +492,10 @@ impl Batch {
                 self.files.clear();
             }
             let Some((name, bytes)) = self.files.pop_front() else { return true };
+            if let Err(e) = super::export_ui::output_name(&name) {
+                self.failed.push(e);
+                return false;
+            }
             match FileJob::open(&name, Arc::new(bytes), None, self.settings.clone(), self.javascript) {
                 Ok(Opened::Skipped(_)) => self.skipped += 1,
                 Ok(Opened::Read(mut file)) => match file.job.take() {

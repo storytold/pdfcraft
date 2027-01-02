@@ -125,7 +125,9 @@ impl PdfCraftApp {
     /// time when the app runs it itself ([`Self::drain_text_copies`]).
     fn submit_text_copy(&self, id: DocId, job: DocumentCopyJob) {
         let reads = if self.text_copies_inline { 1 } else { usize::MAX };
-        self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.run(cancel, reads).unwrap_or(CopyStep::Done(String::new())));
+        self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| {
+            job.run(cancel, reads).unwrap_or(CopyStep::Done { text: String::new(), cut: false })
+        });
     }
 
     /// Takes the whole-document copies whose pages are read and puts their text on the clipboard.
@@ -141,16 +143,21 @@ impl PdfCraftApp {
             self.text_copies.run_inline(1);
         }
         while let Some(done) = self.text_copies.try_recv() {
-            let wanted = !copied && open(&self.views, &done.key);
+            let wanted = !copied && open(&self.views, &done.key) && self.session.get(done.key).is_some_and(pdfcraft_engine::Document::allows_copying);
             match done.result {
-                CopyStep::Done(text) if wanted && !text.is_empty() => {
-                    if let Some(clip) = &mut self.page_clipboard {
-                        clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
+                CopyStep::Done { text, cut } if wanted => {
+                    if !text.is_empty() {
+                        if let Some(clip) = &mut self.page_clipboard {
+                            clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
+                        }
+                        self.put_text(&text);
                     }
-                    self.put_text(&text);
+                    if cut {
+                        self.notify_tr("The text was cut at the copy size limit; the rest of the document was left out");
+                    }
                 }
                 CopyStep::More(job) if wanted => self.submit_text_copy(done.key, *job),
-                CopyStep::Done(_) | CopyStep::More(_) => {}
+                CopyStep::Done { .. } | CopyStep::More(_) => {}
             }
         }
         let views = &self.views;
@@ -177,8 +184,7 @@ impl PdfCraftApp {
         }
         // A selection across pages still being read has no text yet, but is selected all the
         // same: its copy starts rather than copying the selected comments.
-        let text_selected =
-            self.views.get(i).is_some_and(|v| v.selection_waits_for_text().is_some() || v.selected_text().is_some_and(|t| !t.is_empty()));
+        let text_selected = self.views.get(i).is_some_and(|v| v.has_copy_selection(self.session.get(v.id).is_some_and(|d| d.allows_copying())));
         if !text_selected && self.copy_selected_comments(i) {
             return true;
         }
@@ -495,26 +501,27 @@ impl PdfCraftApp {
         self.cancel_text_copies();
         let Some(v) = self.views.get(i) else { return false };
         let id = v.id;
-        // So are a selection's pages not read yet (a selection across pages copied before every
-        // page it covers has its text), rather than copying nothing.
-        let waiting = v.selection_waits_for_text();
-        if (v.session.all_text && !v.pages_without_text().is_empty()) || waiting.is_some() {
-            // Checked before any page is read: a document that refuses copying reads nothing.
-            if !self.may_copy(id) {
+        if self.session.get(id).is_none() || (!v.session.all_text && v.session.text.selection.is_none()) {
+            return false;
+        }
+        if !self.may_copy(id) {
+            return false;
+        }
+        let Some(v) = self.views.get(i) else { return false };
+        let span = if v.session.all_text { None } else { v.paged_copy_span() };
+        if v.session.all_text || span.is_some() {
+            if !v.has_copy_selection(true) {
                 return false;
             }
-            let job = |v: &crate::DocView, doc: &pdfcraft_engine::Document| match waiting {
-                Some(span) if !v.session.all_text => DocumentCopyJob::of_selection(v, doc, span),
-                _ => DocumentCopyJob::of(v, doc),
+            let Some(doc) = self.session.get(id) else { return false };
+            let job = match span {
+                Some(span) => DocumentCopyJob::of_selection(v, doc, span),
+                None => DocumentCopyJob::of(v, doc),
             };
-            let Some(job) = self.views.get(i).and_then(|v| Some(job(v, self.session.get(id)?))) else { return false };
             self.submit_text_copy(id, job);
             return true;
         }
         let Some(text) = v.selected_text().filter(|text| !text.is_empty()) else { return false };
-        if !self.may_copy(id) {
-            return false;
-        }
         if let Some(clip) = &mut self.page_clipboard {
             clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
         }
