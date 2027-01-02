@@ -1153,6 +1153,29 @@ fn xmp_simple_values_have_their_lexical_forms() {
     );
 }
 
+/// PDF/A-2 6.6.2.3.1: XMP Date values must be real calendar dates, including leap-year rules.
+#[test]
+fn xmp_dates_must_be_real_calendar_dates() {
+    for good in ["2024", "2024-02", "2024-02-29", "2024-02-29T12:00:00Z", "2000-02-29", "2000-02-29T23:59:59+01:00"] {
+        assert!(element("xmp:CreateDate", good).is_empty(), "{good}");
+    }
+    for bad in [
+        "2023-02-29",
+        "2023-02-29T12:00:00Z",
+        "2024-02-30",
+        "2024-02-30T00:00Z",
+        "2024-04-31",
+        "2024-04-31T10:20:30Z",
+        "2024-06-31",
+        "2024-09-31",
+        "2024-11-31",
+        "1900-02-29",
+        "1900-02-29T00:00:00Z",
+    ] {
+        assert_eq!(element("xmp:CreateDate", bad), ["xmp:CreateDate"], "{bad}");
+    }
+}
+
 /// PDF/A-2 6.6.2.3.1, arrays: the kind, every item, and the languages of a language alternative.
 #[test]
 fn xmp_arrays_have_their_kind_and_item_types() {
@@ -2631,6 +2654,23 @@ fn xmp_packet_drops_xml_illegal_characters_from_info() {
         packet.chars().filter(|c| matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')).collect();
     assert!(bad.is_empty(), "XMP packet holds XML-illegal control chars {bad:?}");
     assert_eq!(xmp::value(&packet, "dc:title").as_deref(), Some("AB"));
+}
+
+#[test]
+fn xmp_packet_omits_impossible_info_dates() {
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+            "<< /CreationDate (D:20230229) /ModDate (D:20240230120000Z) >>",
+        ],
+        "/Info 3 0 R",
+    );
+    let packet = xmp::packet(&doc, Level::A2b);
+    assert_eq!(xmp::value(&packet, "xmp:CreateDate"), None);
+    assert_eq!(xmp::value(&packet, "xmp:ModifyDate"), None);
+    let parsed = xmp::parse(&packet).expect("parses");
+    assert!(xmp_types::mistyped(&parsed).is_empty());
 }
 
 /// A content stream of unclosed `[` (PDFBOX-4623 `poppler-43279-0.pdf` holds 7.3 MB of them) is
