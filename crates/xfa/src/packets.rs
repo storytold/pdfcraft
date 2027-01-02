@@ -44,6 +44,67 @@ pub struct Packets {
     pub has_fields: bool,
 }
 
+/// List the document's packet names in their stored order, preserving repeated names.
+/// An array names its streams directly; a single XDP stream names its immediate XML children.
+/// Packet contents (including connection credentials) are never included in the result.
+pub fn packet_names(doc: &Document) -> Result<Option<Vec<String>>, XfaError> {
+    let Some(catalog) = doc.root().map(|r| doc.get(r)) else { return Ok(None) };
+    let Some(acro) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else { return Ok(None) };
+    let Some(xfa) = acro.as_dict().and_then(|a| a.get(b"XFA")).map(|x| doc.resolve(x)) else { return Ok(None) };
+    const MAX_NAMES: usize = 4096;
+    const MAX_NAME_BYTES: usize = 1024;
+    let too_many = || XfaError::TooLarge("the XFA packet inventory exceeds its size limit".into());
+    let malformed = || XfaError::Malformed("the XFA packet inventory could not be read".into());
+    let mut names = Vec::new();
+    let mut push = |name: &str| {
+        if names.len() >= MAX_NAMES || name.len() > MAX_NAME_BYTES {
+            return Err(too_many());
+        }
+        names.push(name.to_string());
+        Ok(())
+    };
+    match &*xfa {
+        Object::Array(items) => {
+            if items.len() > MAX_NAMES * 2 {
+                return Err(too_many());
+            }
+            let (pairs, rest) = items.as_chunks::<2>();
+            if !rest.is_empty() {
+                return Err(malformed());
+            }
+            for [key, stream] in pairs {
+                let key = doc.resolve(key);
+                let name = key.as_string().ok_or_else(malformed)?;
+                if name.bytes.len() > MAX_NAME_BYTES {
+                    return Err(too_many());
+                }
+                if !matches!(&*doc.resolve(stream), Object::Stream(_)) {
+                    return Err(malformed());
+                }
+                push(&name.to_text())?;
+            }
+        }
+        Object::Stream(stream) => {
+            let mut budget = pdfcraft_cos::DecodeBudget::new(MAX_DECODE_WORK, 0);
+            let bytes = budget.decode_within(stream, MAX_XDP)?;
+            let (text, _) = decode(&bytes).ok_or_else(malformed)?;
+            check_text(text.len())?;
+            let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_XDP_NODES };
+            let xml = crate::xml::Document::parse_with_options(&text, opts).map_err(|_| malformed())?;
+            let root = xml.root_element();
+            if root.tag_name().name() == "xdp" {
+                for child in root.children().filter(|c| c.is_element()) {
+                    push(child.tag_name().name())?;
+                }
+            } else {
+                push(root.tag_name().name())?;
+            }
+        }
+        _ => return Err(malformed()),
+    }
+    Ok(Some(names))
+}
+
 /// How a packet's bytes encode its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {

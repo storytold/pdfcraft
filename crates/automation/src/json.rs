@@ -299,6 +299,10 @@ pub(crate) fn info(d: &Document, box_pages: &BTreeSet<usize>) -> Value {
     if let Some(s) = d.security_summary() {
         security["opened_as_owner"] = json!(s.owner);
     }
+    let (xfa_packets, xfa_packets_error) = match d.xfa_packet_names() {
+        Ok(names) => (names, None),
+        Err(error) => (None, Some(error)),
+    };
     json!({
         "document": summary(d),
         "pdf_version": i.pdf_version,
@@ -316,6 +320,8 @@ pub(crate) fn info(d: &Document, box_pages: &BTreeSet<usize>) -> Value {
         // XFA forms: "static" (the PDF's own fields work; the XFA data is ignored) or "dynamic"
         // (laid out from the template by PdfCraft, see xfa_layout; placeholder pages when that failed).
         "xfa": i.xfa.map(|x| match x { pdfcraft_render::Xfa::Static => "static", pdfcraft_render::Xfa::Dynamic => "dynamic" }),
+        "xfa_packets": xfa_packets,
+        "xfa_packets_error": xfa_packets_error,
         "xfa_layout": d.xfa.as_ref().map(|x| json!({ "pages": x.pages, "fields": x.fields, "warnings": x.warnings })),
         // A script of the form ran too long and was abandoned: its scripts no longer run in this
         // document (calculations, buttons) until it is opened again.
