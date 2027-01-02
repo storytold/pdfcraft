@@ -164,6 +164,8 @@ pub fn export_data(doc: &Document, format: Format) -> String {
 }
 
 /// The field values in a form data file (FDF or XFDF) or a filled-in PDF form, in file order.
+/// Input whose first significant byte after an optional UTF-8 BOM and leading whitespace is `<`
+/// is read as XFDF, even when a field contains `%PDF-`.
 pub fn data_values(bytes: &[u8]) -> Result<Vec<(String, Vec<String>)>, DataError> {
     if bytes.starts_with(b"%FDF") {
         let fdf = Document::open(std::sync::Arc::new(bytes.to_vec())).map_err(|e| DataError::Malformed(e.to_string()))?;
@@ -175,7 +177,7 @@ pub fn data_values(bytes: &[u8]) -> Result<Vec<(String, Vec<String>)>, DataError
         }
         return Ok(values);
     }
-    if bytes.starts_with(b"%PDF") || bytes.windows(5).take(1024).any(|w| w == b"%PDF-") {
+    if !looks_like_xml(bytes) && (bytes.starts_with(b"%PDF") || bytes.windows(5).take(1024).any(|w| w == b"%PDF-")) {
         let doc = Document::open(std::sync::Arc::new(bytes.to_vec())).map_err(|e| DataError::Malformed(e.to_string()))?;
         return Ok(pdfcraft_forms::fields(&doc)
             .into_iter()
@@ -194,6 +196,13 @@ pub fn data_values(bytes: &[u8]) -> Result<Vec<(String, Vec<String>)>, DataError
         craft_xfdf::Error::UnknownFormat => DataError::UnknownFormat,
         craft_xfdf::Error::Malformed(message) => DataError::Malformed(message),
     })
+}
+
+/// Whether `bytes` starts like XML: after an optional UTF-8 BOM and ASCII whitespace, the first
+/// significant byte is `<`.
+fn looks_like_xml(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    matches!(bytes.iter().find(|b| !b.is_ascii_whitespace()), Some(b'<'))
 }
 
 /// Merge Data Files into Spreadsheet: one CSV row per file, one column per field name (in the
