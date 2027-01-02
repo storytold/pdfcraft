@@ -108,12 +108,21 @@ impl Layouter<'_> {
             Ui::Barcode => {
                 // The value as text, where the bars would be.
                 self.warn_once("barcode fields show their value as text, not as bars");
-                let value = self
+                let mut value = self
                     .data
                     .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
                     .map(str::to_string)
                     .or_else(|| f.value.plain())
                     .unwrap_or_default();
+                // charEncoding applies to the barcode payload only (XFA 3.3 pp. 611–612).
+                // Flag unrepresentable characters on the displayed copy, never in the data.
+                if let Some(encoding) = f.barcode_encoding {
+                    let limit = if encoding == "ISO-8859-1" { 0xff } else { 0xffff };
+                    if value.chars().any(|c| u32::from(c) > limit) {
+                        self.warn_once(format!("a barcode value contains characters outside {encoding}"));
+                        value.insert_str(0, "[!] ");
+                    }
+                }
                 if !value.trim().is_empty() {
                     let mut para = fctx.para.clone();
                     para.h_align = HAlign::Center;
