@@ -10,7 +10,7 @@ use craft::review::ui::signature::paint_signature;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, Politeness, Props as _, SelectMode, Show, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
@@ -70,7 +70,7 @@ struct Asked {
     browse: bool,
     /// Choose image…
     image: bool,
-    /// Enter in the password field.
+    /// Activate a row or press Enter in the password field.
     submit: bool,
 }
 
@@ -79,7 +79,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let Some(step) = app.sign_draft.as_ref().map(|d| d.step) else { return };
     // The time as the signature will show it (signing takes the session clock then).
     let date = sign::pdf::display_date(&app.session.signing_date());
+    let choosing_default = app.sign_draft.as_ref().is_some_and(|d| d.choosing_default);
     let title = match (step, app.sign_draft.as_ref()) {
+        (SignStep::Choose, _) if choosing_default => tl!("Default Digital ID").to_string(),
         (SignStep::Choose, _) => tl!("Sign with a Digital ID").to_string(),
         (SignStep::Configure, _) => tl!("Configure a Digital ID for Signing").to_string(),
         (SignStep::SignAs, Some(d)) => {
@@ -91,6 +93,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     };
     let configure_creates = app.sign_draft.as_ref().is_some_and(|d| d.new_id.create);
     let ok_label = match step {
+        SignStep::Choose if choosing_default => tl!("Set as Default"),
         SignStep::Choose => tl!("Continue"),
         SignStep::Configure if configure_creates => tl!("Save"),
         SignStep::Configure => tl!("Continue"),
@@ -100,11 +103,13 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let mut asked = Asked::default();
     let mut open = true;
     let out = {
-        let PdfCraftApp { sign_draft, digital_ids, signature, .. } = &mut *app;
+        let PdfCraftApp { sign_draft, digital_ids, signature, default_digital_id, .. } = &mut *app;
         let Some(draft) = sign_draft.as_mut() else { return };
         let ids: &[DigitalIdEntry] = digital_ids;
-        let extras = extra_buttons(draft, ids);
-        let ok_enabled = step != SignStep::Choose || draft.selected.is_some();
+        let extras = extra_buttons(draft, ids, default_digital_id.is_some());
+        let ok_enabled = step != SignStep::Choose || draft.selected.is_some_and(|i| IdRows(ids).enabled(i));
+        // Let the arrows change a preselected default without tabbing past the footer first.
+        let focus_list = step == SignStep::Choose && ok_enabled && (choosing_default || default_digital_id.is_some());
         let english_note = tl!("The labels are in English: the signature's font can't draw them in this language.");
         FormDialog::new(title, Bind::bound(draft))
             .opened(Bind::bound(&mut open))
@@ -112,9 +117,10 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             .ok_enabled(ok_enabled)
             .accept_stays_open(true)
             .extra_buttons(extras)
+            .shaped(move |dialog| if focus_list { dialog.initial_focus(craft::ui::runtime::focus::Initial::First) } else { dialog })
             .show(ui, |ui, _, d| {
                 match d.step {
-                    SignStep::Choose => choose(ui, d, ids, &mut asked),
+                    SignStep::Choose => choose(ui, d, ids, default_digital_id, &mut asked),
                     SignStep::Configure => configure(ui, d, &mut asked),
                     SignStep::SignAs => sign_as(ui, d, ids, signature.as_ref(), &date, english_note, &mut asked),
                 }
@@ -129,17 +135,22 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     run(ui.ctx(), app, step, out.picked, asked);
 }
 
-/// The footer buttons that follow OK and Cancel at this step.
-fn extra_buttons(d: &SignDraft, ids: &[DigitalIdEntry]) -> Vec<FooterButton> {
+/// The footer buttons that follow OK and Cancel at this step. Choosing the default adds No Default,
+/// which works while there is one (`has_default`).
+fn extra_buttons(d: &SignDraft, ids: &[DigitalIdEntry], has_default: bool) -> Vec<FooterButton> {
     match d.step {
         SignStep::Choose => {
             let can_remove = removable(d, ids).is_some() && d.confirm_remove.is_none();
-            vec![
+            let mut buttons = vec![
                 FooterButton::new(tl!("Configure New Digital ID"), DialogRole::Other),
                 FooterButton::new(tl!("Remove"), DialogRole::Other).enabled(can_remove),
-            ]
+            ];
+            if d.choosing_default {
+                buttons.push(FooterButton::new(tl!("No Default"), DialogRole::Other).enabled(has_default));
+            }
+            buttons
         }
-        SignStep::Configure if ids.is_empty() => Vec::new(),
+        SignStep::Configure if ids.is_empty() && !d.choosing_default && !has_default => Vec::new(),
         SignStep::Configure | SignStep::SignAs => vec![FooterButton::new(tl!("Back"), DialogRole::Other)],
     }
 }
@@ -169,13 +180,22 @@ fn run(ctx: &egui::Context, app: &mut PdfCraftApp, step: SignStep, picked: Optio
     if asked.image {
         app.pick_sign_graphic_image();
     }
-    let has_ids = !app.digital_ids.is_empty();
-    let mut sign_now = asked.submit && step == SignStep::SignAs;
+    let picked = if asked.submit { Some(OK) } else { picked };
     let Some(d) = app.sign_draft.as_mut() else { return };
     match (step, picked) {
         (SignStep::Choose, Some(OK)) => {
-            d.step = SignStep::SignAs;
-            d.error = None;
+            let Some(entry) = d.selected.and_then(|i| app.digital_ids.get(i)).filter(|e| e.unusable.is_none()) else { return };
+            if d.choosing_default {
+                app.default_digital_id = Some(entry.path.clone());
+                app.sign_draft = None;
+            } else {
+                d.step = SignStep::SignAs;
+                d.error = None;
+            }
+        }
+        (SignStep::Choose, Some(n)) if d.choosing_default && n == FIRST_EXTRA + 2 => {
+            app.default_digital_id = None;
+            app.sign_draft = None;
         }
         (SignStep::Choose, Some(n)) if n == FIRST_EXTRA => {
             d.step = SignStep::Configure;
@@ -197,7 +217,7 @@ fn run(ctx: &egui::Context, app: &mut PdfCraftApp, step: SignStep, picked: Optio
                 Err(e) => d.error = Some(e),
             }
         }
-        (SignStep::Configure, Some(n)) if n == FIRST_EXTRA && has_ids => {
+        (SignStep::Configure, Some(n)) if n == FIRST_EXTRA => {
             d.new_id = NewIdDraft::default();
             d.step = SignStep::Choose;
             d.error = None;
@@ -207,18 +227,15 @@ fn run(ctx: &egui::Context, app: &mut PdfCraftApp, step: SignStep, picked: Optio
             d.step = SignStep::Choose;
             d.error = None;
         }
-        (SignStep::SignAs, Some(OK)) => sign_now = true,
-        _ => {}
-    }
-    if sign_now {
-        match app.finish_signing(ctx) {
+        (SignStep::SignAs, Some(OK)) => match app.finish_signing(ctx) {
             Ok(()) => app.sign_draft = None,
             Err(e) => {
                 if let Some(d) = app.sign_draft.as_mut() {
                     d.error = Some(e);
                 }
             }
-        }
+        },
+        _ => {}
     }
 }
 
@@ -229,15 +246,17 @@ fn error(ui: &mut egui::Ui, error: &Option<String>) {
     }
 }
 
-/// A row's second line: the store the ID lives in, then why it can't sign, or its email, issuer and expiry.
-fn details(e: &DigitalIdEntry) -> String {
+/// A row's second line: whether it is the default, the store the ID lives in, then why it can't sign, or its
+/// email, issuer and expiry.
+fn details(e: &DigitalIdEntry, is_default: bool) -> String {
     let store = if e.path.starts_with("keychain:") {
-        tl!("Keychain  ·  ").to_string()
+        tl!("Keychain  ·  ")
     } else if e.path.starts_with("windows:") {
-        tl!("Windows store  ·  ").to_string()
+        tl!("Windows store  ·  ")
     } else {
-        String::new()
+        ""
     };
+    let store = if is_default { format!("{}  ·  {store}", tl!("Default")) } else { store.to_owned() };
     match &e.unusable {
         Some(reason) => format!("{store}{reason}"),
         None => format!(
@@ -251,12 +270,23 @@ fn details(e: &DigitalIdEntry) -> String {
     }
 }
 
-/// Sign with a Digital ID: the list of IDs, unusable ones with their reason, and the removal question.
-fn choose(ui: &mut egui::Ui, d: &mut SignDraft, ids: &[DigitalIdEntry], asked: &mut Asked) {
-    caption(tl!("Choose the digital ID that you want to use for signing:")).show(ui);
-    if ids.is_empty() {
-        caption(tl!("No digital IDs yet.")).show(ui);
+/// Sign with a Digital ID, and Default Digital ID: the list of IDs, unusable ones with their reason, and the
+/// removal question.
+fn choose(ui: &mut egui::Ui, d: &mut SignDraft, ids: &[DigitalIdEntry], default: &mut Option<String>, asked: &mut Asked) {
+    let question = if d.choosing_default {
+        tl!("Choose the digital ID that signing starts with:")
     } else {
+        tl!("Choose the digital ID that you want to use for signing:")
+    };
+    caption(question).show(ui);
+    if default.as_deref().is_some_and(|path| super::usable_id(ids, path).is_none()) {
+        Notice::new(Tone::Warn, tl!("Your default digital ID is not available. If it is on a smart card, connect the card and reopen this dialog."))
+            .announce(Politeness::Polite)
+            .show(ui);
+    } else if ids.is_empty() {
+        caption(tl!("No digital IDs yet.")).show(ui);
+    }
+    if !ids.is_empty() {
         let source = IdRows(ids);
         let mut selection = d.selected.map_or_else(Selection::default, Selection::single);
         let out = List::<usize>::new(tl!("Digital IDs"))
@@ -265,29 +295,43 @@ fn choose(ui: &mut egui::Ui, d: &mut SignDraft, ids: &[DigitalIdEntry], asked: &
             .selection(Bind::bound(&mut selection))
             .show_items(ui, &source, &mut |_, icx| match ids.get(icx.at) {
                 Some(e) => {
-                    let sub = details(e);
+                    let is_default = default.as_ref() == Some(&e.path);
+                    let sub = details(e, is_default);
                     // Names are as long as their owners made them: the row cuts them and the tip says them whole.
-                    ListRow::new(e.name.clone()).tooltip(format!("{}\n{sub}", e.name)).below(caption(sub), |_| {})
+                    let row = ListRow::new(e.name.clone()).tooltip(format!("{}\n{sub}", e.name));
+                    let row = if is_default { row.accessible_name(format!("{}, {sub}", e.name)) } else { row };
+                    row.below(caption(sub), |_| {})
                 }
                 None => ListRow::new(String::new()),
             });
         for event in out.events {
             match event {
                 CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
-                    d.selected = keys.last().copied().filter(|&i| ids.get(i).is_some_and(|e| e.unusable.is_none()));
+                    d.selected = keys.last().copied().filter(|&i| source.enabled(i));
                     d.confirm_remove = None;
                 }
                 CollectionEvent::Selection { change: SelectionChange::Toggle(key), .. } => {
-                    d.selected = (d.selected != Some(key)).then_some(key);
+                    d.selected = (d.selected != Some(key) && source.enabled(key)).then_some(key);
                     d.confirm_remove = None;
                 }
                 CollectionEvent::Selection { change: SelectionChange::Clear, .. } => d.selected = None,
-                CollectionEvent::Activate(key) if ids.get(key).is_some_and(|e| e.unusable.is_none()) => {
+                CollectionEvent::Activate(key) if source.enabled(key) => {
                     d.selected = Some(key);
-                    d.step = SignStep::SignAs;
+                    asked.submit = true;
                 }
                 _ => {}
             }
+        }
+    }
+    // Like adding or removing an ID, changing the preference is independent of signing.
+    if !d.choosing_default
+        && let Some(entry) = d.selected.and_then(|i| ids.get(i))
+    {
+        let was_default = default.as_ref() == Some(&entry.path);
+        let mut is_default = was_default;
+        Checkbox::new(Bind::bound(&mut is_default)).label(tl!("Use as my default digital ID")).show(ui);
+        if is_default != was_default {
+            *default = is_default.then(|| entry.path.clone());
         }
     }
     if let Some(i) = d.confirm_remove
