@@ -457,6 +457,8 @@ fn main() -> eframe::Result {
     let frame_for = |renderer| compatibility_frame::frame_for(windows_build, renderer, title_bar, craft::window::policy::Backend::from_env());
     let (frame, requires_native_frame) = frame_for(first);
     let mut launch = Launch {
+        #[cfg(target_os = "macos")]
+        dialog_windows: Default::default(),
         startup_time,
         files,
         options,
@@ -479,7 +481,7 @@ fn main() -> eframe::Result {
     startup_stage(startup_time, if choice == RendererChoice::Gl { "initializing OpenGL" } else { "initializing wgpu" });
     let result = eframe::run_native(
         app_title(),
-        native_options(launch.integrated(), first),
+        launch.options(first),
         app_creator(
             launch.clone(),
             Rc::clone(&started),
@@ -499,7 +501,7 @@ fn main() -> eframe::Result {
             startup_stage(startup_time, "retrying with OpenGL");
             eframe::run_native(
                 app_title(),
-                native_options(launch.integrated(), eframe::Renderer::Glow),
+                launch.options(eframe::Renderer::Glow),
                 app_creator(
                     launch,
                     Rc::clone(&started),
@@ -631,6 +633,11 @@ fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::Nativ
     // PdfCraft installs its own last-resort system face (`PDFCRAFT_SYSTEM_FONTS`); eframe's
     // provider would read every installed face, including proprietary ones, into every UI pass.
     native.system_font_fallback = false;
+    #[cfg(target_os = "macos")]
+    {
+        native.root_viewport_mode = eframe::RootViewportMode::Windowless;
+        native.viewport = native.viewport.with_visible(false);
+    }
     if renderer == eframe::Renderer::Wgpu {
         configure_gpu(&mut native);
     }
@@ -640,6 +647,8 @@ fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::Nativ
 /// What the command line asked for, kept so a second run (with OpenGL) can start the same way.
 #[derive(Clone)]
 struct Launch {
+    #[cfg(target_os = "macos")]
+    dialog_windows: std::sync::Arc<pdfcraft_ui_egui::DialogWindows>,
     startup_time: std::time::Instant,
     files: Vec<String>,
     options: Vec<(String, String)>,
@@ -660,6 +669,13 @@ struct Launch {
 }
 
 impl Launch {
+    fn options(&self, renderer: eframe::Renderer) -> eframe::NativeOptions {
+        let options = native_options(self.integrated(), renderer);
+        #[cfg(target_os = "macos")]
+        let options = eframe::NativeOptions { viewport_hooks: Some(self.dialog_windows.clone()), ..options };
+        options
+    }
+
     /// Whether the app's bar is the title bar.
     fn integrated(&self) -> bool {
         !matches!(self.frame.frame, craft::window::policy::Frame::Native)
@@ -690,6 +706,8 @@ fn install_runtime(
     #[cfg(not(target_os = "windows"))]
     let windows = std::sync::Arc::new(craft::window::system::SystemWindows);
     let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), windows).system(system).app_id(app_id()).frame(frame);
+    #[cfg(target_os = "macos")]
+    let spec = spec.windowless_root();
     craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
         .map(drop)
         .map_err(|error| format!("the runtime could not be installed: {error}"))
@@ -744,6 +762,8 @@ fn app_creator<'a>(
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
     let Launch {
+        #[cfg(target_os = "macos")]
+        dialog_windows,
         startup_time,
         files,
         options,
@@ -778,6 +798,10 @@ fn app_creator<'a>(
         let apple_events_poll = apple_events.connect(intake.sender(), &cc.egui_ctx);
         startup_stage(startup_time, "initializing application and recovery");
         let mut app = PdfCraftApp::with_intake(&cc.egui_ctx, intake);
+        #[cfg(target_os = "macos")]
+        {
+            app.dialog_windows = dialog_windows;
+        }
         app.requires_native_frame = requires_native_frame;
         #[cfg(target_os = "linux")]
         if let Some(window) = cc.winit_window() {
