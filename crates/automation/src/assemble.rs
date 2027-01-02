@@ -3,6 +3,23 @@ use super::json::{Args, one_based, summary};
 use super::paths::{child, no_unused_name, output_names, read_input, read_input_bytes, write_atomic};
 use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
+/// The `pages` argument of a tool that joins `count` files: a range, or null for the whole file, for each.
+fn page_ranges(a: &Args, count: usize) -> Result<Vec<Option<String>>> {
+    match a.get("pages") {
+        None | Some(Value::Null) => Ok(vec![None; count]),
+        Some(Value::Array(v)) if v.len() == count => v
+            .iter()
+            .enumerate()
+            .map(|(index, value)| match value {
+                Value::Null => Ok(None),
+                Value::String(range) => Ok(Some(range.clone())),
+                _ => Err(ToolError::InvalidArgs(format!("pages[{index}] must be a range string or null"))),
+            })
+            .collect(),
+        Some(_) => Err(ToolError::InvalidArgs("pages must list a range (or null) for each path".into())),
+    }
+}
+
 impl Automation {
     /// The sheet image pages go on: `page_size` as a paper name ("A4", "Letter", "ARCH C") or
     /// `[width, height]` in points, with the image scaled to fit and centred. Absent, each page
@@ -286,14 +303,13 @@ impl Automation {
             Some("separate") => true,
             Some(m) => return Err(ToolError::InvalidArgs(format!("mode must be \"combine\" or \"separate\", not {m:?}"))),
         };
+        let ranges = page_ranges(a, paths.len())?;
         if separate {
+            if ranges.iter().any(Option::is_some) {
+                return Err(ToolError::InvalidArgs("pages needs mode \"combine\": mode \"separate\" converts whole files".into()));
+            }
             return self.create_separate(a, &paths);
         }
-        let ranges: Vec<Option<String>> = match a.get("pages") {
-            None | Some(Value::Null) => vec![None; paths.len()],
-            Some(Value::Array(v)) if v.len() == paths.len() => v.iter().map(|x| x.as_str().map(str::to_owned)).collect(),
-            Some(_) => return Err(ToolError::InvalidArgs("pages must list a range (or null) for each path".into())),
-        };
         // Each file is read, converted and copied in turn, so a long list holds one file at a time.
         let page = Self::image_page(a)?;
         let sources = paths.into_iter().zip(ranges).map(|(p, range)| -> std::result::Result<pdfcraft_engine::CombineSource, ToolError> {
@@ -437,19 +453,7 @@ impl Automation {
         if paths.len() < 2 {
             return Err(ToolError::InvalidArgs("combine needs at least two files".into()));
         }
-        let ranges: Vec<Option<String>> = match a.get("pages") {
-            None | Some(Value::Null) => vec![None; paths.len()],
-            Some(Value::Array(v)) if v.len() == paths.len() => v
-                .iter()
-                .enumerate()
-                .map(|(index, value)| match value {
-                    Value::Null => Ok(None),
-                    Value::String(range) => Ok(Some(range.clone())),
-                    _ => Err(ToolError::InvalidArgs(format!("pages[{index}] must be a range string or null"))),
-                })
-                .collect::<Result<_>>()?,
-            Some(_) => return Err(ToolError::InvalidArgs("pages must list a range (or null) for each path".into())),
-        };
+        let ranges = page_ranges(a, paths.len())?;
         let passwords: Vec<Option<String>> = match a.get("passwords") {
             None | Some(Value::Null) => vec![None; paths.len()],
             Some(Value::Array(v)) if v.len() == paths.len() && v.iter().all(|x| x.is_string() || x.is_null()) => {
