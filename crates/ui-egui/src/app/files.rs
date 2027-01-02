@@ -625,8 +625,6 @@ impl PdfCraftApp {
                 .flatten()
                 .or_else(|| pdfcraft_platform::zone::zone_from(source.as_deref().map(std::path::Path::new)))
         };
-        #[cfg(target_arch = "wasm32")]
-        let _ = doc;
         let before = self.views.len();
         self.open_bytes(ctx, name, None, bytes)?;
         self.note_attachment_tab(before);
@@ -639,6 +637,7 @@ impl PdfCraftApp {
         if let Some(zone) = zone {
             self.attachment_zones.insert(id, zone);
         }
+        self.takes_content_from(id, doc);
         Ok(Some(id))
     }
 

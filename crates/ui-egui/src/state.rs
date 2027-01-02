@@ -125,6 +125,9 @@ pub struct CommentClip {
     pub xfdf: String,
     /// How many comments (replies not counted) were copied.
     pub count: usize,
+    /// Copied from a PDF opened or unlocked with a non-empty password: a document they are pasted
+    /// into is not autosaved, as one pages of it are pasted into isn't.
+    pub protected: bool,
 }
 
 /// Copied pages: their document's name and bytes (as it was when copied) and the pages.
@@ -138,6 +141,9 @@ pub struct PageClip {
     /// overwritten when the clip is dropped, and `Debug` leaves it out.
     pub password: Option<zeroize::Zeroizing<String>>,
     pub pages: Vec<usize>,
+    /// The pages hold content of a PDF opened or unlocked with a password, read when copied (its
+    /// tab may be closed by the paste): the document they are pasted into is not autosaved.
+    pub protected: bool,
     /// Snapshot of the system clipboard as the page copy left it, so Create ▸ Clipboard can
     /// detect when newer text, image content or files were copied afterwards.
     pub(crate) system_clip_at_copy: Option<crate::create_ui::Clip>,
@@ -157,6 +163,7 @@ impl std::fmt::Debug for PageClip {
             .field("bytes", &self.bytes.len())
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("pages", &self.pages)
+            .field("protected", &self.protected)
             .field("system_clip_at_copy", &self.system_clip_at_copy)
             .field("clipboard_marker", &self.clipboard_marker)
             .field("superseded_by_clip", &self.superseded_by_clip)

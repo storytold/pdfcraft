@@ -747,6 +747,9 @@ pub struct PdfCraftApp {
     pub object_clipboard: Option<pdfcraft_engine::ObjectClipboard>,
     /// What copying them put on the system clipboard (see [`app::ObjectClipMark`]).
     pub(crate) object_clip_mark: app::ObjectClipMark,
+    /// They were copied from a PDF opened or unlocked with a non-empty password: a document they
+    /// are pasted into is not autosaved, as one comments or pages of it are pasted into isn't.
+    pub(crate) object_clip_protected: bool,
     /// The last snapshot (width, height, RGBA), also put on the clipboard.
     pub last_snapshot: Option<(u32, u32, pdfcraft_render::Pixels)>,
     /// What `last_snapshot` was taken of: (document, page, rectangle in page view points).
@@ -775,6 +778,11 @@ pub struct PdfCraftApp {
     /// Recovered documents whose path came from a recovery sidecar and no save has confirmed
     /// yet: their first Save asks where, starting at that path, instead of writing it (#3923).
     recovered_paths: std::collections::HashSet<DocId>,
+    /// Documents that hold content of a PDF opened or unlocked with a non-empty password but aren't
+    /// encrypted (Extract pages, Summarize comments, Combine, its attachments, pages pasted from it):
+    /// autosave leaves them out, unless a document's own snapshot needs a password to open. The mark
+    /// stays until the document closes; Undo doesn't clear it.
+    no_autosave: std::collections::HashSet<DocId>,
     /// The Mark-of-the-Web (#3990) of documents that have no file to read it from: a PDF
     /// attachment opened in a tab records its parent's zone, or the Internet zone, and the files
     /// Save, Split and Extract write from it carry that zone (#7888). Empty off Windows.

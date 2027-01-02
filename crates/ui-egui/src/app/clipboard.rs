@@ -56,6 +56,12 @@ fn picture_hash(width: usize, height: usize, rgba: &[u8]) -> u64 {
     h.finish()
 }
 
+/// Whether `pasted`, text the system clipboard gave back, is `copied`: a platform's clipboard may
+/// change its line endings or add trailing whitespace.
+fn same_copied_text(pasted: &str, copied: &str) -> bool {
+    pasted.replace("\r\n", "\n").trim_end() == copied.trim_end()
+}
+
 /// The pixels of `image` for egui; `None` when its buffer isn't `width × height × 4` bytes.
 fn color_image(image: &ClipboardImage) -> Option<egui::ColorImage> {
     let size = [usize::try_from(image.width).ok()?, usize::try_from(image.height).ok()?];
@@ -338,6 +344,7 @@ impl PdfCraftApp {
             ObjectClipMark::None
         };
         self.object_clipboard = Some(pdfcraft_engine::ObjectClipboard::new(clip));
+        self.object_clip_protected = self.holds_protected_content(id);
         if cut && let Some(delete) = pdfcraft_engine::Edit::delete_objects(page, targets) {
             self.apply_edit(ctx, delete);
         }
@@ -348,7 +355,7 @@ impl PdfCraftApp {
     /// copied in Edit a PDF, rather than something copied since, here or in another application.
     fn pastes_objects(&self, text: Option<&str>, image: Option<&ClipboardImage>) -> bool {
         let text_is_ours = text.is_none_or(|text| match &self.object_clip_mark {
-            ObjectClipMark::Text(copied) => text.replace("\r\n", "\n").trim_end() == copied.trim_end(),
+            ObjectClipMark::Text(copied) => same_copied_text(text, copied),
             ObjectClipMark::None => !pdfcraft_engine::is_xfdf_comments(text),
             ObjectClipMark::Picture(_) => false,
         });
@@ -379,6 +386,9 @@ impl PdfCraftApp {
         };
         if !self.apply_edit(ctx, edit) {
             return false;
+        }
+        if self.object_clip_protected {
+            self.no_autosave.insert(id);
         }
         if let (Some(Ok(after)), Some(view)) = (self.session.get(id).map(|d| d.editable_objects(page)), self.views.get_mut(i)) {
             view.session.objects.select_pasted(page, &before, after);
@@ -420,7 +430,7 @@ impl PdfCraftApp {
             Ok(xfdf) => {
                 self.cancel_text_copies();
                 self.put_text(&xfdf);
-                self.comment_clipboard = Some(CommentClip { xfdf, count: keys.len() });
+                self.comment_clipboard = Some(CommentClip { xfdf, count: keys.len(), protected: self.holds_protected_content(id) });
                 true
             }
             Err(e) => {
@@ -460,14 +470,29 @@ impl PdfCraftApp {
             let [x0, y0, x1, y1] = p.crop.map(f64::from);
             bounds[0] >= x0.min(x1) && bounds[1] >= y0.min(y1) && bounds[2] <= x0.max(x1) && bounds[3] <= y0.max(y1)
         }) && !pdfcraft_engine::comment_pages(&xfdf).contains(&current);
+        // Copied from a protected PDF ([`CommentClip::protected`]): decided now, as the clipboard
+        // may hold another copy by the time a click places these.
+        let protected = self.comment_clipboard.as_ref().is_some_and(|c| c.protected && same_copied_text(&xfdf, &c.xfdf));
         match at {
             Some((page, [x, y])) => {
                 let offset = [x - (bounds[0] + bounds[2]) / 2.0, y - (bounds[1] + bounds[3]) / 2.0];
-                self.apply_edit(ctx, pdfcraft_engine::Edit::PasteComments { xfdf, page, offset: Some(offset) })
+                // A menu of tab `i`, which may not be the active one (the old file's half of a
+                // side-by-side comparison): the edit goes in with that tab active, so the document
+                // checked above, the one pasted into and the one marked below are the same.
+                let active = self.active.replace(i);
+                let pasted = self.apply_edit(ctx, pdfcraft_engine::Edit::PasteComments { xfdf, page, offset: Some(offset) });
+                self.active = active;
+                if pasted && protected {
+                    self.no_autosave.insert(id);
+                }
+                pasted
             }
             None if in_place => {
                 let pasted = self.apply_edit(ctx, pdfcraft_engine::Edit::PasteComments { xfdf, page: current, offset: None });
                 if pasted {
+                    if protected {
+                        self.no_autosave.insert(id);
+                    }
                     // A bundle still on the pointer from an earlier paste goes, as a hung paste replaces it.
                     if let Some(view) = self.views.get_mut(i) {
                         view.session.comments.paste = None;
@@ -481,7 +506,7 @@ impl PdfCraftApp {
                 view.session.comments.clear_selection();
                 let outlines = pdfcraft_engine::comment_outlines(&xfdf);
                 // PLAN: assumed `comments::PastePlacement { xfdf, bounds, count, outlines }` (pdf-comments-w8)
-                view.session.comments.paste = Some(comments::PastePlacement { xfdf, bounds, count, outlines });
+                view.session.comments.paste = Some(comments::PastePlacement { xfdf, bounds, count, outlines, protected });
                 self.notify_tr("Click where the copied comments go; Escape lets them go");
                 true
             }

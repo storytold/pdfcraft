@@ -10,7 +10,10 @@
 //! starting at that path, and later saves write where the user chose (#3923).
 //!
 //! Encrypted documents are stored encrypted (the working file is), so recovery never writes
-//! plaintext of a protected document to disk. The web build has no recovery store.
+//! plaintext of a protected document to disk. A document that holds content of a PDF opened or
+//! unlocked with a non-empty password but isn't encrypted (Extract pages, Summarize comments,
+//! Combine, an attachment opened in a tab, pages pasted from one) is not autosaved at all. The
+//! web build has no recovery store.
 
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
@@ -107,7 +110,12 @@ impl PdfCraftApp {
             }
             for id in due.save {
                 let revision = docs.iter().find(|d| d.id == id).map_or(0, |d| d.revision);
-                let result = match self.session.recovery_snapshot(pdfcraft_engine::DocId(id)) {
+                let doc = pdfcraft_engine::DocId(id);
+                let result = match self.session.recovery_snapshot(doc) {
+                    // Holding another protected PDF's content, it is left out unless its own snapshot
+                    // needs a password to open (encrypted, with a non-empty open password). It counts
+                    // as written, so the timer waits for the next edit instead of trying again.
+                    Some(snap) if self.no_autosave.contains(&doc) && !(snap.encrypted && self.opened_with_password(doc)) => Ok(()),
                     Some(snap) => {
                         let meta = craft::platform::autosave::RecoveryMeta {
                             name: snap.name,
@@ -128,6 +136,30 @@ impl PdfCraftApp {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = now;
+    }
+
+    /// Whether `doc` was opened with a non-empty password (after the permissions password, what the
+    /// renderer opens it with is empty).
+    fn opened_with_password(&self, doc: pdfcraft_engine::DocId) -> bool {
+        self.session.get(doc).is_some_and(|d| d.password.as_deref().is_some_and(|p| !p.is_empty()))
+    }
+
+    /// Whether `doc` holds content of a PDF opened or unlocked with a non-empty password: it is
+    /// one (opened with its open password, or its permissions password entered), or it is kept out
+    /// of autosave for holding such content. It follows the document as it is now: after Remove
+    /// Security, the user's choice, it no longer counts, as its own snapshot is then plain too.
+    pub(crate) fn holds_protected_content(&self, doc: pdfcraft_engine::DocId) -> bool {
+        self.no_autosave.contains(&doc)
+            || self.opened_with_password(doc)
+            || self.session.get(doc).is_some_and(|d| d.security_summary().is_some_and(|s| s.owner))
+    }
+
+    /// `doc` now holds content of `source` (an attachment of it): if that is protected content,
+    /// `doc` is not autosaved from now on.
+    pub(crate) fn takes_content_from(&mut self, doc: pdfcraft_engine::DocId, source: pdfcraft_engine::DocId) {
+        if self.holds_protected_content(source) {
+            self.no_autosave.insert(doc);
+        }
     }
 
     /// Drop a document's recovery entry (it was saved, discarded or closed).
@@ -484,6 +516,175 @@ mod idle_tests {
                 delay = frame(&mut app, &ctx, base + Duration::from_secs(15));
             }
             assert_eq!(delay, Duration::MAX);
+        }
+    }
+
+    /// One page showing `text`, encrypted with the open password `pw` when one is given.
+    fn page(text: &str, pw: Option<&str>) -> Vec<u8> {
+        let body = format!("BT /F1 24 Tf 20 150 Td ({text}) Tj ET");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        let Some(pw) = pw else { return out };
+        let mut doc = pdfcraft_cos::Document::open(Arc::new(out)).unwrap();
+        doc.set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: pw,
+            owner_password: "owner",
+            permissions: -1,
+            encrypt_metadata: true,
+            seed: [5; 32],
+        })
+        .unwrap();
+        pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+    }
+
+    /// Open `bytes` in a tab of their own, with `password` when they ask for one.
+    fn open(app: &mut PdfCraftApp, jobs: &ManualJobs, name: &str, bytes: Vec<u8>, password: Option<&str>) {
+        let ctx = egui::Context::default();
+        let tabs = app.views.len();
+        app.open_bytes(&ctx, name, None, bytes).unwrap();
+        if let Some(password) = password {
+            assert!(app.password_prompt.is_some(), "{name} asks for its password");
+            app.submit_password(&ctx, Some(password.into()));
+        }
+        for _ in 0..400 {
+            if app.views.len() > tabs {
+                return;
+            }
+            jobs.run_all();
+            app.poll_pending_opens(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("{name} never opened");
+    }
+
+    /// Autosave, end the session without a clean quit, and list what it left: each document's
+    /// name, and whether its copy needs a password.
+    fn autosaved(mut app: PdfCraftApp, folder: &Path) -> Vec<(String, bool)> {
+        app.autosave_now();
+        drop(app);
+        let store = craft::platform::autosave::RecoveryStore::open(folder).unwrap();
+        store.leftovers().into_iter().map(|e| (e.meta.name, e.meta.protected)).collect()
+    }
+
+    /// A click placing comments copied from a protected PDF queues their paste, and an overlay can
+    /// queue another edit over it in the same frame: the document that edit goes into is autosaved.
+    /// The paste itself keeps it out.
+    #[test]
+    fn an_edit_queued_over_a_placed_protected_paste_is_autosaved() {
+        let ctx = egui::Context::default();
+        for pasted in [false, true] {
+            let dir = TestDir::new();
+            let folder = dir.path().join("recovery");
+            let (mut app, _files, jobs) = app_in(Some(&folder));
+            open(&mut app, &jobs, "plain.pdf", page("Plain", None), None);
+            let shape = pdfcraft_engine::Shape::Note { at: [100.0, 100.0], icon: pdfcraft_engine::NoteIcon::Comment };
+            let style = pdfcraft_engine::Style::default_for(&shape);
+            let note = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: "Note".into(), author: String::new() };
+            assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(note)));
+            let xfdf = app.session.export_comments(app.views[0].id, &[(0, 0)]).unwrap();
+            app.views[0].session.comments.placed_protected = true;
+            app.views[0].session.pending_edit = Some(if pasted {
+                pdfcraft_engine::Edit::PasteComments { xfdf, page: 0, offset: Some([10.0, 10.0]) }
+            } else {
+                pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }
+            });
+            app.process_pending_edits(&ctx);
+            assert!(app.views[0].session.pending_edit.is_none());
+            let expected: &[(String, bool)] = if pasted { &[] } else { &[("plain.pdf".into(), false)] };
+            assert_eq!(autosaved(app, &folder), expected, "the paste went in: {pasted}");
+        }
+    }
+
+    /// An open document that holds content of a PDF opened with a password (an extract of one, not
+    /// encrypted itself) keeps the combined document out of autosave when Add open documents lists
+    /// it, as a file unlocked in the list does. From an unprotected PDF, both are autosaved.
+    #[test]
+    fn combining_an_open_extract_of_a_protected_pdf_is_not_autosaved() {
+        let ctx = egui::Context::default();
+        for password in [Some("pw"), None] {
+            let dir = TestDir::new();
+            let folder = dir.path().join("recovery");
+            let (mut app, _files, jobs) = app_in(Some(&folder));
+            open(&mut app, &jobs, "source.pdf", page("Secret wording", password), password);
+            app.extract_selection(&ctx, crate::ExtractOptions::default());
+            assert_eq!(app.views.len(), 2, "the extract is open");
+            app.add_open_documents(&[1]);
+            app.combine_staged(&ctx);
+            assert_eq!(app.views.last().and_then(|v| app.session.get(v.id)).map(|d| d.name.as_str()), Some("Combined.pdf"));
+            // An edited plain document in the same store is autosaved, so the store works.
+            open(&mut app, &jobs, "control.pdf", page("Plain", None), None);
+            assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+            let names = autosaved(app, &folder);
+            assert!(names.iter().any(|(name, _)| name == "control.pdf"), "the control document has no snapshot: {names:?}");
+            assert_eq!(names.iter().any(|(name, _)| name == "Combined.pdf"), password.is_none(), "{names:?}");
+            assert_eq!(names.len(), if password.is_some() { 1 } else { 3 }, "{names:?}");
+        }
+    }
+
+    /// A link's embedded Go-To action opens an attachment in a tab of its own, as the Attachments
+    /// panel does. Of a PDF opened with a password, that tab is not autosaved; of a plain one, it is.
+    #[test]
+    fn an_attachment_a_link_opens_from_a_protected_pdf_is_not_autosaved() {
+        let ctx = egui::Context::default();
+        for password in [Some("pw"), None] {
+            let dir = TestDir::new();
+            let folder = dir.path().join("recovery");
+            let (mut app, _files, jobs) = app_in(Some(&folder));
+            open(&mut app, &jobs, "source.pdf", page("Secret wording", password), password);
+            let inner = pdfcraft_engine::Edit::AddAttachment { name: "inner.pdf".into(), bytes: page("Inside", None), description: None, mime: None };
+            assert!(app.apply_edit(&ctx, inner));
+            let id = app.views[0].id;
+            let source = app.session.get(id).unwrap().info.attachments[0].source.clone();
+            app.open_embedded_link(&ctx, id, source, pdfcraft_render::RemoteDestination::Default);
+            assert_eq!(app.views.len(), 2, "the attachment is open");
+            assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+            let names = autosaved(app, &folder);
+            assert_eq!(names.iter().any(|(name, _)| name == "inner.pdf"), password.is_none(), "{names:?}");
+        }
+    }
+
+    /// Mark differences quotes the older file's text in comments on the newer one, and the Report
+    /// quotes both. From a PDF opened with a password, neither is autosaved in plain text; from a
+    /// plain one, both are.
+    #[test]
+    fn compare_results_from_a_protected_pdf_are_not_autosaved() {
+        use crate::compare_ui::PanelAction;
+
+        let ctx = egui::Context::default();
+        for password in [Some("pw"), None] {
+            let dir = TestDir::new();
+            let folder = dir.path().join("recovery");
+            let (mut app, _files, jobs) = app_in(Some(&folder));
+            open(&mut app, &jobs, "old.pdf", page("Secret wording", password), password);
+            app.compare_old = Some(app.views[0].id);
+            open(&mut app, &jobs, "new.pdf", page("Public wording", None), None);
+            app.run_compare(&ctx);
+            app.compare_action(&ctx, 1, PanelAction::Mark);
+            app.compare_action(&ctx, 1, PanelAction::Report);
+            assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }), "the report is open");
+            let names = autosaved(app, &folder);
+            for name in ["new.pdf", "Compare Report.pdf"] {
+                let plain = names.iter().any(|(n, protected)| n == name && !protected);
+                assert_eq!(plain, password.is_none(), "{name}: {names:?}");
+            }
         }
     }
 }

@@ -7,12 +7,12 @@ use std::sync::Arc;
 use crate::support::AppHarness as _;
 use craft::host::{AppInfo, Host, ManualJobs, Picked, ScriptedFiles, Wake};
 use craft::platform::autosave::RecoveryStore;
-use egui::Key;
 use egui::accesskit::Role;
+use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use pdfcraft_engine::Edit;
-use pdfcraft_ui_egui::{AppServices, PdfCraftApp};
+use pdfcraft_engine::{Edit, NewAnnotation, NoteIcon, Shape, Style};
+use pdfcraft_ui_egui::{AppServices, ExtractOptions, FilePurpose, PdfCraftApp};
 
 fn fixture(n: usize) -> Vec<u8> {
     let mut objs: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into()];
@@ -66,12 +66,16 @@ struct Rig {
 
 /// An app with recovery in `dir`, built through the host the way the application builds it.
 fn new_app(dir: &Path) -> (PdfCraftApp, Rig) {
+    new_app_copying(dir, craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::SystemClipboard::new()))
+}
+
+/// [`new_app`] over `clipboard`.
+fn new_app_copying(dir: &Path, clipboard: craft::platform::clipboard::Clipboard) -> (PdfCraftApp, Rig) {
     let files = Arc::new(ScriptedFiles::new());
     let jobs = Arc::new(ManualJobs::new());
     let info = AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
     let host = Host::builder(info).jobs(jobs.clone()).files(files.clone()).build();
     let wake = Wake::none();
-    let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::SystemClipboard::new());
     let (intake, _) = craft::platform::open::FileIntake::new(wake.clone());
     let watch = craft::platform::watch::FileWatch::new(wake.clone());
     // A recovery folder turns autosave and recovery on.
@@ -427,4 +431,294 @@ fn an_encrypted_snapshot_without_metadata_still_requires_its_password() {
     assert_eq!(std::fs::read(&entry.path).unwrap(), saved, "recovery must not rewrite encrypted bytes");
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(file_with(&dir, "json")).unwrap()).unwrap();
     assert_eq!(json["protected"], true, "the replacement metadata records that the snapshot is encrypted");
+}
+
+/// Open `bytes` in a tab of their own, with `password` when they ask for one.
+fn open(h: &mut Harness<'static, PdfCraftApp>, rig: &Rig, name: &str, bytes: Vec<u8>, password: Option<&str>) {
+    let tabs = h.state().views.len();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, name, None, bytes).unwrap();
+    if let Some(password) = password {
+        settle(h, rig, "the password prompt", |app| app.password_prompt.is_some());
+        h.submit_password(Some(password.into()));
+    }
+    settle(h, rig, "the document opening", |app| app.views.len() > tabs);
+}
+
+/// A clipboard of this test's own, not the system's.
+fn own_clipboard() -> craft::platform::clipboard::Clipboard {
+    craft::platform::clipboard::Clipboard::new(crate::support::RecordingClipboard::default())
+}
+
+/// A session autosaving into `dir`, with a clipboard of its own and `secret.pdf` open: opened with
+/// its password when `protected`.
+fn session_with_source(dir: &Path, protected: bool) -> (Harness<'static, PdfCraftApp>, Rig) {
+    let (app, rig) = new_app_copying(dir, own_clipboard());
+    let mut h = harness_of(app);
+    let source = if protected { encrypted(fixture(1), "pw") } else { fixture(1) };
+    open(&mut h, &rig, "secret.pdf", source, protected.then_some("pw"));
+    crate::support::settle_held(&mut h, &rig.jobs);
+    (h, rig)
+}
+
+/// Autosave, crash, and list what the session left: each document's name, and whether its copy
+/// needs a password.
+fn autosaved(mut h: Harness<'static, PdfCraftApp>, dir: &Path) -> Vec<(String, bool)> {
+    h.state_mut().autosave_now();
+    drop(h);
+    let names = leftovers(dir).into_iter().map(|e| (e.meta.name, e.meta.protected)).collect();
+    let _ = std::fs::remove_dir_all(dir);
+    names
+}
+
+/// Whether `name` is among `names`, in plain text.
+fn plain(names: &[(String, bool)], name: &str) -> bool {
+    names.iter().any(|(n, protected)| n == name && !protected)
+}
+
+/// Add a note to tab `i`'s first page, active from now on, and select it.
+fn add_note(h: &mut Harness<'static, PdfCraftApp>, i: usize) {
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.active = Some(i);
+    let shape = Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Comment };
+    let style = Style::default_for(&shape);
+    let note = NewAnnotation { page: 0, shape, style, contents: format!("Note {i}"), author: String::new() };
+    assert!(app.apply_edit(&ctx, Edit::AddAnnotation(note)));
+    app.views[i].session.comments.select_only((0, 0));
+}
+
+/// [`add_note`], and copy it.
+fn copy_note(h: &mut Harness<'static, PdfCraftApp>, i: usize) {
+    add_note(h, i);
+    assert!(h.state_mut().copy_selected_comments(i));
+}
+
+/// How many comments tab `i`'s document has.
+fn comments_in(h: &Harness<'static, PdfCraftApp>, i: usize) -> usize {
+    h.state().session.get(h.state().views[i].id).unwrap().info.annotations.len()
+}
+
+/// Content of a PDF opened or unlocked with a non-empty password isn't encrypted once it leaves
+/// that document: Extract pages (also from such an extract or after the permissions password),
+/// Summarize comments, Combine, an attachment opened in its own tab, pages pasted elsewhere after
+/// their tab closed, a PDF created from copied pages, comments pasted into another document. None
+/// of these is autosaved. From an unprotected PDF, each is. An edited plain document in the same
+/// store is autosaved every time, so an empty store can't pass for an exclusion.
+#[test]
+fn content_of_a_protected_pdf_is_not_autosaved_in_plain_text() {
+    let mut leaks = Vec::new();
+    for protected in [true, false] {
+        for how in ["extract", "summary", "combine", "re-extract", "unlock", "attachment", "paste", "clipboard", "comments"] {
+            let tag = format!("{how}-{protected}");
+            let dir = folder(&format!("made-{tag}"));
+            let (app, rig) = new_app_copying(&dir, own_clipboard());
+            let mut h = harness_of(app);
+            let ctx = h.ctx.clone();
+            // No open password; the permissions password is entered once it is open.
+            let by_owner = matches!(how, "unlock" | "paste");
+            let open_password = if by_owner { "" } else { "pw" };
+            let source = if protected { encrypted(fixture(2), open_password) } else { fixture(2) };
+            if how == "combine" {
+                let files = vec![("secret.pdf".into(), source), ("plain.pdf".into(), fixture(1))];
+                h.state_mut().use_files(&ctx, FilePurpose::Combine, files);
+                if protected {
+                    assert!(h.state_mut().combine_unlock_rows(&[0], "pw"), "{tag}");
+                }
+                h.state_mut().combine_staged(&ctx);
+            } else {
+                open(&mut h, &rig, "secret.pdf", source, (protected && !by_owner).then_some("pw"));
+                let id = h.state().views[0].id;
+                if protected && by_owner {
+                    h.state_mut().session.unlock(id, "owner").unwrap();
+                }
+                match how {
+                    "summary" => {
+                        add_note(&mut h, 0);
+                        h.state_mut().summarize_comments();
+                    }
+                    "attachment" => {
+                        let app = h.state_mut();
+                        let inner = Edit::AddAttachment { name: "inner.pdf".into(), bytes: fixture(1), description: None, mime: None };
+                        assert!(app.apply_edit(&ctx, inner), "{tag}");
+                        app.attachment_action(&ctx, id, 0, true);
+                        settle(&mut h, &rig, "the attachment opening", |app| app.views.len() == 2);
+                        assert!(h.state_mut().apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }), "{tag}");
+                    }
+                    "paste" => {
+                        h.state_mut().copy_pages(&ctx, false);
+                        h.state_mut().close_tab(0);
+                        open(&mut h, &rig, "plain.pdf", fixture(1), None);
+                        h.state_mut().paste_pages(&ctx);
+                    }
+                    "clipboard" => {
+                        h.state_mut().copy_pages(&ctx, false);
+                        h.execute("create.clipboard");
+                    }
+                    "comments" => {
+                        copy_note(&mut h, 0);
+                        open(&mut h, &rig, "plain.pdf", fixture(1), None);
+                        assert!(h.state_mut().paste_comments(&ctx, 1, None, Some((0, [100.0, 100.0]))), "{tag}");
+                    }
+                    _ => h.state_mut().extract_selection(&ctx, ExtractOptions::default()),
+                }
+                if how == "re-extract" {
+                    h.state_mut().extract_selection(&ctx, ExtractOptions::default());
+                    assert_eq!(h.state().views.len(), 3, "{tag}: the second extract opened");
+                }
+            }
+            let app = h.state();
+            let (name, dirty) = app.views.last().and_then(|v| app.session.get(v.id)).map(|d| (d.name.clone(), d.dirty)).unwrap_or_default();
+            assert!(dirty && name != "secret.pdf", "{tag}: the document holding the content is open and unsaved ({name})");
+            open(&mut h, &rig, "control.pdf", fixture(1), None);
+            assert!(h.state_mut().apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }), "{tag}");
+            let names = autosaved(h, &dir);
+            assert!(plain(&names, "control.pdf"), "{tag}: the control document has no snapshot");
+            if protected {
+                leaks.extend(names.iter().filter(|(n, encrypted)| !encrypted && n != "control.pdf").map(|(n, _)| format!("{tag}: {n}")));
+            } else {
+                assert!(plain(&names, &name), "{tag}: {name} has no snapshot");
+            }
+        }
+    }
+    assert!(leaks.is_empty(), "autosaved in plain text: {leaks:?}");
+}
+
+/// Text copied in Edit a PDF from a PDF opened with its password and pasted into another document:
+/// that document is not autosaved. From an unprotected PDF, it is.
+#[test]
+fn objects_pasted_from_a_protected_pdf_are_not_autosaved_in_plain_text() {
+    for protected in [true, false] {
+        let dir = folder(&format!("objects-{protected}"));
+        let (mut h, rig) = session_with_source(&dir, protected);
+        assert!(h.execute("edit.edit_text"));
+        h.run_steps(4);
+        for key in [Key::A, Key::C] {
+            h.key_press_modifiers(Modifiers::COMMAND, key);
+            h.run_steps(4);
+        }
+        let copied = h.state().object_clipboard.as_ref().expect("the objects are copied").clip().text();
+        open(&mut h, &rig, "plain.pdf", fixture(1), None);
+        h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::EditText;
+        crate::support::settle_held(&mut h, &rig.jobs);
+        h.event(egui::Event::Paste(copied));
+        h.run_steps(4);
+        let app = h.state();
+        assert!(app.session.get(app.views[1].id).is_some_and(|d| d.dirty), "{protected}: the objects are pasted into plain.pdf");
+        let names = autosaved(h, &dir);
+        assert_eq!(plain(&names, "plain.pdf"), !protected, "{protected}: {names:?}");
+    }
+}
+
+/// Click the middle of tab `i`'s first page, where comments hanging on the pointer are placed.
+fn click_first_page(h: &mut Harness<'static, PdfCraftApp>, i: usize) {
+    let p = h.state().views[i].page_screen_rect(0).unwrap().center();
+    h.hover_at(p);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
+/// Comments copied from a PDF opened with its password and hanging on the pointer in another
+/// document keep their protection when other comments are copied before a click places them: the
+/// document they land in is not autosaved. From an unprotected PDF, it is.
+#[test]
+fn comments_placed_from_a_protected_pdf_after_another_copy_are_not_autosaved() {
+    for protected in [true, false] {
+        let dir = folder(&format!("placed-{protected}"));
+        let (mut h, rig) = session_with_source(&dir, protected);
+        for name in ["plain.pdf", "other.pdf"] {
+            open(&mut h, &rig, name, fixture(1), None);
+            // A tab that isn't active renders nothing, so each is drawn before the next opens.
+            crate::support::settle_held(&mut h, &rig.jobs);
+        }
+        copy_note(&mut h, 0);
+        h.state_mut().active = Some(1);
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().paste_comments(&ctx, 1, None, None), "{protected}: the comments hang on the pointer");
+        // Another document's comments are copied before the click.
+        copy_note(&mut h, 2);
+        h.state_mut().active = Some(1);
+        crate::support::settle_held(&mut h, &rig.jobs);
+        click_first_page(&mut h, 1);
+        assert_eq!(comments_in(&h, 1), 1, "{protected}: the comment is placed");
+        let names = autosaved(h, &dir);
+        assert_eq!(plain(&names, "plain.pdf"), !protected, "{protected}: {names:?}");
+        assert!(plain(&names, "other.pdf"), "{protected}: the other document is autosaved: {names:?}");
+    }
+}
+
+/// Comments copied from a PDF opened with its password can come back from the system clipboard
+/// with other line endings and a trailing line break: the document they are pasted into is still
+/// not autosaved. From an unprotected PDF, it is.
+#[test]
+fn comments_pasted_back_with_other_line_endings_are_not_autosaved() {
+    for protected in [true, false] {
+        let dir = folder(&format!("line-endings-{protected}"));
+        let (mut h, rig) = session_with_source(&dir, protected);
+        open(&mut h, &rig, "plain.pdf", fixture(1), None);
+        copy_note(&mut h, 0);
+        let text = h.state().comment_clipboard.as_ref().map(|c| c.xfdf.replace('\n', "\r\n") + "\r\n").unwrap_or_default();
+        h.state_mut().active = Some(1);
+        crate::support::settle_held(&mut h, &rig.jobs);
+        h.event(egui::Event::Paste(text));
+        h.run_steps(3);
+        if comments_in(&h, 1) == 0 {
+            click_first_page(&mut h, 1);
+        }
+        assert_eq!(comments_in(&h, 1), 1, "{protected}: the comment is placed");
+        let names = autosaved(h, &dir);
+        assert_eq!(plain(&names, "plain.pdf"), !protected, "{protected}: {names:?}");
+    }
+}
+
+/// Paste comments from a menu of a tab that isn't the active one (the old file's half of a
+/// side-by-side comparison) pastes into that tab's document, the one the menu was allowed for, and
+/// keeps it out of autosave when they come from a PDF opened with its password. From an unprotected
+/// PDF, it is autosaved.
+#[test]
+fn comments_pasted_from_the_menu_of_another_tab_are_not_autosaved() {
+    for protected in [true, false] {
+        let dir = folder(&format!("menu-{protected}"));
+        let (mut h, rig) = session_with_source(&dir, protected);
+        for name in ["plain.pdf", "other.pdf"] {
+            open(&mut h, &rig, name, fixture(1), None);
+        }
+        copy_note(&mut h, 0);
+        let ctx = h.ctx.clone();
+        h.state_mut().active = Some(2);
+        assert!(h.state_mut().paste_comments(&ctx, 1, None, Some((0, [100.0, 100.0]))), "{protected}");
+        assert_eq!(comments_in(&h, 1), 1, "{protected}: pasted where the menu was");
+        let names = autosaved(h, &dir);
+        assert!(!plain(&names, "other.pdf"), "{protected}: other.pdf took the paste: {names:?}");
+        assert_eq!(plain(&names, "plain.pdf"), !protected, "{protected}: {names:?}");
+    }
+}
+
+/// Comments copied from a PDF opened with its password and pasted into another PDF opened with its
+/// own: that one is still autosaved, encrypted. Into one that opens without a password (its
+/// permissions password entered), it is not, as its snapshot would open without one too.
+#[test]
+fn comments_pasted_into_a_pdf_opened_with_its_password_are_autosaved_encrypted() {
+    for open_password in ["pw2", ""] {
+        let dir = folder(&format!("into-protected-{}", open_password.len()));
+        let (mut h, rig) = session_with_source(&dir, true);
+        let asked = (!open_password.is_empty()).then_some(open_password);
+        open(&mut h, &rig, "dest.pdf", encrypted(fixture(2), open_password), asked);
+        if open_password.is_empty() {
+            let id = h.state().views[1].id;
+            h.state_mut().session.unlock(id, "owner").unwrap();
+        }
+        copy_note(&mut h, 0);
+        let ctx = h.ctx.clone();
+        h.state_mut().active = Some(1);
+        assert!(h.state_mut().paste_comments(&ctx, 1, None, Some((0, [100.0, 100.0]))), "{open_password:?}");
+        let names = autosaved(h, &dir);
+        assert!(names.iter().all(|(_, encrypted)| *encrypted), "{open_password:?}: autosaved in plain text: {names:?}");
+        let dest = names.iter().any(|(name, _)| name == "dest.pdf");
+        assert_eq!(dest, !open_password.is_empty(), "{open_password:?}: dest.pdf autosaved: {names:?}");
+    }
 }

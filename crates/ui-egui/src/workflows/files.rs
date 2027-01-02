@@ -560,7 +560,7 @@ impl PdfCraftApp {
                 // Save As offers the tab's name, so a name typed in the dialog is kept.
                 let name = if renamed { format!("{base}.pdf") } else { format!("{stem} (extract).pdf") };
                 let before = self.views.len();
-                self.open_created(&name, bytes, &message);
+                self.open_created(&name, bytes, &message, self.holds_protected_content(id));
                 // The extract's tab keeps the Mark-of-the-Web an attachment's tab recorded (#7888).
                 if self.views.len() > before
                     && let Some(zone) = self.attachment_zones.get(&id).cloned()
@@ -761,15 +761,28 @@ impl PdfCraftApp {
         let stem =
             self.session.get(id).map(|d| std::path::Path::new(&d.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
         match self.session.summarize_comments(id, self.summary_sort) {
-            Ok(bytes) => self.open_created(&format!("Summary of comments on {}.pdf", stem.unwrap_or_default()), bytes, "Created a comment summary"),
+            Ok(bytes) => self.open_created(
+                &format!("Summary of comments on {}.pdf", stem.unwrap_or_default()),
+                bytes,
+                "Created a comment summary",
+                self.holds_protected_content(id),
+            ),
             Err(e) => self.notify_fmt("Couldn't summarize comments: {e}", &[("e", &e.to_string())]),
         }
     }
 
-    /// Open `bytes` as a new unsaved document named `name` and say `message`.
-    pub(crate) fn open_created(&mut self, name: &str, bytes: Arc<Vec<u8>>, message: &str) {
+    /// Open `bytes` as a new unsaved document named `name` and say `message`. `from_protected`:
+    /// made from content of a PDF opened or unlocked with a non-empty password
+    /// ([`Self::holds_protected_content`]). The new document isn't encrypted, so it is never
+    /// autosaved: its recovery snapshot would hold the protected content in plain text.
+    pub(crate) fn open_created(&mut self, name: &str, bytes: Arc<Vec<u8>>, message: &str, from_protected: bool) {
         match self.open_new_document(name, bytes) {
-            Ok(()) => self.notify_tr(message),
+            Ok(()) => {
+                if from_protected && let Some(id) = self.views.last().map(|v| v.id) {
+                    self.no_autosave.insert(id);
+                }
+                self.notify_tr(message)
+            }
             Err(e) => self.notify_fmt("Couldn't open the result: {e}", &[("e", &e)]),
         }
     }

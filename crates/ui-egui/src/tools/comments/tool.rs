@@ -26,6 +26,9 @@ pub struct PastePlacement {
     pub count: usize,
     /// Each copied comment's shape, for the outline that follows the pointer.
     pub outlines: Vec<pdfcraft_engine::CommentOutline>,
+    /// Copied from a PDF opened or unlocked with a password (`CommentClip::protected`), as it was
+    /// when they were picked up.
+    pub protected: bool,
 }
 
 /// The caret's snap for the page under the pointer: the snapped tip and the caret's side, in page units.
@@ -43,6 +46,7 @@ pub(crate) struct CommentsTool<'a> {
     paste: &'a mut Option<PastePlacement>,
     placed: Option<&'a mut Option<Edit>>,
     notice: Option<&'a mut Option<&'static str>>,
+    placed_protected: Option<&'a mut bool>,
     map: PageMap<'a>,
     pressed: &'a mut bool,
     quick: QuickTool,
@@ -64,6 +68,7 @@ impl<'a> CommentsTool<'a> {
             paste,
             placed: None,
             notice: None,
+            placed_protected: None,
             map,
             pressed,
             quick: QuickTool::Select,
@@ -112,10 +117,12 @@ impl<'a> CommentsTool<'a> {
             .collect()
     }
 
-    /// Where a paste click's edit and notice go.
-    pub(crate) fn outcome(mut self, placed: &'a mut Option<Edit>, notice: &'a mut Option<&'static str>) -> Self {
+    /// Where a paste click's edit and notice go, and whether what it placed is protected
+    /// (`CommentView::placed_protected`).
+    pub(crate) fn outcome(mut self, placed: &'a mut Option<Edit>, notice: &'a mut Option<&'static str>, protected: &'a mut bool) -> Self {
         self.placed = Some(placed);
         self.notice = Some(notice);
+        self.placed_protected = Some(protected);
         self
     }
 
@@ -154,6 +161,9 @@ impl<'a> CommentsTool<'a> {
         }
         if let Some(placed) = self.placed.as_deref_mut() {
             *placed = Some(Edit::PasteComments { xfdf: paste.xfdf, page, offset: Some(offset) });
+            if let Some(protected) = self.placed_protected.as_deref_mut() {
+                *protected = paste.protected;
+            }
         }
     }
 }

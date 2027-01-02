@@ -98,6 +98,10 @@ impl PdfCraftApp {
             return;
         }
         self.note_attachment_tab(before);
+        // As an attachment opened from the panel: of a protected PDF, it isn't autosaved.
+        if let Some(id) = self.views.get(before).map(|v| v.id) {
+            self.takes_content_from(id, doc);
+        }
         // An encrypted attachment waits for its password; the destination waits with it.
         match self.password_prompt.as_mut() {
             Some(prompt) => prompt.after_open = Some(destination),

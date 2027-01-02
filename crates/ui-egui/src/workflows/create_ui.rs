@@ -200,8 +200,12 @@ impl PdfCraftApp {
         {
             let password = clip.password.as_deref().map(String::as_str);
             let created = self.session.extract_from_bytes(&clip.name, &clip.bytes, password, &clip.pages).map_err(|e| e.to_string());
-            if let Err(e) = created.and_then(|bytes| self.open_new_document("Clipboard.pdf", bytes)) {
-                self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
+            let protected = clip.protected;
+            match created.and_then(|bytes| self.open_new_document("Clipboard.pdf", bytes)) {
+                // Pages of a protected PDF, in a document that isn't encrypted: never autosaved.
+                Ok(()) if protected => self.no_autosave.extend(self.views.last().map(|v| v.id)),
+                Ok(()) => {}
+                Err(e) => self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]),
             }
             return;
         }

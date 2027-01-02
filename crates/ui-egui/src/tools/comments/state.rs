@@ -126,6 +126,9 @@ pub struct CommentView {
     /// Copied comments hanging on the pointer as one bundle: a click puts their centre there, on the
     /// page clicked; Escape or a right-click lets them go.
     pub paste: Option<PastePlacement>,
+    /// The click that queued the edit placed a protected bundle ([`PastePlacement::protected`]): the
+    /// app keeps the document out of autosave once that edit is applied.
+    pub(crate) placed_protected: bool,
     /// Copy the selected comments (set by the menus; the app has the clipboard).
     pub copy_request: bool,
     /// Text for the clipboard, set by the Comments panel's Copy Text; the side panel's pass puts it there.

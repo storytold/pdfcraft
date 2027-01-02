@@ -980,6 +980,7 @@ impl PdfCraftApp {
         // fails or is fenced off, the snapshot is what the clipboard still holds.
         self.put_text(&clipboard_marker);
         let system_clip_at_copy = self.read_clipboard();
+        let protected = self.holds_protected_content(id);
         let Some(doc) = self.session.get(id) else { return };
         self.page_clipboard = Some(crate::PageClip {
             from: id,
@@ -987,6 +988,7 @@ impl PdfCraftApp {
             bytes: doc.bytes.clone(),
             password: doc.password.clone().map(zeroize::Zeroizing::new),
             pages: pages.clone(),
+            protected,
             system_clip_at_copy,
             clipboard_marker,
             superseded_by_clip: None,
@@ -1008,7 +1010,7 @@ impl PdfCraftApp {
             return;
         };
         // Not the whole clip: a clone of it would be one more copy of its password.
-        let (from, name, bytes, pages) = (clip.from, clip.name.clone(), clip.bytes.clone(), clip.pages.clone());
+        let (from, name, bytes, pages, protected) = (clip.from, clip.name.clone(), clip.bytes.clone(), clip.pages.clone(), clip.protected);
         let Some(i) = self.active else { return };
         let at = self.views[i].target_pages().into_iter().max().map_or(0, |p| p + 1);
         let count = pages.len();
@@ -1017,6 +1019,9 @@ impl PdfCraftApp {
         let field_conflicts = if self.views[i].id == from { pdfcraft_engine::FieldConflicts::Merge } else { pdfcraft_engine::FieldConflicts::Rename };
         if self.apply_edit(ctx, Edit::InsertPagesFrom { name, bytes, pages: Some(pages), at, field_conflicts }) {
             self.views[i].select_pages(&(at..at + count).collect::<Vec<_>>());
+            if protected && let Some(id) = self.views.get(i).map(|v| v.id) {
+                self.no_autosave.insert(id);
+            }
         }
     }
 
@@ -1540,6 +1545,7 @@ impl PdfCraftApp {
     fn apply_pass_edit(&mut self, ctx: &egui::Context, i: usize, reopen: bool) -> bool {
         let queued_text = self.views.get_mut(i).and_then(|v| v.session.content.queued.take());
         let text_placement = self.views.get_mut(i).and_then(|v| v.session.fill_text_placement.take());
+        let placed_protected = self.views.get_mut(i).is_some_and(|v| std::mem::take(&mut v.session.comments.placed_protected));
         let Some(edit) = self.views.get_mut(i).and_then(|v| v.session.pending_edit.take()) else {
             self.finish_fill_text_placement(ctx, i, text_placement, false, false);
             return self.finish_queued_text(i, queued_text, false);
@@ -1556,7 +1562,22 @@ impl PdfCraftApp {
             (Edit::SetFieldValue { name, .. }, Some(draft)) => *name == draft.name,
             _ => false,
         };
+        // Only when the edit still holds the placed paste: an overlay may have queued another
+        // edit over it this frame.
+        let protected_paste = placed_protected
+            && match &edit {
+                Edit::PasteComments { .. } => true,
+                Edit::Batch { edits, .. } => edits.iter().any(|e| matches!(e, Edit::PasteComments { .. })),
+                _ => false,
+            };
         let result = self.try_apply_edit_at(ctx, i, edit);
+        // Comments copied from a protected PDF, placed with a click: their text is here now.
+        if protected_paste
+            && result.is_ok()
+            && let Some(id) = doc_id
+        {
+            self.no_autosave.insert(id);
+        }
         self.finish_fill_text_placement(ctx, i, text_placement, placing_text, result.is_ok());
         let text_ok = self.finish_queued_text(i, queued_text, result.is_ok() && includes_text);
         if let Err(e) = result {

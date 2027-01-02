@@ -350,6 +350,10 @@ impl PdfCraftApp {
             }
             PanelAction::Mark => match self.session.mark_differences_of(old, new, &pages) {
                 Ok(n) => {
+                    // The comments quote the old file's text: the new one now holds it.
+                    if n > 0 {
+                        self.takes_content_from(new, old);
+                    }
                     if let Some(info) = self.session.get(new).map(|d| d.info.clone()) {
                         self.views[index].document_changed(ctx, &info);
                     }
@@ -363,8 +367,16 @@ impl PdfCraftApp {
             },
             PanelAction::Report => match self.session.compare_report_of(old, new, &pages) {
                 Ok(bytes) => {
-                    if let Err(e) = self.open_bytes(ctx, "Compare Report.pdf", None, bytes.to_vec()) {
-                        self.notify_error(e);
+                    // The report quotes both files' text: from a protected PDF, it is never autosaved.
+                    let protected = self.holds_protected_content(old) || self.holds_protected_content(new);
+                    let before = self.views.len();
+                    match self.open_bytes(ctx, "Compare Report.pdf", None, bytes.to_vec()) {
+                        Ok(()) => {
+                            if protected && let Some(id) = self.views.get(before).map(|v| v.id) {
+                                self.no_autosave.insert(id);
+                            }
+                        }
+                        Err(e) => self.notify_error(e),
                     }
                 }
                 Err(e) => self.notify_error(e),
