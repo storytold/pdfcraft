@@ -366,7 +366,8 @@ impl PdfCraftApp {
                     // choosing it from the document-font menu does, instead of only registering it (#2591).
                     if resource.is_some() {
                         ed.font_resource = resource;
-                        self.apply_line_format(ctx, index, ed);
+                        let text = ed.text.clone();
+                        self.apply_line_format(ctx, index, ed, &text);
                     }
                 } else if let Some(resource) = resource {
                     if let Some(mut style) =
