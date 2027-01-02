@@ -97,11 +97,33 @@ impl FieldAction {
     }
 }
 
-fn read(doc: &Document, o: &Object, pages: &[pdfcraft_cos::ObjRef], scripts: &mut pdfcraft_cos::DecodeBudget) -> Option<FieldAction> {
-    let a = doc.resolve(o);
-    let d = a.as_dict()?;
+#[test]
+fn a_refused_script_does_not_match_an_empty_replacement() {
+    let doc = Document::new_empty();
+    let mut d = Dict::new();
+    d.set(b"S".to_vec(), Object::name("JavaScript"));
+    d.set(b"JS".to_vec(), PdfString::literal(b"abc".to_vec()));
+    let mut budget = crate::read::ScriptBudget::new(2);
+    assert_eq!(read(&doc, &Object::Dict(d.clone()), &[], &mut budget), None);
+    assert!(matches!(listed_action(&doc, &Object::Dict(d.clone()), &[], &mut budget), Some(FieldAction::Other(_))));
+    d.set(b"JS".to_vec(), PdfString::literal(Vec::new()));
+    assert_eq!(read(&doc, &Object::Dict(d), &[], &mut budget), Some(FieldAction::JavaScript(String::new())));
+}
+
+// Preserve an unreadable JavaScript entry (and its /Next chain) when the
+// caller updates another trigger. Comparison for explicit edits still uses read.
+fn listed_action(doc: &Document, o: &Object, pages: &[pdfcraft_cos::ObjRef], scripts: &mut crate::read::ScriptBudget) -> Option<FieldAction> {
+    read(doc, o, pages, scripts).or_else(|| {
+        (doc.resolve(o).as_dict()?.name(b"S") == Some(b"JavaScript"))
+            .then(|| FieldAction::Other("JavaScript unavailable (reading limit or unreadable script)".into()))
+    })
+}
+
+fn read(doc: &Document, o: &Object, pages: &[pdfcraft_cos::ObjRef], scripts: &mut crate::read::ScriptBudget) -> Option<FieldAction> {
+    let held = o.as_ref().map(|_| doc.resolve(o));
+    let d = held.as_deref().unwrap_or(o).as_dict()?;
     Some(match d.name(b"S")? {
-        b"JavaScript" => FieldAction::JavaScript(crate::script(doc, o, scripts).unwrap_or_default()),
+        b"JavaScript" => FieldAction::JavaScript(crate::script(doc, o, scripts)?),
         b"URI" => FieldAction::Uri(d.get(b"URI").and_then(|u| doc.resolve(u).as_string().map(|s| s.to_text())).unwrap_or_default()),
         b"ResetForm" => FieldAction::Reset(d.get(b"Fields").map(|f| crate::read::action_fields(doc, f)).unwrap_or_default()),
         b"Named" => FieldAction::Named(d.name(b"N").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default()),
@@ -159,7 +181,7 @@ pub fn field_actions(doc: &Document, name: &str) -> Result<Vec<(Trigger, FieldAc
             Some(k) => aa.get(k).cloned(),
         };
         // An action chain (/Next) counts as its first action here.
-        if let Some(a) = o.and_then(|o| read(doc, &o, &pages, &mut scripts)) {
+        if let Some(a) = o.and_then(|o| listed_action(doc, &o, &pages, &mut scripts)) {
             out.push((t, a));
         }
     }
@@ -278,7 +300,7 @@ struct TriggerUpdate<'a> {
 fn replace_trigger(
     doc: &mut Document,
     pages: &[pdfcraft_cos::ObjRef],
-    scripts: &mut pdfcraft_cos::DecodeBudget,
+    scripts: &mut crate::read::ScriptBudget,
     update: TriggerUpdate<'_>,
     aa: &mut Dict,
     a_entry: &mut Option<Object>,

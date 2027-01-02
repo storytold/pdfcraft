@@ -213,7 +213,11 @@ impl TextBox {
     fn font_switch(&self, prefix: &[char], inserted: &[char], suffix: &[char]) -> Option<usize> {
         let enc = self.font.as_ref().filter(|_| !self.password)?;
         // As `fits` decides: a multi-line value is checked line by line, its breaks aside.
-        let shows = |c: &char| (self.multiline && matches!(c, '\n' | '\r')) || enc.can_encode(&c.to_string());
+        // Each distinct character is asked of the font once, however often it occurs.
+        let asked = std::cell::RefCell::new(std::collections::HashMap::<char, bool>::new());
+        let shows = |c: &char| {
+            (self.multiline && matches!(c, '\n' | '\r')) || *asked.borrow_mut().entry(*c).or_insert_with(|| enc.can_encode(&c.to_string()))
+        };
         if !prefix.iter().chain(suffix).all(shows) {
             return None;
         }

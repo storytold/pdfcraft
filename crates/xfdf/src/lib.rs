@@ -9,7 +9,8 @@
 //! - Form data as **XML**, **CSV** and **tab-delimited text** (Acrobat's Export data formats).
 //!
 //! Import merges: a comment whose name (`/NM`) already exists on its page replaces it; field
-//! values go through the form's own checks (formats, validation) and recalculate.
+//! values go through the form's built-in checks (format and range checks, options) and
+//! recalculate. Custom JavaScript keystroke and validate scripts are not run on import.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -96,7 +97,9 @@ impl Format {
 pub struct Report {
     pub comments: usize,
     pub fields: usize,
-    /// Field values the form refused (format, validation, unknown options).
+    /// Field values the form refused by its built-in format and range checks, or for an unknown
+    /// option. Custom JavaScript validate and keystroke scripts do not run on import, so a value
+    /// only they would refuse is accepted.
     pub rejected: Vec<String>,
     /// What the import left out of a comment it did import, each as "name: why" (an appearance
     /// it could not read: the comment is drawn from its other entries instead).
