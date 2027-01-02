@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Page boxes that reach past their page's media box (ISO 32000-2 §14.11.2.1). They are reported,
 //! never repaired: a reader cuts each one to the media box (a box with no area left in it gives way
 //! to the crop box), and a changed media box leaves the other boxes exactly as stored.
@@ -77,8 +79,9 @@ fn first_four(o: &Object, doc: &Document) -> Option<[f64; 4]> {
 }
 
 /// How far, in default user-space units, an edge may pass the media box and still count as inside.
-/// Far below anything a page can show, and far above the error of `f64` arithmetic on page sizes.
-const EDGE_TOLERANCE: f64 = 1e-6;
+/// Far below anything a page can show, and above both the error of `f64` arithmetic on page sizes
+/// and the single-precision rounding of a rectangle picked in a view (about 1.5e-5 at A4).
+const EDGE_TOLERANCE: f64 = 1e-4;
 
 /// Whether normalized rectangle `outer` contains `inner`, edges included, within [`EDGE_TOLERANCE`].
 fn contains(outer: [f64; 4], inner: [f64; 4]) -> bool {
