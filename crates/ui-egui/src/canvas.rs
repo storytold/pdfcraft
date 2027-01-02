@@ -191,6 +191,8 @@ pub struct DocView {
     canvas: Option<CanvasView>,
     /// A latched or held middle-button scroll ran in the last pass (written by [`document_area_at`]).
     middle_scrolling: bool,
+    /// The picture of a page has been on screen: until then pages wait on the dark theme's canvas, not on white.
+    page_shown: bool,
     pub organize: bool,
     pub page_input: String,
     /// Text was typed into the page box since it last showed a page's label: while the box keeps the focus,
@@ -672,6 +674,7 @@ impl DocView {
             viewport: Rect::NOTHING,
             canvas: None,
             middle_scrolling: false,
+            page_shown: false,
             organize: false,
             page_input: "1".into(),
             page_input_draft: false,
@@ -2098,10 +2101,19 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let allowed = doc.allows_annotation();
     let can_modify = doc.allows_modification();
     let form = doc.form.clone();
-    let paper = app.session.reading_colors(doc_id).and_then(|c| c.params).map_or(Color32::WHITE, |p| {
+    let reading = app.session.reading_colors(doc_id).and_then(|c| c.params).map(|p| {
         let [r, g, b] = p.background;
         Color32::from_rgb(r, g, b)
     });
+    let paper = reading.unwrap_or(Color32::WHITE);
+    // White before a document's first picture is a flash in the dark theme (#12029). Later pages wait on white again:
+    // most are white, and would flicker while scrolling.
+    let dark = || app.root_env(ui.ctx()).resolved(ui.ctx()).mode == craft::theme::Mode::Dark;
+    let waiting_paper = if reading.is_none() && !app.views[index].page_shown && dark() {
+        rulers::token_color(Env::of(ui).tokens.color.surface.canvas.0)
+    } else {
+        paper
+    };
     let table_preview = crate::field_table_ui::preview(&mut app.dialogs, doc_id);
     // Full screen shows the pages on black, as production does.
     let surround = if app.full_screen_document() { PasteboardColor::Black } else { PasteboardColor::Default };
@@ -2251,7 +2263,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let mut callbacks = PageCallbacks { session, momentary, cx: &cx, out: &mut body_out, parts: None, field_arrived: false };
     let out = ui
         .push_id(view_key, |ui| {
-            PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
+            PageView::new(tl!("Pages"), &source, state, DataColor::new(waiting_paper))
                 .navigation(navigation)
                 .border(border)
                 .pasteboard(surround)
@@ -2341,6 +2353,10 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.viewport = rect;
     view.canvas = body_out.shown;
     view.middle_scrolling = out.canvas.auto_scrolling;
+    if !view.page_shown && out.pages.iter().any(|page| page.picture.shown().is_some()) {
+        view.page_shown = true;
+        ui.ctx().request_repaint();
+    }
     if let Some(outer) = ruler_outer {
         let pointer =
             if unobstructed && ui.rect_contains_pointer(rect) { ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) } else { None };

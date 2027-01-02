@@ -12,21 +12,62 @@ fn pdf() -> Vec<u8> {
     crate::support::fixtures::pdf_pages(1)
 }
 
+/// Draws the real canvas until `page` is in view, as the view glides to a page far away. Returns the fill behind that
+/// page and how many pictures are there: no job runs meanwhile, so no picture can race the caller or hide the
+/// background of a page that waits for one.
+fn page_background(app: &mut PdfCraftApp, ctx: &egui::Context, page: usize) -> (Option<egui::Color32>, usize) {
+    use egui::{Color32, RawInput, Rect, Shape, pos2, vec2};
+
+    fn find_fill(shape: &Shape, rect: Rect) -> Option<Color32> {
+        match shape {
+            Shape::Rect(r) if r.rect == rect && r.stroke.width == 0.0 => Some(r.fill),
+            Shape::Mesh(mesh) if !mesh.vertices.is_empty() => {
+                let bounds = mesh.calc_bounds();
+                let matches = (bounds.min.x - rect.min.x).abs() <= 2.0
+                    && (bounds.min.y - rect.min.y).abs() <= 2.0
+                    && (bounds.max.x - rect.max.x).abs() <= 2.0
+                    && (bounds.max.y - rect.max.y).abs() <= 2.0;
+                matches.then(|| mesh.vertices.iter().find(|v| v.color.a() == 255).map(|v| v.color)).flatten()
+            }
+            Shape::Vec(shapes) => shapes.iter().find_map(|child| find_fill(child, rect)),
+            _ => None,
+        }
+    }
+    app.views[0].go_to_page(page);
+    for _ in 0..200 {
+        let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))), ..Default::default() };
+        <PdfCraftApp as eframe::App>::raw_input_hook(app, ctx, &mut raw);
+        let mut textures = usize::MAX;
+        let mut output = ctx.run_ui(raw, |ui| {
+            let rect = ui.max_rect();
+            textures = pdfcraft_ui_egui::canvas::document_area_at(app, 0, rect, ui).expect("the page view runs").textures.entries;
+        });
+        output.textures_delta.clear();
+        if let Some(rect) = app.views[0].page_screen_rect(page) {
+            return (output.shapes.iter().find_map(|s| find_fill(&s.shape, rect)), textures);
+        }
+    }
+    panic!("page {page} never came into view");
+}
+
 #[test]
 fn pending_pages_use_document_reading_background() {
-    use egui::{Color32, Context, RawInput, Rect, Shape, pos2, vec2};
+    use craft::theme::ModeChoice::{Dark, Light};
+    use egui::{Color32, Context};
 
     let custom = ReadingColors::parse("custom", Some("#eeeeee"), Some("#182430"), None, None).unwrap();
-    for (colors, expected) in [
-        (ReadingColors::default(), Color32::WHITE),
-        (ReadingColors::BLACK_ON_WHITE, Color32::WHITE),
-        (ReadingColors::WHITE_ON_BLACK, Color32::BLACK),
-        (ReadingColors::YELLOW_ON_BLACK, Color32::BLACK),
-        (ReadingColors::GREEN_ON_BLACK, Color32::BLACK),
-        (custom, Color32::from_rgb(0x18, 0x24, 0x30)),
+    for (mode, colors, expected) in [
+        (Light, ReadingColors::default(), Color32::WHITE),
+        (Light, ReadingColors::BLACK_ON_WHITE, Color32::WHITE),
+        (Dark, ReadingColors::BLACK_ON_WHITE, Color32::WHITE),
+        (Light, ReadingColors::WHITE_ON_BLACK, Color32::BLACK),
+        (Dark, ReadingColors::YELLOW_ON_BLACK, Color32::BLACK),
+        (Light, ReadingColors::GREEN_ON_BLACK, Color32::BLACK),
+        (Dark, custom, Color32::from_rgb(0x18, 0x24, 0x30)),
     ] {
         let (mut app, _jobs) = crate::control::app_with_manual_jobs();
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.set_theme_preference(mode);
         app.open_bytes(&egui::Context::default(), "pending.pdf", None, crate::support::fixtures::pdf_pages(3)).unwrap();
         let id = app.views[0].id;
         // Deliberately differ from the app preference: the document is the source of truth.
@@ -35,39 +76,34 @@ fn pending_pages_use_document_reading_background() {
         let ctx = Context::default();
         crate::support::install_runtime(&ctx);
         for page in 0..3 {
-            app.views[0].go_to_page(page);
-            // Draw the real canvas without finishing the render frame, so no texture can
-            // race the assertion or hide the pending-page background.
-            let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))), ..Default::default() };
-            <PdfCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw);
-            let mut textures = usize::MAX;
-            let mut output = ctx.run_ui(raw, |ui| {
-                let rect = ui.max_rect();
-                textures = pdfcraft_ui_egui::canvas::document_area_at(&mut app, 0, rect, ui).expect("the page view runs").textures.entries;
-            });
-            output.textures_delta.clear();
-            let view = &app.views[0];
+            let (fill, textures) = page_background(&mut app, &ctx, page);
             assert_eq!(textures, 0, "the page must still be waiting for its picture");
-            let rect = view.page_screen_rect(page).expect("target page visible");
-            fn find_fill(shape: &Shape, rect: Rect) -> Option<Color32> {
-                match shape {
-                    Shape::Rect(r) if r.rect == rect && r.stroke.width == 0.0 => Some(r.fill),
-                    Shape::Mesh(mesh) if !mesh.vertices.is_empty() => {
-                        let bounds = mesh.calc_bounds();
-                        let matches = (bounds.min.x - rect.min.x).abs() <= 2.0
-                            && (bounds.min.y - rect.min.y).abs() <= 2.0
-                            && (bounds.max.x - rect.max.x).abs() <= 2.0
-                            && (bounds.max.y - rect.max.y).abs() <= 2.0;
-                        matches.then(|| mesh.vertices.iter().find(|v| v.color.a() == 255).map(|v| v.color)).flatten()
-                    }
-                    Shape::Vec(shapes) => shapes.iter().find_map(|child| find_fill(child, rect)),
-                    _ => None,
-                }
-            }
-            let fill = output.shapes.iter().find_map(|s| find_fill(&s.shape, rect));
             assert_eq!(fill, Some(expected), "page {page}, reading mode {}", colors.mode_name());
         }
     }
+}
+
+/// #12029: opening a document in the dark theme flashed white until its first page was drawn.
+#[test]
+fn a_document_opens_dark_in_the_dark_theme() {
+    use egui::{Color32, Context};
+
+    let (mut app, jobs) = crate::control::app_with_manual_jobs();
+    app.set_theme_preference(craft::theme::ModeChoice::Dark);
+    app.open_bytes(&egui::Context::default(), "dark.pdf", None, crate::support::fixtures::pdf_pages(40)).unwrap();
+    let ctx = Context::default();
+    crate::support::install_runtime(&ctx);
+    let (fill, textures) = page_background(&mut app, &ctx, 0);
+    let fill = fill.expect("the page's place is filled");
+    assert_eq!(textures, 0, "the page must still be waiting for its picture");
+    assert!(fill.r().max(fill.g()).max(fill.b()) < 128, "{fill:?} is a flash");
+    // Once the first page is there, a page still to come waits on white, as most pages are.
+    for _ in 0..3 {
+        jobs.run_all();
+        page_background(&mut app, &ctx, 0);
+    }
+    assert_eq!(page_background(&mut app, &ctx, 0).0, Some(Color32::WHITE), "the first page is drawn");
+    assert_eq!(page_background(&mut app, &ctx, 39).0, Some(Color32::WHITE));
 }
 
 /// Picks `option` in the Appearance page's Reading colours row, a select whose options show once it is opened.
