@@ -83,6 +83,10 @@ pub struct SignOptions {
     /// Certify with these DocMDP permissions (1 no changes, 2 form fill and signing, 3 also comments).
     /// Refused when the document already holds a signature (see [`has_signatures`]).
     pub certify: Option<u8>,
+    /// Lock the document after signing: this approval signature permits no later change (ISO
+    /// 32000-2 §12.8.2.4). Refused together with `certify`, whose level 1 says the same, and for an
+    /// XFA form, which can't be locked yet.
+    pub lock_document: bool,
     pub appearance: Appearance,
     /// The words of the labels the visible signature shows.
     pub appearance_labels: AppearanceLabels,
@@ -179,6 +183,29 @@ fn check_signing_permissions(doc: &Document, opts: &SignOptions) -> Result<(), S
 /// Why a document that already holds a signature can't be certified.
 const CERTIFY_SIGNED: &str = "this document is already signed, so it can't be certified: a certification has to be the document's first signature (sign it without certifying instead)";
 
+/// Why a certification can't also lock the document.
+const CERTIFY_LOCKED: &str =
+    "a certification sets the changes it permits itself, so it can't also lock the document (certify it with no changes allowed instead)";
+
+/// What locking an XFA form is refused with.
+const XFA_LOCKED: &str = "this is an XFA form, and PdfCraft can't lock XFA forms yet (sign it without locking instead)";
+
+/// Whether the form carries XFA data.
+fn has_xfa(doc: &Document) -> bool {
+    super::changes::acroform(doc).is_some_and(|form| form.get(b"XFA").is_some_and(|x| !matches!(&*doc.resolve(x), Object::Null)))
+}
+
+/// A whole-document lock: every form field, and (`/P 1`) no permitted change. As a field's `/Lock`
+/// (`SigFieldLock`, ISO 32000-2 §12.7.5.5) or as FieldMDP transform parameters (§12.8.2.4), where
+/// Acrobat writes `/P` too and readers look for it (#6865).
+fn document_lock(kind: &str) -> Dict {
+    let mut lock = Dict::new();
+    lock.set(b"Type".to_vec(), Object::name(kind));
+    lock.set(b"Action".to_vec(), Object::name("All"));
+    lock.set(b"P".to_vec(), Object::Int(1));
+    lock
+}
+
 /// Placeholder `/ByteRange` values: fixed width, patched after writing.
 const BR_MARK: [i64; 3] = [1_111_111_111, 2_222_222_222, 3_333_333_333];
 
@@ -253,6 +280,12 @@ fn sign_inner(
     if opts.certify.is_some() && earlier_signatures {
         return Err(SignError::Pdf(CERTIFY_SIGNED.into()));
     }
+    if opts.certify.is_some() && opts.lock_document {
+        return Err(SignError::Pdf(CERTIFY_LOCKED.into()));
+    }
+    if opts.lock_document && has_xfa(doc) {
+        return Err(SignError::Pdf(XFA_LOCKED.into()));
+    }
     let mut doc = doc.clone();
     let root = doc.root().ok_or_else(|| SignError::Pdf("the document has no catalog".into()))?;
     let alg = id.key.preferred_digest();
@@ -287,6 +320,21 @@ fn sign_inner(
         sr.set(b"Type".to_vec(), Object::name("SigRef"));
         sr.set(b"TransformMethod".to_vec(), Object::name("DocMDP"));
         sr.set(b"TransformParams".to_vec(), Object::Dict(tp));
+        v.set(b"Reference".to_vec(), Object::Array(vec![Object::Dict(sr)]));
+    }
+    // The field's `/Lock`, written as an indirect object (§12.7.5.5). It replaces a lock the form's
+    // author gave the field: locking everything covers that one, and an unreadable one would keep
+    // validation from reading this.
+    let lock = opts.lock_document.then(|| doc.add(Object::Dict(document_lock("SigFieldLock"))));
+    if opts.lock_document {
+        let mut tp = document_lock("TransformParams");
+        tp.set(b"V".to_vec(), Object::name("1.2"));
+        let mut sr = Dict::new();
+        sr.set(b"Type".to_vec(), Object::name("SigRef"));
+        sr.set(b"TransformMethod".to_vec(), Object::name("FieldMDP"));
+        sr.set(b"TransformParams".to_vec(), Object::Dict(tp));
+        // What the lock is judged against: the catalog (required for FieldMDP, Table 256).
+        sr.set(b"Data".to_vec(), Object::Ref(root));
         v.set(b"Reference".to_vec(), Object::Array(vec![Object::Dict(sr)]));
     }
     let sig = doc.add(Object::Dict(v.clone()));
@@ -350,7 +398,12 @@ fn sign_inner(
                 // reoriented, so one without `/MK /R` is drawn as before.
                 list.push((target, rect, mk_rotation(&doc, wd)));
             }
-            doc.update_dict(fr, |d| d.set(b"V".to_vec(), Object::Ref(sig)))?;
+            doc.update_dict(fr, |d| {
+                d.set(b"V".to_vec(), Object::Ref(sig));
+                if let Some(lock) = lock {
+                    d.set(b"Lock".to_vec(), Object::Ref(lock));
+                }
+            })?;
             list
         }
         None => {
@@ -371,6 +424,9 @@ fn sign_inner(
                 return Err(SignError::Pdf("a signature field needs a name that isn't blank".into()));
             }
             w.set(b"V".to_vec(), Object::Ref(sig));
+            if let Some(lock) = lock {
+                w.set(b"Lock".to_vec(), Object::Ref(lock));
+            }
             w.set(b"Rect".to_vec(), Object::Array(rect.iter().map(|x| Object::Real(*x)).collect()));
             w.set(b"P".to_vec(), Object::Ref(page));
             // Print + Locked.

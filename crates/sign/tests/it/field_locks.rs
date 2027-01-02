@@ -263,3 +263,131 @@ fn an_unreadable_lock_leaves_a_later_fill_unknown() {
     let s = approval(&edit_after(&bytes, fill(AMOUNT, "999999")), &trust);
     assert_eq!(s.status, Status::Unknown, "{:?}", s.details);
 }
+
+/// `form(lock)` signed with "lock document after signing", in its "Approval" field or a new one.
+fn locked(lock: &str, field: Option<&str>) -> (Vec<u8>, TrustStore) {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let opts = SignOptions {
+        field: field.map(str::to_string),
+        new_field_name: field.is_none().then(|| "Approval 2".to_string()),
+        date: "D:20261002120000+01'00'".into(),
+        lock_document: true,
+        ..SignOptions::default()
+    };
+    let bytes = pdfcraft_sign::sign(&open(&form(lock)), &id, &opts).unwrap();
+    let mut trust = TrustStore::default();
+    trust.certs.push(id.certificate.clone());
+    (bytes, trust)
+}
+
+#[test]
+fn signing_with_a_document_lock_locks_every_field() {
+    // A field of its own, an existing field, and ones whose author gave them a lock: on a single
+    // field, unreadable (a /Fields that is no array) or null.
+    let unreadable = "/Lock << /Type /SigFieldLock /Action /Include /Fields (amount) >>";
+    for (lock, field, name) in [
+        ("", None, "Approval 2"),
+        ("", Some("Approval"), "Approval"),
+        (INCLUDE_AMOUNT, Some("Approval"), "Approval"),
+        (unreadable, Some("Approval"), "Approval"),
+        ("/Lock null", Some("Approval"), "Approval"),
+    ] {
+        let (bytes, trust) = locked(lock, field);
+        let of = |b: &[u8]| signatures(&open(b), b, &trust).into_iter().find(|s| s.field == name).unwrap();
+        let fresh = of(&bytes);
+        assert_eq!((fresh.status, fresh.certify), (Status::Valid, None), "{name} {lock}: {:?}", fresh.details);
+        for num in [AMOUNT, NOTE, CITY] {
+            assert_locked(&of(&edit_after(&bytes, fill(num, "changed"))), &format!("{name} {lock}: object {num}"));
+        }
+    }
+}
+
+/// Other applications read the lock from the field's `/Lock` or from the signature's FieldMDP
+/// reference, so both say it, with the level that permits no change and the catalog as `/Data`.
+#[test]
+fn a_document_lock_is_written_on_the_field_and_in_the_signature() {
+    let locks_all = |d: &pdfcraft_cos::Dict| d.name(b"Action") == Some(b"All") && matches!(d.get(b"P"), Some(Object::Int(1)));
+    for (lock, field) in [("", None), ("", Some("Approval")), (INCLUDE_AMOUNT, Some("Approval"))] {
+        let doc = open(&locked(lock, field).0);
+        let signed =
+            doc.scan_objects().find_map(|(_, o)| o.as_dict().filter(|d| d.name(b"FT") == Some(b"Sig") && d.contains(b"V")).cloned()).unwrap();
+        assert!(matches!(signed.get(b"Lock"), Some(Object::Ref(_))), "/Lock is an indirect object");
+        assert!(doc.resolve(signed.get(b"Lock").unwrap()).as_dict().is_some_and(locks_all), "{field:?} {lock}");
+        let value = doc.resolve(signed.get(b"V").unwrap()).as_dict().cloned().unwrap();
+        let reference = value.get(b"Reference").and_then(Object::as_array).unwrap()[0].as_dict().cloned().unwrap();
+        assert_eq!(reference.name(b"TransformMethod"), Some(&b"FieldMDP"[..]));
+        assert!(matches!(reference.get(b"Data"), Some(Object::Ref(d)) if Some(*d) == doc.root()));
+        assert!(reference.get(b"TransformParams").and_then(Object::as_dict).is_some_and(locks_all), "{field:?} {lock}");
+    }
+}
+
+/// Locking the document with a second signature is a change the first one permits.
+#[test]
+fn a_locking_signature_keeps_an_earlier_certification_valid() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let certified = pdfcraft_sign::sign(&open(&form("")), &id, &SignOptions { certify: Some(2), ..SignOptions::default() }).unwrap();
+    let opts = SignOptions { field: Some("Approval".into()), lock_document: true, ..SignOptions::default() };
+    let bytes = pdfcraft_sign::sign(&open(&certified), &id, &opts).unwrap();
+    let mut trust = TrustStore::default();
+    trust.certs.push(id.certificate.clone());
+    for s in signatures(&open(&bytes), &bytes, &trust) {
+        assert_eq!(s.status, Status::Valid, "{}: {:?}", s.field, s.details);
+        // The lock object is part of the second signature: no field was filled.
+        if s.modification != Modification::None {
+            assert_eq!(s.modification, Modification::Allowed(vec![kind::SIGNATURE]), "{}", s.field);
+        }
+    }
+    let lists_a_fill = |bytes: &[u8]| {
+        let all = signatures(&open(bytes), bytes, &trust);
+        let certification = all.iter().find(|s| s.field != "Approval").unwrap();
+        matches!(&certification.modification, Modification::Allowed(k) | Modification::Disallowed(k) if k.contains(&kind::FORM_FILL))
+    };
+    assert!(!lists_a_fill(&bytes));
+    // The `/Type` alone makes no object part of a signature: not one that is no field's lock, nor
+    // a lock that holds something else.
+    let lock =
+        open(&bytes).scan_objects().find_map(|(r, o)| o.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"SigFieldLock")).then_some(r)).unwrap();
+    let stray = edit_after(&bytes, |doc| {
+        let copy = (*doc.get(lock)).clone();
+        doc.add(copy);
+    });
+    assert!(lists_a_fill(&stray), "a lock no field uses");
+    let padded = edit_after(&bytes, |doc| doc.update_dict(lock, |d| d.set(b"Extra".to_vec(), Object::Int(1))).unwrap());
+    assert!(lists_a_fill(&padded), "a lock with another entry");
+}
+
+#[test]
+fn a_certification_cannot_also_lock_the_document() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let opts = SignOptions { certify: Some(2), lock_document: true, ..SignOptions::default() };
+    let refused = pdfcraft_sign::sign(&open(&form("")), &id, &opts).unwrap_err().to_string();
+    assert!(refused.contains("can't also lock the document"), "{refused}");
+}
+
+/// Locking an XFA form is refused, however the form holds its XFA. Signing it without a lock still works.
+#[test]
+fn an_xfa_form_cannot_be_locked() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let sign = |xfa: &str, lock_document| {
+        let mut doc = open(&form(""));
+        let packet = doc.add(Object::Stream(Stream::from_raw(pdfcraft_cos::Dict::new(), b"<xfa:datasets/>".to_vec())));
+        let value = match xfa {
+            "packets" => Object::Array(vec![Object::String(PdfString::text("datasets")), Object::Ref(packet)]),
+            "stream" => Object::Ref(packet),
+            _ => Object::Null,
+        };
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| {
+            let Some(Object::Dict(form)) = c.get_mut(b"AcroForm") else { panic!("the form is in the catalog") };
+            form.set(b"XFA".to_vec(), value);
+        })
+        .unwrap();
+        pdfcraft_sign::sign(&doc, &id, &SignOptions { lock_document, ..SignOptions::default() })
+    };
+    for xfa in ["packets", "stream"] {
+        let refused = sign(xfa, true).unwrap_err().to_string();
+        assert!(refused.contains("XFA form"), "{xfa}: {refused}");
+        assert!(sign(xfa, false).is_ok(), "{xfa}");
+    }
+    assert!(sign("null", true).is_ok(), "a null entry is no XFA");
+}

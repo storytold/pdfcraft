@@ -56,7 +56,8 @@ for s in signatures(&doc, &bytes, &trust) {                                // li
   works on a display copy and never edits an original object, so saving keeps the signed bytes.
 
 Not yet: revocation fetching (AIA/CRLDP extraction and a fetcher), timestamp-server
-configuration, FieldMDP locks, certificate security, direct PKCS #11 access to tokens.
+configuration, locking chosen fields when signing (a whole-document lock is written, and field locks
+are checked), certificate security, direct PKCS #11 access to tokens.
 macOS Keychain and Windows Current User Personal (My) store identities sign through
 `ExternalKey` without exporting private keys. Windows CNG supports RSA PKCS #1 v1.5 and
 ECDSA P-256/P-384; the store integration is tested with software-backed keys. A smart card

@@ -137,6 +137,8 @@ pub struct SignDraft {
     pub field: Option<String>,
     /// Certify (DocMDP) with these permissions: 1 none, 2 form fill and signing, 3 also comments.
     pub certify: Option<u8>,
+    /// Lock the document after signing (not offered when certifying, which sets its own permissions).
+    pub lock_document: bool,
     pub step: SignStep,
     pub selected: Option<usize>,
     pub password: String,
@@ -161,6 +163,7 @@ impl SignDraft {
             rect,
             field,
             certify,
+            lock_document: false,
             step: if ids.is_empty() { SignStep::Configure } else { SignStep::Choose },
             selected: ids.iter().position(|e| e.unusable.is_none()),
             password: String::new(),
@@ -515,6 +518,10 @@ impl PdfCraftApp {
         }
         let Some((_, doc_id)) = self.active_ids() else { return Err("no document".into()) };
         let d = self.sign_draft.as_ref().ok_or("nothing to sign")?;
+        // Signing refuses this too; said here, before the save panel opens.
+        if d.lock_document && self.session.get(doc_id).is_some_and(|d| d.info.xfa.is_some()) {
+            return Err("This is an XFA form. PdfCraft can't lock XFA forms yet. Turn off Lock document after signing.".into());
+        }
         let entry = d.selected.and_then(|i| self.digital_ids.get(i)).filter(|e| e.unusable.is_none()).cloned().ok_or("Choose a digital ID.")?;
         let id = if entry.path.starts_with("keychain:") {
             keychain_id(&entry.path)?
@@ -543,6 +550,7 @@ impl PdfCraftApp {
             reason: some(&d.reason),
             location: some(&d.location),
             certify: d.certify,
+            lock_document: d.lock_document,
             appearance: d.appearance.clone(),
             // The labels the preview shows: in the interface language, or all in English.
             appearance_labels: appearance_labels(crate::i18n::current()).0,

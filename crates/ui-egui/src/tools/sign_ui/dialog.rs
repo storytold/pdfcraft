@@ -527,6 +527,16 @@ fn sign_as(
             Select::new(tl!("Permitted actions after certifying"), Bind::bound(&mut permitted), &entries).show(ui);
         });
         d.certify = Some(permitted);
+    } else {
+        let locked = d.lock_document;
+        Checkbox::new(Bind::bound(&mut d.lock_document)).label(tl!("Lock document after signing")).show(ui);
+        // A refusal to lock no longer applies once the option has changed.
+        if d.lock_document != locked {
+            d.error = None;
+        }
+        if d.lock_document {
+            caption(tl!("Changing a form field later will invalidate this signature. PdfCraft doesn't flag later comments or new signatures yet, but other apps may.")).show(ui);
+        }
     }
     for (label, value) in [(tl!("Reason"), &mut d.reason), (tl!("Location"), &mut d.location)] {
         Field::new(label).show(ui, |ui, _| {
