@@ -1658,6 +1658,95 @@ fn tiff_pages_are_decoded_within_a_total_budget() {
     assert!(image_xobject(&mut doc, "t.tif", &tif).is_ok(), "the unreadable last page is never decoded");
 }
 
+/// An 8-bit gray 64×64 IFD filled with `fill`, optionally marked with a `NewSubfileType`
+/// (1: reduced-resolution copy, 4: transparency mask).
+fn gray_ifd(fill: u8, new_subfile_type: Option<u32>) -> craft_tiff::IfdBuilder {
+    let mut ifd = craft_tiff::IfdBuilder::new()
+        .with(craft_tiff::tags::IMAGE_WIDTH, craft_tiff::Value::Long(vec![64]))
+        .with(craft_tiff::tags::IMAGE_LENGTH, craft_tiff::Value::Long(vec![64]))
+        .with(craft_tiff::tags::BITS_PER_SAMPLE, craft_tiff::Value::Short(vec![8]))
+        .with(craft_tiff::tags::COMPRESSION, craft_tiff::Value::Short(vec![1]))
+        .with(craft_tiff::tags::PHOTOMETRIC, craft_tiff::Value::Short(vec![1]))
+        .with(craft_tiff::tags::SAMPLES_PER_PIXEL, craft_tiff::Value::Short(vec![1]));
+    if let Some(kind) = new_subfile_type {
+        ifd = ifd.with(craft_tiff::tags::NEW_SUBFILE_TYPE, craft_tiff::Value::Long(vec![kind]));
+    }
+    ifd.set_image(craft_tiff::ImageData::Strips { rows_per_strip: 64, strips: vec![vec![fill; 64 * 64]] });
+    ifd
+}
+
+/// A TIFF of `chain`, little-endian, classic.
+fn tiff_of(chain: &[craft_tiff::IfdBuilder]) -> Vec<u8> {
+    craft_tiff::TiffWriter::new(craft_tiff::ByteOrder::Little, false).write(chain).unwrap()
+}
+
+/// The sample bytes of the image on a page, decoded.
+fn page_samples(doc: &Document, page: usize) -> Vec<u8> {
+    let res = doc.resolve(pages(doc)[page].get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    let xo = doc.resolve(res.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
+    let Object::Stream(s) = &*doc.resolve(xo.get(b"Im0").unwrap()) else {
+        panic!("not an image");
+    };
+    s.decoded().unwrap()
+}
+
+/// #12124: a transparency-mask or reduced-resolution SubIFD beside the base image is not a page
+/// of its own: the document holds the base image's page, showing the base image's pixels.
+#[test]
+fn a_tiffs_mask_and_thumbnail_subifds_are_not_pages() {
+    let mut base = gray_ifd(128, None);
+    base.add_sub_ifd(gray_ifd(255, Some(4))); // a transparency mask: NewSubfileType bit 2.
+    base.add_sub_ifd(gray_ifd(64, Some(1))); // a thumbnail: NewSubfileType bit 0.
+    let doc = reopen(&from_images(&[("scan.tif".into(), tiff_of(&[base]))]).unwrap());
+    assert_eq!(pages(&doc).len(), 1, "the mask and the thumbnail are not pages");
+    assert_eq!(page_samples(&doc, 0), vec![128; 64 * 64], "the page shows the base image");
+}
+
+/// #12124: an unlabeled SubIFD beside a full-resolution main-chain image is not a page: the
+/// main chain's own image is what converts.
+#[test]
+fn an_unmarked_subifd_beside_a_main_image_is_not_a_page() {
+    let mut base = gray_ifd(200, None);
+    base.add_sub_ifd(gray_ifd(50, None)); // a SubIFD without a NewSubfileType.
+    let doc = reopen(&from_images(&[("scan.tif".into(), tiff_of(&[base]))]).unwrap());
+    assert_eq!(pages(&doc).len(), 1);
+    assert_eq!(page_samples(&doc, 0), vec![200; 64 * 64]);
+}
+
+/// #12124: a TIFF/EP file keeps its images in SubIFDs: the main directory without image data
+/// is not a page; its full-resolution children are, in listed order.
+#[test]
+fn a_tiff_ep_stub_yields_its_subifd_pages() {
+    let mut stub = craft_tiff::IfdBuilder::new();
+    stub.add_sub_ifd(gray_ifd(100, None));
+    stub.add_sub_ifd(gray_ifd(150, None));
+    let doc = reopen(&from_images(&[("ep.tif".into(), tiff_of(&[stub]))]).unwrap());
+    assert_eq!(pages(&doc).len(), 2);
+    assert_eq!(page_samples(&doc, 0), vec![100; 64 * 64], "the children become the pages, in order");
+    assert_eq!(page_samples(&doc, 1), vec![150; 64 * 64]);
+}
+
+/// #12124: a reduced-resolution-only TIFF yields its pages instead of an invalid 0-page
+/// document, whether marked with NewSubfileType bit 0 or the older SubfileType = 2.
+#[test]
+fn a_reduced_resolution_only_tiff_yields_its_pages() {
+    let doc = reopen(&from_images(&[("thumb.tif".into(), tiff_of(&[gray_ifd(90, Some(1))]))]).unwrap());
+    assert_eq!(pages(&doc).len(), 1, "a reduced-resolution page beats no document at all");
+    assert_eq!(page_samples(&doc, 0), vec![90; 64 * 64]);
+    let old = gray_ifd(90, None).with(craft_tiff::tags::SUBFILE_TYPE, craft_tiff::Value::Short(vec![2]));
+    let doc = reopen(&from_images(&[("thumb.tif".into(), tiff_of(&[old]))]).unwrap());
+    assert_eq!(pages(&doc).len(), 1);
+    assert_eq!(page_samples(&doc, 0), vec![90; 64 * 64]);
+}
+
+/// #12124: a TIFF whose only directory is a transparency mask has no image pages: it is refused
+/// instead of embedding the mask as a page.
+#[test]
+fn a_mask_only_tiff_is_refused() {
+    let tif = tiff_of(&[gray_ifd(255, Some(4))]);
+    assert!(matches!(from_images(&[("mask.tif".into(), tif)]), Err(CreateError::Image(..))));
+}
+
 /// A one-pixel GIF on a `w`×`h` logical screen: the decoder paints it on a canvas that size.
 fn gif_on_screen(w: u16, h: u16) -> Vec<u8> {
     let mut gif = b"GIF89a".to_vec();
