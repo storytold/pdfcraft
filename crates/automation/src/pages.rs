@@ -561,6 +561,7 @@ pub(crate) fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'
         }
         RenderWarning::ColourFallback => "a colour that could not be computed was painted in a fallback colour",
         RenderWarning::MalformedIndexedImage => "an image with a malformed Indexed colour table may be drawn wrongly or not at all",
+        RenderWarning::ImageNotDecoded => "a picture or its mask could not be decoded, so it may be missing or drawn wrongly",
         RenderWarning::Type3WidthsMissing => "a Type 3 font has no /Widths; its glyphs were spaced by the widths their glyph procedures give",
     }
 }

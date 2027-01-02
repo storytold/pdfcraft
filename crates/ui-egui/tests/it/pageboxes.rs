@@ -16,12 +16,16 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 fn harness() -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+    harness_with(FIXTURE)
+}
+
+fn harness_with(pdf: &'static [u8]) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "doc.pdf", None, FIXTURE.to_vec()).unwrap();
+            app.open_bytes(&egui::Context::default(), "doc.pdf", None, pdf.to_vec()).unwrap();
             app.set_option(&egui::Context::default(), "left", "closed").unwrap();
             app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
             app
@@ -250,12 +254,29 @@ fn set_page_boxes_preview_follows_the_dialog_down_to_its_least_size() {
     assert_preview_fills_the_room(&mut h);
 }
 
-/// In a window shorter than the dialog's least height the dialog fits the window with its footer, the preview keeps
-/// its least height below the body's end, and dragging the body's scroll bar down brings the preview's foot into view
-/// above the footer.
+/// In a window shorter than the dialog's least height the dialog fits the window with its footer, and dragging the
+/// body's scroll bar down brings the whole preview into view above the footer.
 #[test]
 fn set_page_boxes_scrolls_its_body_in_a_short_window() {
     let window = egui::vec2(1920.0, 560.0);
+    let mut h = open_page_boxes(window, None);
+    let (dialog, preview, ok) = preview_rects(&h);
+    assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, window).contains_rect(dialog), "the dialog fits the window: {dialog:?}");
+    assert!(dialog.contains_rect(ok), "OK shows: {ok:?} in {dialog:?}");
+    let end = ok.top() - FOOTER_GAP;
+    // The scroll bar runs down the body's right side; its thumb starts at the body's top.
+    drag_edge(&mut h, egui::pos2(dialog.right() - 14.0, dialog.top() + 220.0), egui::vec2(0.0, 150.0));
+    h.run_steps(4);
+    let (_, scrolled, _) = preview_rects(&h);
+    assert!(scrolled.top() < preview.top(), "the body scrolls the preview into view: {preview:?} -> {scrolled:?}");
+    assert!(scrolled.height() >= 120.0, "the preview shows whole at its least height: {scrolled:?}");
+    assert!((scrolled.bottom() - end).abs() <= 1.0, "scrolled to its end, the preview's foot shows above the footer: {scrolled:?}, OK {ok:?}");
+}
+
+/// A window a little taller leaves the preview partly in view, cut at the body's end, until the body scrolls.
+#[test]
+fn set_page_boxes_cuts_its_preview_at_the_body_end_in_a_short_window() {
+    let window = egui::vec2(1920.0, 610.0);
     let mut h = open_page_boxes(window, None);
     let (dialog, preview, ok) = preview_rects(&h);
     assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, window).contains_rect(dialog), "the dialog fits the window: {dialog:?}");
@@ -265,13 +286,28 @@ fn set_page_boxes_scrolls_its_body_in_a_short_window() {
     let end = ok.top() - FOOTER_GAP;
     assert!(preview.height() > 0.0 && preview.height() < 120.0, "the body's end cuts the preview short: {preview:?}, OK {ok:?}");
     assert!((preview.bottom() - end).abs() <= 1.0, "the preview is cut at the body's end: {preview:?}, OK {ok:?}");
-    // The scroll bar runs down the body's right side; its thumb starts at the body's top.
     drag_edge(&mut h, egui::pos2(dialog.right() - 14.0, dialog.top() + 220.0), egui::vec2(0.0, 150.0));
     h.run_steps(4);
     let (_, scrolled, _) = preview_rects(&h);
     assert!(scrolled.top() < preview.top() - 20.0, "the body scrolls the preview into view: {preview:?} -> {scrolled:?}");
     assert!(scrolled.height() >= 120.0, "the preview shows whole at its least height: {scrolled:?}");
-    assert!((scrolled.bottom() - end).abs() <= 1.0, "scrolled to its end, the preview's foot shows above the footer: {scrolled:?}, OK {ok:?}");
+}
+
+/// Ticking Remove white margins shows that the measure is approximate, and the dialog still fits the window, full size
+/// or short, with OK in view.
+#[test]
+fn set_page_boxes_says_the_white_margin_measure_is_approximate() {
+    for window in [FULL_HD, egui::vec2(1920.0, 560.0)] {
+        let mut h = open_page_boxes(window, None);
+        assert!(h.query_by_label_contains("very small or faint marks can be missed").is_none(), "nothing to say before the box is ticked");
+        h.get_by_label("Remove white margins").click();
+        h.run_steps(4);
+        let note = h.query_by_label_contains("very small or faint marks can be missed").expect("the approximation is stated");
+        let (dialog, _, ok) = preview_rects(&h);
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, window).contains_rect(dialog), "the dialog fits the window: {dialog:?}");
+        assert!(dialog.contains_rect(ok), "OK shows: {ok:?} in {dialog:?}");
+        assert!(note.rect().width() > 0.0 && dialog.intersects(note.rect()), "the note is in the dialog: {:?}", note.rect());
+    }
 }
 
 #[test]
@@ -311,6 +347,52 @@ fn set_page_boxes_dialog_applies_margins_to_the_chosen_pages() {
     h.get_by_label("OK").click();
     h.run_steps(4);
     assert_eq!(size(&h, 0), (300.0, 400.0));
+}
+
+/// Page 1 shows a rectangle from (60, 100) to (160, 180); page 2 is blank.
+const DRAWN: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Contents 5 0 R >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R >> endobj
+5 0 obj << /Length 27 >> stream
+0 0 0 rg 60 100 100 80 re f
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// Runs the frame until the background measuring of Remove white margins is done.
+fn settle_white_margins(h: &mut Harness<'static, PdfCraftApp>) {
+    for _ in 0..200 {
+        h.run_steps(2);
+        if h.state().white_margins_run.is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("Remove white margins did not finish");
+}
+
+/// #1156: ticking Remove white margins turns the margin fields off, and OK crops every page of the range to its own
+/// content, leaving a blank page as it was. Tabbing through the fields before OK changes nothing.
+#[test]
+fn set_page_boxes_removes_white_margins() {
+    let mut h = harness_with(DRAWN);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_label("Remove white margins").click();
+    h.run_steps(2);
+    for _ in 0..6 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(1);
+    }
+    h.get_by_label("OK").click();
+    settle_white_margins(&mut h);
+    h.run_steps(4);
+    let (w, hh) = size(&h, 0);
+    assert!((100.0..=102.0).contains(&w) && (80.0..=82.0).contains(&hh), "{w}x{hh}");
+    assert_eq!(size(&h, 1), (300.0, 400.0), "a blank page keeps its box");
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Remove white margins"));
 }
 
 #[test]
@@ -669,6 +751,82 @@ fn a_media_box_that_leaves_boxes_outside_says_which() {
         notice.contains("CropBox") && notice.contains("TrimBox") && notice.contains("1 page"),
         "the notice names the crop and trim boxes the new media box does not contain, and the one page: {notice}"
     );
+}
+
+/// #1156: a media box set by Remove white margins leaves the crop box as stored, and the notice says so once the
+/// measuring has landed, as it does for a media box typed in.
+#[test]
+fn remove_white_margins_on_the_media_box_says_which_boxes_are_left_outside() {
+    let drawn = String::from_utf8_lossy(DRAWN).replace("/Parent 2 0 R /Contents 5 0 R", "/Parent 2 0 R /CropBox [0 0 300 400] /Contents 5 0 R");
+    let mut h = boxed_page(drawn.into_bytes(), PageBox::Media);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_label("Remove white margins").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    settle_white_margins(&mut h);
+    h.run_steps(4);
+    let (w, hh) = size(&h, 0);
+    assert!((100.0..=102.0).contains(&w) && (80.0..=82.0).contains(&hh), "the page is cropped to its content: {w}x{hh}");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("CropBox") && notice.contains("1 page"), "the notice names the crop box the new media box does not contain: {notice}");
+}
+
+/// DRAWN with a second page far too large to measure: it is blank-looking but unmeasurable.
+fn drawn_with_an_unmeasurable_page() -> String {
+    String::from_utf8_lossy(DRAWN)
+        .replace("4 0 obj << /Type /Page /Parent 2 0 R >>", "4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 1000000 1000000] >>")
+}
+
+/// A page too large to measure keeps its box, and the dialog says so, whether or not another page was cropped.
+#[test]
+fn remove_white_margins_says_which_pages_it_could_not_measure() {
+    let mut h = boxed_page(drawn_with_an_unmeasurable_page().into_bytes(), PageBox::Crop);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_label("Remove white margins").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    settle_white_margins(&mut h);
+    h.run_steps(4);
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("Page 2 could not be measured and kept its box."), "{notice}");
+    assert_eq!(size(&h, 1), (1_000_000.0, 1_000_000.0), "the page keeps its box");
+}
+
+/// With nothing cropped at all the notice still shows.
+#[test]
+fn remove_white_margins_says_so_when_no_page_could_be_measured() {
+    let only =
+        drawn_with_an_unmeasurable_page().replace("/Parent 2 0 R /Contents 5 0 R", "/Parent 2 0 R /MediaBox [0 0 1000000 1000000] /Contents 5 0 R");
+    let mut h = boxed_page(only.into_bytes(), PageBox::Crop);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_label("Remove white margins").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    settle_white_margins(&mut h);
+    h.run_steps(4);
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("Pages 1-2 could not be measured and kept their boxes."), "{notice}");
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_none(), "nothing was cropped");
+}
+
+/// On the media box one notice holds both facts: the page left alone and the boxes left outside.
+#[test]
+fn remove_white_margins_on_the_media_box_says_both_unmeasured_and_outside() {
+    let drawn = drawn_with_an_unmeasurable_page().replace("/Parent 2 0 R /Contents 5 0 R", "/Parent 2 0 R /CropBox [0 0 300 400] /Contents 5 0 R");
+    let mut h = boxed_page(drawn.into_bytes(), PageBox::Media);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_label("Remove white margins").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    settle_white_margins(&mut h);
+    h.run_steps(4);
+    let notices = crate::support::shown_notices(&h);
+    let both = notices.iter().any(|n| n.contains("Page 2 could not be measured") && n.contains("CropBox"));
+    assert!(both, "one notice says both: {notices:?}");
 }
 
 #[test]

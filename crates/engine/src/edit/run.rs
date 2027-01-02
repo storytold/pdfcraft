@@ -20,6 +20,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetTemplateHidden { .. }
         | Edit::ReplacePages { .. }
         | Edit::SetPageBox { .. }
+        | Edit::RemoveWhiteMargins { .. }
         | Edit::SetTransition { .. }
         | Edit::InsertPagesFrom { .. }
         // "Assemble the document: insert, rotate or delete pages and create bookmarks" (Table 22).
@@ -698,6 +699,14 @@ fn unembed_fonts(
     Ok(done)
 }
 
+/// Sets each listed page's box to its own rectangle.
+fn crop_pages_to(doc: &mut pdfcraft_cos::Document, which: crate::PageBox, rects: &[(usize, [f64; 4])]) -> Result<(), EditError> {
+    for (page, rect) in rects {
+        pdfcraft_organize::set_page_box(doc, &[*page], which, pdfcraft_organize::BoxSpec::Rect(*rect))?;
+    }
+    Ok(())
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
@@ -729,6 +738,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_organize::replace_pages(doc, pages, &src, src_pages)?;
         }
         Edit::SetPageBox { pages, which, spec } => pdfcraft_organize::set_page_box(doc, pages, *which, *spec)?,
+        Edit::RemoveWhiteMargins { which, rects } => crop_pages_to(doc, *which, rects)?,
         Edit::ScalePages { pages, request } => {
             // The marks an earlier redaction of this edit applied are in the page's old geometry;
             // checked against the scaled page, they would miss what is under them. Fail closed.

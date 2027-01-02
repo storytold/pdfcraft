@@ -439,6 +439,12 @@ fn a_page_with_a_render_warning_is_named_until_dismissed() {
     h.run_steps(2);
     h.get_by_label_contains("pages have render warnings");
     h.get_by_label_contains("spaced by their procedures");
+    // So does a picture that could not be decoded.
+    h.get_by_label("Dismiss").click();
+    h.run_steps(2);
+    h.state_mut().views[0].reports.warn(2, RenderWarning::ImageNotDecoded);
+    h.run_steps(2);
+    h.get_by_label_contains("a picture or its mask couldn't be decoded");
 }
 
 /// An edit drops that page's cached warnings together with the reader's dismissal of them: a

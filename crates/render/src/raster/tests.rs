@@ -4713,7 +4713,8 @@ fn a_picture_whose_jbig2_mask_a_decoder_limit_refuses_is_not_drawn() {
     });
     assert!(page.error.is_none(), "{:?}", page.error);
     assert_eq!(&page.rgba[((25 * 40 + 15) * 4)..][..4], [0, 0, 0, 255], "the picture after the stencil is drawn whole");
-    assert!(page.warnings.is_empty(), "the stencil left nothing out: {:?}", page.warnings);
+    // The refused stencil is reported as a picture not drawn, and only that: nothing else is left out.
+    assert_eq!(page.warnings, [RenderWarning::ImageNotDecoded], "the stencil is the one picture not drawn");
 }
 
 /// A JBIG2 image drawn on its own that a limit refuses, a stencil mask included, takes nothing else

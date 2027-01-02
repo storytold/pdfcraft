@@ -4851,6 +4851,470 @@ fn crop_and_duplicate_pages_show_in_the_viewer() {
     assert_eq!(s.get(id).unwrap().can_undo(), Some("Duplicate page"));
 }
 
+/// A document of 200×300 pt pages, each with its own extra page-dictionary entries and content.
+fn drawn_pages(pages: &[(&str, &str)]) -> Vec<u8> {
+    let mut objs: Vec<Vec<u8>> = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()];
+    let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", 3 + 2 * i)).collect();
+    objs.push(format!("<< /Type /Pages /Kids [{}] /Count {} /MediaBox [0 0 200 300] >>", kids.join(" "), pages.len()).into_bytes());
+    for (i, (extra, body)) in pages.iter().enumerate() {
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R {extra} >>", 4 + 2 * i).into_bytes());
+        objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes());
+    }
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// #1156: Remove White Margins crops each page of the range to what it shows that is not white,
+/// in one undo step. A white backdrop is margin, a blank page and pages outside the range keep
+/// their boxes, a turned page is measured as displayed, and a crop box never grows.
+#[test]
+fn remove_white_margins_crops_each_page_to_its_content() {
+    let source = drawn_pages(&[
+        // A page that paints its own white backdrop under a dark rectangle.
+        ("", "1 1 1 rg 0 0 200 300 re f 0 0 0 rg 50 100 80 60 re f"),
+        ("", ""),
+        ("/Rotate 90", "0.2 0.4 0.8 rg 20 30 40 170 re f"),
+        // The rectangle runs past the crop box: only what shows counts.
+        ("/CropBox [0 0 100 300]", "0 0 0 rg 50 100 100 60 re f"),
+        // Outside the range.
+        ("", "0 0 0 rg 50 100 80 60 re f"),
+    ]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("drawn.pdf", None, Arc::new(source), None).unwrap();
+    let rects = s.get(id).unwrap().white_margin_crops(&[0, 1, 2, 3]).rects;
+    assert_eq!(rects.iter().map(|(p, _)| *p).collect::<Vec<_>>(), [0, 2, 3], "a blank page has nothing to trim to");
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects }).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!(d.can_undo(), Some("Remove white margins"));
+    let boxes = d.page_boxes();
+    // Within a point outside the content on every side, and never cutting into it.
+    let around = |page: usize, content: [f64; 4]| {
+        let c = boxes[page][1];
+        let fits = c[0] <= content[0] && c[1] <= content[1] && c[2] >= content[2] && c[3] >= content[3];
+        let tight = (0..4).all(|k| (c[k] - content[k]).abs() <= 1.0);
+        assert!(fits && tight, "page {}: crop {c:?}, content {content:?}", page + 1);
+    };
+    around(0, [50.0, 100.0, 130.0, 160.0]);
+    assert_eq!(boxes[1][1], [0.0, 0.0, 200.0, 300.0]);
+    around(2, [20.0, 30.0, 60.0, 200.0]);
+    let turned = &d.info.pages[2];
+    assert!((turned.width - 170.0).abs() <= 2.0 && (turned.height - 40.0).abs() <= 2.0, "{}×{}", turned.width, turned.height);
+    around(3, [50.0, 100.0, 100.0, 160.0]);
+    assert_eq!(boxes[4][1], [0.0, 0.0, 200.0, 300.0]);
+    s.undo(id).unwrap();
+    assert!(s.get(id).unwrap().page_boxes().iter().take(3).all(|b| b[1] == [0.0, 0.0, 200.0, 300.0]), "one step undoes every page");
+    // Nothing to trim to: no edit, no undo step.
+    let blank = s.get(id).unwrap().white_margin_crops(&[1]).rects;
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: blank }).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+}
+
+/// #1156: a page already cropped to its content, or whose content fills it, is left alone: running
+/// Remove White Margins again adds no undo step. The A4 page's measure differs from its box only
+/// by float noise.
+#[test]
+fn remove_white_margins_leaves_a_page_already_at_its_content() {
+    let source = drawn_pages(&[("", "0 0 0 rg 50 100 80 60 re f"), ("/MediaBox [0 0 595.276 841.89]", "0 0 0 rg 0 0 595.276 841.89 re f")]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("drawn.pdf", None, Arc::new(source), None).unwrap();
+    let full = s.get(id).unwrap().white_margin_crops(&[1]).rects;
+    assert_eq!(full.len(), 1, "the full page is measured");
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: full }).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), None, "content that fills the page: nothing to trim");
+    let first = s.get(id).unwrap().white_margin_crops(&[0]).rects;
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: first }).unwrap();
+    let trimmed = s.get(id).unwrap().page_boxes()[0][1];
+    let again = s.get(id).unwrap().white_margin_crops(&[0, 1]).rects;
+    assert_eq!(again.len(), 2, "both pages are measured again");
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: again }).unwrap();
+    assert_eq!(s.get(id).unwrap().page_boxes()[0][1], trimmed);
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().page_boxes()[0][1], [0.0, 0.0, 200.0, 300.0], "one undo goes back past the first trim");
+}
+
+/// #1156: a content edge that falls inside a pixel, covering too little of it to darken it, is
+/// still inside the crop: the measured box is padded by a pixel.
+#[test]
+fn remove_white_margins_keeps_a_content_edge_between_pixels() {
+    let source = drawn_pages(&[("", "0 0 0 rg 50.49 100.49 80 60 re f")]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("drawn.pdf", None, Arc::new(source), None).unwrap();
+    let rects = s.get(id).unwrap().white_margin_crops(&[0]).rects;
+    let [(0, c)] = rects[..] else { panic!("{rects:?}") };
+    assert!(c[0] <= 50.49 && c[0] >= 49.49, "left {}", c[0]);
+    assert!(c[1] <= 100.49 && c[1] >= 99.49, "bottom {}", c[1]);
+}
+
+/// The crop `rects` hold for `page`, in user space: it must contain `content` and stay within `slack` points of it.
+fn assert_crop_hugs(rects: &[(usize, [f64; 4])], page: usize, content: [f64; 4], slack: f64) {
+    let Some((_, c)) = rects.iter().find(|(p, _)| *p == page) else { panic!("page {page} has no crop in {rects:?}") };
+    let contains = c[0] <= content[0] && c[1] <= content[1] && c[2] >= content[2] && c[3] >= content[3];
+    let tight = (0..4).all(|k| (c[k] - content[k]).abs() <= slack);
+    assert!(contains && tight, "crop {c:?} must contain {content:?} within {slack} pt");
+}
+
+/// #1156 (review): on a page too large to render whole at 2 px/pt the crop still lands just outside the content,
+/// never inside it.
+#[test]
+fn white_margins_never_crop_into_content_on_large_pages() {
+    // A tall turned sheet framed by a one point line, and a square at the 14400 pt limit with a small mark.
+    let frame = "0 0 0 rg 30 40 2539 1 re f 30 6470 2539 1 re f 30 40 1 6431 re f 2568 40 1 6431 re f";
+    let source = drawn_pages(&[("/MediaBox [0 0 2599 6511] /Rotate 270", frame), ("/MediaBox [0 0 14400 14400]", "0 0 0 rg 5000 6000 100 100 re f")]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("large.pdf", None, Arc::new(source), None).unwrap();
+    let rects = s.get(id).unwrap().white_margin_crops(&[0, 1]).rects;
+    assert_crop_hugs(&rects, 0, [30.0, 40.0, 2569.0, 6471.0], 1.0);
+    assert_crop_hugs(&rects, 1, [5000.0, 6000.0, 5100.0, 6100.0], 1.0);
+}
+
+/// Pages of the sizes #4208's tests and the renderer's limits make interesting, each filled with off-white
+/// paper (0.99 grey) and holding one black rectangle: small, A1 (measured whole), tall (over 64 M pixels at
+/// 2 px/pt, so found at a lower resolution first) and the 14400 pt limit.
+const PAPER_PAGES: [([f64; 2], [f64; 4]); 4] = [
+    ([200.0, 300.0], [50.0, 100.0, 130.0, 160.0]),
+    ([1684.0, 2384.0], [400.0, 500.0, 900.0, 1200.0]),
+    ([2599.0, 6511.0], [300.0, 400.0, 1500.0, 5000.0]),
+    ([14400.0, 14400.0], [5000.0, 6000.0, 5100.0, 6100.0]),
+];
+
+/// Off-white paper is margin whatever the page size: one rule, not one for small pages and another for large ones.
+#[test]
+fn white_margins_treat_off_white_paper_as_margin_at_every_page_size() {
+    for ([w, h], c) in PAPER_PAGES {
+        let body = format!("0.99 g 0 0 {w} {h} re f 0 g {} {} {} {} re f", c[0], c[1], c[2] - c[0], c[3] - c[1]);
+        let source = drawn_pages(&[(&format!("/MediaBox [0 0 {w} {h}]"), &body)]);
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("paper.pdf", None, Arc::new(source), None).unwrap();
+        let rects = s.get(id).unwrap().white_margin_crops(&[0]).rects;
+        let [(0, got)] = rects[..] else { panic!("{w}x{h}: {rects:?}") };
+        assert_crop_hugs(&rects, 0, c, 1.0);
+        assert!(got[2] - got[0] < c[2] - c[0] + 2.0, "{w}x{h}: {got:?}");
+    }
+}
+
+/// The crop of a one-page `w` x `h` pt document drawing `body`.
+fn crop_of_page([w, h]: [f64; 2], body: &str) -> Vec<(usize, [f64; 4])> {
+    let source = drawn_pages(&[(&format!("/MediaBox [0 0 {w} {h}]"), body)]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("page.pdf", None, Arc::new(source), None).unwrap();
+    s.get(id).unwrap().white_margin_crops(&[0]).rects
+}
+
+/// The side of a square page and the smallest black square, in points, it never loses: 0.15 pt up to 7200 pt, then
+/// growing with the page's side, 0.3 pt at 14400 pt. A smaller one can tint too little of its pixels to be seen.
+const SMALLEST_SURE_MARKS: [(f64, f64); 4] = [(3900.0, 0.15), (7200.0, 0.15), (14400.0, 0.3), (28800.0, 0.6)];
+
+/// A `side` pt square page: `behind`, a black square in the middle, and four `size` pt marks further out, one deciding
+/// each edge of the crop. Each lies on the corner of four pixels of the resolution the page is first looked at in,
+/// where it tints them least. Returns the marks' bounds and the crop.
+fn crop_around_marks(side: f64, size: f64, behind: &str) -> ([f64; 4], Vec<(usize, [f64; 4])>) {
+    let px = (side / 8000.0).max(0.5);
+    let corner = |part: f64| (part * side / px).round() * px - size / 2.0;
+    let (near, far, mid) = (corner(0.1), corner(0.9), corner(0.45));
+    let mut body = format!("{behind} 0 g {0} {0} {1} {1} re f ", side * 0.48, side * 0.04);
+    for (x, y) in [(near, mid), (far, mid), (mid, near), (mid, far)] {
+        body += &format!("{x} {y} {size} {size} re f ");
+    }
+    ([near, near, far + size, far + size], crop_of_page([side, side], &body))
+}
+
+#[test]
+fn white_margins_keep_a_mark_of_the_stated_size_at_every_page_size() {
+    for (side, size) in SMALLEST_SURE_MARKS {
+        let (marks, rects) = crop_around_marks(side, size, "");
+        assert_crop_hugs(&rects, 0, marks, 1.5);
+    }
+}
+
+/// Near-white areas on a large page neither count as content nor hide a mark: not one on the far side of the page, and
+/// not one on their own side, further in than they are.
+#[test]
+fn white_margins_keep_a_small_mark_on_a_large_page_with_near_white_areas() {
+    for behind in ["0.99 g 13500 3000 500 500 re f", "0.99 g 300 3000 500 500 re f 13500 3000 500 500 re f", "0.99 g 0 0 14400 14400 re f"] {
+        let (marks, rects) = crop_around_marks(14400.0, 0.3, behind);
+        assert_crop_hugs(&rects, 0, marks, 1.0);
+    }
+}
+
+/// The limit stated in the parity entry: a 0.1 pt mark on the corner of four pixels is not seen on the largest page, so
+/// that page keeps its box. If this starts failing the measuring got finer: lower the stated limit.
+#[test]
+fn white_margins_can_lose_a_mark_smaller_than_the_stated_size_on_the_largest_page() {
+    assert_eq!(crop_of_page([14400.0, 14400.0], "0 g 8999.95 8999.95 0.1 0.1 re f"), []);
+}
+
+/// A page over 800,000 x 800,000 pt in area would need a lower scale than the renderer draws, and a sliver more tiles than are
+/// spent on one page: neither can be measured, so they keep their boxes instead of being cropped to blank paper.
+#[test]
+fn white_margins_leave_a_page_too_large_to_measure() {
+    assert_eq!(crop_of_page([1_000_000.0, 1_000_000.0], "0 g 100000 900000 500 500 re f"), []);
+    // Drawn at the renderer's least scale, the far end of this one falls outside the pixels looked at.
+    let ends = "0 g 2000 898000 500 500 re f 890000 2000 500 500 re f";
+    assert_eq!(crop_of_page([900_000.0, 900_000.0], ends), []);
+    assert_eq!(crop_of_page([1.0, 20_000_000.0], "0 g 0 100 1 1 re f"), []);
+}
+
+/// A page that can't be measured is listed apart from a blank one, which is measured and has nothing to crop to.
+#[test]
+fn white_margins_list_the_pages_that_could_not_be_measured() {
+    let huge = "/MediaBox [0 0 1000000 1000000]";
+    let source = drawn_pages(&[("", "0 g 50 100 80 60 re f"), (huge, "0 g 100000 900000 500 500 re f"), ("", ""), ("", "0 g 20 20 50 50 re f")]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("mixed.pdf", None, Arc::new(source), None).unwrap();
+    let found = s.get(id).unwrap().white_margin_crops(&[0, 1, 2, 3, 9]);
+    assert_eq!(found.unmeasured, [1], "the page too large to measure, not the blank one or the one past the end");
+    assert_eq!(found.rects.iter().map(|(p, _)| *p).collect::<Vec<_>>(), [0, 3]);
+    let job = s.white_margins_job(id, &[0, 1, 2, 3], PageBox::Crop).unwrap().run(|_, _| true);
+    assert_eq!(job.map(|j| j.unmeasured), Some(vec![1]), "the job reports the same page");
+}
+
+/// Cancel is heard between the tiles of one large page, not only between pages.
+#[test]
+fn white_margins_job_can_be_stopped_within_a_page() {
+    let source = drawn_pages(&[("/MediaBox [0 0 2599 6511]", "0 g 300 400 1200 4600 re f")]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("large.pdf", None, Arc::new(source), None).unwrap();
+    let mut asked = 0;
+    let edit = s.white_margins_job(id, &[0], PageBox::Crop).unwrap().run(|done, total| {
+        assert_eq!((done, total), (0, 1));
+        asked += 1;
+        asked < 2
+    });
+    assert_eq!((edit, asked), (None, 2));
+}
+
+/// #1156 (review): a page with `/UserUnit` 2 is trimmed once; a second run finds nothing more to trim.
+#[test]
+fn a_second_remove_white_margins_on_a_user_unit_page_changes_nothing() {
+    let source =
+        drawn_pages(&[("/UserUnit 2", "0 0 0 rg 50.3 100.7 80.2 60.1 re f"), ("/UserUnit 2 /Rotate 90", "0 0 0 rg 20.4 30.6 40.3 170.2 re f")]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("units.pdf", None, Arc::new(source), None).unwrap();
+    let first = s.get(id).unwrap().white_margin_crops(&[0, 1]).rects;
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: first.clone() }).unwrap();
+    let trimmed = s.get(id).unwrap().page_boxes();
+    let second = s.get(id).unwrap().white_margin_crops(&[0, 1]).rects;
+    assert_eq!(second, first, "the measure of a trimmed page is the trim it has");
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: second }).unwrap();
+    assert_eq!(s.get(id).unwrap().page_boxes(), trimmed);
+}
+
+/// #11984 (review): on a large page with a `/UserUnit` the measure of a trimmed page differs from the
+/// trim by single-precision rounding, more than a thousandth of a point; a second run still changes nothing.
+#[test]
+fn a_second_remove_white_margins_on_a_large_user_unit_page_adds_no_undo_step() {
+    for (page, fill) in [
+        ("/MediaBox [0 0 1400 1400] /UserUnit 10", "0 0 0 rg 533.4 143.6 502.1 911.5 re f"),
+        ("/MediaBox [0 0 19200 19200] /UserUnit 1.5", "0 0 0 rg 6104 3251.4 11233.9 11292.6 re f"),
+    ] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("large.pdf", None, Arc::new(drawn_pages(&[(page, fill)])), None).unwrap();
+        let untrimmed = s.get(id).unwrap().page_boxes();
+        for _ in 0..2 {
+            let found = s.get(id).unwrap().white_margin_crops(&[0]);
+            assert_eq!((found.rects.len(), found.unmeasured.len()), (1, 0), "{page}");
+            s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: found.rects }).unwrap();
+        }
+        assert_ne!(s.get(id).unwrap().page_boxes(), untrimmed, "{page}");
+        s.undo(id).unwrap();
+        assert_eq!(s.get(id).unwrap().page_boxes(), untrimmed, "one undo takes the trim back: {page}");
+    }
+}
+
+/// The tolerance comes from the crop box the page is measured in, not from a far larger media box.
+#[test]
+fn remove_white_margins_trims_a_small_crop_box_on_a_huge_media_box() {
+    let page = "/MediaBox [0 0 100000000 100000000] /CropBox [0 0 300 400]";
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("huge.pdf", None, Arc::new(drawn_pages(&[(page, "0 0 0 rg 10 10 280 380 re f")])), None).unwrap();
+    let found = s.get(id).unwrap().white_margin_crops(&[0]);
+    assert_eq!((found.rects.len(), found.unmeasured.len()), (1, 0));
+    let rect = found.rects[0].1;
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: found.rects }).unwrap();
+    let crop = s.get(id).unwrap().page_boxes()[0][PageBox::Crop.index()];
+    for (got, (want, ink)) in crop.iter().zip(rect.iter().zip([10.0, 10.0, 290.0, 390.0])) {
+        assert!((got - want).abs() < 0.01 && (got - ink).abs() < 2.0, "{crop:?}");
+    }
+}
+
+/// A one-page PDF whose content stream paints a black rectangle and then runs on in spaces far past
+/// the decoder's budget, so the render skips the rest and says so. The deflate stream is written
+/// by hand (a fixed-Huffman block: the ops as literals, then 258-byte copies of the last space).
+fn pdf_with_content_past_the_budget(ops: &str) -> Vec<u8> {
+    let (mut data, mut acc, mut bits) = (Vec::new(), 0u64, 0u32);
+    let mut put = |value: u32, n: u32| {
+        for i in (0..n).rev() {
+            acc |= u64::from((value >> i) & 1) << bits;
+            bits += 1;
+            if bits == 8 {
+                data.push(acc as u8);
+                (acc, bits) = (0, 0);
+            }
+        }
+    };
+    put(0b110, 3); // final block, fixed Huffman (BFINAL, then BTYPE 01 read least significant bit first)
+    for b in ops.bytes().chain(std::iter::once(b' ')) {
+        put(0b0011_0000 + u32::from(b), 8);
+    }
+    for _ in 0..(300usize << 20) / 258 {
+        put(0b1100_0101, 8); // length 258
+        put(0, 5); // distance 1
+    }
+    put(0, 7); // end of block
+    put(0, 8); // flushes the last byte
+    let mut stream = vec![0x78, 0x01];
+    stream.extend_from_slice(&data);
+    let mut pdf = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n".to_vec();
+    pdf.extend_from_slice(format!("4 0 obj << /Filter /FlateDecode /Length {} >> stream\n", stream.len()).as_bytes());
+    pdf.extend_from_slice(&stream);
+    pdf.extend_from_slice(b"\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
+    pdf
+}
+
+/// #11984 (review): the test for a crop that changes nothing is in points, so on a page whose user unit
+/// is large a real inset (a few points, a tiny fraction of a unit) is kept, and a repeat is still dropped.
+#[test]
+fn remove_white_margins_at_a_high_user_unit_keeps_a_real_inset_and_drops_a_repeat() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("big.pdf", None, Arc::new(drawn_pages(&[("/UserUnit 4000", "0 0 0 rg 0 0 1 1 re f")])), None).unwrap();
+    let before = s.get(id).unwrap().page_boxes()[0][PageBox::Crop.index()];
+    // 2 points in from the left edge: 0.0005 of a unit, which a tolerance of 1e-3 units would call no change.
+    let inset = [before[0] + 0.0005, before[1], before[2], before[3]];
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: vec![(0, inset)] }).unwrap();
+    assert!(s.get(id).unwrap().can_undo().is_some(), "a 2 point inset is applied");
+    let applied = s.get(id).unwrap().page_boxes()[0][PageBox::Crop.index()];
+    assert_ne!(applied, before);
+    s.undo(id).unwrap();
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: vec![(0, inset)] }).unwrap();
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: vec![(0, applied)] }).unwrap();
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().page_boxes()[0][PageBox::Crop.index()], before, "the repeat added no step: one undo goes back to the start");
+}
+
+/// One page with a black square at (20, 20) and a picture over (100, 100)-(180, 180), the picture's
+/// dictionary entries and data and any `more` objects given; the square is all a render that leaves the picture out shows.
+fn page_with_picture(entries: &str, data: &[u8], more: &str) -> Vec<u8> {
+    let content = "0 0 0 rg 20 20 40 40 re f q 80 0 0 80 100 100 cm /Im Do Q";
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /XObject /Subtype /Image {entries} /Length {} >> stream\n",
+        content.len(),
+        data.len()
+    )
+    .into_bytes();
+    pdf.extend_from_slice(data);
+    pdf.extend_from_slice(format!("\nendstream endobj\n{more}trailer << /Root 1 0 R >>\n%%EOF\n").as_bytes());
+    pdf
+}
+
+/// #11984 (review): a page with a picture the renderer could not draw is not measured (it keeps its
+/// box and is named), whatever made the picture fail; the same page with a picture that draws is.
+#[test]
+fn remove_white_margins_leaves_a_page_whose_picture_was_not_drawn() {
+    let garbage = [0xffu8; 64];
+    let gray = "/Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let failing: [(&str, String, &[u8]); 7] = [
+        ("past the decoder's size", "/Width 65535 /Height 65535 /BitsPerComponent 1 /ColorSpace /DeviceGray".into(), &[0]),
+        ("stencil mask that does not decode", "/Width 16 /Height 16 /ImageMask true /Filter /LZWDecode".into(), &garbage),
+        ("LZW that does not decode", format!("{gray} /Filter /LZWDecode"), &garbage),
+        ("JPEG that does not decode", format!("{gray} /Filter /DCTDecode"), &garbage),
+        ("JPEG 2000 that does not decode", format!("{gray} /Filter /JPXDecode"), &garbage),
+        ("JBIG2 that does not decode", "/Width 16 /Height 16 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /JBIG2Decode".into(), &garbage),
+        ("Indexed with no colour table", "/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/Indexed /DeviceRGB 1]".into(), &[0]),
+    ];
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    for (what, entries, data) in failing {
+        let id = s.open("p.pdf", None, Arc::new(page_with_picture(&entries, data, "")), None).unwrap();
+        let found = s.get(id).unwrap().white_margin_crops(&[0]);
+        assert_eq!((found.rects, found.unmeasured), (vec![], vec![0]), "{what}");
+    }
+    // A picture whose mask alone does not decode may still be drawn, without it: the page is not measured either.
+    let mask = "6 0 obj << /Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode /Length 7 >> stream\ngarbage\nendstream endobj\n";
+    let source = page_with_picture(&format!("{gray} /SMask 6 0 R"), &[0, 0, 0, 0], mask);
+    let id = s.open("mask.pdf", None, Arc::new(source), None).unwrap();
+    let found = s.get(id).unwrap().white_margin_crops(&[0]);
+    assert_eq!((found.rects, found.unmeasured), (vec![], vec![0]), "mask that does not decode");
+    let id = s.open("ok.pdf", None, Arc::new(page_with_picture(gray, &[0, 0, 0, 0], "")), None).unwrap();
+    let found = s.get(id).unwrap().white_margin_crops(&[0]);
+    assert!(found.unmeasured.is_empty() && found.rects.len() == 1, "a picture that draws is measured: {found:?}");
+    assert!(found.rects[0].1[2] >= 179.0, "and its black is inside the bounds: {found:?}");
+}
+
+/// #1156 (review): a page whose render skipped content for its limits is not measured, because a
+/// crop to what the partial render shows would hide what it left out. The page keeps its box.
+#[test]
+fn remove_white_margins_leaves_a_page_whose_render_was_cut_short() {
+    let source = pdf_with_content_past_the_budget("0 0 0 rg 50 100 80 60 re f");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("bomb.pdf", None, Arc::new(source), None).unwrap();
+    let d = s.get(id).unwrap();
+    let shot = pdfcraft_render::PageRenderer::new(d.display.clone(), Default::default()).render(pdfcraft_render::RenderRequest {
+        page: 0,
+        scale: 0.5,
+        ..Default::default()
+    });
+    assert!(shot.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated), "the fixture is cut short: {:?}", shot.warnings);
+    assert!(shot.rgba.chunks(4).any(|p| p[0] < 100), "and still shows its rectangle");
+    let found = d.white_margin_crops(&[0]);
+    assert_eq!((found.rects, found.unmeasured), (vec![], vec![0]), "so there is no crop for it, and it is named");
+}
+
+/// #11984 (review): an edit that will be refused is refused before any page is measured, with the
+/// error `apply` gives, on the dialog's path (the job) and the tool's (the shared check): a
+/// document that can't be edited, and one whose permissions forbid changing pages.
+#[test]
+fn remove_white_margins_refused_up_front_never_starts_measuring() {
+    let edit = || Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: Vec::new() };
+    let mut s = Session::new();
+    let restricted = s.open("r.pdf", None, protected("", "owner", 0b0100), None).unwrap();
+    let plain = s.open("p.pdf", None, Arc::new(drawn_pages(&[("", "0 0 0 rg 50 100 80 60 re f")])), None).unwrap();
+    s.docs.iter_mut().find(|d| d.id == plain).unwrap().editor = None;
+    let started = measuring_renders_started();
+    for id in [restricted, plain] {
+        let refused = s.apply(id, edit()).unwrap_err();
+        assert!(matches!(refused, EditError::NotPermitted(_) | EditError::ReadOnly(_)), "{refused:?}");
+        assert_eq!(s.get(id).unwrap().check_white_margins_allowed(PageBox::Crop), Err(s.apply(id, edit()).unwrap_err()));
+        assert_eq!(s.white_margins_job(id, &[0], PageBox::Crop).err(), Some(s.apply(id, edit()).unwrap_err()));
+    }
+    assert_eq!(measuring_renders_started(), started, "nothing was rendered to measure");
+    let open = s.open("o.pdf", None, Arc::new(drawn_pages(&[("", "0 0 0 rg 50 100 80 60 re f")])), None).unwrap();
+    assert_eq!(s.get(open).unwrap().check_white_margins_allowed(PageBox::Crop), Ok(()));
+    s.get(open).unwrap().white_margin_crops(&[0]);
+    assert!(measuring_renders_started() > started, "the counter does see a measure");
+}
+
+/// #1156: the background job measures the same rectangles as the dialog, and a cancelled one
+/// leaves nothing to apply.
+#[test]
+fn white_margins_job_matches_the_direct_measure_and_cancels() {
+    let source = drawn_pages(&[("", "0 0 0 rg 50 100 80 60 re f"), ("", ""), ("/Rotate 90", "0 0 0 rg 20 30 40 170 re f")]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("drawn.pdf", None, Arc::new(source), None).unwrap();
+    let direct = s.get(id).unwrap().white_margin_crops(&[0, 1, 2]);
+    let mut seen = Vec::new();
+    let edit = s.white_margins_job(id, &[0, 1, 2, 9], PageBox::Crop).unwrap().run(|done, total| {
+        seen.push((done, total));
+        true
+    });
+    assert_eq!(edit, Some(direct));
+    assert_eq!(seen, [(0, 3), (1, 3), (2, 3)], "a page past the end is dropped");
+    let cancelled = s.white_margins_job(id, &[0, 1, 2], PageBox::Crop).unwrap().run(|done, _| done < 1);
+    assert_eq!(cancelled, None);
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+}
+
 #[test]
 fn headers_footers_watermarks_and_backgrounds_show_update_and_remove() {
     let (mut s, id) = session_with(2);

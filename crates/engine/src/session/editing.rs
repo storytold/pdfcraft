@@ -9,7 +9,8 @@ use super::{
 use crate::edit::{comments_without_permission, keep_comments};
 use crate::{EditNotice, MarkKind, print_preview_layers};
 
-/// Add scan cover and ink to edits of invisible OCR text, returning no edit for an unchanged draft.
+/// Prepare an edit before it runs: add scan cover and ink to edits of invisible OCR text, and
+/// drop the pages a Remove White Margins already fits. No edit comes back for an unchanged draft.
 fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_render::DocInfo, edit: Edit) -> Option<Edit> {
     // Rewriting an OCR word (invisible text over a scan) also hides the scanned word: cover it
     // in the paper's colour and draw the new text in the ink's.
@@ -33,6 +34,26 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
                 }
             }
             Edit::EditTextBlock { page, block, text, style }
+        }
+        // A page already at its content keeps its box: the measure only differs by float noise.
+        Edit::RemoveWhiteMargins { which, mut rects } => {
+            let boxes = pdfcraft_organize::page_boxes(&editor.cos).unwrap_or_default();
+            let units = pdfcraft_model::pages(&editor.cos).iter().map(|p| p.user_unit(&editor.cos)).collect::<Vec<_>>();
+            // The measure is good to a thousandth of a point (boxes are in user space, a unit being `/UserUnit`
+            // points), and no better than two steps of the single-precision numbers it passes through, which are
+            // those of the crop box it is measured in.
+            rects.retain(|(p, r)| {
+                let unit = units.get(*p).copied().unwrap_or(1.0).max(1.0);
+                boxes.get(*p).is_none_or(|b| {
+                    let extent = b[pdfcraft_organize::PageBox::Crop.index()].iter().chain(r).fold(0.0_f64, |m, v| m.max(v.abs()));
+                    let tolerance = (1e-3 / unit).max(extent * 2.0 * f64::from(f32::EPSILON));
+                    (0..4).any(|k| (b[which.index()][k] - r[k]).abs() > tolerance)
+                })
+            });
+            if rects.is_empty() {
+                return None;
+            }
+            Edit::RemoveWhiteMargins { which, rects }
         }
         other => other,
     })
@@ -72,6 +93,22 @@ fn share_bound_values(
     Ok(shared.skipped)
 }
 
+impl Document {
+    /// Whether `edit` may be made at all, in the order [`Session::apply`] decides it before it
+    /// changes anything: a damaged page tree (page edits), a document that can't be edited, then
+    /// what the opening password permits. Work done for an edit (measuring) asks first.
+    pub(crate) fn check_editable(&self, edit: &Edit) -> Result<(), EditError> {
+        if edits_pages(edit) {
+            self.check_page_tree()?;
+        }
+        let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        match editor.cos.permissions() {
+            Some(p) => check_permission(edit, &p),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Whether `edit` changes which pages the document has, or their order, size or rotation, by
 /// the pages' places as shown ([`crate::document::Document::check_page_tree`]).
 fn edits_pages(edit: &Edit) -> bool {
@@ -86,6 +123,7 @@ fn edits_pages(edit: &Edit) -> bool {
         | Edit::SetTemplateHidden { .. }
         | Edit::ReplacePages { .. }
         | Edit::SetPageBox { .. }
+        | Edit::RemoveWhiteMargins { .. }
         | Edit::ScalePages { .. }
         | Edit::InsertPagesFrom { .. } => true,
         Edit::Batch { edits, .. } => edits.iter().any(edits_pages),
@@ -100,9 +138,12 @@ fn edits_pages(edit: &Edit) -> bool {
 /// page edits has one. `None` for any other edit.
 fn pages_after(edit: &Edit, shown: usize) -> Option<usize> {
     match edit {
-        Edit::RotatePages { .. } | Edit::SetPageBox { .. } | Edit::ScalePages { .. } | Edit::MovePages { .. } | Edit::ReversePages { .. } => {
-            Some(shown)
-        }
+        Edit::RotatePages { .. }
+        | Edit::SetPageBox { .. }
+        | Edit::RemoveWhiteMargins { .. }
+        | Edit::ScalePages { .. }
+        | Edit::MovePages { .. }
+        | Edit::ReversePages { .. } => Some(shown),
         Edit::DeletePages { pages } => shown.checked_sub(pages.iter().filter(|p| **p < shown).collect::<std::collections::HashSet<_>>().len()),
         Edit::Batch { edits, .. } if edits_pages(edit) => {
             edits.iter().try_fold(shown, |n, e| if edits_pages(e) { pages_after(e, n) } else { Some(n) })
@@ -322,14 +363,9 @@ impl Session {
         cx.today = today;
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let signed = doc.is_signed();
-        if edits_pages(&edit) {
-            doc.check_page_tree()?;
-        }
+        doc.check_editable(&edit)?;
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         cx.permissions = editor.cos.permissions();
-        if let Some(p) = &cx.permissions {
-            check_permission(&edit, p)?;
-        }
         let Some(edit) = prepare_ocr_text_edit(editor, &doc.info, edit) else {
             return Ok(None);
         };

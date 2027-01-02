@@ -212,6 +212,7 @@ impl Edit {
             Edit::ReplacePages { pages, .. } => plural("Replace page", "Replace pages", pages.len()),
             Edit::SetPageBox { pages, which: PageBox::Crop, .. } => plural("Crop page", "Crop pages", pages.len()),
             Edit::SetPageBox { .. } => Label::of("Set page boxes"),
+            Edit::RemoveWhiteMargins { .. } => Label::of("Remove white margins"),
             Edit::ScalePages { pages, .. } => plural("Scale page", "Scale pages", pages.iter().collect::<std::collections::BTreeSet<_>>().len()),
             Edit::SetTransition { .. } => Label::of("Set page transitions"),
             // The four `/Info` keys PdfCraft itself offers get a wording of their own, so each can

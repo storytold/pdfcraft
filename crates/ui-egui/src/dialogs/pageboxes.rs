@@ -8,7 +8,7 @@ use craft::pages::{PageRange, PageScope};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft::ui::dialog::dialog_id;
-use craft::ui::display::{Picture, PictureSize};
+use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ThumbAspect;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind};
@@ -160,6 +160,12 @@ fn margins_of(f: &DialogFields) -> [f64; 4] {
     MARGIN_KEYS.map(|k| f.number(k).unwrap_or(0.0).max(0.0))
 }
 
+/// The margins the preview draws: none while Remove white margins is ticked, as the rows are off and the crop is
+/// measured when OK is answered.
+fn preview_margins(f: &DialogFields) -> Option<[f64; 4]> {
+    (f.bool("remove_white") != Some(true)).then(|| margins_of(f))
+}
+
 /// Switch all four rows together, before either the preview or OK reads the new box.
 fn box_changed(fields: &mut DialogFields) {
     let Some(margins) = fields.text("box").and_then(|id| fields.list(id)) else { return };
@@ -168,9 +174,9 @@ fn box_changed(fields: &mut DialogFields) {
     }
 }
 
-/// Draws the media box and the new box inside it, to scale. The media box is in user space and the
+/// Draws the media box and, when there are `margins`, the new box inside it, to scale. The media box is in user space and the
 /// margins in physical points, so they are drawn divided by the page's `/UserUnit`, `page_unit`.
-fn paint_preview(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: Rect, media: [f64; 4], margins: [f64; 4], page_unit: f64) {
+fn paint_preview(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: Rect, media: [f64; 4], margins: Option<[f64; 4]>, page_unit: f64) {
     let (w, h) = ((media[2] - media[0]).max(1.0), (media[3] - media[1]).max(1.0));
     let s = (rect.width() / w as f32).min(rect.height() / h as f32);
     let page = Rect::from_center_size(rect.center(), vec2(w as f32 * s, h as f32 * s));
@@ -182,6 +188,7 @@ fn paint_preview(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: Rect, m
         Stroke::new(cx.stroke_width(StrokeWidth::Thin), egui::Color32::from_gray(120)),
         egui::StrokeKind::Outside,
     );
+    let Some(margins) = margins else { return };
     let [l, bo, ri, to] = margins.map(|v| (v / page_unit) as f32 * s);
     let inner = Rect::from_min_max(pos2(page.left() + l, page.top() + to), pos2(page.right() - ri, page.bottom() - bo));
     if inner.is_positive() {
@@ -196,7 +203,7 @@ fn paint_preview(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: Rect, m
 
 /// The dialog's size when it first opens, and the least it can be resized to; the window may make it smaller, and
 /// then the body scrolls. At 420 wide the title and fields take 445 above the preview and the footer 58 below it, so
-/// 640 leaves the preview its least height with a little to spare.
+/// 640 leaves the preview 115 of its 120 points; the rest scrolls into view.
 const DIALOG_SIZE: egui::Vec2 = vec2(560.0, 860.0);
 const DIALOG_LEAST: egui::Vec2 = vec2(420.0, 640.0);
 
@@ -270,8 +277,17 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
         Param::new("box", tl!("Box"), ParamKind::choice(boxes, Some("crop".to_string()))).on_change(box_changed),
         Param::new("unit", tl!("Units"), ParamKind::choice(unit_choices, Some(unit_id(Unit::Inches).to_string()))),
     ];
+    rows.push(
+        Param::new("remove_white", tl!("Remove white margins"), ParamKind::bool(false))
+            .tooltip(tl!("Crops each page to its own content instead of to the margins below")),
+    );
     for (label, key) in [(tl!("Top"), "top"), (tl!("Bottom"), "bottom"), (tl!("Left"), "left"), (tl!("Right"), "right")] {
-        rows.push(Param::number_in_units(key, label, 0.0, 1.0, 3, "unit", units.clone()).bounds(Some(0.0), Some(10_000.0)));
+        // The margins are not read while each page is cropped to its content, so they stay as they were.
+        rows.push(
+            Param::number_in_units(key, label, 0.0, 1.0, 3, "unit", units.clone())
+                .bounds(Some(0.0), Some(10_000.0))
+                .enabled_when_in("remove_white", [false]),
+        );
     }
     rows.push(
         Param::custom("zero", "", |ui, fields, _| {
@@ -284,6 +300,7 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
             out.response.clone()
         })
         .full_width()
+        .enabled_when_in("remove_white", [false])
         .companions(MARGIN_KEYS),
     );
     rows.push(PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo));
@@ -291,7 +308,7 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
         let label = crate::i18n::fmt(tl!("Page {label}"), &[("label", &(current + 1).to_string())]);
         rows.push(
             Param::custom("preview", "", move |ui, fields, _| {
-                let margins = margins_of(fields);
+                let margins = preview_margins(fields);
                 // The row gives a picture no width to fill; a stack across the row does.
                 let label = label.clone();
                 Stack::new()
@@ -386,6 +403,11 @@ impl PdfCraftApp {
             ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit))
                 .caption_column(true)
                 .values(Bind::bound(fields))
+                .below(|ui, fields| {
+                    if fields.bool("remove_white") == Some(true) {
+                        Text::new(tl!("Measured from how each page is drawn, so very small or faint marks can be missed, and so can a picture or text that can't be drawn.")).show(ui);
+                    }
+                })
                 .shaped(|dialog| {
                     dialog
                         .resizable(true)
@@ -437,6 +459,12 @@ impl PdfCraftApp {
             d.range = range;
         }
         let pages = d.range.pages(count, current, &[]);
+        if f.bool("remove_white") == Some(true) {
+            d.seeded = None;
+            self.start_white_margins(pages, self.boxes_draft.which);
+            return;
+        }
+        let d = &mut self.boxes_draft;
         let edit = d.edit(pages.clone(), &user_units);
         let media = d.which == PageBox::Media;
         d.seeded = None;
@@ -446,20 +474,21 @@ impl PdfCraftApp {
     }
 
     /// Tells the user which boxes on `pages` the media box just set does not contain, if any.
-    fn notify_boxes_outside(&mut self, id: DocId, pages: &[usize]) {
+    pub(crate) fn notify_boxes_outside(&mut self, id: DocId, pages: &[usize]) {
+        if let Some(text) = self.boxes_outside_notice(id, pages) {
+            self.notify(text);
+        }
+    }
+
+    /// The text of [`Self::notify_boxes_outside`], or `None` when no box is left outside.
+    pub(crate) fn boxes_outside_notice(&self, id: DocId, pages: &[usize]) -> Option<String> {
         let checked = match self.session.get(id) {
             Some(d) => d.boxes_outside_media(pages),
             None => Err("the document can't be read".to_string()),
         };
         match checked {
-            Ok(found) => {
-                if let Some(text) = boxes_outside_text(&found) {
-                    self.notify(text);
-                }
-            }
-            Err(e) => {
-                self.notify(crate::i18n::fmt(tl!("The media box was set, but the boxes outside it could not be checked: {error}"), &[("error", &e)]))
-            }
+            Ok(found) => boxes_outside_text(&found),
+            Err(e) => Some(crate::i18n::fmt(tl!("The media box was set, but the boxes outside it could not be checked: {error}"), &[("error", &e)])),
         }
     }
 }
@@ -527,6 +556,17 @@ mod tests {
         d.margins = [0.0; 4];
         d.which = PageBox::Media;
         assert!(matches!(d.edit(vec![0], &[]), Edit::SetPageBox { spec: BoxSpec::Margins(_), which: PageBox::Media, .. }));
+    }
+
+    /// While Remove white margins is ticked the disabled margin rows are not drawn as a new box.
+    #[test]
+    fn the_preview_draws_no_margins_while_remove_white_margins_is_ticked() {
+        let mut f = DialogFields::new();
+        f.set("remove_white", false);
+        f.set(MARGIN_KEYS[0], 12.0);
+        assert_eq!(preview_margins(&f), Some([12.0, 0.0, 0.0, 0.0]));
+        f.set("remove_white", true);
+        assert_eq!(preview_margins(&f), None);
     }
 
     /// Two pages of 432 x 360 points, the first with `/UserUnit` 1 and the second with 2, opened in a session.

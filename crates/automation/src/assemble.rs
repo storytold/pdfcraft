@@ -125,6 +125,46 @@ impl Automation {
         self.apply(a, Edit::SetTransition { pages, spec: TransitionSpec { transition, display } })
     }
 
+    /// `page_set_box` with `remove_white_margins`: each page's box becomes the bounds of what it shows.
+    fn page_remove_white_margins(&mut self, a: &Args, pages: &[usize], which: pdfcraft_engine::PageBox, given: bool) -> Result<Value> {
+        if given {
+            return Err(ToolError::InvalidArgs("remove_white_margins sets the box itself; pass it without margins or rect".into()));
+        }
+        let doc = self.doc(a)?;
+        doc.check_white_margins_allowed(which).map_err(failed)?;
+        let crops = doc.white_margin_crops(pages);
+        let unmeasured: Vec<usize> = crops.unmeasured.iter().map(|p| p + 1).collect();
+        let before = doc.page_boxes();
+        let mut out = self.apply(a, pdfcraft_engine::Edit::RemoveWhiteMargins { which, rects: crops.rects })?;
+        let doc = self.doc(a)?;
+        let after = doc.page_boxes();
+        // A page already at its content is measured but left alone: only report the ones cropped.
+        let trimmed: Vec<usize> =
+            pages.iter().filter(|&&p| before.get(p).map(|b| b[which.index()]) != after.get(p).map(|b| b[which.index()])).map(|p| p + 1).collect();
+        out["trimmed_pages"] = json!(trimmed);
+        out["unmeasured_pages"] = json!(unmeasured);
+        out["measure_note"] = json!(
+            "Measured from how each page is drawn: very small or faint marks can be missed, and so can a picture or text the renderer cannot draw. A page whose render reports that it left something out is in unmeasured_pages and keeps its box."
+        );
+        out["page_sizes"] = json!(doc.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
+        self.report_boxes_outside(a, &mut out, which, pages)?;
+        Ok(out)
+    }
+
+    /// With a media box, adds `boxes_outside` (or `boxes_outside_error`) to `out`: the boxes of
+    /// `pages` the new media box does not contain. They are left as stored. The box is set and
+    /// undoable by now, so a failed read-back is a field, not a failed call.
+    fn report_boxes_outside(&self, a: &Args, out: &mut Value, which: pdfcraft_engine::PageBox, pages: &[usize]) -> Result<()> {
+        if which != pdfcraft_engine::PageBox::Media {
+            return Ok(());
+        }
+        match self.doc(a)?.boxes_outside_media(pages) {
+            Ok(list) => out["boxes_outside"] = json!(list.iter().map(box_outside).collect::<Vec<_>>()),
+            Err(e) => out["boxes_outside_error"] = json!(format!("the media box was set, but the boxes outside it could not be checked: {e}")),
+        }
+        Ok(())
+    }
+
     pub(crate) fn page_set_box(&mut self, a: &Args) -> Result<Value> {
         use pdfcraft_engine::{BoxSpec, PageBox};
         let doc = self.doc(a)?;
@@ -145,6 +185,9 @@ impl Automation {
                 })
                 .transpose()
         };
+        if a.opt_bool("remove_white_margins")?.unwrap_or(false) {
+            return self.page_remove_white_margins(a, &pages, which, a.get("margins").is_some() || a.get("rect").is_some());
+        }
         let spec = match (nums("margins")?, nums("rect")?) {
             (Some(_), Some(_)) => return Err(ToolError::InvalidArgs("pass margins or rect, not both".into())),
             (Some(m), None) => BoxSpec::Margins(m),
@@ -162,14 +205,7 @@ impl Automation {
         let mut out = self.apply(a, Edit::SetPageBox { pages: pages.clone(), which, spec })?;
         let doc = self.doc(a)?;
         out["page_sizes"] = json!(doc.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
-        if which == PageBox::Media {
-            // A new media box leaves the other boxes as stored; say which ones it no longer contains.
-            // The box is set and undoable by now, so a failed read-back is a field, not a failed call.
-            match doc.boxes_outside_media(&pages) {
-                Ok(list) => out["boxes_outside"] = json!(list.iter().map(box_outside).collect::<Vec<_>>()),
-                Err(e) => out["boxes_outside_error"] = json!(format!("the media box was set, but the boxes outside it could not be checked: {e}")),
-            }
-        }
+        self.report_boxes_outside(a, &mut out, which, &pages)?;
         Ok(out)
     }
 

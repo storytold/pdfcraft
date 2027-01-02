@@ -457,6 +457,12 @@ pub(crate) fn render(args: &[String]) -> Result<(), CliError> {
                     "warning: page {page}: an image with a malformed Indexed colour table may be drawn wrongly or not at all"
                 );
             }
+            pdfcraft_render::RenderWarning::ImageNotDecoded => {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "warning: page {page}: a picture or its mask could not be decoded, so it may be missing or drawn wrongly"
+                );
+            }
             pdfcraft_render::RenderWarning::Type3WidthsMissing => {
                 let _ = writeln!(
                     std::io::stderr().lock(),

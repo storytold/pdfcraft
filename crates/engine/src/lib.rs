@@ -73,6 +73,7 @@ pub mod text_links;
 mod text_preview;
 pub mod text_script;
 pub mod text_style_bookmarks;
+mod white_margins;
 pub mod word_count;
 pub mod xfa;
 mod xfa_form;
@@ -90,6 +91,7 @@ pub use signature_image::{ImageSignaturePreview, SignatureImage};
 pub use signature_scan::{PhotoRect, ScanError, SignaturePhoto, Turn};
 pub use stamp_preview::{CommentLayer, StampPreview};
 pub use text_preview::{TextEditPreview, UnmarkedPages};
+pub use white_margins::{WhiteMarginCrops, WhiteMarginsJob, measuring_renders_started};
 
 pub use pdfcraft_organize::{
     BoxOutside, BoxSpec, FieldConflicts, MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, PageBox, ScaleMatch, ScaleMode, ScaleOrientation,

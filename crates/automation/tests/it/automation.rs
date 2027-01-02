@@ -4648,6 +4648,50 @@ fn duplicating_and_cropping_through_tools() {
     assert_eq!(r["page_sizes"][0], json!([200.0, 300.0]));
     assert!(matches!(a.call("page_set_box", &json!({ "doc": doc, "margins": [150, 0, 150, 0] })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("page_set_box", &json!({ "doc": doc, "rect": [0, 0, 10, 10] })), Err(ToolError::InvalidArgs(_))));
+    // #1156: Remove White Margins crops page 3 to its line of text, one undo step, the others untouched.
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [3], "remove_white_margins": true }));
+    assert_eq!(r["trimmed_pages"], json!([3]));
+    let [w, h] = [0, 1].map(|k| r["page_sizes"][2][k].as_f64().unwrap());
+    assert!(w > 50.0 && w < 120.0 && h > 10.0 && h < 30.0, "page 3 is now {w}×{h}");
+    assert_eq!(r["page_sizes"][1], json!([100.0, 150.0]));
+    assert_eq!(page_text(&mut a, doc)[2], "Page 2", "the text is still inside");
+    // Page 3 is already at its content: running it again changes no page.
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [3], "remove_white_margins": true }));
+    assert_eq!(r["trimmed_pages"], json!([]));
+    assert!(
+        matches!(
+            a.call("page_set_box", &json!({ "doc": doc, "remove_white_margins": true, "margins": [1, 1, 1, 1] })),
+            Err(ToolError::InvalidArgs(_))
+        ),
+        "one way to set the box at a time"
+    );
+}
+
+/// #11984 (review): Remove White Margins on a document whose permissions forbid changing pages is
+/// refused as any other box change is, and nothing is measured for it.
+#[test]
+fn remove_white_margins_is_refused_before_measuring_on_a_restricted_document() {
+    let dir = workdir("margins-restricted");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_protect", json!({ "doc": doc, "open_password": "open", "permissions_password": "boss", "changes": "comment-fill-sign" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "locked.pdf" }));
+    let mut b = auto(&dir);
+    let re = ok(&mut b, "doc_open", json!({ "path": "locked.pdf", "password": "open" }))["doc"].as_u64().unwrap();
+    let refusal = |b: &mut Automation, args: Value| match b.call("page_set_box", &args) {
+        Err(ToolError::Failed(m)) => m,
+        other => panic!("refused: {other:?}"),
+    };
+    let expected = refusal(&mut b, json!({ "doc": re, "margins": [1, 1, 1, 1] }));
+    let before = pdfcraft_engine::measuring_renders_started();
+    for pages in [json!([1]), json!([1, 2, 3])] {
+        let said = refusal(&mut b, json!({ "doc": re, "pages": pages, "remove_white_margins": true }));
+        assert_eq!(said, expected, "the same refusal as any other box change");
+    }
+    assert_eq!(pdfcraft_engine::measuring_renders_started(), before, "the refused edit rendered nothing");
+    let owner = ok(&mut b, "doc_open", json!({ "path": "locked.pdf", "password": "boss" }))["doc"].as_u64().unwrap();
+    ok(&mut b, "page_set_box", json!({ "doc": owner, "pages": [1], "remove_white_margins": true }));
+    assert!(pdfcraft_engine::measuring_renders_started() > before, "the counter does see a measure");
 }
 
 /// A two-page PDF whose trim and bleed boxes differ from the media box (no crop box, no art
@@ -4733,6 +4777,61 @@ fn shrinking_the_media_box_lists_the_boxes_left_outside() {
     assert_eq!(r["boxes_outside"], json!([]), "a page with no other boxes has nothing outside");
     let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [2], "box": "crop", "margins": [5, 5, 5, 5] }));
     assert!(r.get("boxes_outside").is_none(), "only a media box change reports");
+}
+
+/// Remove White Margins on the media box leaves the other boxes as stored and lists them, as
+/// setting the media box by hand does.
+#[test]
+fn removing_white_margins_from_the_media_box_lists_the_boxes_left_outside() {
+    let dir = workdir("white-margins-outside");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "crop", "margins": [10, 20, 30, 40] }));
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "media", "remove_white_margins": true }));
+    assert_eq!(r["trimmed_pages"], json!([1]), "{r}");
+    let named: Vec<(u64, &str)> =
+        r["boxes_outside"].as_array().unwrap().iter().map(|b| (b["page"].as_u64().unwrap(), b["box"].as_str().unwrap())).collect();
+    assert_eq!(named, [(1, "crop")], "the crop box reaches past the trimmed media box: {r}");
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [2], "box": "crop", "remove_white_margins": true }));
+    assert!(r.get("boxes_outside").is_none(), "only a media box change reports");
+}
+
+/// A page too large to measure is named in `unmeasured_pages` and keeps its box; a measured page, cropped or not, is not.
+#[test]
+fn removing_white_margins_names_the_pages_it_could_not_measure() {
+    let dir = workdir("white-margins-unmeasured");
+    let content = b"0 g 50 100 80 60 re f";
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000000 1000000] /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 5 0 R >>".to_vec(),
+        [format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(), content, b"\nendstream"].concat(),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        bytes.extend_from_slice(object);
+        bytes.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    std::fs::write(dir.join("mixed.pdf"), bytes).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "mixed.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "remove_white_margins": true }));
+    assert_eq!(r["unmeasured_pages"], json!([1]), "{r}");
+    assert_eq!(r["trimmed_pages"], json!([2]), "{r}");
+    let note = r["measure_note"].as_str().unwrap_or_default();
+    assert!(note.contains("very small or faint") && note.contains("cannot draw"), "the result states the measure's limits: {r}");
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [2], "remove_white_margins": true }));
+    assert_eq!(r["unmeasured_pages"], json!([]), "a measured page is not listed, trimmed or not: {r}");
 }
 
 #[test]

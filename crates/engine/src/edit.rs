@@ -75,6 +75,12 @@ pub enum Edit {
         which: PageBox,
         spec: BoxSpec,
     },
+    /// Remove White Margins (Set Page Boxes): set `which` on each page to its own rectangle in
+    /// user space, the bounds of its content ([`Document::white_margin_crops`]).
+    RemoveWhiteMargins {
+        which: PageBox,
+        rects: Vec<(usize, [f64; 4])>,
+    },
     /// Scale the content of `pages` to a new page size, to fit inside it or to fill it.
     ScalePages {
         pages: Vec<usize>,
