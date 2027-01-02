@@ -32,7 +32,7 @@ use craft::ui::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 use pdfcraft_cos::ObjRef;
-use pdfcraft_engine::form_scripts::{CalcOp, Calculate, format_value};
+use pdfcraft_engine::form_scripts::{CalcOp, Calculate};
 use pdfcraft_engine::{CalculatedField, CalculationIssue, CalculationOrder, Edit, FormField, FormFieldKind};
 use pdfcraft_render::DocInfo;
 
@@ -202,7 +202,7 @@ fn rows(calculated: &[CalculatedField], form: &[FormField]) -> Vec<Row> {
         .map(|c| {
             let field = by_obj.get(&c.obj);
             let value = match field {
-                Some(f) if f.kind == FormFieldKind::Text => f.value.first().map(|v| format_value(&f.actions.format, v)).unwrap_or_default(),
+                Some(f) if f.kind == FormFieldKind::Text => f.value.first().map(|v| f.actions.format_value(v)).unwrap_or_default(),
                 Some(f) => f.display_value(),
                 None => String::new(),
             };

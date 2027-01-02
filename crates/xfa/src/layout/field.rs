@@ -2,7 +2,7 @@ use super::common::{button_action, date_pattern};
 use super::items::{BorderShape, Item, Widget, WidgetBorder, WidgetKind};
 use super::{
     Access, Border, Ctx, Engine, Face, Field, HAlign, Layouter, MAX_DATA_IMAGE, Margin, Para, Placement, Presence, Rect, Ui, VAlign, Value, Views,
-    XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
+    XfaError, data_date_letters, data_path, data_to_iso, is_on, pattern_to_iso, text,
 };
 
 impl Layouter<'_> {
@@ -146,7 +146,7 @@ impl Layouter<'_> {
                     Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
-                    Ui::DateTimeEdit => Value::Text(iso_to_pattern(
+                    Ui::DateTimeEdit => Value::Text(crate::data::iso_to_shown(
                         &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
                         &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
                     )),
@@ -268,7 +268,7 @@ impl Layouter<'_> {
                 // never reads two ways (an ISO date read in a `yyyy-dd-mm` pattern, say).
                 let data_pattern = data_date_letters(f);
                 let shown = plain_value.as_ref().map(|v| match data_value {
-                    Some(_) => iso_to_pattern(&data_to_iso(v, data_pattern.as_deref()), &pattern),
+                    Some(_) => crate::data::iso_to_shown(&data_to_iso(v, data_pattern.as_deref()), &pattern),
                     None => canonical_date_in(v, &pattern),
                 });
                 (WidgetKind::Date(pattern), ui, widget_border(f.ui_border.as_ref(), false), shown, f.tooltip.clone())
@@ -383,7 +383,7 @@ fn widget_border(b: Option<&Border>, check: bool) -> WidgetBorder {
 /// `pattern`; anything else as it is.
 pub(super) fn canonical_date_in(v: &str, pattern: &str) -> String {
     match ["yyyy-mm-dd", "yyyymmdd"].iter().find_map(|p| pattern_to_iso(v, p)) {
-        Some(iso) => iso_to_pattern(&iso, pattern),
+        Some(iso) => crate::data::iso_to_shown(&iso, pattern),
         None => v.to_string(),
     }
 }

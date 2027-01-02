@@ -2,28 +2,22 @@
 //! by any of them, and is shown, and kept in the field, by the first.
 
 use crate::data::{date_letters, iso_to_pattern, pattern_to_iso, template_field};
-use crate::layout::date_pattern;
 use crate::model::{Template, Ui};
 
 /// The alternatives of a picture clause: its parts between `|`s that aren't inside braces or
 /// quotes.
-pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let (mut depth, mut quoted, mut start) = (0usize, false, 0);
-    for (i, c) in picture.char_indices() {
+pub(crate) fn alternatives(picture: &str) -> impl Iterator<Item = &str> {
+    let (mut depth, mut quoted) = (0usize, false);
+    picture.split(move |c| {
         match c {
             '\'' => quoted = !quoted,
             '{' if !quoted => depth = depth.saturating_add(1),
             '}' if !quoted => depth = depth.saturating_sub(1),
-            '|' if !quoted && depth == 0 => {
-                out.extend(picture.get(start..i));
-                start = i + 1;
-            }
+            '|' if !quoted && depth == 0 => return true,
             _ => {}
         }
-    }
-    out.extend(picture.get(start..));
-    out
+        false
+    })
 }
 
 /// `text` typed into the date field at `som` by one of its edit picture's alternatives after the
@@ -39,40 +33,43 @@ pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
     }
     let picture = f.picture.as_deref()?;
     let reads = |pattern: &str| pattern_to_iso(text, pattern).filter(|iso| iso_to_pattern(iso, pattern).eq_ignore_ascii_case(text.trim()));
-    let mut alts = alternatives(picture).into_iter();
-    let first = alts.next().filter(|a| is_date_clause(a) && date_letters(a).is_some()).map(|a| date_pattern(Some(a)))?;
+    let mut alts = alternatives(picture);
+    let first = date_letters(alts.next()?)?;
     if reads(&first).is_some() {
         return None;
     }
     // The first later date pattern that reads the text and gives a date the first pattern keeps:
     // written in the first, it must read back as the same date (a two-digit year can't hold 1901
     // or 1203), else the next pattern is tried.
-    alts.filter(|a| is_date_clause(a)).filter_map(date_letters).find_map(|p| {
+    alts.filter_map(date_letters).find_map(|p| {
         let iso = reads(&p)?;
         let shown = iso_to_pattern(&iso, &first);
         (pattern_to_iso(&shown, &first).as_deref() == Some(iso.as_str())).then_some(shown)
     })
 }
 
-/// Whether picture clause `clause` is a date pattern: a `date{…}` clause (with or without a
-/// locale, `date(en_US){…}`), or a bare pattern, which a date field reads as a date. A clause of
-/// another category (`text{…}`, `num{…}`, `time{…}`) is not, whatever its letters.
-fn is_date_clause(clause: &str) -> bool {
-    let clause = clause.trim();
-    // date_letters reads only the first braced pattern. A compound picture must
-    // neither accept a partial input nor become the destination of a rewrite.
-    let Some((head, body)) = clause.split_once('{') else { return true };
-    if !body.split_once('}').is_some_and(|(_, rest)| rest.is_empty()) {
-        return false;
+/// A date field uses the first alternative for layout and as the destination of edits.
+/// Only take a bare pattern or a complete date clause, never the first braced part
+/// of a compound picture or a different category with date-like letters.
+pub(crate) fn first_date_body(picture: &str) -> Option<&str> {
+    let clause = alternatives(picture).next()?.trim();
+    let Some((head, body)) = clause.split_once('{') else { return Some(clause) };
+    let (body, rest) = body.split_once('}')?;
+    if !rest.is_empty() {
+        return None;
     }
     let head = head.trim();
-    match head.split_once('(') {
+    let category = match head.split_once('(') {
         Some((category, qualifier)) => {
-            category.trim().eq_ignore_ascii_case("date")
-                && qualifier.strip_suffix(')').is_some_and(|locale| !locale.is_empty() && !locale.contains(['(', ')']))
+            let locale = qualifier.strip_suffix(')')?;
+            if locale.is_empty() || locale.contains(['(', ')']) {
+                return None;
+            }
+            category.trim()
         }
-        None => head.eq_ignore_ascii_case("date"),
-    }
+        None => head,
+    };
+    category.eq_ignore_ascii_case("date").then_some(body)
 }
 
 #[cfg(test)]
@@ -96,6 +93,47 @@ mod tests {
              </subform></template></xdp:xdp>"
         );
         crate::parse(&xml).expect("valid template").0
+    }
+
+    #[test]
+    fn laid_out_dates_match_the_first_complete_edit_clause() {
+        let tpl = tpl_with_pictures(&[
+            ("mixed", "YYYYMMDD|date{YYMMDD}"),
+            ("bare", "DD/MM/YYYY|YYYYMMDD"),
+            ("other", "text{DDMMYYYY}|date{YYMMDD}"),
+            ("compound", "date{DDMMYYYY} time{HH:MM}"),
+        ]);
+        let data = crate::parse_datasets(
+            "<datasets><data><form><mixed>2026-10-18</mixed><bare>2026-10-18</bare><other>2026-10-18</other><compound>2026-10-18</compound></form></data></datasets>",
+        );
+        let form = crate::layout(&tpl, data.as_ref()).unwrap();
+        let value = |name| {
+            form.pages[0].items.iter().find_map(|item| match item {
+                crate::Item::Widget(w) if w.name == name => w.value.as_deref(),
+                _ => None,
+            })
+        };
+        assert_eq!(value("mixed"), typed_date(&tpl, "form[0].mixed[0]", "261018").as_deref());
+        assert_eq!(value("bare"), Some("18/10/2026"));
+        assert_eq!(value("other"), Some("2026-10-18"));
+        assert_eq!(value("compound"), Some("2026-10-18"));
+    }
+
+    #[test]
+    fn loaded_dates_a_two_digit_year_cannot_hold_keep_their_iso_form() {
+        let tpl = tpl_with_pictures(&[("short", "YYMMDD|date{YYYYMMDD}"), ("braced", "date{YYMMDD}")]);
+        let data = crate::parse_datasets("<datasets><data><form><short>1901-10-18</short><braced>2026-10-18</braced></form></data></datasets>");
+        let form = crate::layout(&tpl, data.as_ref()).unwrap();
+        let value = |name| {
+            form.pages[0].items.iter().find_map(|item| match item {
+                crate::Item::Widget(w) if w.name == name => w.value.as_deref(),
+                _ => None,
+            })
+        };
+        assert_eq!(value("short"), Some("1901-10-18"));
+        assert_eq!(value("braced"), Some("261018"));
+        assert_eq!(crate::formatted_value("YYMMDD|date{YYYYMMDD}", "1901-10-18"), None);
+        assert_eq!(crate::formatted_value("YYMMDD|date{YYYYMMDD}", "2026-10-18").as_deref(), Some("261018"));
     }
 
     #[test]
