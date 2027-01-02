@@ -1491,6 +1491,106 @@ fn rich_draw_form(w: &str, body: &str) -> String {
 }
 
 #[test]
+fn rich_paragraph_breaks_skip_columns_and_coalesce_at_a_shared_boundary() {
+    let xml = rich_draw_form(
+        "2in",
+        r#"First</p>
+        <p style="page-break-before: always; page-break-after:always">Next<br/>Still here</p>
+        <p style="page-break-before:right">Third</p>
+        <p style="page-break-before:always; page-break-before:auto">Together</p>
+        <p style="page-break-after:left">End</p><p>Last"#,
+    )
+    .replace("w=\"7.5in\" h=\"10in\"/>", "w=\"3in\" h=\"10in\"/><contentArea x=\"4in\" w=\"3in\" h=\"10in\"/>");
+    let form = layout_xml(&xml).unwrap();
+    let pages = form.pages.iter().map(|p| texts(p).join("|")).collect::<Vec<_>>();
+    assert_eq!(pages, ["First", "Next|Still here", "Third|Together|End", "Last"]);
+    for boundary in [
+        r#"<p style="page-break-before:always"><br/>"#,
+        r#"<p style="page-break-before:always"></p><p>"#,
+        r#"<p style="page-break-after:always"> </p><p>"#,
+    ] {
+        let xml = rich_draw_form("2in", &format!("A</p>{boundary}B"));
+        let form = layout_xml(&xml).unwrap();
+        assert_eq!(form.pages.iter().map(|p| texts(p).concat()).collect::<Vec<_>>(), ["A", "B"], "{boundary}");
+    }
+}
+
+#[test]
+fn rich_paragraph_breaks_warn_where_they_are_not_applied() {
+    let warned = |xml: &str| layout_xml(xml).unwrap().warnings.iter().any(|w| w.contains("forced page break before, between or after"));
+    let between = rich_draw_form("2in", r#"First</p><p style="page-break-before:always">Second"#);
+    let leading = rich_draw_form("2in", r#"</p><p style="page-break-before:always">Only"#);
+    let trailing = rich_draw_form("2in", r#"First</p><p style="page-break-after:always">Last"#);
+    // Where the breaks are taken, nothing is reported; one after the whole draw is not.
+    assert!(!warned(&between));
+    assert!(!warned(&leading));
+    assert!(!warned(&rich_draw_form("2in", "First</p><p>Second")));
+    assert!(warned(&trailing));
+    // A fixed height, a rotation and a horizontal flow keep the text together.
+    for xml in [&between, &leading] {
+        assert!(warned(&xml.replace("w=\"2in\"", "w=\"2in\" h=\"1in\"")));
+        assert!(warned(&xml.replace("w=\"2in\"", "w=\"2in\" rotate=\"90\"")));
+        assert!(warned(&xml.replace("layout=\"tb\"", "layout=\"lr-tb\"")));
+    }
+}
+
+#[test]
+fn rich_paragraph_parts_share_the_width_and_min_height_of_their_draw() {
+    let text = |form: &str, word: &str| {
+        let form = layout_xml(form).unwrap();
+        form.pages
+            .iter()
+            .enumerate()
+            .flat_map(|(n, p)| p.items.iter().map(move |i| (n, i)))
+            .find_map(|(n, i)| match i {
+                Item::Text(s) if s.text == word => Some((n, s.x)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    // Without a width, a short right-aligned part lines up with the longest one.
+    let aligned = |body: &str| rich_draw_form("2in", body).replace(" w=\"2in\"", "").replace("<font ", "<para hAlign=\"right\"/><font ");
+    let together = text(&aligned("A much longer first paragraph</p><p>Hi"), "Hi");
+    let split = text(&aligned(r#"A much longer first paragraph</p><p style="page-break-before:always">Hi"#), "Hi");
+    assert_eq!(split.0, together.0 + 1);
+    assert!((split.1 - together.1).abs() < 0.01, "{split:?} {together:?}");
+    // `minH` counts once for the draw: a later field still fits under its last part.
+    let xml = rich_draw_form("2in", r#"First</p><p style="page-break-before:always">Second"#)
+        .replace("<draw name=\"note\" w=\"2in\"", "<draw name=\"note\" w=\"2in\" minH=\"9.9in\"")
+        .replace("</subform></template>", "<draw name=\"tail\"><value><text>Tail</text></value></draw></subform></template>");
+    assert_eq!(text(&xml, "Tail").0, 1);
+}
+
+#[test]
+fn rich_paragraph_breaks_left_after_the_last_line_are_reported() {
+    let warned = |body: &str| {
+        layout_xml(&rich_draw_form("2in", body)).unwrap().warnings.iter().any(|w| w.contains("forced page break before, between or after"))
+    };
+    assert!(warned(r#"First</p><p style="page-break-before:always">"#), "an empty paragraph after the text");
+    assert!(warned(r#"First</p><p style="page-break-after:always"><br/>"#), "a blank line after the text");
+    assert!(!warned("First</p><p>"));
+}
+
+#[test]
+fn rich_paragraph_parts_measure_a_shared_width_on_the_page_they_start() {
+    let parts: String = (0..10)
+        .map(|_| r##"</p><p style="page-break-before:always">Page <span xfa:embed="#no" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/>"##)
+        .collect();
+    let xml = rich_draw_form("2in", &parts)
+        .replace(" w=\"2in\"", "")
+        .replace(
+            "</pageArea>",
+            r#"<field name="no" id="no" w="1in" h="0.3in"><ui><textEdit/></ui><event activity="ready" ref="$layout"><script contentType="application/x-javascript">this.rawValue = xfa.layout.page(this);</script></event></field></pageArea>"#,
+        );
+    let form = layout_xml(&xml).unwrap();
+    assert_eq!(form.pages.len(), 10);
+    // The tenth part's line, one digit wider than the first's, stays on one line.
+    let last = form.pages.last().unwrap();
+    let baselines: Vec<f64> = last.items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s.baseline) } else { None }).collect();
+    assert!(!baselines.is_empty() && baselines.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01), "{baselines:?} {:?}", texts(last));
+}
+
+#[test]
 fn rich_text_spaceruns_keep_each_space_and_wrap_like_ordinary_spaces() {
     let lines = |width, body| {
         let form = layout_xml(&rich_draw_form(width, body)).unwrap();
@@ -6138,7 +6238,7 @@ fn embedded_field_values_expand_to_a_bounded_amount_of_text() {
     let face = text::Face::of(&Font { typeface: "Arial".into(), size: 10.0, ..Font::default() });
     let value = "word ".repeat(3_300);
     let run = Run { embed: Some("f".into()), ..Run::default() };
-    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], h_align: None }] };
+    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], ..Default::default() }] };
     let b = text::layout(&rich, Rect::new(0.0, 0.0, 500.0, 0.0), &Para::default(), &face, &|_, _| value.clone());
     let kept: usize = b.spans.iter().map(|s| s.text.len()).sum();
     assert!(kept > 0);

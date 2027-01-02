@@ -292,6 +292,13 @@ impl Layouter<'_> {
             Value::Rich(r) => r.clone(),
             _ => return Ok(()),
         };
+        // Forced paragraph breaks are honoured only where `flow_instances` splits the text into
+        // runs and takes the breaks before, between and after them; a run has none left, except
+        // one after the whole draw. Text drawn with a break still on it (in a horizontal flow, a
+        // fixed-height or rotated draw, a field or a caption) is not broken.
+        if rich.paragraphs.iter().any(|p| p.break_before || p.break_after) {
+            self.warn_once("a forced page break before, between or after paragraphs of some text is not applied here");
+        }
         let face = Face::of(font);
         // Each pass over the text — a re-measure that shrinks it, or the final layout — counts
         // its characters against the draw budget, so large text drawn in many instances stops.

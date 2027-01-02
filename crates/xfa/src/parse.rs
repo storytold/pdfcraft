@@ -643,9 +643,28 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                         s.split(';')
                             .find_map(|d| d.split_once(':').filter(|(k, _)| k.trim() == "text-align").and_then(|(_, v)| HAlign::parse(Some(v))))
                     });
-                    out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
+                    let mut paragraph = Paragraph { h_align: align, ..Default::default() };
+                    let mut after = false;
+                    for decl in c.attribute("style").unwrap_or_default().split(';') {
+                        let Some((key, value)) = decl.split_once(':') else { continue };
+                        let forced = match value.trim() {
+                            "always" | "left" | "right" => true,
+                            "auto" | "inherit" | "avoid" => false,
+                            _ => continue,
+                        };
+                        match key.trim() {
+                            "page-break-before" => paragraph.break_before = forced,
+                            "page-break-after" => after = forced,
+                            _ => {}
+                        }
+                    }
+                    out.paragraphs.push(paragraph);
                     explicit.push(false);
                     walk(c, &styled(style, c.attribute("style")), out, explicit, skipped_uri, depth + 1);
+                    // A br can start another line in this paragraph. Break after the last one.
+                    if let Some(last) = out.paragraphs.last_mut() {
+                        last.break_after = after;
+                    }
                     // The next text starts a new paragraph.
                     out.paragraphs.push(Paragraph::default());
                     explicit.push(false);
@@ -709,15 +728,29 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
     }
     // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
     let mut cleaned: Vec<Paragraph> = Vec::new();
-    for (i, p) in out.paragraphs.into_iter().enumerate() {
+    let mut pending_break = false;
+    for (i, mut p) in out.paragraphs.into_iter().enumerate() {
         let blank = p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none());
         if blank && !explicit.get(i).copied().unwrap_or(false) {
+            // An empty paragraph still separates the retained lines on either
+            // side, including the first line after a leading br.
+            pending_break |= p.break_before || p.break_after;
             continue;
         }
+        p.break_before |= pending_break;
+        pending_break = false;
         cleaned.push(p);
     }
+    // A break left after the last line (on an empty paragraph, or a trailing blank line) is kept
+    // on that line, where layout reports that it does not apply it.
+    let mut trailing = pending_break;
     while cleaned.last().is_some_and(|p| p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none())) {
-        cleaned.pop();
+        if let Some(p) = cleaned.pop() {
+            trailing |= p.break_before || p.break_after;
+        }
+    }
+    if trailing && let Some(last) = cleaned.last_mut() {
+        last.break_after = true;
     }
     RichText { paragraphs: cleaned }
 }

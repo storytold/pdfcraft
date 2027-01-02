@@ -830,6 +830,9 @@ impl RichText {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Paragraph {
     pub runs: Vec<Run>,
+    /// Forced physical page boundaries in flowed rich text (XFA 3.3 pp. 1193–1194).
+    pub break_before: bool,
+    pub break_after: bool,
     pub h_align: Option<HAlign>,
 }
 

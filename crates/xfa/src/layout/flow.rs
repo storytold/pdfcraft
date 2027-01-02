@@ -1,9 +1,10 @@
 use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
 use super::{
-    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_ITEMS, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
-    subform_instances,
+    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_ITEMS, MAX_MEASURES, Node, PageRole, Rect, SomIndices, Splitting, Subform, XfaError,
+    data_path, subform_instances,
 };
+use crate::model::{Draw, RichText, Value};
 
 impl Layouter<'_> {
     /// Place `node` as one block of size (`w`, `h`) at the cursor: in this content area when it fits,
@@ -503,6 +504,75 @@ impl Layouter<'_> {
     /// 3.3, "Repeating Elements using Occurrence Limits", p. 263), each as tall as its own
     /// content; the data rows past them are reported.
     fn flow_instances(&mut self, node: &Node, x: f64, inner_w: f64, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
+        // A forced break skips even the other columns on this page. Adjacent after/before
+        // directives describe the same boundary. Keep each uninterrupted run together for
+        // normal block measurement, line wrapping and overflow.
+        if let Node::Draw(d) = node
+            && d.common.h.is_none()
+            && d.common.rotate == 0
+            && let Value::Rich(text) = &d.value
+            && text.paragraphs.iter().any(|p| p.break_before || p.break_after)
+        {
+            let mut part = Node::Draw(Box::new(Draw { common: d.common.clone(), value: Value::Empty }));
+            let mut origin = (x, inner_w);
+            let groups: Vec<_> = text.paragraphs.chunk_by(|a, b| !a.break_after && !b.break_before).collect();
+            // A draw without a width keeps the width of all its text in every part, and its
+            // `minH` is a minimum for the parts together: the last one takes what is left.
+            // The width of text that shows its page number depends on the page it is measured on.
+            let numbered = text
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.runs)
+                .filter_map(|r| r.embed.as_deref())
+                .any(|id| self.tpl.page_roles.iter().any(|(i, role)| i == id && matches!(role, PageRole::Number)));
+            let mut whole: Option<(u64, usize, f64)> = None;
+            let mut placed = 0.0;
+            for (index, group) in groups.iter().enumerate() {
+                let last = index + 1 == groups.len();
+                if index > 0 || (group.first().is_some_and(|p| p.break_before) && self.page_has_flow()) {
+                    self.break_frames(0.0, true)?;
+                    if let Some(frame) = self.frames.last() {
+                        origin = frame.inner_width();
+                    }
+                }
+                let width = if d.common.w.is_none() {
+                    let bits = origin.1.to_bits();
+                    let page = if numbered { self.pages.len() } else { 0 };
+                    match whole {
+                        Some((avail, at, w)) if avail == bits && at == page => Some(w),
+                        _ => {
+                            let w = self.size_at(node, origin.1, ctx, depth, sib).0;
+                            self.check_measures()?;
+                            whole = Some((bits, page, w));
+                            Some(w)
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Node::Draw(draw) = &mut part {
+                    // The breaks this part starts and ends with are taken here; one left after the
+                    // whole draw is not applied, which drawing it reports.
+                    let mut paragraphs = group.to_vec();
+                    if let Some(first) = paragraphs.first_mut() {
+                        first.break_before = false;
+                    }
+                    if !last && let Some(end) = paragraphs.last_mut() {
+                        end.break_after = false;
+                    }
+                    draw.value = Value::Rich(RichText { paragraphs });
+                    if width.is_some() {
+                        draw.common.w = width;
+                    }
+                    draw.common.min_h = if last { d.common.min_h.map(|m| (m - placed).max(0.0)) } else { None };
+                }
+                let size = self.size_at(&part, origin.1, ctx, depth, sib);
+                self.check_measures()?;
+                placed += size.1;
+                self.flow_block(&part, origin.0, size, ctx, depth, sib)?;
+            }
+            return Ok(());
+        }
         for instance in 0..self.laid_out_instances(node, &ctx.som) {
             // Every instance spends budget, so nested repeats that place nothing still stop.
             self.measures.set(self.measures.get().saturating_add(1));

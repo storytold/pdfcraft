@@ -446,7 +446,7 @@ pub fn plain(text: &str) -> RichText {
         paragraphs: text
             .replace("\r\n", "\n")
             .split(['\n', '\r', '\u{2028}', '\u{2029}'])
-            .map(|l| crate::model::Paragraph { runs: vec![Run { text: l.to_string(), ..Run::default() }], h_align: None })
+            .map(|l| crate::model::Paragraph { runs: vec![Run { text: l.to_string(), ..Run::default() }], ..Default::default() })
             .collect(),
     }
 }
