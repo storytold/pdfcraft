@@ -577,20 +577,65 @@ pub fn apply_script_changes_each(
 /// Document-level JavaScripts (the catalog's `/Names /JavaScript` tree), in name order: they
 /// define the functions field scripts call.
 pub fn document_scripts(doc: &Document) -> Vec<String> {
-    document_scripts_named(doc).into_iter().map(|(_, js)| js).collect()
+    document_scripts_with_status(doc).0
+}
+
+/// Return whether document initialization had to omit scripts. Match the
+/// count and byte limits of the JS session without making forms depend on it.
+pub fn document_scripts_with_status(doc: &Document) -> (Vec<String>, bool) {
+    let mut budget = ChainBudget::new();
+    // Collect each name's first usable source before spending the shared
+    // read budget on successors. Preserve each walk's cycle and visit limits.
+    let mut slots = 1024usize;
+    let mut bytes = 1usize << 20;
+    let (chains, truncated) = named_actions(doc, |action| {
+        if slots == 0 || budget.actions == 0 || budget.bytes == 0 {
+            budget.omitted = true;
+            return None;
+        }
+        let mut chain = ActionChain::new(Some(action.clone()));
+        let first = chain.next_script(doc, &mut budget, true)?;
+        if first.len() > bytes {
+            budget.omitted = true;
+            return None;
+        }
+        bytes -= first.len();
+        slots -= 1;
+        Some((first, chain))
+    });
+    budget.omitted |= truncated;
+    let mut out = Vec::new();
+    for (_, (first, mut chain)) in chains {
+        out.push(first);
+        while let Some(js) = chain.next_script(doc, &mut budget, true) {
+            if slots == 0 || js.len() > bytes {
+                budget.omitted = true;
+                break;
+            }
+            slots -= 1;
+            bytes -= js.len();
+            out.push(js);
+        }
+    }
+    (out, budget.omitted)
 }
 
 /// Most `/Kids` entries the document JavaScript name tree walk reads in all.
 const MAX_QUEUED_KIDS: usize = 1 << 20;
 
-/// [`document_scripts`] with their names.
+/// Only named roots are editable. A /Next action has no name of its own.
 pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
-    let Some(root) = doc.root() else { return Vec::new() };
-    let cat = doc.get(root);
-    let Some(names) = cat.as_dict().and_then(|c| c.get(b"Names")).map(|n| doc.resolve(n)) else { return Vec::new() };
-    let Some(tree) = names.as_dict().and_then(|n| n.get(b"JavaScript")).cloned() else { return Vec::new() };
-    let mut out: Vec<(String, String)> = Vec::new();
     let mut scripts = crate::script_budget();
+    named_actions(doc, |action| crate::script(doc, action, &mut scripts)).0
+}
+
+fn named_actions<T>(doc: &Document, mut read: impl FnMut(&Object) -> Option<T>) -> (Vec<(String, T)>, bool) {
+    let Some(root) = doc.root() else { return (Vec::new(), false) };
+    let cat = doc.get(root);
+    let Some(names) = cat.as_dict().and_then(|c| c.get(b"Names")).map(|n| doc.resolve(n)) else { return (Vec::new(), false) };
+    let Some(tree) = names.as_dict().and_then(|n| n.get(b"JavaScript")).cloned() else { return (Vec::new(), false) };
+    let mut out = Vec::new();
+    let mut truncated = false;
     // Kids are indirect references (ISO 32000-2 §7.9.6), queued unresolved, each the first time
     // it is listed: a node listed many times, or among its own kids, must not multiply the work,
     // and the stack holds only references (a direct object there would be copied whole, once
@@ -608,6 +653,7 @@ pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
     while let Some(raw) = stack.pop() {
         visited += 1;
         if visited > 10_000 {
+            truncated = true;
             break;
         }
         let node = doc.resolve(&raw);
@@ -617,6 +663,7 @@ pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
                 // Past the limit nothing more is read, but the nodes already queued still are.
                 // Pushed in reverse, so the kids are read in the order listed.
                 let room = MAX_QUEUED_KIDS.saturating_sub(queued);
+                truncated |= kids.len() > room;
                 queued = queued.saturating_add(kids.len().min(room));
                 let new: Vec<ObjRef> = kids.iter().take(room).filter_map(Object::as_ref).filter(|r| seen.insert(r.num)).collect();
                 stack.extend(new.into_iter().rev().map(Object::Ref));
@@ -632,15 +679,15 @@ pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
                         Object::String(s) => s.to_text(),
                         _ => continue,
                     };
-                    if let Some(js) = crate::script(doc, v, &mut scripts) {
+                    if let Some(js) = read(v) {
                         out.push((key, js));
                     }
                 }
             });
         }
     }
-    out.sort();
-    out
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    (out, truncated)
 }
 
 /// A document-level action trigger whose JavaScript the viewer runs (ISO 32000-2 §12.6.3,
@@ -682,38 +729,100 @@ pub fn document_action_scripts(doc: &Document, trigger: DocumentTrigger) -> Vec<
 /// types are skipped; their `/Next` chains are still followed. Bounded: each object is read
 /// once and at most [`MAX_CHAINED_ACTIONS`] actions are visited.
 pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<String> {
-    let mut budget = crate::script_budget();
-    let mut seen: HashSet<u32> = HashSet::new();
-    let mut pending: Vec<Object> = first.into_iter().collect();
-    let mut visited = 0usize;
-    let mut out = Vec::new();
-    while let Some(raw) = pending.pop() {
-        visited += 1;
-        if visited > MAX_CHAINED_ACTIONS {
-            break;
+    let mut chain = ActionChain::new(first);
+    let mut budget = ChainBudget::new();
+    std::iter::from_fn(|| chain.next_script(doc, &mut budget, false)).collect()
+}
+
+// Named roots can share a chain or a large literal /JS string. Bound
+// their combined work as well as stream decoding and each individual walk.
+struct ChainBudget {
+    decode: crate::DecodeBudget,
+    bytes: usize,
+    actions: usize,
+    omitted: bool,
+}
+
+impl ChainBudget {
+    /// Match the per-script limit of the JS runtime. Inspect shared literals
+    /// before copying them, including the possible UTF-16 BOM and two bytes
+    /// per character. Stream decoding has its own aggregate work budget.
+    fn named_script(&mut self, doc: &Document, source: &Object) -> Option<String> {
+        const MAX_SOURCE: usize = 256 * 1024;
+        let indirect = source.as_ref().map(|_| doc.resolve(source));
+        let js = match indirect.as_deref().unwrap_or(source) {
+            Object::String(s) if s.bytes.len() <= 2 * MAX_SOURCE.min(self.bytes) + 2 => s.to_text(),
+            Object::Stream(s) => String::from_utf8_lossy(&self.decode.decode(s).ok()?).into_owned(),
+            _ => return None,
+        };
+        if js.len() > MAX_SOURCE || js.len() > self.bytes {
+            // Charge conversion work separately from the space reserved for
+            // successfully collected scripts in the initialization list.
+            self.bytes = self.bytes.saturating_sub(js.len().min(MAX_SOURCE));
+            return None;
         }
-        if let Some(r) = raw.as_ref()
-            && !seen.insert(r.num)
-        {
-            continue;
-        }
-        let action = doc.resolve(&raw);
-        if let Some(list) = action.as_array() {
-            // Pushed in reverse so they run in the order listed.
-            pending.extend(list.iter().take(MAX_CHAINED_ACTIONS).rev().cloned());
-            continue;
-        }
-        let Some(d) = action.as_dict() else { continue };
-        if d.name(b"S") == Some(b"JavaScript".as_slice())
-            && let Some(js) = crate::script(doc, &raw, &mut budget)
-        {
-            out.push(js);
-        }
-        if let Some(next) = d.get(b"Next") {
-            pending.push(next.clone());
-        }
+        Some(js)
     }
-    out
+
+    fn new() -> Self {
+        Self { decode: crate::script_budget(), bytes: crate::read::MAX_SCRIPT_BYTES, actions: 1 << 20, omitted: false }
+    }
+}
+
+struct ActionChain {
+    seen: HashSet<u32>,
+    pending: Vec<Object>,
+    visited: usize,
+}
+
+impl ActionChain {
+    fn new(first: Option<Object>) -> Self {
+        Self { seen: HashSet::new(), pending: first.into_iter().collect(), visited: 0 }
+    }
+
+    fn next_script(&mut self, doc: &Document, budget: &mut ChainBudget, named: bool) -> Option<String> {
+        while let Some(raw) = self.pending.pop() {
+            if let Some(r) = raw.as_ref()
+                && !self.seen.insert(r.num)
+            {
+                continue;
+            }
+            if self.visited >= MAX_CHAINED_ACTIONS || budget.actions == 0 || budget.bytes == 0 {
+                budget.omitted = true;
+                return None;
+            }
+            self.visited += 1;
+            budget.actions -= 1;
+            let action = doc.resolve(&raw);
+            if let Some(list) = action.as_array() {
+                budget.omitted |= list.len() > MAX_CHAINED_ACTIONS;
+                self.pending.extend(list.iter().take(MAX_CHAINED_ACTIONS).rev().cloned());
+                continue;
+            }
+            let Some(d) = action.as_dict() else { continue };
+            // A rejected source does not discard an independent successor.
+            if let Some(next) = d.get(b"Next") {
+                self.pending.push(next.clone());
+            }
+            let implicit = named && self.visited == 1 && !d.contains(b"S");
+            if !implicit && d.name(b"S") != Some(b"JavaScript".as_slice()) {
+                continue;
+            }
+            let js =
+                if named { d.get(b"JS").and_then(|source| budget.named_script(doc, source)) } else { crate::script(doc, &raw, &mut budget.decode) };
+            if let Some(js) = js {
+                if js.len() > budget.bytes {
+                    budget.omitted = true;
+                    return None;
+                }
+                budget.bytes -= js.len();
+                return Some(js);
+            } else if named {
+                budget.omitted = true;
+            }
+        }
+        None
+    }
 }
 
 /// Call `f` on the array `o` is, or refers to, read in place: resolving a direct array would
