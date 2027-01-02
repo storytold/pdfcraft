@@ -5930,3 +5930,16 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
 }
 
 mod separation;
+
+#[test]
+fn xmp_reads_list_items_with_legal_xml_whitespace() {
+    // Synthetic XMP-only metadata: whitespace around an attribute's '=' and before an end tag's '>'.
+    let xmp = "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title><rdf:Alt><rdf:li xml:lang='fr'>Rapport</rdf:li><rdf:li xml:lang = 'x-default'>Report</rdf:li ></rdf:Alt></dc:title><dc:creator><rdf:Seq><rdf:li>Ada</rdf:li ><rdf:li>Grace</rdf:li></rdf:Seq></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>";
+    for packet in [xmp.to_string(), xmp.replace("xml:lang = ", "xml:lang=").replace("</rdf:li >", "</rdf:li>")] {
+        let mut d = doc_with_xmp(packet.as_bytes());
+        d.trailer_mut().remove(b"Info");
+        let back = full_roundtrip(&d);
+        assert_eq!(info(&back, "Title").as_deref(), Some("Report"));
+        assert_eq!(info(&back, "Author").as_deref(), Some("Ada; Grace"));
+    }
+}
