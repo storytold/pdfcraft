@@ -3263,6 +3263,17 @@ mod scand {
     use super::*;
     use crate::xfa::{XfaDoc, XfaEvent, run_xfa};
 
+    #[test]
+    fn af_parse_date_ex_reads_the_field_value_before_the_format_and_rejects_bad_dates() {
+        let script = "var d = AFParseDateEx(event.value, 'dd/mm/yyyy'); d === null ? 'invalid' : util.printd('yyyy-mm-dd', d)";
+        for (input, expected) in [("29/02/2024", "2024-02-29"), ("29/02/2023", "invalid"), ("", "invalid")] {
+            let out = go(script, &Event::field("Validate", "date", input));
+            assert_eq!(out.error, None);
+            assert_eq!(out.result.as_deref(), Some(expected), "{input}");
+            assert_eq!(out.value, input);
+        }
+    }
+
     /// Runs `util.scand(format, text)` for each case and checks the date it gives, written as
     /// `yyyy-mm-dd HH:MM:ss`, or `null`.
     fn assert_scand(cases: &[(&str, &str, &str)]) {

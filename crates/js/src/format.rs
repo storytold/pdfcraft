@@ -714,6 +714,16 @@ fn named(names: &[&str], word: &str) -> Option<u32> {
     u32::try_from(i).ok()
 }
 
+/// `AFParseDateEx(value, format)` reads a date in the supplied format. Unlike
+/// `util.scand`, a blank form value has no date to return.
+pub(crate) fn af_parse_date_ex(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let [value, format, ..] = args else { return Ok(JsValue::null()) };
+    if value.as_string().is_none_or(|s| s.is_empty()) || format.as_string().is_none() {
+        return Ok(JsValue::null());
+    }
+    scand(this, &[format.clone(), value.clone()], ctx)
+}
+
 /// `util.scand(cFormat, cDate)`: the date `cDate` gives by a `util.printd` format, as a local
 /// `Date`, or `null` when it doesn't read as one (see [`scan_date`]). Only text is read.
 pub(crate) fn scand(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
