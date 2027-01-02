@@ -4,11 +4,11 @@
 use crate::support::AppHarness as _;
 use std::sync::Arc;
 
-use craft::host::{Picked, ScriptedFiles};
+use craft::host::{PickKind, Picked, ScriptedFiles};
 use egui::Pos2;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_ui_egui::{PdfCraftApp, SaveTarget};
 
 fn harness() -> Harness<'static, PdfCraftApp> {
@@ -756,6 +756,86 @@ fn redacting_an_imported_word_list() {
     let ctx_h = h.ctx.clone();
     h.state_mut().use_files(&ctx_h, pdfcraft_ui_egui::FilePurpose::RedactWords, vec![("huge.txt".into(), too_big)]);
     assert_eq!(h.state().redact_search.words, "Ada\nprivate\nabsent", "an oversized list changes nothing");
+}
+
+/// The app with Find text and redact open on a word list, whose file pickers answer from `files`.
+fn word_list_dialog(files: Arc<ScriptedFiles>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::app_with_files(files);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("redact.search"));
+    h.state_mut().redact_search.mode = pdfcraft_ui_egui::RedactSearchMode::Words;
+    h.run_steps(2);
+    h
+}
+
+#[test]
+fn an_exported_word_list_imports_as_the_same_list() {
+    let files = Arc::new(ScriptedFiles::new().saving_suggested());
+    let mut h = word_list_dialog(files.clone());
+    h.state_mut().redact_search.words = "  Ada Lovelace \n\nprivate\nAda Lovelace\n\u{151} \u{fc}\n".into();
+    h.run_steps(2);
+    h.get_by_label("Export list\u{2026}").click();
+    h.run_steps(3);
+
+    let request = files.requests().pop().expect("the export asked where to save");
+    assert_eq!(
+        (request.kind, request.purpose.as_str()),
+        (PickKind::Save, pdfcraft_ui_egui::FilePurpose::RedactWords.key()),
+        "one folder with Import"
+    );
+    let path = files.written().pop().expect("the list was written");
+    assert_eq!(path.file_name().and_then(|n| n.to_str()), Some("redaction-words.txt"));
+    let saved = files.file(&path).unwrap();
+    assert_eq!(String::from_utf8(saved.clone()).unwrap(), "Ada Lovelace\nprivate\n\u{151} \u{fc}\n", "UTF-8, without empty lines or repeats");
+    assert!(latest_notice(&h).starts_with("Exported to "), "{:?}", latest_notice(&h));
+    assert!(h.query_by_label("Mark all").is_some(), "the dialog stays open");
+
+    h.state_mut().redact_search.words.clear();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().use_files(&ctx_h, pdfcraft_ui_egui::FilePurpose::RedactWords, vec![("redaction-words.txt".into(), saved)]);
+    assert_eq!(h.state().redact_search.words, "Ada Lovelace\nprivate\n\u{151} \u{fc}");
+}
+
+#[test]
+fn a_word_list_can_be_exported_only_while_it_has_words() {
+    let files = Arc::new(ScriptedFiles::new().saving_suggested());
+    let mut h = word_list_dialog(files.clone());
+    let disabled = |h: &Harness<'static, PdfCraftApp>| h.get_by_label("Export list\u{2026}").accesskit_node().is_disabled();
+    assert!(disabled(&h), "an empty list");
+    h.state_mut().redact_search.words = " \n\n".into();
+    h.run_steps(2);
+    assert!(disabled(&h), "only empty lines");
+    h.state_mut().redact_search.words = "Ada".into();
+    h.run_steps(2);
+    assert!(!disabled(&h));
+    h.state_mut().redact_search.mode = pdfcraft_ui_egui::RedactSearchMode::Phrase;
+    h.run_steps(2);
+    assert!(disabled(&h), "a search for a single phrase uses no list");
+}
+
+#[test]
+fn a_word_list_export_that_is_cancelled_or_fails_keeps_the_list() {
+    let target = std::path::PathBuf::from("/lists/names.txt");
+    // The first Save is cancelled, the second answers with a file that can't be written.
+    let files = Arc::new(ScriptedFiles::answering([Picked::Cancelled, Picked::Paths(vec![target.clone()])]).failing_writes(&target));
+    let mut h = word_list_dialog(files.clone());
+    h.state_mut().redact_search.words = "Ada\nprivate".into();
+    h.run_steps(2);
+    h.get_by_label("Export list\u{2026}").click();
+    h.run_steps(3);
+    assert_eq!((files.requests().len(), latest_notice(&h).as_str()), (1, ""), "cancelling says nothing");
+    h.get_by_label("Export list\u{2026}").click();
+    h.run_steps(3);
+    assert_eq!(files.requests().len(), 2);
+    assert!(latest_notice(&h).starts_with("Couldn't write "), "{:?}", latest_notice(&h));
+    assert!(files.written().is_empty());
+    assert_eq!(h.state().redact_search.words, "Ada\nprivate");
 }
 
 #[test]

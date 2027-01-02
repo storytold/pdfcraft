@@ -27,7 +27,7 @@ pub enum FilePurpose {
     CreateMultiple,
     /// Create one PDF per selected non-PDF file.
     CreateMultipleSeparate,
-    /// Find text and redact ▸ Import list: a text file with one word or phrase per line.
+    /// Find text and redact ▸ Import list and Export list: a text file with one word or phrase per line.
     RedactWords,
     /// Sign ▸ the Digital ID file to use or export.
     DigitalId,

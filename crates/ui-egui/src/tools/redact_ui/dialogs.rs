@@ -205,7 +205,14 @@ pub(crate) fn finish_pages(ctx: &egui::Context, app: &mut PdfCraftApp, fields: &
     app.redact_pages(ctx, &pages);
 }
 
-fn search_rows(ui: &mut Ui, d: &mut SearchDraft, import: &mut bool) {
+/// What was clicked beside the word list this pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListAction {
+    Import,
+    Export,
+}
+
+fn search_rows(ui: &mut Ui, d: &mut SearchDraft, action: &mut Option<ListAction>) {
     let mode = d.mode;
     let patterns: Vec<Entry<RedactPattern>> = REDACT_PATTERNS.iter().map(|p| Entry::new(*p, tl!(p.label()))).collect();
     FieldGroup::new(tl!("Find text and redact")).show(ui, |ui, _| {
@@ -221,8 +228,15 @@ fn search_rows(ui: &mut Ui, d: &mut SearchDraft, import: &mut bool) {
                 .lines(4)
                 .enabled(mode == SearchMode::Words)
                 .show(ui);
-            *import = Button::new(tl!("Import list…")).enabled(mode == SearchMode::Words).show(ui).clicked();
             let n = pdfcraft_engine::redact_word_list(&d.words).len();
+            Row::new().wrap(true).show(ui, |ui, _| {
+                if Button::new(tl!("Import list…")).enabled(mode == SearchMode::Words).show(ui).clicked() {
+                    *action = Some(ListAction::Import);
+                }
+                if Button::new(tl!("Export list…")).enabled(mode == SearchMode::Words && n > 0).show(ui).clicked() {
+                    *action = Some(ListAction::Export);
+                }
+            });
             Text::new(crate::i18n::fmt(tl!("{n} word(s) or phrase(s)"), &[("n", &n.to_string())])).shade(Shade::Muted).show(ui);
             Radio::new(SearchMode::Patterns).label(tl!("Patterns")).show(ui);
             Field::new(tl!("Pattern")).enabled(mode == SearchMode::Patterns).show(ui, |ui, _| {
@@ -256,13 +270,13 @@ pub(crate) fn show_search(app: &mut PdfCraftApp, ui: &mut Ui) {
     // lent to the form for the pass.
     let mut draft = std::mem::take(&mut app.redact_search);
     let mut open = true;
-    let mut import = false;
+    let mut action = None;
     let shown = FormDialog::new(tl!("Find text and redact"), Bind::bound(&mut draft))
         .opened(Bind::bound(&mut open))
         .ok_label(tl!("Mark all"))
         .accept_stays_open(true)
         .show(ui, |ui, _, d| {
-            search_rows(ui, d, &mut import);
+            search_rows(ui, d, &mut action);
             true
         });
     app.redact_search = draft;
@@ -272,8 +286,10 @@ pub(crate) fn show_search(app: &mut PdfCraftApp, ui: &mut Ui) {
     } else if shown.closed.is_some() {
         app.redact_search_open = false;
     }
-    if import {
-        app.pick_files(FilePurpose::RedactWords, false);
+    match action {
+        Some(ListAction::Import) => app.pick_files(FilePurpose::RedactWords, false),
+        Some(ListAction::Export) => app.export_redact_words(),
+        None => {}
     }
 }
 
