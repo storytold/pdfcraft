@@ -3583,6 +3583,16 @@ fn single_page_retry_respects_explicit_breaks_nested_sets_and_overflowing_rows()
     }
     let table = format!(r#"<subform layout="table" columnWidths="1in"><subform layout="row">{}</subform></subform>"#, field.replace("20pt", "60pt"));
     assert_eq!(select(masters, &table), "normal");
+    // A row advances by its own height, so a field its positioned cell draws below the one-page
+    // area (ending at 70pt, inside the 100pt area) is seen only by the row's own check.
+    let cell = |y: u32| {
+        format!(
+            r#"<subform layout="table" columnWidths="1in"><subform layout="row" h="20pt"><subform layout="position" w="1in" h="20pt">{}</subform></subform></subform>"#,
+            field.replace("<field ", &format!(r#"<field y="{y}pt" "#))
+        )
+    };
+    assert_eq!(select(masters, &cell(0)), "single");
+    assert_eq!(select(masters, &cell(50)), "normal");
     assert_eq!(select(&format!("<pageSet>{masters}</pageSet>"), field), "normal");
 }
 
