@@ -1032,7 +1032,7 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                         // fields no page lists (a listed widget is counted with the annotations above)
                         + field_dicts(doc)
                             .into_iter()
-                            .filter(|(r, d)| r.is_none_or(|r| !listed.contains(&r)) && d.contains(b"A") && !d.contains(b"AA"))
+                            .filter(|(r, d)| r.is_none_or(|r| !listed.contains(&last_ref(doc, r))) && d.contains(b"A") && !d.contains(b"AA"))
                             .count()
                         // widgets and screens reached neither way (one with `/AA` is counted through it)
                         + unreached_actions(doc).map_or(0, |found| {
@@ -1106,7 +1106,7 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
 
 /// The reference that holds the object `r` leads to through references to references, followed as
 /// far as `Document::resolve` follows them (32).
-fn last_ref(doc: &Document, mut r: ObjRef) -> ObjRef {
+pub(crate) fn last_ref(doc: &Document, mut r: ObjRef) -> ObjRef {
     for _ in 0..32 {
         match &*doc.get(r) {
             Object::Ref(next) => r = *next,
@@ -1212,6 +1212,219 @@ fn drop_page_annotations(doc: &mut Document, which: &[Hidden], fields: bool) -> 
     Ok(())
 }
 
+/// Multimedia annotations: Screen, Movie and Sound (ISO 32000-2 12.5.6), RichMedia (13.7) and 3D (13.6).
+const MULTIMEDIA: [&[u8]; 5] = [b"Screen", b"Movie", b"Sound", b"RichMedia", b"3D"];
+
+/// The rest of the PDF Optimizer's "Discard all comments, forms and multimedia" ([`remove_hidden`]
+/// takes the comments): every form field widget and multimedia annotation leaves the pages and the
+/// structure tree, with the pop-ups that belong to them, and the catalog's form (`/AcroForm`, XFA included) and named renditions go.
+/// Fields are discarded, not flattened: nothing of them stays on the page, and an action that stays
+/// and names one by reference (`Hide`, `ResetForm`, `SubmitForm`) finds it emptied. Returns how many
+/// annotations went, at least 1 when only a form or renditions did; then the next save is a full
+/// rewrite with a new identifier. A job that also removes comments calls
+/// [`remove_hidden_and_media`] instead, which stores the images that share a JBIG2 dictionary
+/// with what leaves again once, after both removals.
+pub fn discard_forms_and_multimedia(doc: &mut Document) -> Result<usize, RedactError> {
+    // What a full save keeps before anything goes: an image that leaves with a widget's appearance
+    // takes a `/JBIG2Globals` dictionary it shares with one that stays with it, as in `remove_counted`.
+    let kept_before = crate::globals::kept(doc)?;
+    let removed = discard_media(doc)?;
+    if removed > 0 {
+        unshare_unmarked(doc, &kept_before, &mut pdfcraft_cos::ImageBudget::new(doc))?;
+    }
+    Ok(removed)
+}
+
+/// [`remove_hidden`] for the Optimizer's "Discard all comments, forms and multimedia": with the
+/// comments category in `which`, [`discard_forms_and_multimedia`] as well, before it, or after it
+/// when form fields are chosen too (they are flattened first, and what is left of the form and the
+/// multimedia goes). What the media pass removes is added to the comments' count. Shared JBIG2
+/// dictionaries are cleaned once, after both removals, against what a full save kept before
+/// either: an image one removal keeps for the other to take (a stamp's, whose data is in another
+/// file) is not mistaken for one that stays. Unlike `remove_hidden`, it doesn't refuse when it finds
+/// nothing to remove: `doc` is then as it was, and the counts are empty.
+pub fn remove_hidden_and_media(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden, usize)>, RedactError> {
+    let (comments, flatten) = (which.contains(&Hidden::Comments), which.contains(&Hidden::FormFields));
+    let kept_before = crate::globals::kept(doc)?;
+    let mut media = if comments && !flatten { discard_media(doc)? } else { 0 };
+    // `remove_hidden` refuses when its scan counts every category as 0, which would end the whole
+    // optimization, and may have changed the copy by then (an empty outline root goes with
+    // bookmarks), so the copy from before it is kept instead.
+    let before = doc.clone();
+    let counts = scan_only(doc, which);
+    let mut removed = true;
+    let mut done = match remove_counted_with(doc, which, &counts, false, false) {
+        Err(RedactError::NothingToApply) => {
+            *doc = before;
+            removed = false;
+            Vec::new()
+        }
+        r => r?,
+    };
+    if comments && flatten {
+        media = discard_media(doc)?;
+    }
+    if media > 0 {
+        match done.iter_mut().find(|(h, _)| *h == Hidden::Comments) {
+            Some((_, n)) => *n = n.saturating_add(media),
+            None => done.push((Hidden::Comments, media)),
+        }
+    }
+    if removed || media > 0 {
+        unshare_unmarked(doc, &kept_before, &mut pdfcraft_cos::ImageBudget::new(doc))?;
+    }
+    Ok(done)
+}
+
+/// [`discard_forms_and_multimedia`] without the JBIG2 dictionaries its callers store again.
+fn discard_media(doc: &mut Document) -> Result<usize, RedactError> {
+    let goes = |doc: &Document, d: &Dict| crate::subtype(doc, d).is_some_and(|s| s == b"Widget" || MULTIMEDIA.contains(&s.as_slice()));
+    // What goes, from every page first, so a pop-up goes with its parent wherever it is listed, as
+    // in `drop_page_annotations`: one left behind keeps its parent (a Sound annotation, its text and
+    // its sound) through `/Parent`. An entry that is a reference to a reference (`/Annots [6 0 R]`,
+    // `6 0 obj 4 0 R endobj`) stands for the annotation the chain ends in, as the page loop reads it.
+    let pages = pdfcraft_model::pages(doc);
+    let listed: Vec<ObjRef> = pages.iter().flat_map(|p| annots_of(doc, &p.dict)).filter_map(|a| a.as_ref()).map(|r| last_ref(doc, r)).collect();
+    let going: std::collections::HashSet<ObjRef> = listed.iter().copied().filter(|&r| doc.get(r).as_dict().is_some_and(|d| goes(doc, d))).collect();
+    // The annotation a `/Parent` or `/IRT` names, followed through references to references.
+    let named = |doc: &Document, d: &Dict, key: &[u8]| d.get(key).and_then(Object::as_ref).map(|r| last_ref(doc, r));
+    let popup_of_going = |doc: &Document, d: &Dict| {
+        crate::subtype(doc, d).as_deref() == Some(b"Popup") && named(doc, d, b"Parent").is_some_and(|x| going.contains(&x))
+    };
+    // What goes: those annotations and their pop-ups. A reply that stays to one of them
+    // (`/IRT`, ISO 32000-2 §12.5.6.2) loses its `/IRT` and `/RT`, as in `drop_page_annotations`: it
+    // would keep what it answered (a Sound annotation, its text and its sound) in a full save.
+    let leaving: std::collections::HashSet<ObjRef> =
+        listed.iter().copied().filter(|&r| going.contains(&r) || doc.get(r).as_dict().is_some_and(|d| popup_of_going(doc, d))).collect();
+    let answers_leaving = |doc: &Document, d: &Dict| named(doc, d, b"IRT").is_some_and(|x| leaving.contains(&x));
+    let listed_before = listed_annotations(doc);
+    let mut removed = 0usize;
+    for p in pages {
+        let list = annots_of(doc, &p.dict);
+        let (mut went, mut changed) = (0usize, false);
+        let mut kept = Vec::with_capacity(list.len());
+        for a in list {
+            let d = doc.resolve(&a).as_dict().cloned();
+            match d {
+                Some(d) if goes(doc, &d) => {
+                    went += 1;
+                    changed = true;
+                }
+                Some(d) if popup_of_going(doc, &d) => changed = true,
+                Some(mut d) if answers_leaving(doc, &d) => {
+                    if let Some(r) = a.as_ref() {
+                        // listed by reference: the reply is changed where it is stored
+                        doc.update_dict(last_ref(doc, r), |d| {
+                            d.remove(b"IRT");
+                            d.remove(b"RT");
+                        })?;
+                        kept.push(a);
+                    } else {
+                        // written in place: the entry kept in the array
+                        d.remove(b"IRT");
+                        d.remove(b"RT");
+                        kept.push(Object::Dict(d));
+                        changed = true;
+                    }
+                }
+                _ => kept.push(a),
+            }
+        }
+        if !changed {
+            continue;
+        }
+        removed = removed.saturating_add(went);
+        doc.update_dict(p.obj, |d| {
+            if kept.is_empty() {
+                d.remove(b"Annots");
+            } else {
+                d.set(b"Annots".to_vec(), Object::Array(kept));
+            }
+        })?;
+    }
+    // A tagged PDF's structure tree still points at them (#2447): the full rewrite would keep them.
+    let gone: std::collections::HashSet<ObjRef> = listed_before.difference(&listed_annotations(doc)).copied().collect();
+    crate::tags::drop_object_refs(doc, &gone)?;
+    // An action that stays (a link's `Hide /T`, a `ResetForm` or `SubmitForm` `/Fields`) can still
+    // name a discarded field or widget by reference, and a full save would keep it with its value:
+    // what is named is emptied, wherever the action is.
+    let widgets = going.iter().copied().filter(|&r| doc.get(r).as_dict().is_some_and(|d| crate::subtype(doc, d).is_some_and(|s| s == b"Widget")));
+    let fields: Vec<ObjRef> = widgets.chain(field_dicts(doc).into_iter().filter_map(|(r, _)| r)).collect();
+    empty_fields(doc, fields)?;
+    let Some((root, mut cat)) = catalog(doc) else { return Ok(removed) };
+    let mut names = sub(doc, &cat, b"Names");
+    let renditions = names.as_mut().is_some_and(|n| n.remove(b"Renditions").is_some());
+    let form = cat.remove(b"AcroForm").is_some();
+    if form || renditions {
+        cat.remove(b"NeedsRendering");
+        if let Some(n) = names.filter(|_| renditions) {
+            cat.set(b"Names".to_vec(), Object::Dict(n));
+        }
+        doc.set(root, Object::Dict(cat));
+    }
+    if removed == 0 && !form && !renditions {
+        return Ok(0);
+    }
+    doc.require_full_save_with_new_id();
+    Ok(removed.max(1))
+}
+
+/// Replaces the form fields in `todo`, their widgets and the `/Parent` and `/Kids` they reach, by
+/// empty dictionaries: the fields a discard removes. An action that stays may still name one by
+/// reference, and the full writer would keep it with its `/V`; emptied, what the action names holds
+/// nothing. Each object is visited once, a `/Kids` array of its own included, so a cyclic or
+/// shared graph ends without following one array again for every field that names it. Only
+/// objects that read as a field or a widget are emptied, one that holds nothing but a default
+/// value (`/DV`) or a rich text value (`/RV`) included: a page, a page tree node (which needs no
+/// `/Type`), the catalog or another kind of annotation that a malformed `/Fields` or `/Parent`
+/// names stays as it is.
+fn empty_fields(doc: &mut Document, mut todo: Vec<ObjRef>) -> Result<(), RedactError> {
+    let tree = page_tree_objects(doc);
+    let mut seen = std::collections::HashSet::new();
+    while let Some(r) = todo.pop() {
+        let r = last_ref(doc, r);
+        if tree.contains(&r) || !seen.insert(r) {
+            continue;
+        }
+        let Some(d) = doc.get(r).as_dict().cloned() else { continue };
+        let field = match crate::subtype(doc, &d) {
+            Some(s) => s == b"Widget",
+            None => {
+                !matches!(d.name(b"Type"), Some(b"Catalog" | b"Pages" | b"Page"))
+                    && [&b"FT"[..], b"T", b"V", b"DV", b"RV", b"Kids"].iter().any(|k| d.contains(k))
+            }
+        };
+        if !field {
+            continue;
+        }
+        todo.extend(d.get(b"Parent").and_then(Object::as_ref));
+        if let Some(kids) = d.get(b"Kids").filter(|k| k.as_ref().is_none_or(|k| seen.insert(last_ref(doc, k)))) {
+            todo.extend(doc.resolve(kids).as_array().into_iter().flatten().filter_map(Object::as_ref));
+        }
+        doc.set_existing(r, Object::Dict(Dict::new()))?;
+    }
+    Ok(())
+}
+
+/// The objects of the page tree as the page reader walks it: the pages, and the nodes above them
+/// whatever `/Type` they name (a node needs only `/Kids`), with the arrays that list them.
+fn page_tree_objects(doc: &Document) -> std::collections::HashSet<ObjRef> {
+    let pages: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).iter().map(|p| p.obj).collect();
+    let mut tree = std::collections::HashSet::new();
+    let mut todo: Vec<ObjRef> = catalog(doc).and_then(|(_, cat)| cat.reference(b"Pages")).into_iter().collect();
+    while let Some(r) = todo.pop() {
+        if !tree.insert(r) || pages.contains(&r) {
+            continue;
+        }
+        let node = doc.get(r);
+        let Some(kids) = node.as_dict().and_then(|d| d.get(b"Kids")) else { continue };
+        if kids.as_ref().is_none_or(|k| tree.insert(k)) {
+            todo.extend(doc.resolve(kids).as_array().into_iter().flatten().filter_map(Object::as_ref));
+        }
+    }
+    tree
+}
+
 /// [`remove_hidden`] with `counts` from a scan of at least the categories in `which`. With
 /// `every_page`, every page's annotation list is rewritten even when no chosen category changes
 /// it, as removal did before it skipped that work; tests compare the two.
@@ -1221,12 +1434,24 @@ pub(crate) fn remove_counted(
     counts: &[(Hidden, usize)],
     every_page: bool,
 ) -> Result<Vec<(Hidden, usize)>, RedactError> {
+    remove_counted_with(doc, which, counts, every_page, true)
+}
+
+/// [`remove_counted`]; with `unshare` false it leaves the shared JBIG2 dictionaries
+/// (`unshare_unmarked`) to its caller, which does it once after every removal it makes.
+fn remove_counted_with(
+    doc: &mut Document,
+    which: &[Hidden],
+    counts: &[(Hidden, usize)],
+    every_page: bool,
+    unshare: bool,
+) -> Result<Vec<(Hidden, usize)>, RedactError> {
     let count = |h: Hidden| counts.iter().find(|c| c.0 == h).map_or(0, |c| c.1);
     let (root, _) = catalog(doc).ok_or(RedactError::NothingToApply)?;
     let mut done = Vec::new();
     // What a full save keeps before anything is removed: an image that leaves, by whatever route
     // below, takes a shared JBIG2 dictionary with it (`unshare_unmarked`, last).
-    let kept_before = crate::globals::kept(doc)?;
+    let kept_before = if unshare { crate::globals::kept(doc)? } else { std::collections::HashSet::new() };
     let has_acroform = doc.get(root).as_dict().is_some_and(|d| d.contains(b"AcroForm"));
     let fields = which.contains(&Hidden::FormFields) && (count(Hidden::FormFields) > 0 || has_acroform);
     // Pages' annotation lists change only for these; otherwise every page is left as it is.
@@ -1365,7 +1590,9 @@ pub(crate) fn remove_counted(
     }
     // Images stored again without a dictionary, and the dictionaries read to know copies, are
     // decoded within an allowance of their own.
-    unshare_unmarked(doc, &kept_before, &mut pdfcraft_cos::ImageBudget::new(doc))?;
+    if unshare {
+        unshare_unmarked(doc, &kept_before, &mut pdfcraft_cos::ImageBudget::new(doc))?;
+    }
     // The rewrite drops the revisions that held the removed content, so it is a different file from
     // its source: it gets a new identifier, whoever asked for the removal (the remove-hidden edit
     // and the optimizer's discard option call this function directly, not through [`sanitize`]).

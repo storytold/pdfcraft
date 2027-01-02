@@ -172,20 +172,15 @@ impl OptimizeJob {
             Vec::new()
         } else {
             step(OptimizeStage::Discarding)?;
+            // The comments category is "Discard all comments, forms and multimedia" here, and takes
+            // the form and multimedia first: discarded, not flattened, as the PDF Optimizer does.
+            // With form fields ticked too, the fields are flattened first, by `remove_hidden`, and
+            // what is left of the form and the multimedia goes after.
             // Every ticked category, as `remove_hidden` decides between them: with form fields
             // ticked, discarding hidden text also takes the hidden text the flattened appearances
-            // bring onto the page, which no scan before flattening counts. It refuses when its scan
-            // counts every one as 0, which would end the whole optimization, and may have changed
-            // the copy by then (an empty outline root goes with bookmarks), so the copy from before
-            // is kept instead: nothing is discarded.
-            let before = cos.clone();
-            match pdfcraft_redact::sanitize::remove_hidden(&mut cos, &discard) {
-                Err(pdfcraft_redact::RedactError::NothingToApply) => {
-                    cos = before;
-                    Vec::new()
-                }
-                r => r?,
-            }
+            // bring onto the page, which no scan before flattening counts. When it finds nothing
+            // to remove, the copy from before it is kept, with what the media pass discarded.
+            pdfcraft_redact::sanitize::remove_hidden_and_media(&mut cos, &discard)?
         };
         let report = optimize::optimize_with_progress(&mut cos, &settings, &mut |s| {
             step(match s {

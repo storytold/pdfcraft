@@ -7860,8 +7860,8 @@ milestone = "M11"
 status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
-evidence = ["crates/redact/src/tests.rs::hidden_information_is_counted_and_removed", "crates/automation/tests/it/automation.rs::optimizing_through_tools"]
-notes = "Runs through Remove Hidden Information's Comments category: removes markup annotations and their pop-ups, and drops the structure-tree references to them. File attachment annotations belong to Attachments and redaction marks are kept. Acrobat's option is titled comments, forms and multimedia; forms go through Flatten form fields, and no multimedia (rich media, sound, movie) handling exists here."
+evidence = ["crates/redact/src/tests.rs::hidden_information_is_counted_and_removed", "crates/automation/tests/it/automation.rs::optimizing_through_tools", "crates/engine/src/tests.rs::discarding_comments_forms_and_multimedia_takes_all_three"]
+notes = "Runs through Remove Hidden Information's Comments category: removes markup annotations and their pop-ups, and drops the structure-tree references to them. File attachment annotations belong to Attachments and redaction marks are kept. Form fields and multimedia (rich media, sound, movie) are then discarded with their widgets; with Flatten form fields chosen too, the fields are flattened first."
 
 [[feature]]
 id = "optimize.discard-metadata"

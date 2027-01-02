@@ -85,3 +85,22 @@ fn a_scan_of_many_pages_reads_the_page_tree_once() {
     assert_eq!(counts[&Hidden::HiddenText], N, "one invisible glyph on every page");
     assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
 }
+
+/// Emptying the discarded fields followed the `/Kids` array once for every field that names it:
+/// 50 000 fields sharing one array of 50 000 cost 2.5 billion steps. An array is followed once now.
+#[test]
+fn discarding_fields_that_share_one_kids_array_follows_it_once() {
+    const N: usize = 50_000;
+    let refs: String = (0..N).map(|i| format!("{} 0 R ", 4 + i)).collect();
+    let mut objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields 3 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 /MediaBox [0 0 300 300] >>".to_vec(),
+        format!("[{refs}]").into_bytes(),
+    ];
+    objs.extend((0..N).map(|_| b"<< /FT /Tx /V (FIELDVALUE) /Kids 3 0 R >>".to_vec()));
+    let mut doc = pdf(objs);
+    let started = std::time::Instant::now();
+    assert_eq!(crate::sanitize::discard_forms_and_multimedia(&mut doc).unwrap(), 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(30), "{:?}", started.elapsed());
+    assert_gone(&doc, b"FIELDVALUE");
+}

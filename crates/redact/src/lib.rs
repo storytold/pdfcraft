@@ -378,10 +378,12 @@ fn named_popup(doc: &Document, d: &Dict) -> Option<ObjRef> {
     doc.get(r).as_dict().is_some_and(|p| subtype(doc, p).as_deref() == Some(b"Popup")).then_some(r)
 }
 
-/// Every annotation the pages list. Compared before and after a removal, what is no longer listed
-/// leaves the structure tree too ([`tags::drop_object_refs`]).
+/// Every annotation the pages list, as the object it is: an entry that is a reference to a
+/// reference (`/Annots [6 0 R]`, `6 0 obj 4 0 R endobj`) lists the one the chain ends in. Compared
+/// before and after a removal, what is no longer listed leaves the structure tree too
+/// ([`tags::drop_object_refs`]).
 pub(crate) fn listed_annotations(doc: &Document) -> HashSet<ObjRef> {
-    pdfcraft_model::pages(doc).iter().flat_map(|p| annots_of(doc, &p.dict)).filter_map(|a| a.as_ref()).collect()
+    pdfcraft_model::pages(doc).iter().flat_map(|p| annots_of(doc, &p.dict)).filter_map(|a| a.as_ref()).map(|r| sanitize::last_ref(doc, r)).collect()
 }
 
 /// Every redaction mark in the document, page by page.
