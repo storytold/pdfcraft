@@ -262,6 +262,27 @@ fn the_template_knows_its_floating_fields_and_sheet_roles() {
 }
 
 #[test]
+fn uri_embeds_decode_local_utf8_fragments_once() {
+    let show = |reference: &str| {
+        let body = format!(
+            r#"<field name="answer" id="réponse" presence="hidden"><value><text>Oui</text></value></field>
+            <draw w="4in" h="1in"><value><exData contentType="text/html">
+            <body xmlns="http://www.w3.org/1999/xhtml" xmlns:d="http://www.xfa.org/schema/xfa-data/1.0/">
+            <p>Start <span d:embedType="uri" d:embed="{reference}"/> end</p></body></exData></value></draw>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        (texts(&form.pages[0]).concat().contains("Oui"), form.warnings.iter().any(|w| w.contains("URI")))
+    };
+    for uri in ["#r%C3%A9ponse", ".#r%c3%a9ponse", "#réponse"] {
+        assert_eq!(show(uri), (true, false), "{uri}");
+    }
+    for uri in ["other#r%C3%A9ponse", "#r%FFponse", "#bad%", "#bad%+1", "#%23réponse", "#%20réponse", "#%28réponse%29"] {
+        assert_eq!(show(uri), (false, true), "{uri}");
+    }
+    assert!(!show("#r%25C3%25A9ponse").0);
+}
+
+#[test]
 fn uri_embeds_only_read_fields_in_the_same_document() {
     let layout = |refs: &str| {
         let body = format!(
