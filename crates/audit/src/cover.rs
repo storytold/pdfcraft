@@ -1617,13 +1617,16 @@ fn subtract_layer(list: &mut Vec<AppearancePaint>, cutter: [f64; 4], work: &mut 
     true
 }
 
+/// A colour (`None` when it is not known) and the rectangles painted in it.
+type ColorRects = (Option<[f64; 3]>, Vec<[f64; 4]>);
+
 /// Joins touching or overlapping exact rectangles that share the exact same colour, keeping
 /// deterministic order.
 fn merge_exact_same_color(exact: Vec<AppearancePaint>) -> Vec<AppearancePaint> {
     if exact.len() < 2 {
         return exact;
     }
-    let mut by_color: Vec<(Option<[f64; 3]>, Vec<[f64; 4]>)> = Vec::new();
+    let mut by_color: Vec<ColorRects> = Vec::new();
     let mut index: HashMap<Option<[u64; 3]>, usize> = HashMap::new();
     for paint in exact {
         let key = paint.rgb.map(|c| c.map(f64::to_bits));
