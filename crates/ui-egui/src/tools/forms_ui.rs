@@ -888,6 +888,61 @@ pub fn field_screen_font(painter: &egui::Painter, f: &FormField, w: &FormWidget,
     if font.is_nan() { 3.0 } else { font.clamp(3.0, MAX_SCREEN_FONT) }
 }
 
+/// Puts each line of a centred or right-aligned `galley` where the saved appearance puts it: its width counts its
+/// leading and trailing spaces, but not the space a soft wrap broke at, which the appearance leaves off the line.
+fn align_as_appearance(galley: &mut std::sync::Arc<egui::Galley>, halign: egui::Align) {
+    if halign == egui::Align::Min {
+        return;
+    }
+    let galley = std::sync::Arc::make_mut(galley);
+    let pixels = galley.pixels_per_point;
+    let last = galley.rows.len().saturating_sub(1);
+    let (mut rect, mut mesh_bounds) = (Rect::ZERO, Rect::NOTHING);
+    for (index, placed) in galley.rows.iter_mut().enumerate() {
+        let wrapped = index < last && !placed.ends_with_newline;
+        let row = std::sync::Arc::make_mut(&mut placed.row);
+        if let Some(first) = row.glyphs.first().map(|g| g.pos.x) {
+            let broke_at_space = wrapped && row.glyphs.last().is_some_and(|g| g.chr == ' ');
+            let counted = row.glyphs.len().saturating_sub(usize::from(broke_at_space));
+            let (start, end) = row.glyphs.iter().take(counted).fold((first, first), |(a, b), g| (a.min(g.pos.x), b.max(g.max_x())));
+            // The break space takes no room, so the caret after it stays at the line's end, inside the box.
+            if broke_at_space && let Some(space) = row.glyphs.last_mut() {
+                space.pos.x = if space.is_rtl() { start } else { end };
+                space.advance_width = 0.0;
+            }
+            row.size.x = end - start;
+            placed.pos.x = (-(halign.to_factor() * row.size.x + start) * pixels).round() / pixels;
+        }
+        mesh_bounds |= row.visuals.mesh_bounds.translate(placed.pos.to_vec2());
+        rect |= placed.rect();
+    }
+    galley.rect = rect;
+    galley.mesh_bounds = mesh_bounds;
+}
+
+/// A field's text laid out to be painted without an appearance, each line aligned by `q` (`/Q`) in the upright box
+/// `b`, and the point to paint it at.
+fn unbaked_text_galley(
+    ctx: &egui::Context,
+    text: String,
+    font: egui::FontId,
+    wrap: f32,
+    q: i64,
+    b: Rect,
+) -> (std::sync::Arc<egui::Galley>, egui::Pos2) {
+    let (halign, x) = match q {
+        1 => (egui::Align::Center, b.center().x),
+        2 => (egui::Align::Max, b.max.x - 3.0),
+        _ => (egui::Align::Min, b.min.x + 3.0),
+    };
+    let mut job = egui::text::LayoutJob::simple(text, font, Color32::BLACK, wrap);
+    job.keep_trailing_whitespace = true;
+    job.halign = halign;
+    let mut galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+    align_as_appearance(&mut galley, halign);
+    (galley, egui::pos2(x, b.min.y + 1.0))
+}
+
 fn paint_unbaked_widget(
     draw: &Draw<'_>,
     painter: &egui::Painter,
@@ -909,16 +964,12 @@ fn paint_unbaked_widget(
                 let p = painter.with_clip_rect(r);
                 // Laid out upright in the frame's box, then turned onto the field (#4296).
                 let b = frame.upright;
-                let (align, pos) = match f.quadding {
-                    1 => (egui::Align2::CENTER_TOP, egui::pos2(b.center().x, b.min.y + 1.0)),
-                    2 => (egui::Align2::RIGHT_TOP, egui::pos2(b.max.x - 3.0, b.min.y + 1.0)),
-                    _ => (egui::Align2::LEFT_TOP, egui::pos2(b.min.x + 3.0, b.min.y + 1.0)),
-                };
                 // Multiline fields wrap at the box, as their page appearance does.
                 // At the width the size was fitted to: the box less 3 pt each side, scaled.
                 let wrap = if f.has(field_flags::MULTILINE) { (b.width() - 6.0 * zoom).max(1.0) } else { f32::INFINITY };
-                let galley = p.layout(display_text, egui::FontId::proportional(font_size), Color32::BLACK, wrap);
-                frame.paint_galley(&p, align.anchor_size(pos, galley.size()).min, galley, Color32::BLACK);
+                let font = egui::FontId::proportional(font_size);
+                let (galley, pos) = unbaked_text_galley(p.ctx(), display_text, font, wrap, w.quadding.unwrap_or(f.quadding), b);
+                frame.paint_galley(&p, pos, galley, Color32::BLACK);
             }
         }
         FormFieldKind::List => {
@@ -1114,6 +1165,54 @@ mod tests {
         assert_eq!((combo.text.as_str(), combo.picked.as_slice()), ("Banana", ["b".to_string()].as_slice()));
     }
 
+    /// Each line of a right-aligned text painted without an appearance ends at the same place (#10233).
+    #[test]
+    fn text_without_an_appearance_aligns_each_line() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let b = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 100.0));
+        let (galley, _) = unbaked_text_galley(&ctx, "LONG LINE\nX".to_string(), egui::FontId::proportional(10.0), 190.0, 2, b);
+        let end = |at: usize| galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
+        assert!((end(9) - end(11)).abs() < 1.0, "{} and {}", end(9), end(11));
+        ctx.end_pass().textures_delta.clear();
+    }
+
+    /// Trailing spaces of a right-aligned text push its letters left, as in the saved appearance (#10233).
+    #[test]
+    fn text_without_an_appearance_counts_trailing_spaces() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let b = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 100.0));
+        let letters_end = |text: &str| {
+            let (galley, _) = unbaked_text_galley(&ctx, text.to_string(), egui::FontId::proportional(10.0), 190.0, 2, b);
+            galley.pos_from_cursor(egui::text::CCursor::new(2)).min.x
+        };
+        assert!(letters_end("AB   ") < letters_end("AB") - 1.0, "{} and {}", letters_end("AB   "), letters_end("AB"));
+        ctx.end_pass().textures_delta.clear();
+    }
+
+    /// A wrapped line leaves off the space it broke at, and a centred line counts its leading spaces, as in the saved
+    /// appearance (#10233).
+    #[test]
+    fn text_without_an_appearance_aligns_spaces_as_the_appearance_does() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let b = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 100.0));
+        let lay = |text: &str, wrap: f32, q: i64| unbaked_text_galley(&ctx, text.to_string(), egui::FontId::proportional(10.0), wrap, q, b).0;
+        let x = |galley: &egui::Galley, at: usize, prefer_next_row: bool| {
+            galley.pos_from_cursor(egui::text::CCursor { index: egui::text::CharIndex(at), prefer_next_row }).min.x
+        };
+        for q in [1, 2] {
+            let galley = lay("AAAA AAAA", 40.0, q);
+            assert_eq!(galley.rows.len(), 2, "wraps at the space");
+            let (first, second) = ((x(&galley, 0, true), x(&galley, 4, false)), (x(&galley, 5, true), x(&galley, 9, false)));
+            assert!((first.0 - second.0).abs() < 1.0 && (first.1 - second.1).abs() < 1.0, "/Q {q}: {first:?} and {second:?}");
+        }
+        let (plain, indented) = (x(&lay("AB", 190.0, 1), 0, true), x(&lay("   AB", 190.0, 1), 3, true));
+        assert!(indented > plain + 1.0, "{indented} and {plain}");
+        ctx.end_pass().textures_delta.clear();
+    }
+
     /// A multiline text field holding `value`, with one widget on page 0.
     fn multiline(value: &str) -> FormField {
         let obj = pdfcraft_cos::ObjRef::new(4, 0);
@@ -1147,6 +1246,7 @@ mod tests {
                 caption: None,
                 list: None,
                 round: false,
+                quadding: None,
             }],
             actions: Default::default(),
             button: None,
