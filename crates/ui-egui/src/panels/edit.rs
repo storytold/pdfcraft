@@ -68,12 +68,16 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
         });
 
         Section::fixed(tl!("Add content").to_string()).strength(HeaderStrength::Overline).show(ui, |ui, _| {
+            // Borrow Prepare a form's entry so the command still appears only once in View ▸ Tools.
+            let checkbox =
+                catalog::group("form").and_then(|form| form.sections.iter().flat_map(|s| s.items).find(|i| i.command == "form.add.checkbox"));
             let content: Vec<_> = g
                 .sections
                 .iter()
                 .filter(|s| s.title == "Add content")
                 .flat_map(|s| s.items.iter())
                 .filter(|i| i.command != "edit.edit_text")
+                .chain(checkbox)
                 .collect();
             let shown = if app.edit_more { content.len() } else { EDIT_CONTENT_SHOWN.min(content.len()) };
             for i in content.iter().take(shown) {
