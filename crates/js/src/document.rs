@@ -368,6 +368,10 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let button_get_caption = NativeFunction::from_copy_closure_with_captures(button_get_caption, n.clone());
     let button_set_caption = NativeFunction::from_copy_closure_with_captures(button_set_caption, n.clone());
     let button_get_icon = NativeFunction::from_copy_closure_with_captures(crate::icons::get, n.clone());
+    let scale_how = getter!(ctx, n, |f, _c| if f.kind == FieldType::Button { f.button_scale_how.into() } else { JsValue::undefined() });
+    let scale_when = getter!(ctx, n, |f, _c| if f.kind == FieldType::Button { f.button_scale_when.into() } else { JsValue::undefined() });
+    let set_how = function(ctx, NativeFunction::from_copy_closure_with_captures(crate::icons::set_scale::<true>, n.clone()));
+    let set_when = function(ctx, NativeFunction::from_copy_closure_with_captures(crate::icons::set_scale::<false>, n.clone()));
     let button_set_icon = NativeFunction::from_copy_closure_with_captures(crate::icons::set, n.clone());
     // The owning Doc is the realm itself, not a snapshot of its current metadata.
     // Keep this back-reference non-enumerable so JSON.stringify(field) does not
@@ -402,6 +406,8 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .function(set_focus, js_string!("setFocus"), 0)
         .function(set_action, js_string!("setAction"), 2)
         .function(set_items, js_string!("setItems"), 1)
+        .accessor(js_string!("buttonScaleHow"), Some(scale_how), Some(set_how), rw)
+        .accessor(js_string!("buttonScaleWhen"), Some(scale_when), Some(set_when), rw)
         .function(button_get_icon, js_string!("buttonGetIcon"), 1)
         .function(button_set_icon, js_string!("buttonSetIcon"), 2)
         .function(button_get_caption, js_string!("buttonGetCaption"), 1)

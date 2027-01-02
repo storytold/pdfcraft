@@ -57,3 +57,28 @@ pub(crate) fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Contex
     })?;
     Ok(JsValue::undefined())
 }
+
+/// A scale assignment applies to every widget, even when the first already has this mode.
+pub(crate) fn set_scale<const HOW: bool>(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+    if read(c, name)?.kind != crate::FieldType::Button {
+        return Err(error("icon scaling requires a push button"));
+    }
+    if host(c)?.borrow().event_name == "Format" {
+        return Err(error("icon scaling is not available in a Format event"));
+    }
+    let mode = arg(args, 0).to_number(c)?;
+    let max = if HOW { 1.0 } else { 3.0 };
+    if mode.fract() != 0.0 || !(0.0..=max).contains(&mode) {
+        return Err(error(if HOW { "invalid buttonScaleHow" } else { "invalid buttonScaleWhen" }));
+    }
+    write(c, name, |f| {
+        if HOW {
+            f.button_scale_how = mode as u8;
+            f.scale_how_mixed = false;
+        } else {
+            f.button_scale_when = mode as u8;
+            f.scale_when_mixed = false;
+        }
+    })?;
+    Ok(JsValue::undefined())
+}

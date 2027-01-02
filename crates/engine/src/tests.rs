@@ -16462,6 +16462,7 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('price').userName = 'X';", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('go').buttonScaleHow = 1;", None).map(|_| ()), refused);
     assert!(!s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only(), "nothing changed");
     s.run_javascript(id, "getField('price').value = 3;", None).unwrap();
     assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["3"], "values may be filled in");
@@ -18077,6 +18078,58 @@ fn multiselect_calculation_matches_explicit_script_and_saved_result() {
     let bytes = s.save_bytes(id).unwrap();
     let reopened = s.open("again.pdf", None, bytes, None).unwrap();
     assert_eq!(s.get(reopened).unwrap().form.iter().find(|f| f.name == "sum").unwrap().value, ["2"]);
+}
+
+#[test]
+fn scripted_button_scaling_redraws_mixed_widgets_and_leaves_shared_settings_alone() {
+    // Original form. The same square icon is smaller than one widget and larger than the other.
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 7 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /FT /Btn /Ff 65536 /T (go) /Kids [5 0 R 6 0 R] >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [20 20 80 60] /P 3 0 R /MK 8 0 R >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [90 20 98 28] /P 3 0 R /MK << /I 10 0 R >> >>".into(),
+        "<< /Subtype /Widget /FT /Btn /Ff 65536 /T (other) /Rect [20 90 80 130] /P 3 0 R /MK 8 0 R >>".into(),
+        "<< /I 10 0 R /IF 9 0 R >>".into(),
+        "<< /S /A /SW /N /FB true >>".into(),
+        "<< /Type /XObject /Subtype /Form /BBox [2 3 12 13] /Length 0 >>\nstream\n\nendstream".into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("icons.pdf", None, Arc::new(bytes), None).unwrap();
+    let read = "var b = getField('go'); b.buttonScaleHow + '/' + b.buttonScaleWhen";
+    assert_eq!(s.run_javascript(id, read, None).unwrap().result.as_deref(), Some("1/1"));
+    let scales = |s: &mut Session| {
+        let doc = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        [5, 6].map(|num| {
+            let ap = normal_appearance(&doc, num);
+            let before = ap.split_once(" cm /Icon Do").unwrap().0;
+            let matrix = before.split_whitespace().rev().take(6).map(|v| v.parse::<f64>().unwrap()).collect::<Vec<_>>();
+            (matrix[5], matrix[2])
+        })
+    };
+    // Writing the first widget's current setting must also reach the smaller widget.
+    assert_eq!(s.run_javascript(id, "getField('go').buttonScaleWhen = 1", None).unwrap().error, None);
+    assert_eq!(scales(&mut s), [(1.0, 1.0); 2]);
+    s.undo(id).unwrap();
+    let restored = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let second = restored.get(pdfcraft_cos::ObjRef::new(6, 0));
+    let mk = restored.resolve(second.as_dict().unwrap().get(b"MK").unwrap());
+    assert!(mk.as_dict().unwrap().get(b"IF").is_none());
+    assert_eq!(s.run_javascript(id, "getField('go').buttonScaleWhen = 3", None).unwrap().error, None);
+    let [large, small] = scales(&mut s);
+    assert!(large.0 > large.1 && large.1 > 1.0);
+    assert_eq!(small, (1.0, 1.0));
+    let script = "var b = getField('go'); b.buttonScaleHow = 0; b.buttonScaleWhen = 2; b.buttonScaleHow + '/' + b.buttonScaleWhen";
+    assert_eq!(s.run_javascript(id, script, None).unwrap().result.as_deref(), Some("0/2"));
+    let [large, small] = scales(&mut s);
+    assert_eq!(large, (1.0, 1.0));
+    assert!(small.0 < 1.0 && small.0 == small.1);
+    let saved = s.save_bytes(id).unwrap();
+    let reopened = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(s.run_javascript(reopened, read, None).unwrap().result.as_deref(), Some("0/2"));
+    assert_eq!(s.run_javascript(reopened, &read.replace("go", "other"), None).unwrap().result.as_deref(), Some("1/1"));
+    assert!(s.run_javascript(reopened, "getField('go').buttonScaleWhen = 0.5", None).unwrap().error.is_some());
 }
 
 /// Real mixed widgets converge even when buttonSetIcon repeats widget zero's existing icon.

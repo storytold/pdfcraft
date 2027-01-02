@@ -432,7 +432,26 @@ fn form_stream(place: crate::appearance::Placement, content: Vec<u8>, resources:
     Stream::flate(d, &content)
 }
 
-/// A push button: background, border, its icon (`/MK /I`, scaled to fit and centred) and its
+impl Widget {
+    /// Script values for buttonScaleHow and buttonScaleWhen. PDF defaults to proportional, always.
+    pub fn button_scale(&self, doc: &Document) -> (u8, u8) {
+        let widget = doc.get(self.obj);
+        let mk = widget.as_dict().and_then(|d| d.get(b"MK")).map(|v| doc.resolve(v));
+        let fit = mk.as_ref().and_then(|m| m.as_dict()?.get(b"IF")).map(|v| doc.resolve(v));
+        icon_scale(doc, fit.as_ref().and_then(|f| f.as_dict()))
+    }
+}
+
+fn icon_scale(doc: &Document, fit: Option<&Dict>) -> (u8, u8) {
+    let index = |key: &[u8], names: &[&str]| {
+        let value = fit.and_then(|d| d.get(key)).map(|v| doc.resolve(v));
+        let name = value.as_ref().and_then(|v| v.as_name());
+        names.iter().position(|n| Some(n.as_bytes()) == name).unwrap_or_default() as u8
+    };
+    (index(b"S", &crate::scripting::SCALE_HOW), index(b"SW", &crate::scripting::SCALE_WHEN))
+}
+
+/// A push button: background, border, its icon (`/MK /I`, scaled and centred) and its
 /// centred caption (unless the layout is icon only, `/TP 1`). The caption uses the font, size and
 /// color its `/DA` asks for (the widget's, else `field_da`, the field's own or inherited one).
 /// Also returns the first caption character the font can't draw (drawn as `?`), for the caller to
@@ -455,13 +474,23 @@ pub(crate) fn button_appearance(doc: &Document, w: &Widget, field_da: &str) -> (
             && y1 > y0
         {
             // /IF /FB fits the icon to the whole widget, including its border area.
-            let fit_bounds = mk.get(b"IF").is_some_and(|fit| {
-                doc.resolve(fit).as_dict().and_then(|fit| fit.get(b"FB")).is_some_and(|flag| matches!(&*doc.resolve(flag), Object::Bool(true)))
-            });
+            let fit = mk.get(b"IF").map(|v| doc.resolve(v));
+            let fit = fit.as_ref().and_then(|v| v.as_dict());
+            let fit_bounds = fit.and_then(|d| d.get(b"FB")).is_some_and(|flag| matches!(&*doc.resolve(flag), Object::Bool(true)));
             let inset = if fit_bounds { 0.0 } else { 2.0 };
-            let k = ((width - inset) / (x1 - x0)).min((height - inset) / (y1 - y0)).max(0.0);
-            let (dx, dy) = ((width - (x1 - x0) * k) / 2.0 - x0 * k, (height - (y1 - y0) * k) / 2.0 - y0 * k);
-            content.extend(format!("q {k:.6} 0 0 {k:.6} {dx:.3} {dy:.3} cm /Icon Do Q\n").bytes());
+            let sx = ((width - inset) / (x1 - x0)).max(0.0);
+            let sy = ((height - inset) / (y1 - y0)).max(0.0);
+            let (how, when) = icon_scale(doc, fit);
+            let k = sx.min(sy);
+            let (sx, sy) = if when == 1 || (when == 2 && k >= 1.0) || (when == 3 && k <= 1.0) {
+                (1.0, 1.0)
+            } else if how == 0 {
+                (k, k)
+            } else {
+                (sx, sy)
+            };
+            let (dx, dy) = ((width - (x1 - x0) * sx) / 2.0 - x0 * sx, (height - (y1 - y0) * sy) / 2.0 - y0 * sy);
+            content.extend(format!("q {sx:.6} 0 0 {sy:.6} {dx:.3} {dy:.3} cm /Icon Do Q\n").bytes());
             xobjects.set(b"Icon".to_vec(), Object::Ref(icon));
         }
     }
