@@ -656,20 +656,22 @@ pub enum BorderShape {
     Rectangle,
     Oval,
     Circle,
+    Rounded,
 }
 
 impl BorderShape {
-    pub const ALL: [BorderShape; 3] = [BorderShape::Rectangle, BorderShape::Oval, BorderShape::Circle];
+    pub const ALL: [BorderShape; 4] = [Self::Rectangle, Self::Oval, Self::Circle, Self::Rounded];
 
     pub fn name(self) -> &'static str {
         match self {
             BorderShape::Rectangle => "Rectangle",
             BorderShape::Oval => "Oval",
             BorderShape::Circle => "Circle",
+            BorderShape::Rounded => "Rounded",
         }
     }
 
-    /// `rectangle`, `oval` or `circle`, in any case.
+    /// `rectangle`, `rounded`, `oval` or `circle`, in any case.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|b| b.name().eq_ignore_ascii_case(s))
     }
@@ -682,8 +684,21 @@ impl BorderShape {
         match d.name(b"PCBorderShape") {
             Some(b"Oval") => BorderShape::Oval,
             Some(b"Circle") => BorderShape::Circle,
+            Some(b"Rounded") => BorderShape::Rounded,
             _ => BorderShape::Rectangle,
         }
+    }
+
+    /// Ovals and circles enclose a separate, centred text box. Rounded corners stay
+    /// inside the original box and leave its alignment alone.
+    pub(crate) fn surrounds_text_box(self) -> bool {
+        matches!(self, Self::Oval | Self::Circle)
+    }
+
+    /// Corner radius in page units. Leave straight sides on short boxes and keep the curves
+    /// within the text's two units of padding even on large boxes.
+    pub fn corner_radius(self, short_side: f64) -> f64 {
+        if self == Self::Rounded { (short_side / 4.0).clamp(0.0, 6.0) } else { 0.0 }
     }
 
     /// The rectangle this shape, with a border `width` wide, takes around text box `tb`, centred on
@@ -697,7 +712,7 @@ impl BorderShape {
         let (cx, cy, hx, hy) = ((tb[0] + tb[2]) / 2.0, (tb[1] + tb[3]) / 2.0, (tb[2] - tb[0]) / 2.0, (tb[3] - tb[1]) / 2.0);
         let gap = width.max(0.0) + 1.0;
         let (ax, ay) = match self {
-            BorderShape::Rectangle => return tb,
+            BorderShape::Rectangle | BorderShape::Rounded => return tb,
             BorderShape::Oval => (hx * std::f64::consts::SQRT_2 + gap, hy * std::f64::consts::SQRT_2 + gap),
             BorderShape::Circle => {
                 let r = match text {
@@ -718,7 +733,7 @@ impl BorderShape {
         let (cx, cy, hx, hy) = ((o[0] + o[2]) / 2.0, (o[1] + o[3]) / 2.0, (o[2] - o[0]) / 2.0, (o[3] - o[1]) / 2.0);
         let gap = width.max(0.0) + 1.0;
         let (ix, iy) = match self {
-            BorderShape::Rectangle => return o,
+            BorderShape::Rectangle | BorderShape::Rounded => return o,
             BorderShape::Oval => ((hx - gap) / std::f64::consts::SQRT_2, (hy - gap) / std::f64::consts::SQRT_2),
             BorderShape::Circle => {
                 let w = normalize(was);

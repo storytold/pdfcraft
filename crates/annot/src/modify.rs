@@ -1434,7 +1434,7 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
     // (or shrinks) by the change on every side and the text keeps its place and its lines.
     // So does a text box inside an oval or a circle, which goes around it again.
     let shape = if free_text { BorderShape::of(&d) } else { BorderShape::Rectangle };
-    let typewriter = free_text && (d.name(b"IT") == Some(b"FreeTextTypeWriter") || shape != BorderShape::Rectangle) && !d.contains(b"CL");
+    let typewriter = free_text && (d.name(b"IT") == Some(b"FreeTextTypeWriter") || shape.surrounds_text_box()) && !d.contains(b"CL");
     // A border style given by reference (`/BS 5 0 R`, ISO 32000-2 §7.3.10): its width and other
     // entries, which a new width keeps.
     let direct = crate::draw::with_direct_values(doc, &d);

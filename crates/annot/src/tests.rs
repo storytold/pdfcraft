@@ -811,6 +811,31 @@ fn restyle_and_resize_redraw_the_appearance() {
     assert!(matches!(set_rect(&mut doc, 0, l, [0.0, 0.0, 5.0, 5.0], &meta("")), Err(AnnotError::Invalid(_))));
 }
 
+#[test]
+fn rounding_a_text_box_keeps_its_bounds_and_text_position_after_reopening() {
+    let mut doc = fixture();
+    let mut b = new(0, Shape::TextBox { rect: [20.0, 100.0, 180.0, 150.0], font_size: 12.0 });
+    b.style.fill = Some([0.9, 1.0, 0.9]);
+    b.style.width = 2.0;
+    let index = add_annotation(&mut doc, &b, &meta("box")).unwrap();
+    let before = &list(&doc, 0)[index];
+    let square = ap_content(&doc, before);
+    let rounded = BorderShape::parse("rounded").unwrap();
+    set_border_shape(&mut doc, 0, index, rounded, &meta("")).unwrap();
+    let saved = reopen(&doc);
+    let after = &list(&saved, 0)[index];
+    assert_eq!(rect(after), rect(before));
+    assert_eq!(props(&saved, 0, index).unwrap().border_shape, Some(rounded));
+    let ap = ap_content(&saved, after);
+    let (fill, rest) = ap.split_once("h\nf\n").expect("closed fill");
+    let (stroke, _) = rest.split_once("h\nS\n").expect("closed stroke");
+    for path in [fill, stroke] {
+        assert!(path.contains(" l\n") && path.contains(" c\n"), "straight edges and curved corners on the fill and stroke: {ap}");
+    }
+    let text = |s: &str| s.lines().find(|line| line.contains(" Tm")).unwrap().to_owned();
+    assert_eq!(text(&ap), text(&square));
+}
+
 /// Typed text or a text box takes an oval or a circle for its border: the text box keeps its
 /// place and the shape goes around it (`/Rect` grows, `/RD` holds the text box, `/PCBorderShape`
 /// the shape); back to a rectangle, it is the text box it was. A resized frame takes its text box

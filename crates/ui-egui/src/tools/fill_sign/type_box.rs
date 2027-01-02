@@ -233,7 +233,8 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
     ui.set_clip_rect(clip.intersect(body.rect));
     // PLAN: the box and its border preview are document content on a page body; they go through the body's `Draw` as data colours once it hands one to the page code.
     let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 230));
+    let radius = tb.border.shape.corner_radius(f64::from(width.min(height) / zoom)) as f32 * zoom;
+    painter.rect_filled(rect, radius, Color32::from_rgba_unmultiplied(255, 255, 255, 230));
     let ink = crate::comments::color32(tb.color);
     for (i, r) in host.line_ranges().into_iter().enumerate() {
         let line = host.slice(r).to_string();
@@ -246,8 +247,8 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
         let w = (tb.border.width as f32 * zoom).max(1.0);
         let color = tb.border.color.map_or(Color32::BLACK, crate::comments::color32);
         match tb.border.shape {
-            BorderShape::Rectangle => {
-                painter.rect_stroke(rect, 0.0, Stroke::new(w, color), egui::StrokeKind::Outside);
+            BorderShape::Rectangle | BorderShape::Rounded => {
+                painter.rect_stroke(rect, radius, Stroke::new(w, color), egui::StrokeKind::Outside);
             }
             // A circle around the text typed so far, as `typed` will draw it: the box sized to the
             // text, the border around that.
