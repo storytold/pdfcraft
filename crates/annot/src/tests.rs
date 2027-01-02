@@ -6759,3 +6759,16 @@ fn moving_a_comment_skips_direct_and_indirect_null_entries_but_refuses_dangling_
         if dangling { check_err(&mut doc, label, "/Rect") } else { check_ok(&mut doc, label) }
     }
 }
+
+#[test]
+fn freetext_default_appearance_uses_cmyk_text_and_border() {
+    // Synthetic FreeText with no /AP. Its CMYK operators equal the explicit RGB controls.
+    let display =
+        |da: &str| display_of(&format!("<< /Type /Annot /Subtype /FreeText /Rect [45 630 165 700] /DA ({da} /Helv 12 Tf) /Contents (Sample) >>")).0;
+    let rgb = display("1 0 0 rg 0 1 1 RG");
+    assert!(rgb.contains("1 0 0 rg") && rgb.contains("0 1 1 RG"));
+    assert_eq!(display("0 1 1 0 k 1 0 0 0 K"), rgb);
+    assert_eq!(display("0.5 g 0.5 G 0 1 1 0 k 1 0 0 0 K"), rgb);
+    assert_eq!(display("1 0 1 0 k 0 1 0 0 K 1 0 0 rg 0 1 1 RG"), rgb);
+    assert_eq!(display("1 0 0 rg 0 1 1 RG 0 NaN 0 0 k 0 0 inf 0 K"), rgb);
+}
