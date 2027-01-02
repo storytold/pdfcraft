@@ -364,6 +364,8 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_instances_removed: Vec<String>,
     /// The edit took the XFA out of the form: what went with it, for the document's warnings.
     pub(crate) xfa_removed: Vec<String>,
+    /// The document is signed: an edit may only append to it.
+    pub(crate) signed: bool,
     /// Pages in the document, for `xfa.layout.pageCount()`.
     pub(crate) pages: usize,
     /// Whether the viewer highlights form fields, for `app.runtimeHighlight`.
@@ -443,6 +445,7 @@ impl EditCtx {
             xfa_relaid: false,
             xfa_instances_removed: Vec::new(),
             xfa_removed: Vec::new(),
+            signed: false,
             pages: 0,
             highlight: false,
             date: now.map(pdfcraft_cos::pdf_date),
@@ -676,6 +679,13 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
         js.invalidate_calculations();
         js.invalidate_field_snapshots();
     }
+}
+
+/// Save as PDF/A; a signed document keeps the bytes it was signed over.
+fn run_convert_pdfa(doc: &mut pdfcraft_cos::Document, level: pdfcraft_preflight::Level, signed: bool) -> Result<(), EditError> {
+    let convert = if signed { pdfcraft_preflight::convert_signed } else { pdfcraft_preflight::convert };
+    convert(doc, level).map_err(|e| EditError::Invalid(e.to_string()))?;
+    Ok(())
 }
 
 /// Unembed fonts; an error when a name matches no font or nothing can be unembedded. The programs
@@ -1128,9 +1138,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 None => pdfcraft_forms::recalculate(doc)?,
             };
         }
-        Edit::ConvertPdfA { level } => {
-            pdfcraft_preflight::convert(doc, *level).map_err(|e| EditError::Invalid(e.to_string()))?;
-        }
+        Edit::ConvertPdfA { level } => run_convert_pdfa(doc, *level, cx.signed)?,
         Edit::RemoveStandardId { standard } => pdfcraft_organize::remove_standard_id(doc, *standard)?,
         Edit::UnembedFonts { fonts, keep_subset_tag } => cx.unembedded = Some(unembed_fonts(doc, fonts, *keep_subset_tag)?),
         Edit::SetDocumentScript { name, script } => pdfcraft_forms::set_document_script(doc, name, script.as_deref())?,
