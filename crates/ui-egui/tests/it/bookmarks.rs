@@ -226,6 +226,42 @@ trailer << /Root 1 0 R >>
     }
 }
 
+/// Bookmarks that are not the whole outline of the headings are not shown as if they were: when
+/// a heading has no bookmark (one numbered past H255), a notice says so. When every heading has
+/// its bookmark, nothing is said.
+#[test]
+fn new_bookmarks_from_structure_say_when_a_heading_has_no_bookmark() {
+    let tagged = |second: &str| {
+        format!(
+            "%PDF-2.0
+1 0 obj << /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R >> endobj
+5 0 obj << /Type /StructTreeRoot /K [6 0 R 7 0 R] /Namespaces [8 0 R] >> endobj
+6 0 obj << /S /H1 /NS 8 0 R /Pg 3 0 R /ActualText (Overview) >> endobj
+7 0 obj << /S /{second} /NS 8 0 R /Pg 4 0 R /ActualText (Method) >> endobj
+8 0 obj << /Type /Namespace /NS (http://iso.org/pdf2/ssn) >> endobj
+trailer << /Root 1 0 R >>
+%%EOF"
+        )
+    };
+    for (second, has_bookmark) in [("H255", true), ("H256", false)] {
+        let mut h = harness();
+        let ctx_h = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx_h, "tagged.pdf", None, tagged(second).into_bytes()).unwrap();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Panel Menu").click();
+        h.run_steps(2);
+        h.get_by_label("New bookmarks from structure").click();
+        h.run_steps(3);
+        h.get_by_label("Overview");
+        assert_eq!(h.query_by_label("Method").is_some(), has_bookmark, "{second}");
+        let notice = crate::support::shown_notice(&h);
+        assert_eq!(notice.is_none(), has_bookmark, "{second}: {notice:?}");
+    }
+}
+
 /// Two pages whose chapter and section headings are set apart only by style (#1693).
 fn styled_pdf() -> Vec<u8> {
     let page1 = "BT /FB 18 Tf 72 700 Td (Introduction) Tj ET BT /FR 11 Tf 72 670 Td (Some text) Tj ET BT /FB 14 Tf 72 640 Td (Background) Tj ET";

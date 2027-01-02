@@ -282,6 +282,14 @@ impl Automation {
             }
             "bookmark_from_structure" => {
                 let mut out = self.apply(&a, Edit::BookmarksFromStructure)?;
+                // What the edit said of its own bookmarks, also in words in `warnings`.
+                let partial = self.doc(&a)?.edit_notices.iter().find_map(|n| match n {
+                    pdfcraft_engine::EditNotice::BookmarksPartial { left_out, kept_shallower } => Some((*left_out, *kept_shallower)),
+                    _ => None,
+                });
+                let (left_out, kept_shallower) = partial.unwrap_or_default();
+                out["truncated"] = json!(left_out);
+                out["kept_shallower"] = json!(kept_shallower);
                 let listing = self.bookmark_listing(&a)?;
                 out["bookmarks"] = listing["bookmarks"].clone();
                 out["next"] = listing["next"].clone();

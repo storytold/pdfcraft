@@ -22,6 +22,7 @@ mod link_javascript;
 mod list_selection;
 mod model_3d;
 mod model_render;
+mod numbered_headings;
 mod office;
 mod optimize_content_boundaries;
 mod page_actions;

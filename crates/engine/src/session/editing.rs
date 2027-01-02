@@ -598,6 +598,8 @@ impl Session {
         if cx.redaction_identification != pdfcraft_redact::Identification::default() {
             notices.push(EditNotice::RedactionIdentification(cx.redaction_identification));
         }
+        // Bookmarks made from headings that are not the whole outline: said, not silent.
+        notices.extend(partial_bookmarks(&cx));
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
@@ -1150,6 +1152,13 @@ fn take_xfa_output(doc: &mut Document, out: js::JsOutput, ran_away: bool) {
         doc.xfa_scripts_off = true;
         doc.js_output.errors.push(XFA_SCRIPTS_OFF.into());
     }
+}
+
+/// The notice for bookmarks the edit made from headings that are not the whole outline: headings
+/// left out, or kept shallower than their level.
+fn partial_bookmarks(cx: &EditCtx) -> Option<EditNotice> {
+    (cx.headings_left_out || cx.bookmarks_kept_shallower)
+        .then_some(EditNotice::BookmarksPartial { left_out: cx.headings_left_out, kept_shallower: cx.bookmarks_kept_shallower })
 }
 
 /// What `edit`, taking `prev` to `next`, wants said: never silent (app-agents.md rule 13).

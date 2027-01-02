@@ -415,6 +415,9 @@ impl PdfCraftApp {
                 pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
                     crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
                 }
+                pdfcraft_engine::EditNotice::BookmarksPartial { left_out, kept_shallower } => {
+                    crate::panels::bookmarks::partial_bookmarks_message(*left_out, *kept_shallower)
+                }
             });
         }
     }

@@ -117,6 +117,14 @@ pub enum EditNotice {
     /// said the file conforms to PDF/A or PDF/UA: each claim was written back in a packet of its
     /// own, or lost (see [`RedactionIdentification`](crate::RedactionIdentification)).
     RedactionIdentification(pdfcraft_redact::Identification),
+    /// The bookmarks made from headings are not the whole outline the headings describe. With
+    /// `left_out`, tagged headings may be missing from them
+    /// ([`pdfcraft_a11y::headings_with_truncation`]: more headings, deeper nesting or larger
+    /// titles than are read, or a heading numbered past H255). With `kept_shallower`, every
+    /// heading has its bookmark, but those that would nest deeper than a bookmark list shows
+    /// ([`MAX_LEVELS_UNDER_BOOKMARK`](pdfcraft_organize::MAX_LEVELS_UNDER_BOOKMARK) under the
+    /// new bookmark) were kept at that level.
+    BookmarksPartial { left_out: bool, kept_shallower: bool },
 }
 
 /// The standards whose identification `id` has as `claim`: "PDF/A", "PDF/UA" or both, joined.
@@ -148,6 +156,19 @@ impl std::fmt::Display for EditNotice {
                     Some(lost) => write!(f, "; its {lost} identification couldn't be kept, so the file no longer says it conforms to {lost}"),
                     None => Ok(()),
                 }
+            }
+            EditNotice::BookmarksPartial { left_out, kept_shallower } => {
+                let left_out = left_out.then_some(
+                    "some tagged headings may have no bookmark: the structure has more headings, deeper nesting or larger titles than are read, or a heading numbered past H255",
+                );
+                let kept_shallower = kept_shallower.then(|| {
+                    format!(
+                        "headings that would nest more than {} levels under the new bookmark were kept at that level, where the bookmark list still shows them",
+                        pdfcraft_organize::MAX_LEVELS_UNDER_BOOKMARK
+                    )
+                });
+                let parts: Vec<&str> = left_out.into_iter().chain(kept_shallower.as_deref()).collect();
+                write!(f, "{}", parts.join("; "))
             }
         }
     }
