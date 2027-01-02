@@ -19,7 +19,7 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
             // A bind picture may reorder the components, so only assume canonical data without one.
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(time_letters).map(EmbedPicture::Time)
         } else if f.ui == Ui::DateTimeEdit {
-            f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
+            f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, DateBinding::new(f)))
         } else {
             None
         };
@@ -48,7 +48,7 @@ pub(crate) struct EmbedSource<'t> {
 
 enum EmbedPicture {
     /// Display pattern and optional data pattern.
-    Date(String, Option<String>),
+    Date(String, DateBinding),
     Time(String),
 }
 
@@ -187,11 +187,11 @@ impl EmbedSource<'_> {
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {
             (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
-            (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
+            (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => data_pattern.show(&v, pattern),
             (Some(v), None) => v,
             // Template defaults are canonical dates (extended or basic ISO form), regardless
             // of how the field binds dates to its data node.
-            (None, Some(EmbedPicture::Date(pattern, _))) => super::field::canonical_date_in(&self.default, pattern),
+            (None, Some(EmbedPicture::Date(pattern, _))) => default_date_text(&self.default, pattern),
             (None, None) => self.default.clone(),
         }
     }
@@ -454,6 +454,67 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
     picture.and_then(date_letters).unwrap_or_else(|| "yyyy-mm-dd".into())
 }
 
+pub(crate) fn year_month_parts(value: &str) -> Option<(&str, &str)> {
+    let (year, month) = value.split_once('-')?;
+    if year.len() != 4 || month.len() != 2 || !year.bytes().chain(month.bytes()).all(|b| b.is_ascii_digit()) || !("01"..="12").contains(&month) {
+        return None;
+    }
+    Some((year, month))
+}
+
+/// A canonical year and month can supply a numeric display picture with
+/// just those two parts. Never supply a day to the date parser or editor.
+fn year_month(value: &str, pattern: &str) -> Option<String> {
+    let (year, month) = year_month_parts(value)?;
+    let (mut saw_year, mut saw_month) = (false, false);
+    let mut out = String::new();
+    for token in crate::data::date_tokens(pattern) {
+        match token.as_str() {
+            "yyyy" | "yy" if !saw_year => {
+                saw_year = true;
+                out.push_str(&year[4 - token.len()..]);
+            }
+            "mm" | "m" if !saw_month => {
+                saw_month = true;
+                out.push_str(if token == "m" { month.trim_start_matches('0') } else { month });
+            }
+            literal if !literal.starts_with(char::is_alphabetic) => out.push_str(literal),
+            _ => return None,
+        }
+    }
+    (saw_year && saw_month).then_some(out)
+}
+
+/// A missing full-date pattern can also mean an unsupported binding, such as YYYY-DD.
+/// Only canonical data and an explicit YYYY-MM binding admit partial months.
+pub(crate) fn allows_year_month(f: &super::Field) -> bool {
+    f.data_picture.as_deref().is_none_or(|p| date_letters(p).as_deref() == Some("yyyy-mm"))
+}
+
+pub(super) struct DateBinding {
+    full: Option<String>,
+    partial: bool,
+}
+
+impl DateBinding {
+    pub(super) fn new(f: &super::Field) -> Self {
+        Self { full: data_date_letters(f), partial: allows_year_month(f) }
+    }
+
+    pub(super) fn show(&self, value: &str, pattern: &str) -> String {
+        if self.partial
+            && let Some(shown) = year_month(value, pattern)
+        {
+            return shown;
+        }
+        iso_to_pattern(&data_to_iso(value, self.full.as_deref()), pattern)
+    }
+}
+
+pub(super) fn default_date_text(value: &str, pattern: &str) -> String {
+    year_month(value.trim(), pattern).unwrap_or_else(|| super::field::canonical_date_in(value, pattern))
+}
+
 /// A field's `formattedValue` for scripts: show a canonical date or time through its first
 /// display picture. Keep the raw value when the picture or value is unsupported or unchanged.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
@@ -474,7 +535,10 @@ pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
     if !crate::data::date_tokens(&pattern).iter().all(shows) {
         return None;
     }
-    // Only the ISO date's own shape (`2026-10-20`): `2026-1-2` is not one, and stands.
+    if let Some(shown) = year_month(raw, &pattern) {
+        return (shown != raw).then_some(shown);
+    }
+    // A full date needs the ISO shape (`2026-10-20`).
     let b = raw.as_bytes();
     let iso = b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() });
     if !iso {

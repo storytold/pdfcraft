@@ -194,9 +194,9 @@ struct Walker<'a> {
     suppress_events: bool,
     /// Remaining allowance for values, pictures and event text.
     bytes_left: usize,
-    /// Template fields in tree order. Defer optional formatting until all raw values and
-    /// scripts have had their share of the allowance.
-    pending_fields: VecDeque<&'a Field>,
+    /// Template fields in tree order and whether the value came from data. Defer optional
+    /// formatting until all raw values and scripts have had their share of the allowance.
+    pending_fields: VecDeque<(&'a Field, bool)>,
     /// Objects built so far.
     nodes: usize,
     truncated: bool,
@@ -278,9 +278,9 @@ impl<'a> Walker<'a> {
     /// exclusion group (`radio` is the group's selected value) its value is its on value when picked,
     /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
     fn field(&mut self, f: &'a Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
-        self.pending_fields.push_back(f);
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
         let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        self.pending_fields.push_back((f, radio.is_none() && data_value.is_some()));
         let value = match (radio, data_value) {
             // A radio button's value is its on value when the group picked it.
             (Some(selected), _) => {
@@ -315,8 +315,8 @@ impl<'a> Walker<'a> {
     /// formatting a large picture just to discard it.
     fn reserve_pictures(&mut self, node: &mut FormNode) -> bool {
         if node.kind == Some(NodeKind::Field)
-            && let Some(f) = self.pending_fields.pop_front()
-            && let Some(p) = script_display_picture(f)
+            && let Some((f, bound)) = self.pending_fields.pop_front()
+            && let Some(p) = script_display_picture(f, &node.value, bound)
         {
             if !self.charge_bytes(p.len()) {
                 return false;
@@ -937,10 +937,22 @@ pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.drawn_paths.is_empty() && tpl.drawn_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
 
+/// A value that looks like a canonical year-month may mean something else in bound
+/// data. Defaults are always canonical, independent of the binding.
+fn partial_month(value: &str) -> bool {
+    value.len() == 7 && crate::layout::common::year_month_parts(value).is_some()
+}
+
 /// The display picture a script's snapshot formats the field's value through, if it has one.
 /// Only a date-time field shows a time through its picture; the same fallback as its page
 /// applies when the display picture is missing or unsupported.
-fn script_display_picture(f: &Field) -> Option<String> {
+fn script_display_picture(f: &Field, value: &str, bound: bool) -> Option<String> {
+    if partial_month(value) {
+        if f.ui != crate::model::Ui::DateTimeEdit || crate::data::is_time_field(f) || (bound && !crate::layout::common::allows_year_month(f)) {
+            return None;
+        }
+        return f.display_picture.clone().or_else(|| f.picture.clone());
+    }
     if crate::data::is_time_field(f) {
         Some(crate::data::time_display_picture(f))
     } else {
@@ -1003,6 +1015,11 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
             }
             let f = crate::data::template_field(cx.tpl, &c.som)?;
             let value = Walker::plain_field_value(cx.tpl, cx.data, f, &c.som);
+            // The same raw month can switch between a bound value and a default.
+            // Rebuild so the picture and its budget follow the new source.
+            if partial_month(&c.value) || partial_month(&value) {
+                return None;
+            }
             if c.value != value {
                 // The output of the picture the build reserved for the old value, and of the
                 // new one (none for a field without a kept picture).
@@ -1013,7 +1030,7 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
                 // have (its own, if it was left out) shrinks, frees room a left-out picture
                 // may now use.
                 if cx.left_out {
-                    let own = script_display_picture(f);
+                    let own = script_display_picture(f, &value, true);
                     let own = kept.or(own.as_deref());
                     if value.len() < c.value.len() || shown_len(own, &value) < shown_len(own, &c.value) {
                         return None;
