@@ -400,6 +400,8 @@ pub(crate) struct EditCtx {
     /// What the opening password allows (`None`: no restrictions): an import is checked against
     /// it by what it brought in ([`check_import_permission`]).
     pub(crate) permissions: Option<pdfcraft_cos::Permissions>,
+    /// See [`Editor::loaded_fonts`](crate::history::Editor).
+    pub(crate) loaded_fonts: Vec<crate::full_fonts::Kept>,
 }
 
 impl EditCtx {
@@ -458,6 +460,7 @@ impl EditCtx {
             prepared: None,
             unembedded: None,
             permissions: None,
+            loaded_fonts: Vec::new(),
         }
     }
 
@@ -698,8 +701,25 @@ fn unembed_fonts(
     Ok(done)
 }
 
+/// Saving reduces loaded fonts to the characters in use: complete those of the page whose text
+/// `edit` writes, so it can use any character of them, and put back the ones it chooses that
+/// saving left out.
+fn prepare_fonts(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &EditCtx) -> Result<(), EditError> {
+    let (page, chosen) = match edit {
+        Edit::EditTextLine { page, .. } => (*page, Vec::new()),
+        Edit::EditTextBlock { page, style, .. } => (*page, crate::full_fonts::style_fonts(style)),
+        Edit::AddText { page, text }
+        | Edit::UpdateContent { page, content: AddedContent::Text(text), .. }
+        | Edit::PasteContent { page, content: AddedContent::Text(text), .. } => (*page, text.font_resource.iter().map(String::as_str).collect()),
+        _ => return Ok(()),
+    };
+    crate::full_fonts::reinstate(doc, page, &cx.loaded_fonts, &chosen)?;
+    crate::full_fonts::complete(doc, page)
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
+    prepare_fonts(doc, edit, cx)?;
     match edit {
         Edit::RotatePages { pages, degrees } => pdfcraft_organize::rotate_pages(doc, pages, *degrees)?,
         Edit::DeletePages { pages } => pdfcraft_organize::delete_pages(doc, pages)?,
@@ -1156,6 +1176,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::RegisterTextFont { page, bytes } => {
             pdfcraft_edit::text::register_text_font(doc, *page, bytes)?;
+            crate::full_fonts::loaded(bytes);
         }
         Edit::MarkDecorative { figure } => {
             let r = pdfcraft_cos::ObjRef::new(*figure, doc.generation(*figure));

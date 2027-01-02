@@ -144,30 +144,43 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
 pub fn embed(doc: &mut Document, fonts: &mut Dict, bytes: &[u8], family: &str) -> Result<String, String> {
     validate(bytes)?;
     let font = FontRef::new(bytes).map_err(|e| e.to_string())?;
-    let mappings: Vec<_> = font
-        .charmap()
-        .mappings()
-        .filter(|(_, gid)| gid.to_u32() > 0)
-        .filter_map(|(cp, gid)| char::from_u32(cp).map(|c| (c.to_string(), gid)))
-        .collect();
-    embed_mapping(doc, fonts, bytes, family, &mappings)
+    embed_mapping(doc, fonts, bytes, family, &unicode_mappings(&font))
 }
 
-/// Explicit glyph mapping for shaped text. A CID can represent a contextual glyph or a
-/// ligature, while its ToUnicode retains the logical cluster. The full source program stays exact.
-pub fn embed_mapping(
-    doc: &mut Document,
-    fonts: &mut Dict,
-    bytes: &[u8],
-    family: &str,
-    mappings: &[(String, skrifa::GlyphId)],
-) -> Result<String, String> {
+/// The characters [`embed`] numbers, in CID order from 1, with their glyphs.
+fn unicode_mappings(font: &FontRef) -> Vec<(String, skrifa::GlyphId)> {
+    font.charmap().mappings().filter(|(_, gid)| gid.to_u32() > 0).filter_map(|(cp, gid)| char::from_u32(cp).map(|c| (c.to_string(), gid))).collect()
+}
+
+/// What the PDF font dictionaries of a complete TrueType face say about its CIDs.
+pub struct FaceMaps {
+    /// `/CIDToGIDMap`.
+    pub glyphs: Vec<u8>,
+    /// The widths of the CIDs from 1.
+    pub widths: Vec<Object>,
+    /// `/ToUnicode`.
+    pub unicode: String,
+}
+
+/// The maps [`embed`] writes for `bytes`, a TrueType face. They depend on the program alone, so a
+/// font that was reduced to the characters in use can be completed with the same CIDs.
+pub fn unicode_maps(bytes: &[u8]) -> Result<FaceMaps, String> {
     validate(bytes)?;
-    if mappings.len() > 65_534 || mappings.iter().any(|(s, _)| s.len() > 4096) {
-        return Err("shaped font mapping exceeds its budget".into());
-    }
     let font = FontRef::new(bytes).map_err(|e| e.to_string())?;
-    let cff = font.glyf().is_err();
+    let mappings = unicode_mappings(&font);
+    let coded = coded_glyphs(&font, &mappings)?;
+    Ok(FaceMaps { unicode: build_to_unicode_cmap(&coded.mappings), glyphs: coded.gids, widths: coded.widths })
+}
+
+/// The CIDs of a mapping, numbered from 1.
+struct CodedGlyphs<'a> {
+    gids: Vec<u8>,
+    widths: Vec<Object>,
+    cff_widths: std::collections::BTreeMap<u16, f64>,
+    mappings: Vec<CidMapping<'a>>,
+}
+
+fn coded_glyphs<'a>(font: &FontRef, mappings: &'a [(String, skrifa::GlyphId)]) -> Result<CodedGlyphs<'a>, String> {
     let loc = LocationRef::default();
     let m = font.metrics(Size::unscaled(), loc);
     let scale = 1000.0 / f64::from(m.units_per_em);
@@ -191,6 +204,28 @@ pub fn embed_mapping(
         cff_widths.insert(glyph, width);
         cid_mappings.push(CidMapping { cid, glyph, width, unicode });
     }
+    Ok(CodedGlyphs { gids, widths, cff_widths, mappings: cid_mappings })
+}
+
+/// Explicit glyph mapping for shaped text. A CID can represent a contextual glyph or a
+/// ligature, while its ToUnicode retains the logical cluster. The full source program stays exact.
+pub fn embed_mapping(
+    doc: &mut Document,
+    fonts: &mut Dict,
+    bytes: &[u8],
+    family: &str,
+    mappings: &[(String, skrifa::GlyphId)],
+) -> Result<String, String> {
+    validate(bytes)?;
+    if mappings.len() > 65_534 || mappings.iter().any(|(s, _)| s.len() > 4096) {
+        return Err("shaped font mapping exceeds its budget".into());
+    }
+    let font = FontRef::new(bytes).map_err(|e| e.to_string())?;
+    let cff = font.glyf().is_err();
+    let loc = LocationRef::default();
+    let m = font.metrics(Size::unscaled(), loc);
+    let scale = 1000.0 / f64::from(m.units_per_em);
+    let CodedGlyphs { gids, widths, cff_widths, mappings: cid_mappings } = coded_glyphs(&font, mappings)?;
     let cid_encoding = build_cid_encoding_cmap(&cid_mappings);
     let cmap = build_to_unicode_cmap(&cid_mappings);
     let name = family.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect::<String>();

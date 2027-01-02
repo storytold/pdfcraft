@@ -327,6 +327,7 @@ impl Session {
         }
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         cx.permissions = editor.cos.permissions();
+        cx.loaded_fonts = editor.loaded_fonts.clone();
         if let Some(p) = &cx.permissions {
             check_permission(&edit, p)?;
         }

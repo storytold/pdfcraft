@@ -51,6 +51,7 @@ impl FontResolver<'_> {
             if !self.metrics.get(resource).is_some_and(|metrics| source_encodes(metrics, text))
                 && !(pdfcraft_fonts::source_shaping::required(text) && self.complete_program(resource, text).is_some())
             {
+                self.check_shown(resource, text)?;
                 return Err(EditError::Invalid(format!(
                     "the selected font resource {resource} cannot show U+{:04X}",
                     text.chars().next().map_or(0, u32::from)
@@ -73,6 +74,7 @@ impl FontResolver<'_> {
             return self.embed_face(face.name(), face.bytes, face.family, "the full source font could not be loaded").map(Some);
         }
         let Some(bytes) = self.complete_program(&source.font, text) else {
+            self.check_shown(&source.font, text)?;
             return Ok(None);
         };
         let key = format!("source {}", source.font);
@@ -81,6 +83,11 @@ impl FontResolver<'_> {
         }
         let family = pdfcraft_fonts::embedding::names(&bytes).map_or_else(|_| source.base_font.clone(), |(family, _)| family);
         self.embed_face(key, &bytes, &family, "the source font could not be loaded").map(Some)
+    }
+
+    fn check_shown(&self, resource: &str, text: &str) -> Result<(), EditError> {
+        let font = self.fonts.get(resource.as_bytes()).and_then(|f| self.doc.dict(f));
+        font.map_or(Ok(()), |font| crate::loaded_fonts::check_shown(self.doc, &font, text))
     }
 
     fn embed_face(&mut self, key: String, bytes: &[u8], family: &str, missing_message: &str) -> Result<String, EditError> {

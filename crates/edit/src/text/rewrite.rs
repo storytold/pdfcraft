@@ -74,6 +74,9 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     // Typed in logical order; drawn left to right (right-to-left runs reversed).
     let shown = crate::bidi::to_visual(&text);
     let reused = font.as_ref().filter(|m| source_encodes(m, &shown));
+    if reused.is_none() {
+        check_source(doc, &fonts_res, &target.font, &shown)?;
+    }
     let mut substituted = None;
     let mut replacement: Vec<Op> = Vec::new();
     // ' and " also move to the next line (and " sets the spacing); keep that.
@@ -327,6 +330,11 @@ pub(crate) fn rewrite_block_with_limit(
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
     TextSession::open(doc, page, block)?.commit_with_limit(doc, text, style, max_glyphs)
+}
+
+/// See [`crate::loaded_fonts::check_shown`].
+fn check_source(doc: &Document, fonts: &Dict, name: &str, text: &str) -> Result<(), EditError> {
+    fonts.get(name.as_bytes()).and_then(|f| doc.dict(f)).map_or(Ok(()), |font| crate::loaded_fonts::check_shown(doc, &font, text))
 }
 
 struct RewriteDispatch {
@@ -1196,6 +1204,9 @@ pub(crate) fn rewrite_block_from(
     let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, style, b.phrase_size())?;
     let source = source_font(doc, &fonts_res, &font_name, first, &flat, style);
     let reuse = source.reuse;
+    if !reuse && style.family.is_none() {
+        check_source(doc, &fonts_res, &font_name, &flat)?;
+    }
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
     let visual_indic = source.metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
     let hebrew = flat.chars().any(crate::bidi::is_hebrew);

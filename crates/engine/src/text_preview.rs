@@ -115,14 +115,18 @@ impl Document {
     ) -> Result<pdfcraft_edit::text::TextEditLayout, String> {
         guard(|| {
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
-            pdfcraft_edit::text::text_edit_layout(&editor.cos, page, block, text, style).map_err(|e| e.to_string())
+            let cos = crate::full_fonts::completed(&editor.cos, page, &editor.loaded_fonts, &crate::full_fonts::style_fonts(style));
+            pdfcraft_edit::text::text_edit_layout(&cos, page, block, text, style).map_err(|e| e.to_string())
         })?
     }
 
     /// Embedded source faces for a text editor, bounded and validated as sfnt programs.
     /// This is read-only; no source font is installed or exported.
     pub fn text_editor_fonts(&self, page: usize) -> Vec<pdfcraft_edit::text::TextEditorFont> {
-        self.editor.as_ref().and_then(|e| pdfcraft_edit::text::text_editor_fonts(&e.cos, page).ok()).unwrap_or_default()
+        let Some(editor) = self.editor.as_ref() else { return Vec::new() };
+        let mut fonts = pdfcraft_edit::text::text_editor_fonts(&editor.cos, page).unwrap_or_default();
+        crate::full_fonts::complete_choices(&editor.cos, page, &editor.loaded_fonts, &mut fonts);
+        fonts
     }
 
     /// Preparing the background never changes working bytes, dirty state or undo history.

@@ -362,8 +362,10 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                     .cloned()
                     .ok_or_else(|| EditError::Invalid(format!("font resource /{resource} is not a dictionary")))?;
                 if pdfcraft_fonts::source_shaping::required(&t.text) {
+                    crate::loaded_fonts::check_shaped(doc, &font_dict, &t.text)?;
                     return draw_selected_shaped(doc, t, taken, &font_dict, out);
                 }
+                crate::loaded_fonts::check_shown(doc, &font_dict, &t.text)?;
                 let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &font_dict);
                 let mut fonts = Dict::new();
                 fonts.set(resource.as_bytes().to_vec(), font_obj);
