@@ -56,6 +56,10 @@ pub struct FormNode {
     /// and a time field without a usable display picture has the picture it is typed in, else the
     /// canonical one, as its page shows it.
     pub display_picture: Option<String>,
+    /// Fields: the effective comb count and bottom edge style, including hidden fields without a layout widget.
+    pub comb_cells: Option<usize>,
+    pub default_comb_limit: bool,
+    pub comb_border: Option<crate::model::CombBorder>,
     /// The object's attributes and property elements as the template gives them, for scripts to
     /// read: shared with the template and every other instance of the object, never copied.
     pub props: Arc<Props>,
@@ -306,6 +310,9 @@ impl<'a> Walker<'a> {
             index,
             children: Vec::new(),
             display_picture: None,
+            comb_cells: f.effective_comb_cells(),
+            default_comb_limit: f.uses_default_comb_limit(),
+            comb_border: f.comb_border(),
             props: Arc::clone(&f.common.props),
         }
     }
@@ -408,6 +415,9 @@ impl<'a> Walker<'a> {
                             index,
                             children,
                             display_picture: None,
+                            comb_cells: None,
+                            default_comb_limit: false,
+                            comb_border: None,
                             props: Arc::clone(&sf.common.props),
                         });
                     }
