@@ -1,8 +1,8 @@
 use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
 use super::{
-    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_ITEMS, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
-    subform_instances,
+    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_ITEMS, MAX_MEASURES, Node, PageRole, Rect, SomIndices, Splitting, Subform, XfaError,
+    data_path, subform_instances,
 };
 use crate::model::{Draw, RichText, Value};
 
@@ -518,7 +518,14 @@ impl Layouter<'_> {
             let groups: Vec<_> = text.paragraphs.chunk_by(|a, b| !a.break_after && !b.break_before).collect();
             // A draw without a width keeps the width of all its text in every part, and its
             // `minH` is a minimum for the parts together: the last one takes what is left.
-            let mut whole: Option<(u64, f64)> = None;
+            // The width of text that shows its page number depends on the page it is measured on.
+            let numbered = text
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.runs)
+                .filter_map(|r| r.embed.as_deref())
+                .any(|id| self.tpl.page_roles.iter().any(|(i, role)| i == id && matches!(role, PageRole::Number)));
+            let mut whole: Option<(u64, usize, f64)> = None;
             let mut placed = 0.0;
             for (index, group) in groups.iter().enumerate() {
                 let last = index + 1 == groups.len();
@@ -530,12 +537,13 @@ impl Layouter<'_> {
                 }
                 let width = if d.common.w.is_none() {
                     let bits = origin.1.to_bits();
+                    let page = if numbered { self.pages.len() } else { 0 };
                     match whole {
-                        Some((avail, w)) if avail == bits => Some(w),
+                        Some((avail, at, w)) if avail == bits && at == page => Some(w),
                         _ => {
                             let w = self.size_at(node, origin.1, ctx, depth, sib).0;
                             self.check_measures()?;
-                            whole = Some((bits, w));
+                            whole = Some((bits, page, w));
                             Some(w)
                         }
                     }

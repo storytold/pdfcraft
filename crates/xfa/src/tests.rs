@@ -1562,6 +1562,35 @@ fn rich_paragraph_parts_share_the_width_and_min_height_of_their_draw() {
 }
 
 #[test]
+fn rich_paragraph_breaks_left_after_the_last_line_are_reported() {
+    let warned = |body: &str| {
+        layout_xml(&rich_draw_form("2in", body)).unwrap().warnings.iter().any(|w| w.contains("forced page break before, between or after"))
+    };
+    assert!(warned(r#"First</p><p style="page-break-before:always">"#), "an empty paragraph after the text");
+    assert!(warned(r#"First</p><p style="page-break-after:always"><br/>"#), "a blank line after the text");
+    assert!(!warned("First</p><p>"));
+}
+
+#[test]
+fn rich_paragraph_parts_measure_a_shared_width_on_the_page_they_start() {
+    let parts: String = (0..10)
+        .map(|_| r##"</p><p style="page-break-before:always">Page <span xfa:embed="#no" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/>"##)
+        .collect();
+    let xml = rich_draw_form("2in", &parts)
+        .replace(" w=\"2in\"", "")
+        .replace(
+            "</pageArea>",
+            r#"<field name="no" id="no" w="1in" h="0.3in"><ui><textEdit/></ui><event activity="ready" ref="$layout"><script contentType="application/x-javascript">this.rawValue = xfa.layout.page(this);</script></event></field></pageArea>"#,
+        );
+    let form = layout_xml(&xml).unwrap();
+    assert_eq!(form.pages.len(), 10);
+    // The tenth part's line, one digit wider than the first's, stays on one line.
+    let last = form.pages.last().unwrap();
+    let baselines: Vec<f64> = last.items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s.baseline) } else { None }).collect();
+    assert!(!baselines.is_empty() && baselines.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01), "{baselines:?} {:?}", texts(last));
+}
+
+#[test]
 fn rich_text_spaceruns_keep_each_space_and_wrap_like_ordinary_spaces() {
     let lines = |width, body| {
         let form = layout_xml(&rich_draw_form(width, body)).unwrap();

@@ -741,8 +741,16 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
         pending_break = false;
         cleaned.push(p);
     }
+    // A break left after the last line (on an empty paragraph, or a trailing blank line) is kept
+    // on that line, where layout reports that it does not apply it.
+    let mut trailing = pending_break;
     while cleaned.last().is_some_and(|p| p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none())) {
-        cleaned.pop();
+        if let Some(p) = cleaned.pop() {
+            trailing |= p.break_before || p.break_after;
+        }
+    }
+    if trailing && let Some(last) = cleaned.last_mut() {
+        last.break_after = true;
     }
     RichText { paragraphs: cleaned }
 }
