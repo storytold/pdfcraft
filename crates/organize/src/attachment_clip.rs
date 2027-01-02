@@ -108,7 +108,7 @@ fn find(doc: &Document, key: &str) -> Result<(Vec<u8>, Object), OrganizeError> {
 
 /// [`find`], refusing a key that more than one name-tree entry carries (a malformed tree): the
 /// key could not say which file is meant, and a delete by key would remove all of them.
-fn find_unique(doc: &Document, key: &str) -> Result<(Vec<u8>, Object), OrganizeError> {
+pub(crate) fn find_unique(doc: &Document, key: &str) -> Result<(Vec<u8>, Object), OrganizeError> {
     let mut matches = entries(doc).into_iter().filter(|(k, _)| PdfString::literal(k.clone()).to_text() == key);
     let first = matches.next().ok_or_else(|| OrganizeError::Invalid(format!("there is no attachment named {key}")))?;
     if matches.next().is_some() {
@@ -122,7 +122,7 @@ fn text(doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {
 }
 
 /// The embedded stream of a file specification, `/EF /UF` else `/EF /F`, with its object reference.
-fn embedded_stream(doc: &Document, spec: &Dict) -> Option<(ObjRef, pdfcraft_cos::Stream)> {
+pub(crate) fn embedded_stream(doc: &Document, spec: &Dict) -> Option<(ObjRef, pdfcraft_cos::Stream)> {
     let ef = spec.get(b"EF").map(|o| doc.resolve(o))?;
     let ef = ef.as_dict()?;
     let Object::Ref(r) = ef.get(b"UF").or_else(|| ef.get(b"F"))? else { return None };
