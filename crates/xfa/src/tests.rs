@@ -2681,6 +2681,45 @@ fn explicit_reference_is_specific_to_each_existing_repeated_scope() {
     assert_eq!(read_values(&doc, &field(1, ""))[0].1, FieldData::Text("second".into()));
 }
 
+/// Later instances may bind differently, and either path can affect rendered text.
+#[test]
+fn explicit_reference_drawn_and_embedded_paths_cover_all_instances() {
+    let template = r##"<subform name="Row"><occur min="1" max="-1"/>
+    <field name="Alias" access="nonInteractive"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>
+    <field name="Float" id="float" presence="hidden"><ui><textEdit/></ui><bind match="dataRef" ref="$.Embedded"/></field>
+    <draw><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p><span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#float"/></p></body></exData></value></draw>
+    </subform>"##;
+    let bound = "<Row><Target>bound</Target><Embedded>embedded</Embedded></Row>";
+    let fallback = "<Row><Other>local</Other></Row>";
+    for rows in [format!("{fallback}{bound}"), format!("{bound}{fallback}")] {
+        let doc = data_ref_form(template, &format!("<DemoPage>{rows}</DemoPage>"));
+        let tpl = crate::template_of(&doc).unwrap();
+        let path = |name| som_to_path(&format!("data.DemoPage.Row[1].{name}"));
+        assert!(crate::script::path_is_drawn(&tpl, &path("Alias")));
+        assert!(crate::script::path_is_drawn(&tpl, &path("Target")));
+        assert!(crate::script::path_is_embedded(&tpl, &path("Float")));
+        assert!(crate::script::path_is_embedded(&tpl, &path("Embedded")));
+        assert!(!crate::script::path_is_drawn(&tpl, &path("Other")));
+        assert!(!crate::script::path_is_embedded(&tpl, &path("Other")));
+    }
+}
+
+#[test]
+fn unmatched_explicit_references_have_a_shared_scan_budget() {
+    let mut template = r#"<field name="Valid"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>"#.to_string();
+    for index in 0..400 {
+        template.push_str(&format!(r#"<field name="A{index}"><ui><textEdit/></ui><bind match="dataRef" ref="$.Missing{index}"/></field>"#));
+    }
+    let path = som_to_path("data.DemoPage.Valid");
+    for (siblings, expected) in [(500, som_to_path("data.Target")), (25_000, path.clone())] {
+        let start = std::time::Instant::now();
+        let doc = data_ref_form(&template, &format!("<Target>value</Target>{}", "<Other/>".repeat(siblings)));
+        let tpl = crate::template_of(&doc).unwrap();
+        eprintln!("binding with {siblings} unrelated nodes: {:?}", start.elapsed());
+        assert_eq!(crate::data_path(&tpl, "data[0].DemoPage[0].Valid[0]"), expected, "all-or-nothing budget fallback with {siblings} siblings");
+    }
+}
+
 #[test]
 fn explicit_reference_can_bind_in_an_unnamed_root() {
     let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform><field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><Target>old</Target></xfa:data></xfa:datasets></xdp:xdp>"#;

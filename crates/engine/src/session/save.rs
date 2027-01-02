@@ -240,21 +240,17 @@ impl Session {
     /// staying encrypted. `None` for a clean or unknown document. Nothing is marked as written.
     pub fn recovery_snapshot(&self, id: DocId) -> Option<RecoverySnapshot> {
         let d = self.get(id).filter(|d| d.dirty)?;
-        // The working bytes hold typed Password-field values (#3926, #3944): a recovery file
-        // is written from a copy without them, and none is written if that copy fails.
-        let bytes = match d
-            .editor
-            .as_ref()
-            .filter(|e| pdfcraft_forms::has_password_values(&e.cos) || pdfcraft_xfa::has_password_values_with(&e.cos, d.xfa_bindings.as_deref()))
-        {
-            Some(e) => {
-                match writable(&e.cos, d.xfa_bindings.as_deref())
-                    .and_then(|c| write_incremental(&c, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string())))
-                {
-                    Ok(b) => Arc::new(b),
-                    Err(_) => return None,
-                }
-            }
+        // A recovery file must carry the same binding context as a normal save, even
+        // without typed passwords. Keep the existing working bytes if writable has nothing
+        // to sanitize or persist; otherwise write its copy or omit the snapshot on error.
+        let bytes = match d.editor.as_ref().filter(|e| {
+            d.xfa_bindings.is_some() || pdfcraft_forms::has_password_values(&e.cos) || pdfcraft_xfa::has_password_values_with(&e.cos, None)
+        }) {
+            Some(e) => match writable(&e.cos, d.xfa_bindings.as_deref()) {
+                Ok(std::borrow::Cow::Borrowed(_)) => d.bytes.clone(),
+                Ok(std::borrow::Cow::Owned(c)) => Arc::new(write_incremental(&c, &SaveOptions::default()).ok()?),
+                Err(_) => return None,
+            },
             None => d.bytes.clone(),
         };
         Some(RecoverySnapshot {

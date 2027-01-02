@@ -975,7 +975,12 @@ fn script_display_picture(f: &Field) -> Option<String> {
 /// field's own picture (kept or left out), shrinks, so one may now fit: rebuild the tree.
 pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
-    let path = data_path(tpl, som);
+    let path = crate::data::default_data_path(tpl, som);
+    // The fast walk follows live-form names, not an explicit reference's target.
+    // Rebuild rather than reporting success while the alias still holds the old value.
+    if tpl.data_refs.get(&path).is_some_and(|target| target != &path) {
+        return None;
+    }
     if path.is_empty() {
         return None;
     }

@@ -9969,6 +9969,8 @@ fn xfa_explicit_data_reference_rebinds_after_import_and_history() {
         assert_eq!(value(&s, "Alias"), "old");
         set(&mut s, "Other", "another");
         set(&mut s, "Alias", "before");
+        // Autosave must preserve bindings even when the form has no typed password.
+        check_xfa_pre_import_roundtrip(s.recovery_snapshot(id).unwrap().bytes, scripts_enabled);
         set(&mut s, "Pin", "synthetic-password");
         assert_eq!(data(&s).text_at(&path("form.Target")), Some("before"));
         assert_eq!(data(&s).text_at(&path("form.Secret")), Some("synthetic-password"));
@@ -10018,6 +10020,79 @@ fn xfa_explicit_data_reference_rebinds_after_import_and_history() {
         set(&mut s, "Alias", "restored");
         assert_eq!(data(&s).text_at(&path("form.Target")), Some("restored"));
         assert!(data(&s).get(&path("form.Page.Target")).is_none());
+    }
+}
+
+/// A script write to an explicitly bound field must update subsequent calculations in the same event.
+#[test]
+fn xfa_explicit_reference_script_write_refreshes_calculations() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="Page" layout="tb">
+  <field name="Alias" w="3in" h="0.3in"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>
+  <field name="Calculated" w="3in" h="0.3in"><ui><textEdit/></ui><bind match="none"/><calculate><script contentType="application/x-javascript">Alias.rawValue + "!"</script></calculate></field>
+  <field name="change" w="2in" h="0.3in"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">Alias.rawValue = "new";</script></event></field>
+ </subform>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Target>old</Target></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let mut s = Session::new();
+    let id = s.open("alias-script.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let value = |s: &Session, n: &str| {
+        s.get(id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).unwrap().value.join("\n")
+    };
+    assert_eq!(value(&s, "Alias"), "old");
+    assert_eq!(value(&s, "Calculated"), "old!");
+    let button = s.get(id).unwrap().form.iter().find(|f| f.name == "change" || f.name.ends_with(".change[0]")).unwrap().name.clone();
+    let out = s.run_javascript(id, "", Some(&button)).unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(value(&s, "Alias"), "new");
+    assert_eq!(value(&s, "Calculated"), "new!");
+    let data = pdfcraft_xfa::data_of(&s.get(id).unwrap().editor.as_ref().unwrap().cos).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form.Target")), Some("new"));
+    assert!(data.get(&pdfcraft_xfa::som_to_path("form.Page.Alias")).is_none());
+}
+
+/// Both the default and resolved paths can change text rendered in a repeating form.
+#[test]
+fn xfa_explicit_reference_redraws_later_instances() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="Row" layout="tb"><occur min="1" max="-1"/>
+  <field name="Alias" access="nonInteractive" w="3in" h="0.3in"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>
+  <field name="Float" id="float" presence="hidden" w="1in" h="0.3in"><ui><textEdit/></ui><bind match="dataRef" ref="$.Embedded"/></field>
+  <draw w="5in" h="0.4in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Float: <span xfa:embed="#float"/></p></body></exData></value></draw>
+ </subform>
+ <field name="drawn" w="2in" h="0.3in"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.resolveNode("form.Row[1].Alias").rawValue = "Updated-drawn";</script></event></field>
+ <field name="embedded" w="2in" h="0.3in"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.resolveNode("form.Row[1].Float").rawValue = "Updated-float";</script></event></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Row><Alias>First-drawn</Alias><Float>First-float</Float></Row><Row><Target>Second-drawn</Target><Embedded>Second-float</Embedded></Row></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    // Also reverse which row uses the explicit reference: caching the first row's target
+    // must not retarget a later default binding.
+    let reversed = xdp.replace(
+        "<Row><Alias>First-drawn</Alias><Float>First-float</Float></Row><Row><Target>Second-drawn</Target><Embedded>Second-float</Embedded></Row>",
+        "<Row><Target>First-drawn</Target><Embedded>First-float</Embedded></Row><Row><Alias>Second-drawn</Alias><Float>Second-float</Float></Row>",
+    );
+    for (xml, drawn, floating) in [(xdp, "Target", "Embedded"), (reversed.as_str(), "Alias", "Float")] {
+        let mut s = Session::new();
+        let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+        let text = |s: &Session| page_texts(s, id).join("\n");
+        let before = text(&s);
+        for value in ["First-drawn", "First-float", "Second-drawn", "Second-float"] {
+            assert!(before.contains(value), "{value}: {before}");
+        }
+        for (button, old, new) in [("drawn", "Second-drawn", "Updated-drawn"), ("embedded", "Second-float", "Updated-float")] {
+            let out = s.run_javascript(id, "", Some(button)).unwrap();
+            assert_eq!(out.error, None, "{out:?}");
+            let after = text(&s);
+            assert!(after.contains(new) && !after.contains(old), "{after}");
+            assert!(after.contains("First-drawn") && after.contains("First-float"), "{after}");
+        }
+        let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        let data = pdfcraft_xfa::data_of(&cos).unwrap();
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path(&format!("form.Row[1].{drawn}"))), Some("Updated-drawn"));
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path(&format!("form.Row[1].{floating}"))), Some("Updated-float"));
     }
 }
 

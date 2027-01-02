@@ -79,7 +79,7 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
     tpl.data_refs.get(&path).cloned().unwrap_or(path)
 }
 
-fn default_data_path(tpl: &Template, som: &str) -> DataPath {
+pub(crate) fn default_data_path(tpl: &Template, som: &str) -> DataPath {
     let mut out = DataPath::new();
     // The children the next segment is looked up in; a named root must match first,
     // whereas an unnamed root has no segment. None once a segment cannot be matched.
@@ -139,6 +139,10 @@ pub(crate) fn resolve_data_refs_for(
     // retained bytes of their indexed paths, including temporary target matches. A partial
     // map could miss a collision, so fall back to default paths if the budget is exceeded.
     const MAX_BINDING_BYTES: usize = 64 << 20;
+    // A miss still scans children. Share the work budget across all references/scopes,
+    // including the indexed lookups used to check nearest scope and collisions.
+    const MAX_BINDING_SCAN: usize = 8_000_000;
+    let mut remaining = MAX_BINDING_SCAN;
     let mut bytes = 0usize;
     let names = |path: &[(String, usize)]| path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
     // Preserve the conservative collision check by names across template objects. Each
@@ -171,7 +175,7 @@ pub(crate) fn resolve_data_refs_for(
             });
             let cap =
                 ((MAX_BINDING_BYTES.saturating_sub(bytes)) / width).min(crate::script::MAX_FORM_NODES.saturating_sub(found.len())).saturating_add(1);
-            let targets = data.paths_named(&target_names, cap);
+            let Some(targets) = data.paths_named_with_budget(&target_names, cap, &mut remaining) else { return Default::default() };
             if targets.len() == cap {
                 return Default::default();
             }
@@ -187,8 +191,24 @@ pub(crate) fn resolve_data_refs_for(
                 // Resolve $ against the closest existing data scope, not the closest scope
                 // that happens to contain the target. An unnamed root has the data root as
                 // its scope; never climb past a named root.
-                let nearest = (min..from.len()).rev().find(|&n| data.get(&from[..n]).is_some());
-                if !saved.map_or(nearest == Some(keep) && data.get(&from).is_none(), |m| m.get(&from) == Some(&target)) {
+                let valid = if let Some(saved) = saved {
+                    saved.get(&from) == Some(&target)
+                } else {
+                    let mut nearest = None;
+                    for n in (min..from.len()).rev() {
+                        match data.get_with_budget(&from[..n], &mut remaining) {
+                            Ok(Some(_)) => {
+                                nearest = Some(n);
+                                break;
+                            }
+                            Ok(None) => {}
+                            Err(()) => return Default::default(),
+                        }
+                    }
+                    let Ok(existing) = data.get_with_budget(&from, &mut remaining) else { return Default::default() };
+                    nearest == Some(keep) && existing.is_none()
+                };
+                if !valid {
                     continue;
                 }
                 bytes += width;
@@ -201,28 +221,38 @@ pub(crate) fn resolve_data_refs_for(
         }
     }
     let alone = |path: &DataPath| bound.get(&names(path)) == Some(&1);
-    found
-        .into_iter()
-        .filter(|(path, target)| {
-            // A bound list consumes its value children, even though its binding names the parent.
-            let consumed_pick = target.last().is_some_and(|(name, _)| name == "value")
-                && bound.contains_key(&names(&target[..target.len() - 1]))
-                && data.get(&target[..target.len() - 1]).is_some_and(DataNode::holds_picks);
-            alone(path) && alone(target) && !consumed_pick
-        })
-        .collect()
+    let mut resolved = std::collections::BTreeMap::new();
+    for (path, target) in found {
+        if !alone(&path) || !alone(&target) {
+            continue;
+        }
+        // A bound list consumes its value children, even though its binding names the parent.
+        if target.last().is_some_and(|(name, _)| name == "value") && bound.contains_key(&names(&target[..target.len() - 1])) {
+            let Ok(parent) = data.get_with_budget(&target[..target.len() - 1], &mut remaining) else { return Default::default() };
+            if let Some(parent) = parent {
+                let Some(left) = remaining.checked_sub(parent.children.len()) else { return Default::default() };
+                remaining = left;
+                if parent.holds_picks() {
+                    continue;
+                }
+            }
+        }
+        resolved.insert(path, target);
+    }
+    resolved
 }
 
 /// Recalculate the binding-dependent paths used by relayout.
 pub(crate) fn refresh_binding_paths(tpl: &mut Template) {
     let mut embedded = std::collections::BTreeSet::new();
     let mut drawn = std::collections::BTreeSet::new();
+    let names = |path: &DataPath| path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
     for (som, f) in fields_with_som(tpl) {
         let is_embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
         if !is_embedded && !f.draws_data_as_text() {
             continue;
         }
-        let path: Vec<String> = data_path(tpl, &som).into_iter().map(|(name, _)| name).collect();
+        let path = names(&default_data_path(tpl, &som));
         if is_embedded {
             embedded.insert(path.clone());
         }
@@ -230,6 +260,22 @@ pub(crate) fn refresh_binding_paths(tpl: &mut Template) {
             drawn.insert(path);
         }
     }
+    // A template field's first instance may use its default path while later ones bind
+    // elsewhere (or vice versa). Match each association by the original field names,
+    // without treating the resolved targets themselves as template sources.
+    let mut embedded_targets = std::collections::BTreeSet::new();
+    let mut drawn_targets = std::collections::BTreeSet::new();
+    for (source, target) in &tpl.data_refs {
+        let source = names(source);
+        if embedded.contains(&source) {
+            embedded_targets.insert(names(target));
+        }
+        if drawn.contains(&source) {
+            drawn_targets.insert(names(target));
+        }
+    }
+    embedded.extend(embedded_targets);
+    drawn.extend(drawn_targets);
     tpl.embedded_paths = embedded;
     tpl.drawn_paths = drawn;
 }

@@ -3,7 +3,7 @@ use super::EMBED_COPIED;
 use super::items::{Action, Item, Page, UNDERLINE_DROP, Widget, WidgetKind};
 use super::{
     Block, Border, Common, Ctx, Cursor, FlowMark, Font, Frame, Layouter, MAX_DRAW_CHARS, MAX_ITEMS, MAX_MEASURES, MAX_PAGES, Node, PAGE_COUNT_MARK,
-    PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
+    PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, text,
 };
 
 /// The bytes of text a widget owns: its own copy of the field's tooltip, value, default, names,
@@ -107,12 +107,16 @@ impl Layouter<'_> {
             None => match self.values.get(id) {
                 None => String::new(),
                 Some(src) => {
-                    let at = super::common::instance_path(&src.path, &data_path(self.tpl, scope));
-                    if at == src.path {
+                    // Instance numbers belong to the template source, not a resolved target.
+                    // A later row may bind to a different node, or use its default path.
+                    let instance = super::common::instance_path(&src.path, &crate::data::default_data_path(self.tpl, scope));
+                    let at = self.tpl.data_refs.get(&instance).unwrap_or(&instance);
+                    let first = self.tpl.data_refs.get(&src.path).unwrap_or(&src.path);
+                    if at == first {
                         // A list's labels are made once, not for each span that embeds it.
                         src.first_labelled(max, &self.label_cache).unwrap_or_else(|| text::prefix(&src.value, max).to_string())
                     } else {
-                        let shown = src.shown(src.data_value(self.data, &at));
+                        let shown = src.shown(src.data_value(self.data, at));
                         match &src.labels {
                             Some(labels) => labels.display(&shown, max),
                             None => text::prefix(&shown, max).to_string(),
