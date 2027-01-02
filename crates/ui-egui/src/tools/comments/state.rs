@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use craft::review::AnnotationEdit;
 use craft::review::ui::{AnnotateTool, CommentsPanelState, NoteDrafts};
@@ -365,22 +365,21 @@ impl CommentView {
         }
     }
 
-    /// The annotation at `gone` was just deleted; `before` and `info` hold the document's
+    /// The annotations at `gone` were just deleted; `before` and `info` hold the document's
     /// annotations until then and now. The selection and the inline editor stay on what they
     /// were on, where it now is (deleting a reply keeps its comment selected), and close when it
     /// went too.
-    pub(crate) fn annotation_deleted(&mut self, before: &[Annotation], info: &DocInfo, gone: (usize, usize)) {
+    pub(crate) fn annotation_deleted(&mut self, before: &[Annotation], info: &DocInfo, gone: &[(usize, usize)]) {
         let after = &info.annotations;
         let moved = |k: (usize, usize)| after_delete(before, after, gone, k);
         let selected: Vec<_> = std::mem::take(&mut self.tool.selected)
             .into_iter()
             .filter_map(|id| moved(bridge::key_of(id)).map(|(p, i)| bridge::id_of(p, i)))
             .collect();
-        let editing = self
-            .panel
-            .editing
-            .take()
-            .and_then(|(thread, message, text)| moved(bridge::thread_key(thread)).map(|(p, i)| (bridge::thread_id(p, i), message, text)));
+        let editing = self.panel.editing.take().and_then(|(thread, message, text)| {
+            let ((p, i), message) = message_after(before, after, bridge::thread_key(thread), message, moved)?;
+            Some((bridge::thread_id(p, i), message, text))
+        });
         // What is typed in a pop-up, and a window being dragged or resized, follow theirs too.
         let drafts: HashMap<(usize, usize), NoteDrafts> =
             std::mem::take(&mut self.popup_drafts).into_iter().filter_map(|(key, d)| moved(key).map(|key| (key, d))).collect();
@@ -436,40 +435,104 @@ impl CommentView {
     }
 }
 
-/// Where the annotation at `keep` is once the one at `gone` was deleted, or `None` when it went
-/// with it. Deleting takes the annotation's replies (at any depth) and pop-ups out of its page's
-/// `/Annots` (`pdfcraft_annot::delete_annotation`), and everything after them moves up, so `keep`
-/// is found by its place among the page's annotations that stay. When the page lost other
-/// annotations than those, or the one in that place reads differently, it is not guessed at.
-pub(super) fn after_delete(before: &[Annotation], after: &[Annotation], gone: (usize, usize), keep: (usize, usize)) -> Option<(usize, usize)> {
-    if keep == gone {
+/// The replies the Comments panel shows under each comment, in its order: at any depth, without status changes and
+/// group members.
+pub(crate) fn replies_by_comment(annotations: &[Annotation]) -> HashMap<(usize, usize), Vec<&Annotation>> {
+    let tops = pdfcraft_render::thread_tops(annotations);
+    let mut replies: HashMap<(usize, usize), Vec<&Annotation>> = HashMap::new();
+    for a in annotations.iter().filter(|a| !a.is_group_member() && a.state.is_none()) {
+        if let Some(parent) = a.parent {
+            replies.entry(tops.get(&(a.page, a.index)).copied().unwrap_or(parent)).or_default().push(a);
+        }
+    }
+    replies
+}
+
+/// Where message `message` of the thread of the comment at `top` is after a deletion: its comment and its number there
+/// (0 is the comment itself, then its replies). `moved` says where an annotation went.
+fn message_after(
+    before: &[Annotation],
+    after: &[Annotation],
+    top: (usize, usize),
+    message: usize,
+    moved: impl Fn((usize, usize)) -> Option<(usize, usize)>,
+) -> Option<((usize, usize), usize)> {
+    let new_top = moved(top)?;
+    let Some(reply) = message.checked_sub(1) else { return Some((new_top, 0)) };
+    let was = *replies_by_comment(before).get(&top)?.get(reply)?;
+    let now = moved((was.page, was.index))?;
+    let place = replies_by_comment(after).get(&new_top)?.iter().position(|a| (a.page, a.index) == now)?;
+    Some((new_top, place + 1))
+}
+
+/// Where the annotation at `keep` is once those at `gone` were deleted, or `None` when it went with them. When its
+/// page lost others too (it can share its `/Annots` with another page they were deleted on), only an annotation that
+/// no other reads like is still known.
+pub(super) fn after_delete(before: &[Annotation], after: &[Annotation], gone: &[(usize, usize)], keep: (usize, usize)) -> Option<(usize, usize)> {
+    if gone.contains(&keep) {
         return None;
     }
-    if keep.0 != gone.0 {
-        return Some(keep);
-    }
-    let (old, new) = (on_page(before, gone.0), on_page(after, gone.0));
-    let goes = in_thread(&old, gone);
+    in_its_place(before, after, gone, keep).or_else(|| only_one_alike(before, after, keep))
+}
+
+/// [`after_delete`] by place. Deleting takes an annotation's replies (at any depth) and pop-ups out of its page's
+/// `/Annots` (`pdfcraft_annot::delete_annotation`), and everything after them moves up, so `keep` is found by its
+/// place among the page's annotations that stay. `None` when the page lost other annotations than those, or the one in
+/// that place reads differently.
+fn in_its_place(before: &[Annotation], after: &[Annotation], gone: &[(usize, usize)], keep: (usize, usize)) -> Option<(usize, usize)> {
+    let page = keep.0;
+    let tops: HashSet<usize> = gone.iter().filter(|g| g.0 == page).map(|g| g.1).collect();
+    let (old, new) = (on_page(before, page), on_page(after, page));
+    let goes = in_threads(&old, page, &tops);
     let stays: Vec<&Annotation> = old.iter().copied().filter(|a| !goes(a.index)).collect();
     if stays.len() != new.len() {
         return None;
     }
     let rank = stays.iter().position(|a| a.index == keep.1)?;
     let (was, now) = (stays.get(rank)?, new.get(rank)?);
-    let same = (&was.subtype, &was.name, &was.author, &was.contents, was.rect) == (&now.subtype, &now.name, &now.author, &now.contents, now.rect);
-    same.then_some((now.page, now.index))
+    reads_the_same(was, now).then_some((now.page, now.index))
 }
 
-/// Whether the annotation at an index on `top`'s page is `top` or a reply to it at any depth:
-/// what deleting `top` takes along. `page` is that page's listed annotations. Only replies on the
-/// page go with it (`pdfcraft_annot::delete_annotation` follows `/IRT` through the page's
-/// `/Annots`).
-fn in_thread(page: &[&Annotation], top: (usize, usize)) -> impl Fn(usize) -> bool {
-    let parents: HashMap<usize, usize> = page.iter().filter_map(|a| a.parent.filter(|p| p.0 == top.0).map(|p| (a.index, p.1))).collect();
+/// The annotation on `keep`'s page that reads like it, when it is the only one there, before and after.
+fn only_one_alike(before: &[Annotation], after: &[Annotation], keep: (usize, usize)) -> Option<(usize, usize)> {
+    let (old, new) = (on_page(before, keep.0), on_page(after, keep.0));
+    let was = *old.iter().find(|a| a.index == keep.1)?;
+    let only = |page: &[&Annotation]| {
+        let mut alike = page.iter().filter(|a| reads_the_same(was, a));
+        alike.next().filter(|_| alike.next().is_none()).map(|a| (a.page, a.index))
+    };
+    only(&old).and_then(|_| only(&new))
+}
+
+/// Whether two listings of an annotation, before and after an edit, can be the same one.
+fn reads_the_same(was: &Annotation, now: &Annotation) -> bool {
+    (&was.subtype, &was.name, &was.author, &was.contents, was.rect) == (&now.subtype, &now.name, &now.author, &now.contents, now.rect)
+}
+
+/// Whether the annotation `a` goes when `parent`, which it answers, is deleted. A group member stays, as a comment
+/// of its own, unless the two are the halves of a Replace Text (`own_deletion` in `pdfcraft_annot`).
+fn goes_with_parent(a: &Annotation, parent: Option<&Annotation>) -> bool {
+    let strikes = |a: &Annotation| a.intent.as_deref() == Some("StrikeOutTextEdit");
+    !a.grouped || strikes(a) || a.subtype == "Caret" && parent.is_some_and(strikes)
+}
+
+/// Whether the annotation at an index on page `page` is one of `tops` or a reply to it at any
+/// depth: what deleting `tops` takes along. `listed` is that page's listed annotations. Only
+/// replies on the page go along (`pdfcraft_annot::delete_annotation` follows `/IRT` through the
+/// page's `/Annots`).
+fn in_threads(listed: &[&Annotation], page: usize, tops: &HashSet<usize>) -> impl Fn(usize) -> bool {
+    let by_index: HashMap<usize, &Annotation> = listed.iter().map(|a| (a.index, *a)).collect();
+    let parents: HashMap<usize, usize> = listed
+        .iter()
+        .filter_map(|a| {
+            let (_, parent) = a.parent.filter(|p| p.0 == page)?;
+            goes_with_parent(a, by_index.get(&parent).copied()).then_some((a.index, parent))
+        })
+        .collect();
     move |mut i: usize| {
         // `link_replies` settles every chain within 64 steps.
         for _ in 0..=64 {
-            if i == top.1 {
+            if tops.contains(&i) {
                 return true;
             }
             let Some(&up) = parents.get(&i) else { return false };

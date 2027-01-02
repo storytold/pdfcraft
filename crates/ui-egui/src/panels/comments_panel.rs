@@ -21,7 +21,7 @@ use pdfcraft_render::{Annotation, AttachmentSource, DocInfo, ReviewStates};
 
 use crate::canvas::DocView;
 // PLAN: assumed `crate::comments::{kind_of, pdf_date_seconds, thread_id, rgb8}` re-exported (`rgb8` is private in w7's bridge) and `CommentView::{panel, select_keys, copy_text_request}` (pdf-comments-w7)
-use crate::comments::{CommentPrefs, CommentTool, kind_of, pdf_date_seconds, rgb8, thread_id};
+use crate::comments::{CommentPrefs, CommentTool, kind_of, pdf_date_seconds, replies_by_comment, rgb8, thread_id};
 use crate::panels::Nav;
 
 /// Where a new note goes: this far from the page's right edge and down from its top, in page units.
@@ -160,17 +160,7 @@ fn threads(doc: &pdfcraft_engine::Document, prefs: &CommentPrefs) -> (Vec<Commen
     let info = &doc.info;
     let tops = pdfcraft_render::thread_tops(&info.annotations);
     let states = ReviewStates::new(&info.annotations);
-    let mut replies: HashMap<(usize, usize), Vec<&Annotation>> = HashMap::new();
-    for a in &info.annotations {
-        if a.is_group_member() {
-            continue;
-        }
-        if let Some(parent) = a.parent
-            && a.state.is_none()
-        {
-            replies.entry(tops.get(&(a.page, a.index)).copied().unwrap_or(parent)).or_default().push(a);
-        }
-    }
+    let replies = replies_by_comment(&info.annotations);
     let mut list = Vec::new();
     let mut keys = HashMap::new();
     for a in info.annotations.iter().filter(|a| a.is_comment() && !a.is_group_member()) {
@@ -306,7 +296,7 @@ pub(crate) fn show(
         let caption = crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies");
         Text::new(caption).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     }
-    // The panel ends an edit at or after a deleted reply. Below, the editor of a later reply follows that reply up.
+    // The panel ends an edit at or after a deleted reply. Below, the editor of a later reply is put back.
     let edited_before = view.session.comments.panel.editing.clone();
     let output = CommentsPanel::new(tl!("Comments"), &list, &mut view.session.comments.panel)
         .header(CommentsHeader::Hosted)
@@ -359,9 +349,9 @@ pub(crate) fn show(
                         && et == thread
                         && ei > index
                     {
-                        // The reply the editor was on moved up one place. Otherwise the panel's own answer stands: it ended
-                        // an edit of the deleted reply, and an edit of an earlier reply keeps its place and its draft.
-                        view.session.comments.panel.editing = Some((et, ei - 1, text));
+                        // The deletion moves the editor with the reply it is on (`annotation_deleted`). Otherwise the panel's
+                        // own answer stands: it ended an edit of the deleted reply, and an earlier reply keeps its draft.
+                        view.session.comments.panel.editing = Some((et, ei, text));
                     }
                     applied.push(Edit::DeleteAnnotation { page, index: at });
                 }
