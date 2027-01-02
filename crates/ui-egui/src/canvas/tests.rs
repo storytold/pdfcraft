@@ -49,6 +49,29 @@ fn text_view(text: &str) -> DocView {
     v
 }
 
+/// ⌘F on the same copied text uses the selection's actual line positions, not just its newline.
+#[test]
+fn find_for_a_selection_distinguishes_wrapped_cjk_from_separate_blocks() {
+    for (offset, gap) in [(15.0, ""), (150.0, " ")] {
+        let mut v = text_view("葛\u{E0100}飾区");
+        let page = Arc::make_mut(v.session.texts.get_mut(&0).unwrap());
+        page.line_of = vec![0, 0, 1, 1];
+        for glyph in &mut page.glyphs[2..] {
+            for point in &mut glyph.quad {
+                point[0] -= 20.0;
+                point[1] += offset;
+            }
+            glyph.rect = [glyph.rect[0] - 20.0, glyph.rect[1] + offset, glyph.rect[2] - 20.0, glyph.rect[3] + offset];
+        }
+        v.select_text(0, 0, 3);
+        assert_eq!(v.selected_text().as_deref(), Some("葛\u{E0100}\n飾区"));
+        v.open_find_for_selection();
+        let find = v.find.as_ref().unwrap();
+        assert_eq!(find.query, format!("葛\u{E0100}{gap}飾区"));
+        assert_eq!(find.matches.current_match().map(|m| (m.page, m.range.clone())), Some((0, 0..4)));
+    }
+}
+
 /// #5141: a selection's search starts from the page the reader is on now, not from the page an
 /// earlier search began on.
 #[test]

@@ -705,6 +705,54 @@ fn a_variation_selector_at_a_line_end_keeps_the_line_running_on() {
     assert!(selector.find("葛\u{E0100} 飾区").is_empty());
 }
 
+/// The same clipboard text can describe a real wrap or two different blocks. Selecting it for
+/// Find uses the page layout rather than deciding from the flattened string.
+#[test]
+fn a_selected_cjk_phrase_refinds_its_glyphs_only_joining_actual_wraps() {
+    for base in ["葛", "葛\u{FE00}", "葛\u{E0100}"] {
+        for (y, gap) in [(25.0, ""), (200.0, " ")] {
+            let text = laid_out(&[(10.0, 10.0, base), (10.0, y, "飾区")], 10.0);
+            let all = 0..text.glyphs.len();
+            assert_eq!(text.text_of(all.clone()), format!("{base}\n飾区"));
+            // The base can be just outside the selected glyph range.
+            for start in 0..base.chars().count() {
+                let selected = start..all.end;
+                let query = text.text_for_find_above(selected.clone(), f32::INFINITY);
+                let left: String = base.chars().skip(start).collect();
+                assert_eq!(query, format!("{left}{gap}飾区"));
+                assert_eq!(text.find(&query), vec![selected]);
+            }
+        }
+    }
+}
+
+/// The word gap before a separate variation selector is a space in the search text even
+/// though the selector is not a base character of its own.
+#[test]
+fn selecting_across_a_word_gap_before_a_selector_keeps_the_next_line_separate() {
+    for selector in ["\u{FE00}", "\u{E0100}"] {
+        let text = laid_out(&[(10.0, 10.0, "ABCD葛"), (65.0, 10.0, selector), (10.0, 25.0, "飾区")], 10.0);
+        assert!(text.space_before[5]);
+        for (range, left) in [(0..8, format!("ABCD葛 {selector}")), (5..8, selector.to_string())] {
+            let query = text.text_for_find_above(range.clone(), f32::INFINITY);
+            assert_eq!(query, format!("{left} 飾区"));
+            assert_eq!(text.find(&query), vec![range]);
+        }
+    }
+}
+
+/// A selector on a line of its own can inherit the base of a preceding soft-hyphen wrap.
+#[test]
+fn a_selected_selector_only_line_carries_a_soft_wrapped_base() {
+    let text = laid_out(&[(10.0, 10.0, "葛\u{AD}"), (10.0, 25.0, "\u{E0100}"), (10.0, 40.0, "飾")], 10.0);
+    assert_eq!(text.text_of(0..4), "葛\u{AD}\n\u{E0100}\n飾");
+    for (range, expected) in [(0..4, "葛\u{AD}\u{E0100}飾"), (2..4, "\u{E0100}飾")] {
+        let query = text.text_for_find_above(range.clone(), f32::INFINITY);
+        assert_eq!(query, expected);
+        assert_eq!(text.find(&query), vec![range]);
+    }
+}
+
 /// A wrapped line is near the one before: a block far down the page keeps its word break.
 #[test]
 fn a_line_end_does_not_join_a_block_far_below() {
