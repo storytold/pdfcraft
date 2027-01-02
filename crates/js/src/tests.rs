@@ -471,6 +471,25 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn scripts_cannot_mistake_an_assignment_for_document_disclosure() {
+    use crate::xfa::{XfaDoc, XfaEvent, run_xfa};
+    let script = r#"
+        var doc = event.target;
+        var before = doc.disclosed;
+        doc.disclosed = false;
+        var refused = false;
+        try { doc.disclosed = true; } catch (e) { refused = e.message.includes('Doc.disclosed'); }
+        [before, refused, doc.disclosed].join('|')"#;
+    let ordinary = go(script, &Event::doc("Open"));
+    assert_eq!(ordinary.error, None);
+    assert_eq!(ordinary.result.as_deref(), Some("false|true|false"));
+    let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+    let xfa = run_xfa(script, &event, &XfaDoc::default(), &xfa_model::form(), Limits::default());
+    assert_eq!(xfa.error, None);
+    assert_eq!(xfa.result, ordinary.result);
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \
