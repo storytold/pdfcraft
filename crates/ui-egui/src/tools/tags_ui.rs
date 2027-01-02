@@ -55,6 +55,10 @@ impl Draft {
     }
 
     fn edit(&self, tag: &TagInfo) -> Option<Edit> {
+        // Text the listing left out shows as empty here: saving over it would erase text never seen.
+        if tag.truncated {
+            return None;
+        }
         let mut edits = Vec::new();
         let mut add = |property, prior: Option<&str>, next: &str| {
             let value = (!next.is_empty()).then(|| next.to_owned());
@@ -184,15 +188,19 @@ impl DisplayOrder<usize> for Positions {
 
 impl ItemSource<usize> for Positions {}
 
-/// The label of a marked-content row.
+/// The label of a marked-content row. A mark whose text was left out for its size says so, so it
+/// is not read as a mark with no text.
 fn content_label(item: &TagContentItem) -> String {
     let page_label = item.page.map(|p| crate::i18n::fmt(tl!("Go to page {p}"), &[("p", &(p + 1).to_string())]));
-    match (&page_label, item.text.trim()) {
-        (Some(page), text) if !text.is_empty() => format!("MCID {} · {page} · {text}", item.mcid),
-        (Some(page), _) => format!("MCID {} · {page}", item.mcid),
-        (_, text) if !text.is_empty() => format!("MCID {} · {text}", item.mcid),
-        _ => format!("MCID {}", item.mcid),
+    let left_out = item.truncated.then(|| tl!("text too long to show").to_string());
+    let text = if left_out.is_some() { "" } else { item.text.trim() };
+    let mut parts = vec![format!("MCID {}", item.mcid)];
+    parts.extend(page_label);
+    parts.extend(left_out);
+    if !text.is_empty() {
+        parts.push(text.to_string());
     }
+    parts.join(" · ")
 }
 
 /// The chosen page and an edit to apply after the panel releases its document borrow.
@@ -285,24 +293,29 @@ pub(crate) fn panel(
     {
         page = Some(p);
     }
+    // Text the listing left out shows as empty: the fields are not offered for editing over it.
+    let can_edit_text = can_edit && !tag.truncated;
     let draft = &mut state.draft;
     FieldGroup::new(tl!("Tag properties")).show(ui, |ui, _| {
         Field::new(tl!("Tag type")).show(ui, |ui, _| {
-            TextField::new(tl!("Tag type"), Bind::bound(&mut draft.kind)).enabled(can_edit).show(ui);
+            TextField::new(tl!("Tag type"), Bind::bound(&mut draft.kind)).enabled(can_edit_text).show(ui);
         });
         Field::new(tl!("Title")).show(ui, |ui, _| {
-            TextField::new(tl!("Title"), Bind::bound(&mut draft.title)).enabled(can_edit).show(ui);
+            TextField::new(tl!("Title"), Bind::bound(&mut draft.title)).enabled(can_edit_text).show(ui);
         });
         Field::new(tl!("Actual text")).show(ui, |ui, _| {
-            TextField::new(tl!("Actual text"), Bind::bound(&mut draft.actual_text)).lines(2).enabled(can_edit).show(ui);
+            TextField::new(tl!("Actual text"), Bind::bound(&mut draft.actual_text)).lines(2).enabled(can_edit_text).show(ui);
         });
         Field::new(tl!("Alternate text")).show(ui, |ui, _| {
-            TextField::new(tl!("Alternate text"), Bind::bound(&mut draft.alt)).lines(2).enabled(can_edit).show(ui);
+            TextField::new(tl!("Alternate text"), Bind::bound(&mut draft.alt)).lines(2).enabled(can_edit_text).show(ui);
         });
         Field::new(tl!("Language")).show(ui, |ui, _| {
-            TextField::new(tl!("Language"), Bind::bound(&mut draft.language)).enabled(can_edit).show(ui);
+            TextField::new(tl!("Language"), Bind::bound(&mut draft.language)).enabled(can_edit_text).show(ui);
         });
     });
+    if tag.truncated {
+        Text::new(tl!("Some of this tag's text is too long to show here, so its properties can't be edited.")).shade(Shade::Muted).show(ui);
+    }
     let edit = state.draft.edit(tag);
     let siblings: Vec<&TagInfo> = tag.parent.map(|parent| tags.iter().filter(|other| other.parent == Some(parent)).collect()).unwrap_or_default();
     let position = siblings.iter().position(|sibling| sibling.object == tag.object);
@@ -438,5 +451,44 @@ trailer << /Root 1 0 R >>
         h.run_steps(2);
         assert_eq!(limit_notices(&h), 1, "the panel says its list is cut short");
         h.get_by_label("Figure · 7");
+    }
+}
+
+#[cfg(test)]
+mod left_out_text_tests {
+    use pdfcraft_engine::a11y::ContentSource;
+
+    use super::*;
+
+    fn tag(truncated: bool) -> TagInfo {
+        TagInfo {
+            object: ObjRef::new(5, 0),
+            parent: None,
+            depth: 0,
+            kind: "Figure".into(),
+            title: None,
+            actual_text: None,
+            alt: None,
+            language: None,
+            summary: None,
+            scope: None,
+            page: None,
+            truncated,
+        }
+    }
+
+    #[test]
+    fn a_tag_with_text_left_out_cannot_be_saved_over() {
+        let mut shown = Draft::from_tag(&tag(false));
+        shown.alt = "new".into();
+        assert!(shown.edit(&tag(false)).is_some());
+        assert!(shown.edit(&tag(true)).is_none(), "the unseen text would be overwritten");
+    }
+
+    #[test]
+    fn a_mark_with_text_left_out_is_not_labelled_like_a_textless_one() {
+        let mark = |text: &str, truncated| TagContentItem { page: Some(0), stream: ContentSource::Page, mcid: 3, text: text.into(), truncated };
+        assert_ne!(content_label(&mark("", true)), content_label(&mark("", false)));
+        assert!(content_label(&mark("", true)).starts_with(&content_label(&mark("", false))));
     }
 }

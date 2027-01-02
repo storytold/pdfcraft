@@ -798,7 +798,11 @@ impl StackDialog for AltTextDialog {
                     let render = || figure_image(bytes, password.as_deref(), shot, ppp);
                     Picture::new(tl!("Figure"), key, render).aspect(ThumbAspect::new(19, 11)).extent(PictureSize::Sample(ThumbSize::Large)).show(ui);
                     let mut alt = AltText::new(text.clone()).decorative(*decorative);
-                    AltTextField::new(tl!("Alternate text"), Bind::bound(&mut alt)).show(ui);
+                    // Text the listing left out for its size shows as empty: it is not offered for editing.
+                    AltTextField::new(tl!("Alternate text"), Bind::bound(&mut alt)).enabled(!figure.truncated).show(ui);
+                    if figure.truncated {
+                        Text::new(tl!("This figure's alternate text is too long to show here.")).shade(Shade::Muted).show(ui);
+                    }
                     if let Some(typed) = alt.text.same() {
                         *text = typed.clone();
                     }
@@ -883,6 +887,10 @@ impl PdfCraftApp {
         let AltTextAnswer { figures, value: d } = answer;
         let mut edits = Vec::new();
         for (k, f) in figures.iter().enumerate() {
+            if f.truncated {
+                // What the dialog could not show it cannot replace: the figure keeps its text.
+                continue;
+            }
             let (Some(text), Some(decorative)) = (d.texts.get(k), d.decorative.get(k)) else { continue };
             if *decorative {
                 edits.push(pdfcraft_engine::Edit::MarkDecorative { figure: f.obj.num });

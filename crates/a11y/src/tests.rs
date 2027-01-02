@@ -693,6 +693,63 @@ fn structure_doc(objects: &[String]) -> Document {
 }
 
 #[test]
+fn many_tags_naming_one_large_string_share_the_listing_text_allowance() {
+    let elements = 100;
+    let kids = (0..elements).map(|i| format!("{} 0 R", 5 + i)).collect::<Vec<_>>().join(" ");
+    let mut objects = vec![format!("<< /S /Document /K [{kids}] >>"), format!("({})", "a".repeat(512 << 10))];
+    objects.extend((0..elements).map(|_| "<< /S /Figure /Alt 4 0 R >>".to_string()));
+    let doc = structure_doc(&objects);
+    let listed = tags(&doc);
+    assert_eq!(listed.len(), elements + 1);
+    let kept: usize = listed.iter().filter_map(|t| t.alt.as_ref()).map(String::len).sum();
+    assert!(kept > 0 && kept <= crate::alt::MAX_LISTED_TEXT, "{kept}");
+    let kept: usize = figures(&doc).iter().filter_map(|f| f.alt.as_ref()).map(String::len).sum();
+    assert!(kept > 0 && kept <= crate::alt::MAX_LISTED_TEXT, "{kept}");
+}
+
+#[test]
+fn a_string_left_out_for_its_size_leaves_the_allowance_for_later_ones() {
+    // Too large to decode within the allowance (three bytes each in the worst case), though its raw
+    // bytes alone fit.
+    let big = format!("({})", "a".repeat((crate::alt::MAX_LISTED_TEXT / 3) + 1));
+    let objects =
+        vec!["<< /S /Document /K [5 0 R 6 0 R] >>".to_string(), big, "<< /S /Figure /Alt 4 0 R >>".to_string(), "<< /S /P /T (Later) >>".to_string()];
+    let listed = tags(&structure_doc(&objects));
+    let (figure, later) = (&listed[1], &listed[2]);
+    assert!(figure.alt.is_none() && figure.truncated, "{figure:?}");
+    assert_eq!((later.title.as_deref(), later.truncated), (Some("Later"), false), "{later:?}");
+}
+
+#[test]
+fn a_tag_the_request_excludes_does_not_spend_the_text_allowance() {
+    // Decoy figures, one string each and each a third of what is left, leave too little for a title.
+    let mut decoys = Vec::new();
+    let mut left = crate::alt::MAX_LISTED_TEXT;
+    while left >= 3 {
+        decoys.push(left / 3);
+        left -= left / 3;
+    }
+    // Objects: 3 the Document, 4 a Div holding the decoys, then each decoy and its string, then the P.
+    let figure_refs = (0..decoys.len()).map(|i| format!("{} 0 R", 5 + 2 * i)).collect::<Vec<_>>().join(" ");
+    let mut objects = vec![format!("<< /S /Document /K [4 0 R {} 0 R] >>", 5 + 2 * decoys.len()), format!("<< /S /Div /K [{figure_refs}] >>")];
+    for (i, n) in decoys.iter().enumerate() {
+        objects.push(format!("<< /S /Figure /Alt {} 0 R >>", 6 + 2 * i));
+        objects.push(format!("({})", "a".repeat(*n)));
+    }
+    objects.push("<< /S /P /T (Title) >>".to_string());
+    let doc = structure_doc(&objects);
+    let starved = tags(&doc);
+    let last = starved.last().unwrap();
+    assert!(last.title.is_none() && last.truncated, "without a filter the decoys use the allowance: {last:?}");
+    let filter = crate::TagFilter { max_depth: Some(1), ..Default::default() };
+    let listed = crate::tags_of(&doc, &filter);
+    let last = listed.items.last().unwrap();
+    assert_eq!((last.title.as_deref(), last.truncated), (Some("Title"), false), "{last:?}");
+    assert!(listed.items.iter().all(|t| t.depth <= 1));
+    assert!(listed.items.len() < starved.len());
+}
+
+#[test]
 fn reachable_tag_properties_round_trip_and_reject_unrelated_objects() {
     let mut doc =
         structure_doc(&["<< /S /Document /K [4 0 R] >>".into(), "<< /S /Figure /T (Old) /Alt (A chart) >>".into(), "<< /S /Figure >>".into()]);
