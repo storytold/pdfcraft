@@ -1743,6 +1743,33 @@ fn plan_ratios_keep_the_selected_millimetres_and_page_length() {
     assert_eq!(h.state().views[0].session.measure.ratio_text, "1:1");
 }
 
+#[test]
+fn the_unit_of_the_page_length_can_be_picked_at_the_panels_usual_width() {
+    use pdfcraft_engine::measure::PageUnit;
+    let (mut h, c) = harness_pages(1);
+    h.set_size(egui::vec2(1400.0, 1200.0));
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(5);
+    // From `ui.inspect`, which gives where a widget is laid out. A node's own bounds are cut to the
+    // panel, so a list that runs past the panel's edge would look as if it ended there.
+    let mut widget = |label: &str, role: &str| {
+        let found = ok(&mut h, &c, "ui.inspect", json!({"query": label, "role": role}));
+        let widgets = found["widgets"].as_array().unwrap();
+        widgets.iter().find(|w| w["label"] == label).unwrap_or_else(|| panic!("no {role} {label:?}: {found}")).clone()
+    };
+    // The Unit field ends where the panel's column does.
+    let (column, length, unit) = (widget("Unit", "TextInput"), widget("Page length", "SpinButton"), widget("Page length", "ComboBox"));
+    let side = |w: &Value, at: usize| w["rect"][at].as_f64().unwrap();
+    assert!(side(&unit, 2) <= side(&column, 2) + 0.5, "the unit is inside the panel: {}, column {}", unit["rect"], column["rect"]);
+    assert!(side(&length, 2) <= side(&unit, 0), "the number stands before its unit: {}, {}", length["rect"], unit["rect"]);
+    assert!(side(&unit, 2) - side(&unit, 0) > side(&unit, 3) - side(&unit, 1), "there is room to read the unit: {}", unit["rect"]);
+    // A click in its middle opens it.
+    click_center(&mut h, &c, &unit);
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, "cm").click_accesskit();
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.measure.page_unit, Some(PageUnit::Cm));
+}
+
 /// The dock's state, as `ui.panel` reports it when it is asked to change nothing.
 fn dock(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) -> Value {
     ok(h, c, "ui.panel", json!({"panel": "side"}))["side_panels"].clone()
