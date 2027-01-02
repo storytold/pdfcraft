@@ -268,3 +268,36 @@ fn a_saved_tooltip_keeps_the_property_limits() {
     // Within the text limit by itself, past it with the tags beside it.
     assert_eq!(restored(0, &"x".repeat(MAX_OBJECT_PROP_BYTES)), (None, None));
 }
+
+#[test]
+fn saved_text_wrapping_and_scrolling_reach_scripts_and_generated_fields_together() {
+    // Original one-field form with a partial saved textEdit. The unmentioned policy comes from the template.
+    let xml = |restore: &str, saved: &str| {
+        let design = template(r#"<field name="note" w="2in" h="1in"><ui><textEdit multiLine="0" vScrollPolicy="off"/></ui></field>"#)
+            .replace(r#"layout="tb""#, &format!(r#"layout="tb" restoreState="{restore}""#));
+        format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">{design}<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form"><field name="note"><ui><textEdit {saved}/></ui></field></subform></form></xdp:xdp>"#
+        )
+    };
+    let flags = |packet: &str| {
+        let mut doc = pdfcraft_cos::Document::open(Arc::new(crate::fixtures::shell(packet))).unwrap();
+        crate::render_into(&mut doc).unwrap();
+        let catalog = doc.get(doc.root().unwrap());
+        let form = doc.resolve(catalog.as_dict().unwrap().get(b"AcroForm").unwrap());
+        let fields = doc.resolve(form.as_dict().unwrap().get(b"Fields").unwrap());
+        let widget = doc.resolve(&fields.as_array().unwrap()[0]);
+        let bits = widget.as_dict().unwrap().int(b"Ff").unwrap_or(0);
+        (bits & (1 << 12) != 0, bits & (1 << 23) != 0)
+    };
+    let restored = xml("auto", r#"multiLine="1""#);
+    assert_eq!(flags(&restored), (true, true));
+    let (field, _) = first_field(&restored);
+    let ui = field.common.props.elements.iter().find(|p| p.tag == "ui").unwrap();
+    let edit = ui.children.iter().find(|p| p.tag == "textEdit").unwrap();
+    let attr = |name| edit.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+    assert_eq!(attr("multiLine"), Some("1"));
+    assert_eq!(attr("vScrollPolicy"), Some("off"));
+    assert_eq!(flags(&xml("auto", r#"multiLine="true" vScrollPolicy="auto""#)), (true, false));
+    assert_eq!(flags(&xml("auto", r#"multiLine="0" hScrollPolicy="off""#)), (false, true));
+    assert_eq!(flags(&xml("manual", r#"multiLine="1""#)), (false, false));
+}
