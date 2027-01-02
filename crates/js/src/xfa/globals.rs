@@ -149,6 +149,25 @@ fn console_println(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
     Ok(JsValue::undefined())
 }
 
+/// Keep the diagnostic on one console line. Coercion can run more script, so
+/// finish reading arguments before borrowing the host, stopping at the line limit.
+fn console_error(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let mut line = String::from("Error:");
+    let mut remaining = super::model::MAX_LINE.saturating_sub(line.len());
+    for value in args {
+        line.push(' ');
+        if remaining == 0 {
+            break;
+        }
+        let part = crate::host::text_line(value, ctx)?;
+        line.push_str(&part);
+        let Some(left) = remaining.checked_sub(1 + part.chars().count()) else { break };
+        remaining = left;
+    }
+    host(ctx)?.borrow_mut().print(clip(line));
+    Ok(JsValue::undefined())
+}
+
 /// `xfa.host.response(…)` and `app.response(…)`: always return `null`, as for a canceled dialog.
 fn response(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::null())
@@ -338,6 +357,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     ctx.register_global_property(js_string!("app"), app, rw)?;
     let console = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(console_println), js_string!("println"), 1)
+        .function(NativeFunction::from_fn_ptr(console_error), js_string!("error"), 1)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("show"), 0)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("hide"), 0)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("clear"), 0)

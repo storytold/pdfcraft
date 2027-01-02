@@ -1427,6 +1427,22 @@ mod xfa_model {
     }
 
     #[test]
+    fn xfa_console_errors_are_bounded_and_do_not_abort_the_handler() {
+        let o = go(
+            r#"console.println("start");
+               console.error("Missing item", 42);
+               console.error("🦉".repeat(9000), "past the limit");
+               this.rawValue = "fallback";"#,
+            "form1[0].page1[0].total[0]",
+            "calculate",
+        );
+        assert_eq!(o.error, None);
+        assert_eq!(&o.console[..2], ["start", "Error: Missing item 42"]);
+        assert!(o.console[2].ends_with("🦉…") && o.console[2].chars().count() <= MAX_LINE + 1);
+        assert!(matches!(o.effects.as_slice(), [XfaEffect::SetValue { value, .. }] if value == "fallback"));
+    }
+
+    #[test]
     fn validate_scripts_give_a_verdict_and_errors_are_reported() {
         let o = go("this.rawValue === null || this.rawValue <= 3", "form1[0].page1[0].qty[0]", "validate");
         assert_eq!(o.result_bool, Some(false));
