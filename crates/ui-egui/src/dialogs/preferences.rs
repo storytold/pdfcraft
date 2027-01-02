@@ -284,7 +284,8 @@ struct PrefsDraft {
     custom_reading_colors: bool,
     /// The custom colours, kept while a preset or Off is chosen so Custom brings them back.
     custom_reading_params: Option<pdfcraft_render::ReadingParams>,
-    default_mode: Mode,
+    // Only an explicit workspace pick replaces the live Read choice.
+    default_mode: Option<Mode>,
     view_defaults: ViewDefaults,
     full_screen_fill: bool,
     full_screen_escape_exits: bool,
@@ -327,7 +328,7 @@ impl PrefsDraft {
             reading_colors: app.reading_colors,
             custom_reading_colors: app.reading_colors.mode_name() == "custom",
             custom_reading_params: if app.reading_colors.mode_name() == "custom" { app.reading_colors.params } else { app.custom_reading_colors },
-            default_mode: app.default_mode,
+            default_mode: None,
             view_defaults: app.view_defaults,
             full_screen_fill: app.full_screen_fill,
             full_screen_escape_exits: app.full_screen_escape_exits,
@@ -375,7 +376,7 @@ impl PrefsDraft {
             reading_colors: Default::default(),
             custom_reading_colors: false,
             custom_reading_params: None,
-            default_mode: Mode::AllTools,
+            default_mode: Some(Mode::AllTools),
             view_defaults: ViewDefaults::default(),
             full_screen_fill: true,
             full_screen_escape_exits: true,
@@ -786,7 +787,7 @@ impl PreferencesModel for Prefs<'_> {
                     p.line_art = v;
                 }
             }
-            ("view.mode", PrefValue::Choice(id)) => d.default_mode = lookup(&mode_table(), &id).unwrap_or(d.default_mode),
+            ("view.mode", PrefValue::Choice(id)) => d.default_mode = lookup(&mode_table(), &id).or(d.default_mode),
             ("view.layout", PrefValue::Choice(id)) => d.view_defaults.display = lookup(&layout_table(), &id).unwrap_or(d.view_defaults.display),
             ("view.continuous", PrefValue::Bool(v)) => d.view_defaults.continuous = v,
             ("view.gaps", PrefValue::Bool(v)) => d.view_defaults.page_gaps = v,
@@ -1011,7 +1012,10 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.show_page_edge_shadows = d.show_page_edge_shadows;
         self.app.set_reading_colors(d.reading_colors);
         self.app.custom_reading_colors = if d.custom_reading_colors { d.reading_colors.params } else { d.custom_reading_params };
-        self.app.default_mode = d.default_mode;
+        if let Some(mode) = self.draft.default_mode.take() {
+            self.app.default_mode = mode;
+            self.app.read_mode_override = None;
+        }
         self.app.view_defaults = d.view_defaults;
         self.app.full_screen_fill = d.full_screen_fill;
         self.app.full_screen_escape_exits = d.full_screen_escape_exits;
@@ -1191,7 +1195,7 @@ impl Prefs<'_> {
         let d = &*self.draft;
         let v = &d.view_defaults;
         let rows = vec![
-            choice_row("view.mode", tl!("Default workspace mode"), d.default_mode, &mode_table())
+            choice_row("view.mode", tl!("Default workspace mode"), d.default_mode.unwrap_or_else(|| self.app.preferred_workspace()), &mode_table())
                 .help(tl!("Used when opening PDFs. An explicit launch or control mode takes precedence for the session.")),
             RowSpec::new("view.form_reminder", tl!("Show form field reminder"), RowKind::Bool(d.show_form_field_reminder)),
             choice_row("view.layout", tl!("Default page display"), v.display, &layout_table()),
@@ -1325,5 +1329,31 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
                 shown.zoom = defaults.zoom;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_workspace_pick_replaces_a_live_read_choice() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let mut app = PdfCraftApp::for_unit_tests();
+        let mut session = PreferencesSession::new(&app);
+        app.set_option(&ctx, "default-mode", "read").unwrap();
+        app.read_mode_override = Some(false);
+        let mut prefs = Prefs::new(&mut app, &mut session.draft, &mut session.selection, &mut session.host, &session.answers, &ctx);
+        prefs.set("view.gaps", PrefValue::Bool(false));
+        prefs.apply().unwrap();
+        assert_eq!(prefs.app.default_mode, Mode::Read);
+        assert_eq!(prefs.app.preferred_workspace(), Mode::AllTools);
+        prefs.set("view.mode", PrefValue::Choice("read".into()));
+        assert!(prefs.differs());
+        prefs.apply().unwrap();
+        assert_eq!(prefs.app.preferred_workspace(), Mode::Read);
+        assert_eq!(prefs.app.read_mode_override, None);
+        ctx.end_pass().textures_delta.clear();
     }
 }

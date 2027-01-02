@@ -1117,8 +1117,8 @@ milestone = "M3"
 status = "shipped"
 commands = ["view.read_mode"]
 tools = []
-evidence = ["crates/ui-egui/tests/it/commands.rs::every_registered_command_is_implemented","crates/ui-egui/tests/it/view.rs::switching_modes_keeps_the_current_page_at_fixed_zoom"]
-notes = "View ▸ Read mode (and the Read mode workspace) hides the panes and tool chrome. The mode bar has no Read tab, as in Acrobat, where reading is the viewer with no tool in use: its tabs are All tools, Edit, Convert and E-Sign. Switching between Read and the docking workspace preserves the document’s current scroll position at fixed zoom; each tab keeps its own position"
+evidence = ["crates/ui-egui/tests/it/commands.rs::every_registered_command_is_implemented","crates/ui-egui/tests/it/view.rs::switching_modes_keeps_the_current_page_at_fixed_zoom", "crates/ui-egui/src/app/commands.rs::read_mode_choice_survives_document_reopen_and_settings", "crates/ui-egui/src/app/commands.rs::leaving_read_mode_is_remembered_even_when_read_is_the_default"]
+notes = "View ▸ Read mode (and the Read mode workspace) hides the panes and tool chrome. The mode bar has no Read tab, as in Acrobat, where reading is the viewer with no tool in use: its tabs are All tools, Edit, Convert and E-Sign. Switching between Read and the docking workspace preserves the document’s current scroll position at fixed zoom; each tab keeps its own position. An explicit Read-mode choice survives new opens and settings reload, independently of the default workspace (#8256)."
 
 [[feature]]
 id = "view.full-screen"
