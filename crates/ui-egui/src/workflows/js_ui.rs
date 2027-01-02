@@ -125,18 +125,28 @@ impl PdfCraftApp {
     /// the console, print and page requests are carried out, links wait for the user's permission
     /// (form submissions are reported, never sent).
     pub fn handle_js(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
-        self.handle_js_as(ctx, id, out, true);
+        self.handle_js_as(ctx, id, out, true, None);
+    }
+
+    /// [`Self::handle_js`] for a click script started in the view with key `origin` ([`crate::DocView::view_key`]):
+    /// its page, zoom, focus, highlight and print requests go to that view, not to the tab in use now.
+    pub(crate) fn handle_js_from(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, origin: u64) {
+        self.handle_js_as(ctx, id, out, true, Some(origin));
     }
 
     /// [`Self::handle_js`], for output the user did not just cause: an interval timer's frame or a page's open
     /// action runs on its own, so a failure there stays a console line instead of a notice every period.
     fn handle_js_unprompted(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
-        self.handle_js_as(ctx, id, out, false);
+        self.handle_js_as(ctx, id, out, false, None);
     }
 
-    /// `handle_js`, saying that a script failed only when `by_user`: the output is from what the user did.
-    fn handle_js_as(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, by_user: bool) {
-        let view = self.views.iter().position(|v| v.id == id);
+    /// `handle_js`, saying that a script failed only when `by_user`: the output is from what the user did. `origin` is
+    /// the key of the view the script was started in, when it has one still showing document `id`.
+    fn handle_js_as(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, by_user: bool, origin: Option<u64>) {
+        let view = self.asking_tab(id);
+        // Where the script's own requests (page, zoom, focus, highlight, print) land: the view it started in, else the
+        // tab in use.
+        let target = self.script_tab(id, origin);
         let mut turned_off = false;
         // A script that ran away turned the form's scripts off: calculations and buttons stop
         // working, and the error is only in the console. Say so once, and bring the notice bar
@@ -174,15 +184,16 @@ impl PdfCraftApp {
         for r in out.requests {
             match r {
                 Request::Print => {
-                    if let Some(i) = view {
-                        // The print dialog reads the active document throughout its lifetime.
+                    if let Some(i) = target {
+                        // The print dialog reads the active document throughout its lifetime, and the page and the
+                        // selected pages of its tab: the one whose page the script turned.
                         // Keep the source selected; restoring the comparison tab would retarget it.
                         self.active = Some(i);
                         self.open_print();
                     }
                 }
                 Request::GoToPage(p) => {
-                    if let Some(i) = view {
+                    if let Some(i) = target {
                         self.views[i].go_to_page(p);
                     }
                 }
@@ -210,14 +221,14 @@ impl PdfCraftApp {
                     self.set_right((self.right() != Some(panel)).then_some(panel));
                 }
                 Request::Zoom(z) => {
-                    if let Some(i) = view {
+                    if let Some(i) = target {
                         self.views[i].view.zoom = z / 100.0;
                         self.views[i].view.fit = craft::pages::Fit::None;
                     }
                 }
-                Request::Highlight(on) => self.script_highlight(id, on),
-                Request::Focus(name) => self.focus_script_field(id, view, &name, None),
-                Request::FocusField { name, object_id } => self.focus_script_field(id, view, &name, Some(object_id)),
+                Request::Highlight(on) => self.script_highlight_in(target, on),
+                Request::Focus(name) => self.focus_script_field(id, target, &name, None),
+                Request::FocusField { name, object_id } => self.focus_script_field(id, target, &name, Some(object_id)),
                 // The engine applies these with the script's other changes (resets, templates).
                 Request::Beep | Request::Reset(_) | Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } => {}
             }
@@ -301,7 +312,13 @@ impl PdfCraftApp {
     /// A form's script turned field highlighting on or off (`app.runtimeHighlight`): as the
     /// Highlight fields button does, for document `id` and the next ones.
     pub(crate) fn script_highlight(&mut self, id: DocId, on: bool) {
-        if let Some(v) = self.views.iter_mut().find(|v| v.id == id) {
+        let tab = self.asking_tab(id);
+        self.script_highlight_in(tab, on);
+    }
+
+    /// [`Self::script_highlight`], with the tab `tab` (when there is one) showing it.
+    fn script_highlight_in(&mut self, tab: Option<usize>, on: bool) {
+        if let Some(v) = tab.and_then(|i| self.views.get_mut(i)) {
             v.session.highlight_fields = on;
         }
         self.highlight_fields = on;
@@ -475,11 +492,8 @@ impl PdfCraftApp {
     pub(crate) fn run_document_actions(&mut self, ctx: &egui::Context, id: DocId, event: pdfcraft_engine::js::DocumentScriptEvent) {
         let before = self.session.get(id).map(|d| d.edit_generation());
         let out = self.session.run_document_actions(id, event);
-        if self.session.get(id).map(|d| d.edit_generation()) != before
-            && let Some(i) = self.views.iter().position(|v| v.id == id)
-            && let Some(info) = self.session.get(id).map(|d| d.info.clone())
-        {
-            self.views[i].document_changed(ctx, &info);
+        if self.session.get(id).map(|d| d.edit_generation()) != before {
+            self.refresh_tab_in_use(ctx, id);
         }
         if !out.is_empty() {
             self.handle_js(ctx, id, out);
@@ -499,17 +513,28 @@ impl PdfCraftApp {
 
     /// Run a push button's JavaScript (its Mouse Up action).
     pub fn run_button_script(&mut self, ctx: &egui::Context, id: DocId, field: &str, script: &str) {
-        self.run_button_script_target(ctx, id, field, None, script);
+        self.run_button_script_target(ctx, id, field, None, script, None);
     }
-    /// Run the action of the exact clicked button, preserving legacy name-only entry points.
-    pub fn run_button_script_target(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: Option<u64>, script: &str) {
+    /// Run the action of the exact clicked button, preserving legacy name-only entry points. `origin` is the key of the
+    /// view it was clicked in ([`crate::DocView::view_key`]), else the tab in use; the web build does not read it.
+    pub fn run_button_script_target(
+        &mut self,
+        ctx: &egui::Context,
+        id: DocId,
+        field: &str,
+        identity: Option<u64>,
+        script: &str,
+        origin: Option<u64>,
+    ) {
         // A script reads the fields: include what's still being typed in one (#166).
         if !self.commit_form_typing(ctx) {
             return;
         }
         // On a worker, so its questions can be asked: an XFA button's click too (#4291).
         #[cfg(not(target_arch = "wasm32"))]
-        self.start_ui_script(id, script, Some(field), identity);
+        self.start_ui_script(id, script, Some(field), identity, origin);
+        #[cfg(target_arch = "wasm32")]
+        let _ = origin;
         // The web build has no worker: the script runs here, and nobody can be asked.
         #[cfg(target_arch = "wasm32")]
         match self.session.run_javascript_target(id, script, Some(field), identity) {
@@ -557,15 +582,18 @@ impl PdfCraftApp {
     }
 
     /// Run the JavaScript action of link `index` on page `page` (0-based; its place in the page's
-    /// annotations), clicked in document `id` (#2081). A failed script changes nothing.
-    pub fn run_link_script(&mut self, ctx: &egui::Context, id: DocId, page: usize, index: usize) {
+    /// annotations), clicked in document `id` (#2081). A failed script changes nothing. `origin` is the key of the view
+    /// it was clicked in ([`crate::DocView::view_key`]), else the tab in use; the web build does not read it.
+    pub fn run_link_script(&mut self, ctx: &egui::Context, id: DocId, page: usize, index: usize, origin: Option<u64>) {
         if !self.commit_form_typing(ctx) {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.start_link_script(id, page, index);
+            self.start_link_script(id, page, index, origin);
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = origin;
         // Script getters read the clicked view's zoom, page and field highlight, as on the
         // desktop, where starting the script sets them.
         #[cfg(target_arch = "wasm32")]

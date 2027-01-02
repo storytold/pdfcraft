@@ -341,7 +341,7 @@ impl PdfCraftApp {
         match self.session.run_sign_event(doc, field, pdfcraft_engine::js::SignEvent::Before) {
             Ok(true) => {
                 self.presign = self.session.get(doc).map(|d| (doc, d.undo_depth()));
-                self.refresh_view_of(ctx, doc);
+                self.refresh_tab_in_use(ctx, doc);
                 let out = self.session.take_js_output(doc);
                 self.handle_js(ctx, doc, out);
             }
@@ -363,16 +363,7 @@ impl PdfCraftApp {
         }
         self.presign = None;
         if self.session.get(doc).is_some_and(|d| d.undo_depth() == depth) && self.session.undo(doc).is_ok() {
-            self.refresh_view_of(ctx, doc);
-        }
-    }
-
-    /// Show document `doc`'s changed form in its view.
-    fn refresh_view_of(&mut self, ctx: &egui::Context, doc: pdfcraft_engine::DocId) {
-        if let Some(i) = self.views.iter().position(|v| v.id == doc)
-            && let Some(info) = self.session.get(doc).map(|d| d.info.clone())
-        {
-            self.views[i].document_changed(ctx, &info);
+            self.refresh_tab_in_use(ctx, doc);
         }
     }
 

@@ -40,6 +40,9 @@ pub(crate) struct Pending {
     started: Instant,
     zoom: f64,
     page: usize,
+    /// The view the script was started in ([`crate::DocView::view_key`]): `zoom` and `page` are its own. Once that view
+    /// is closed, the one that stands in for it.
+    view: u64,
     /// The actions a link chains after this script, held until it has ended.
     chain: Option<crate::canvas::HeldChain>,
 }
@@ -305,21 +308,23 @@ fn reply_to_prompt(ctx: &egui::Context, pending: &mut Pending, answer: Option<St
 }
 
 impl PdfCraftApp {
-    /// Start one explicit button interaction with captured document/view state and leave egui responsive.
-    pub(crate) fn start_ui_script(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>) {
-        self.start_script_with(id, |s| s.start_javascript_target(id, script, field, identity));
+    /// Start one explicit button interaction with captured document/view state and leave egui responsive. `origin` is the
+    /// key of the view the button was clicked in, else the tab in use.
+    pub(crate) fn start_ui_script(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>, origin: Option<u64>) {
+        self.start_script_with(id, origin, |s| s.start_javascript_target(id, script, field, identity));
     }
     /// Start link `index` on page `page`'s JavaScript action (0-based) as a button's runs: its
-    /// menus and questions are asked without blocking the window (#2081).
-    pub(crate) fn start_link_script(&mut self, id: DocId, page: usize, index: usize) {
-        self.start_script_with(id, |s| s.start_link_javascript(id, page, index));
+    /// menus and questions are asked without blocking the window (#2081). `origin` is the key of the
+    /// view the link was followed in, else the tab in use.
+    pub(crate) fn start_link_script(&mut self, id: DocId, page: usize, index: usize, origin: Option<u64>) {
+        self.start_script_with(id, origin, |s| s.start_link_javascript(id, page, index));
     }
     /// The page and zoom of document `id`'s view as the running script's own click left them: a
     /// link's click is not the reader moving away while the script runs, which would discard what
     /// it did.
     pub(crate) fn script_follows_view(&mut self, id: DocId) {
         let Some(pending) = self.script_pending.as_mut().filter(|p| p.run.id == id) else { return };
-        if let Some(view) = self.views.iter().find(|v| v.id == id) {
+        if let Some(view) = self.views.iter().find(|v| v.view_key() == pending.view) {
             pending.zoom = view.zoom();
             pending.page = view.current();
         }
@@ -340,18 +345,20 @@ impl PdfCraftApp {
     fn start_script_with(
         &mut self,
         id: DocId,
+        origin: Option<u64>,
         start: impl FnOnce(&mut pdfcraft_engine::Session) -> Result<PendingScript, pdfcraft_engine::EditError>,
     ) {
         if self.script_pending.is_some() {
             self.notify("Another form script is active; this click was not run");
             return;
         }
-        let Some(view) = self.views.iter().find(|v| v.id == id) else { return };
-        let (zoom, page, highlight) = (view.zoom(), view.current(), view.session.highlight_fields);
+        let Some(view) = self.script_tab(id, origin).and_then(|i| self.views.get(i)) else { return };
+        let (zoom, page, highlight, view) = (view.zoom(), view.current(), view.session.highlight_fields, view.view_key());
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, chain: None });
+                self.script_pending =
+                    Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, view, chain: None });
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -398,6 +405,17 @@ impl PdfCraftApp {
         let Some(mut pending) = self.script_pending.take() else { return };
         // An XFA click reads no view state, so scrolling or zooming while it runs leaves it be.
         let xfa = pending.run.is_xfa();
+        let (id, zoom, page) = (pending.run.id, pending.zoom, pending.page);
+        let unmoved = |v: &crate::DocView| xfa || (v.zoom() == zoom && v.current() == page);
+        // When the tab it was started in is gone, another one at the same place stands in for it from now on, the tab in
+        // use first: the check below and the script's requests go by that one tab.
+        if self.tab_with_key(pending.view).is_none() {
+            let fits = |i: &usize| self.views.get(*i).is_some_and(|v| v.id == id && unmoved(v));
+            let stand_in = self.asking_tab(id).filter(fits).or_else(|| (0..self.views.len()).find(fits));
+            if let Some(view) = stand_in.and_then(|i| self.views.get(i)) {
+                pending.view = view.view_key();
+            }
+        }
         let current = (self.active_ids().is_some_and(|(_, id)| id == pending.run.id)
             || self.compare.as_ref().is_some_and(|c| {
                 c.side_by_side
@@ -405,7 +423,7 @@ impl PdfCraftApp {
                     && self.active_ids().is_some_and(|(_, active)| active == c.old || active == c.new)
             }))
             && self.session.script_pending_current(&pending.run)
-            && (xfa || self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.zoom() == pending.zoom && v.current() == pending.page));
+            && self.tab_with_key(pending.view).and_then(|i| self.views.get(i)).is_some_and(unmoved);
         if !current {
             self.close_script_prompt(ctx, &pending);
             self.session.discard_javascript(&pending.run);
@@ -451,19 +469,16 @@ impl PdfCraftApp {
                     None => drop(reply),
                 },
                 Ok(InteractiveEvent::Complete(out)) => {
-                    let id = pending.run.id;
+                    let (id, origin) = (pending.run.id, pending.view);
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
-                            if let Some(i) = self.views.iter().position(|v| v.id == id)
-                                && let Some(info) = self.session.get(id).map(|d| d.info.clone())
-                            {
-                                self.views[i].document_changed(ctx, &info);
-                            }
+                            self.refresh_tab_in_use(ctx, id);
+                            self.redraw_for_layers(id, &out.layers);
                             let mut out = click_output(out);
                             // What the click's changes set off (calculations, validations) is part of the same
                             // click, after it: one failure notice for both.
                             self.append_set_off_output(id, &mut out);
-                            self.handle_js(ctx, id, out);
+                            self.handle_js_from(ctx, id, out, origin);
                         }
                         Err(e) => self.notify(e.to_string()),
                     }
@@ -529,7 +544,7 @@ mod review_tests {
         let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
         app.open_bytes(ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
         let id = app.active_ids().unwrap().1;
-        app.start_ui_script(id, "app.response({cQuestion:'Wait'});", None, None);
+        app.start_ui_script(id, "app.response({cQuestion:'Wait'});", None, None, None);
         let ctx = egui::Context::default();
         for _ in 0..300 {
             app.poll_script_dialog(&ctx);
@@ -590,8 +605,8 @@ mod review13_ui_tests {
         let ctx = egui::Context::default();
         for (timeout, prompt) in [(true, false), (true, true), (false, false)] {
             let (mut app, id) = app(&ctx);
-            app.start_ui_script(id, "app.response({cQuestion:'Wait'});", None, None);
-            app.start_ui_script(id, "var shouldNotRun=1;", None, None);
+            app.start_ui_script(id, "app.response({cQuestion:'Wait'});", None, None, None);
+            app.start_ui_script(id, "var shouldNotRun=1;", None, None, None);
             assert!(app.posted_notices.contains(&PostedNotice::new("Another form script is active; this click was not run")));
             app.posted_notices.clear();
             if prompt {
@@ -637,7 +652,7 @@ mod review13_ui_tests {
             let source_before = app.session.get(old).unwrap().saved_bytes();
             // Make Save As write a different /ModDate even when the test finishes within one second.
             app.session = std::mem::take(&mut app.session).with_clock(|| CREATED_AT + 1);
-            app.start_ui_script(old, &format!("var comparisonKept=42;{request}"), None, None);
+            app.start_ui_script(old, &format!("var comparisonKept=42;{request}"), None, None, None);
             let ctx = egui::Context::default();
             // Wait for the real worker, then deliver its event to a single UI pass. The test
             // covers completion routing; worker scheduling must not trigger the UI's timeout.
@@ -716,6 +731,11 @@ mod link_script_tests {
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
             format!("<< /Type /Annot /Subtype /Link /Rect [20 20 180 60] /Border [0 0 0] /A << /S /JavaScript /JS ({script}) >> >>"),
         ];
+        pdf_of(&objs)
+    }
+
+    /// A PDF of the objects `objs`, numbered from 1; the first is its catalog.
+    fn pdf_of(objs: &[String]) -> Vec<u8> {
         let mut pdf = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (i, o) in objs.iter().enumerate() {
@@ -744,7 +764,7 @@ mod link_script_tests {
         let mut app = PdfCraftApp::for_unit_tests();
         app.open_bytes(ctx, "link.pdf", None, linked(&script)).unwrap();
         let id = app.active_ids().unwrap().1;
-        app.run_link_script(ctx, id, 0, 0);
+        app.run_link_script(ctx, id, 0, 0, None);
         // The worker's question is read from its reply channel, before any pass hosts it.
         let deadline = Instant::now() + Duration::from_secs(5);
         let (prompt, reply) = loop {
@@ -773,6 +793,201 @@ mod link_script_tests {
         assert!(app.pending_remote_link.as_ref().is_some_and(|p| p.path.ends_with("other.pdf")), "openDoc waits for consent");
     }
 
+    /// In split view a script started in the second pane reads that pane's page, and what it changes shows there too.
+    #[test]
+    fn a_script_in_the_second_pane_works_on_that_pane() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.session.apply(id, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+        app.split_with_text_read(ctx);
+        app.views[1].view.current = 1;
+        app.start_ui_script(id, "getField('log').value = 'page ' + this.pageNum;", None, None, None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let log = app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone();
+        assert_eq!(log, ["page 1"], "the script read the second pane's page");
+        assert!(app.both_panes_refreshed(ctx));
+
+        app.handle_js(ctx, id, JsOutput { requests: vec![pdfcraft_engine::js::Request::GoToPage(0)], ..Default::default() });
+        assert_eq!(app.views[1].current(), 0, "and moves it");
+    }
+
+    /// The tab in use and its twin are both refreshed at once, so a later change of the active tab (a script opening
+    /// another document) leaves no stale pane behind.
+    #[test]
+    fn refreshing_the_tab_in_use_refreshes_its_twin_too() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.split_with_text_read(ctx);
+        app.session.apply(id, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+        app.refresh_tab_in_use(ctx, id);
+        assert!(app.views.iter().all(|v| v.session.texts.is_empty()), "both panes refreshed before the next frame");
+    }
+
+    /// A script's page request goes to the pane it was started in, even when the reader has since activated the other
+    /// pane of the same document.
+    #[test]
+    fn a_script_request_goes_to_the_pane_it_started_in() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.session.apply(id, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+        app.split_with_text_read(ctx);
+        app.views[0].view.current = 1;
+        app.views[1].view.current = 1;
+        let origin = app.views[0].view_key();
+        app.active = Some(1);
+        app.handle_js_from(ctx, id, JsOutput { requests: vec![pdfcraft_engine::js::Request::GoToPage(0)], ..Default::default() }, origin);
+        assert_eq!((app.views[0].current(), app.views[1].current()), (0, 1), "only the starting pane turned");
+    }
+
+    /// A Fill & Sign box with text typed in it, not applied yet.
+    fn typed_text() -> crate::fill_sign::TypeBox {
+        crate::fill_sign::TypeBox {
+            page: 0,
+            at: [30.0, 100.0],
+            text: "Typed text".into(),
+            size: 10.0,
+            color: [0.0; 3],
+            border: crate::fill_sign::TextBorder::NONE,
+            focus: false,
+        }
+    }
+
+    /// A script that only turns a layer off is no edit of the document: both panes draw their pages again all the same,
+    /// and text typed in the other pane stays.
+    #[test]
+    fn a_layer_a_script_turns_off_is_redrawn_in_both_panes() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let layered = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R] /D << /Order [4 0 R] >> >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            "<< /Type /OCG /Name (Red) >>".into(),
+        ]);
+        app.open_bytes(ctx, "layers.pdf", None, layered).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.split_with_text_read(ctx);
+        app.views[0].session.fill_text = Some(typed_text());
+        app.start_ui_script(id, "this.getOCGs()[0].state = false;", None, None, None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.session.get(id).unwrap().info.layers[0].visible, "the script turned the layer off");
+        assert!(app.both_panes_refreshed(ctx));
+        assert!(app.views[0].session.fill_text.is_some(), "the text typed in the other pane stays");
+    }
+
+    /// A script that turns the page of its pane and prints offers that page as the current one, even when the reader
+    /// has since activated the other pane of the same document.
+    #[test]
+    fn a_script_prints_from_the_pane_it_started_in() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.printer_source = Some(std::sync::Arc::new(Vec::new));
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        // As the user adds a page, so that the first pane knows it has two.
+        assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }));
+        app.split_with_text_read(ctx);
+        // Adding the page went to it: both panes start from the first one.
+        app.views.iter_mut().for_each(|v| v.go_to_page(0));
+        assert_eq!((app.views[0].current(), app.views[1].current()), (0, 0));
+        app.active = Some(0);
+        app.start_ui_script(id, "this.pageNum = 1; this.print();", None, None, None);
+        app.active = Some(1);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.dialogs.is_open::<craft::print::ui::HostedPrint>());
+        assert_eq!(app.print_draft.current_page, 1, "the page the script went to");
+        assert_eq!((app.active, app.views[1].current()), (Some(0), 0), "in the pane it started in, not the other one");
+    }
+
+    /// A script that only reads the document leaves the other pane alone: text typed there and not applied yet stays.
+    #[test]
+    fn a_script_that_changes_nothing_keeps_the_text_typed_in_the_other_pane() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.split_with_text_read(ctx);
+        app.views[0].session.fill_text = Some(typed_text());
+        app.start_ui_script(id, "var read = getField('log').value;", None, None, None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.script_pending.is_none(), "the script ended");
+        app.settle_panes(ctx);
+        assert_eq!(app.views[0].session.fill_text.as_ref().map(|t| t.text.as_str()), Some("Typed text"));
+    }
+
+    /// Ending split view closes the pane a script was started in: the other pane, on the same page at the same zoom,
+    /// takes the result, and the document's script variables are kept.
+    #[test]
+    fn a_script_whose_pane_closes_ends_in_the_other_pane() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.session.apply(id, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+        app.split_with_text_read(ctx);
+        app.start_ui_script(id, "var kept = 42; this.pageNum = 1;", None, None, None);
+        app.unsplit();
+        assert_eq!(app.views.len(), 1, "the second pane closed");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.views[0].current(), 1, "the pane left turns the page");
+        assert_eq!(app.session.run_javascript(id, "kept", None).unwrap().result.as_deref(), Some("42"));
+    }
+
+    /// The tab a script was started in closes and two others of the document are left: the script prints from the one at
+    /// the same place, not from the tab in use, which shows another page.
+    #[test]
+    fn a_script_whose_tab_closes_prints_from_the_tab_at_the_same_place() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.printer_source = Some(std::sync::Arc::new(Vec::new));
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }));
+        app.duplicate_tab(0);
+        app.duplicate_tab(1);
+        app.settle_panes(ctx);
+        app.views.iter_mut().for_each(|v| v.go_to_page(0));
+        assert_eq!((app.views.len(), app.active), (3, Some(2)));
+        app.start_ui_script(id, "this.print();", None, None, None);
+        app.request_close_tab(ctx, 2);
+        app.active = Some(1);
+        app.views[1].go_to_page(1);
+        assert_eq!((app.views.len(), app.views[0].current(), app.views[1].current()), (2, 0, 1));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.dialogs.is_open::<craft::print::ui::HostedPrint>());
+        assert_eq!((app.active, app.print_draft.current_page), (Some(0), 0));
+    }
+
     /// The view as the link's click left it (here, another page) is the one its script is checked
     /// against: the click's own doing, so the script's result is kept, not discarded as the reader
     /// having moved on. The actions the link chains wait until the script has ended.
@@ -782,7 +997,7 @@ mod link_script_tests {
         let mut app = PdfCraftApp::for_unit_tests();
         app.open_bytes(ctx, "link.pdf", None, linked("getField\\('log'\\).value = 'ran';")).unwrap();
         let id = app.active_ids().unwrap().1;
-        app.run_link_script(ctx, id, 0, 0);
+        app.run_link_script(ctx, id, 0, 0, None);
         assert!(app.script_pending.is_some(), "the script started");
         app.views.iter_mut().find(|v| v.id == id).unwrap().view.current = 1;
         app.script_follows_view(id);

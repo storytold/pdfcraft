@@ -1432,11 +1432,7 @@ impl crate::PdfCraftApp {
                 };
                 match app.session.apply(id, edit) {
                     Ok(_) => {
-                        if let Some(view) = app.views.iter_mut().find(|v| v.id == id)
-                            && let Some(doc) = app.session.get(id)
-                        {
-                            view.document_changed(ctx, &doc.info);
-                        }
+                        app.refresh_tab_in_use(ctx, id);
                     }
                     Err(e) => app.notify(e.to_string()),
                 }
@@ -1782,6 +1778,30 @@ mod tests {
             assert_eq!(app.last_copied_image, before);
         }
         assert!(app.session.get(app.views[0].id).unwrap().page_images(0).is_empty());
+    }
+
+    /// In split view the picture chosen for an image field shows in the pane it was chosen in, the second one.
+    #[test]
+    fn a_field_image_chosen_in_the_second_pane_shows_there() {
+        let ctx = &egui::Context::default();
+        let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgba, [200, 0, 0, 255].repeat(4)).unwrap();
+        let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+        let path = std::env::temp_dir().join(format!("pdfcraft-field-image-{}.png", std::process::id()));
+        std::fs::write(&path, png).unwrap();
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![path.clone()])]));
+        let info = craft::host::AppInfo { id: "pdfcraft-test", name: "PdfCraft", version: "0" };
+        let mut app = crate::PdfCraftApp::for_unit_tests_on(std::sync::Arc::new(craft::host::Host::builder(info).files(files).build()));
+        app.create_blank();
+        let id = app.active_ids().unwrap().1;
+        let kind = pdfcraft_engine::NewField::Image;
+        app.session.apply(id, Edit::AddField { page: 0, rect: [20.0, 20.0, 80.0, 80.0], kind, name: Some("photo".into()) }).unwrap();
+        app.split_with_text_read(ctx);
+        let before = app.session.get(id).unwrap().edit_generation();
+        app.choose_field_image("photo");
+        app.process_picks(ctx);
+        let _ = std::fs::remove_file(&path);
+        assert_ne!(app.session.get(id).unwrap().edit_generation(), before, "the picture was set");
+        assert!(app.both_panes_refreshed(ctx));
     }
 
     #[test]

@@ -1366,7 +1366,7 @@ fn apply(app: &mut PdfCraftApp, ctx: &egui::Context, n: Intents) {
             match v.accept_page(&mut app.session, page) {
                 Ok(count) if count > 0 => {
                     if let Some(doc) = v.doc {
-                        refresh_view(app, ctx, doc);
+                        app.refresh_tab_in_use(ctx, doc);
                     }
                     app.notify_fmt(tl!("The page's words were applied as one undoable step ({n} words)"), &[("n", &count.to_string())]);
                 }
@@ -1404,7 +1404,7 @@ fn do_accept(v: &mut OcrVerify, app: &mut PdfCraftApp, ctx: &egui::Context) {
         OutputMode::Searchable => match v.accept(&mut app.session) {
             Ok(count) => {
                 if let Some(doc) = doc {
-                    refresh_view(app, ctx, doc);
+                    app.refresh_tab_in_use(ctx, doc);
                 }
                 if count > 0 {
                     app.notify_fmt(tl!("Recognized text applied ({n} words, one undoable step)"), &[("n", &count.to_string())]);
@@ -1488,15 +1488,6 @@ fn write_editable(app: &mut PdfCraftApp, target: &std::path::Path, bytes: Arc<Ve
             with_state(app, |v, _| v.phase = Phase::ReviewReady);
             app.notify_error(e);
         }
-    }
-}
-
-/// Pull the document's changed appearance into its view after an apply.
-fn refresh_view(app: &mut PdfCraftApp, ctx: &egui::Context, doc: DocId) {
-    if let Some(info) = app.session.get(doc).map(|d| d.info.clone())
-        && let Some(view) = app.views.iter_mut().find(|view| view.id == doc)
-    {
-        view.document_changed(ctx, &info);
     }
 }
 
