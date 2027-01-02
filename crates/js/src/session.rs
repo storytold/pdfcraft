@@ -203,18 +203,19 @@ impl Realm {
                     calculation_limit_exceeded: false,
                     call: None,
                     ocg_filter_noticed: false,
+                    model_budget: crate::run::MODEL_QUERY_BUDGET,
                 },
                 Limits::default(),
             );
             if initial.execution_refused {
                 return initial;
             }
-            let (fields, reset_calls, calculation_evaluations, ocg_filter_noticed) = crate::host::host(ctx)
+            let (fields, reset_calls, calculation_evaluations, ocg_filter_noticed, model_budget) = crate::host::host(ctx)
                 .map(|h| {
                     let h = h.borrow();
-                    (h.fields.clone(), h.reset_calls, h.calculation_evaluations, h.ocg_filter_noticed)
+                    (h.fields.clone(), h.reset_calls, h.calculation_evaluations, h.ocg_filter_noticed, h.model_budget)
                 })
-                .unwrap_or((job.fields, 0, 0, false));
+                .unwrap_or((job.fields, 0, 0, false, 0));
             let saved = link.then(|| crate::timers::save(ctx)).flatten();
             // The script runs with the layers as the document scripts left them (#8277).
             let mut doc = job.doc.clone();
@@ -239,6 +240,7 @@ impl Realm {
                     calculation_limit_exceeded: initial.calculation_limit_exceeded,
                     call: None,
                     ocg_filter_noticed,
+                    model_budget,
                 },
                 Limits::default(),
             );
@@ -288,6 +290,7 @@ impl Realm {
                     calculation_limit_exceeded: false,
                     call: None,
                     ocg_filter_noticed: false,
+                    model_budget: crate::run::MODEL_QUERY_BUDGET,
                 },
                 Limits::default(),
             );
@@ -335,6 +338,7 @@ impl Realm {
                 calculation_limit_exceeded: false,
                 call,
                 ocg_filter_noticed: false,
+                model_budget: crate::run::MODEL_QUERY_BUDGET,
             },
             Limits::default(),
         )
