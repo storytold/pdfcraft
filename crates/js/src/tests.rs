@@ -1086,6 +1086,20 @@ mod xfa_model {
     }
 
     #[test]
+    fn event_target_paths_start_at_the_event_even_on_a_different_receiver() {
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].qty[0]".into(), ..Default::default() };
+        let js = r#"table.resolveNode('$event.target').somExpression + ':' + xfa.resolveNodes('xfa.event.target.parent.table.row[*]').length"#;
+        let fc = r#"Concat(table.resolveNode("$event.target").somExpression, ":", Count(xfa.resolveNodes("xfa.event.target.parent.table.row[*]")))"#;
+        let doc = XfaDoc::default();
+        for out in
+            [run_xfa(js, &event, &doc, &form(), Limits::default()), crate::formcalc::run_formcalc(fc, &event, &doc, &form(), Limits::default())]
+        {
+            assert_eq!(out.error, None);
+            assert_eq!(out.result, Some(format!("{}:2", event.target)));
+        }
+    }
+
+    #[test]
     fn direct_formcalc_descendants_stop_at_the_first_sibling_set() {
         let mut root = form();
         let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();
