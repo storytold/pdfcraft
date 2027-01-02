@@ -15106,6 +15106,49 @@ fn a_reset_clears_a_floating_field_in_every_row() {
     assert_eq!(text.matches("Amount: none").count(), 2, "both rows reset: {text}");
 }
 
+/// Reset must follow each row's established binding and preserve unrelated data.
+#[test]
+fn reset_floating_rows_uses_each_instances_own_binding() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="row" layout="tb"><occur min="1" max="-1"/>
+  <field name="amount" id="floatAmount" presence="hidden" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>none</text></value><bind match="dataRef" ref="$.Target"/></field>
+  <draw w="5in" h="0.4in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Amount: <span xfa:embed="#floatAmount"/></p></body></exData></value></draw>
+ </subform>
+ <field name="clear" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">xfa.host.resetData();</script></event></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>{ROWS}</form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let explicit = "<row><Target>10</Target></row>";
+    let local = "<row><amount>20</amount><Target>unrelated</Target></row>";
+    for rows in [format!("{explicit}{local}"), format!("{local}{explicit}")] {
+        let config = xdp.replace("{ROWS}", &rows);
+        let mut s = Session::new();
+        let id = s.open("mixed-rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&config)), None).expect("opens");
+        let text = page_texts(&s, id).join("\n");
+        assert!(text.contains("Amount: 10") && text.contains("Amount: 20"), "{text}");
+        let o = s.run_javascript(id, "", Some("clear")).expect("clicks");
+        assert_eq!(o.error, None, "{o:?}");
+        let text = page_texts(&s, id).join("\n");
+        assert_eq!(text.matches("Amount: none").count(), 2, "both rows reset: {text}");
+        let saved = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        let data = pdfcraft_xfa::data_of(&saved).unwrap();
+        let bound = usize::from(rows.starts_with(local));
+        let local = 1 - bound;
+        let path = |row, field| pdfcraft_xfa::som_to_path(&format!("form.row[{row}].{field}"));
+        assert_eq!(data.text_at(&path(bound, "Target")), Some("none"));
+        assert_eq!(data.text_at(&path(local, "amount")), Some("none"));
+        assert_eq!(data.text_at(&path(local, "Target")), Some("unrelated"));
+        assert!(data.get(&path(bound, "amount")).is_none());
+    }
+}
+
 /// An XFA button's click script may show the attachments panel; a text field's exit script
 /// asking the same is noted on the console and ignored.
 #[test]

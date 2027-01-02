@@ -1058,9 +1058,8 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             // Every row that holds it, not only the first.
-            let names: Vec<String> =
-                pdfcraft_xfa::data_path(self.updated_tpl.as_deref().unwrap_or(self.tpl), &som).into_iter().map(|(name, _)| name).collect();
-            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            let tpl = self.updated_tpl.as_deref().unwrap_or(self.tpl);
+            let paths = self.data.as_ref().map(|d| pdfcraft_xfa::field_instance_data_paths(tpl, d, &som)).unwrap_or_default();
             for path in paths {
                 if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
                     self.embedded_changed = true;

@@ -69,7 +69,7 @@ pub(crate) fn saved_bindings(doc: &Document, tpl: &Template, xdp: &str) -> Optio
             return None;
         }
     }
-    (super::resolve_data_refs_for(tpl, xdp, Some(&map)) == map).then_some(map)
+    super::resolve_data_refs_for(tpl, xdp, Some(&map)).is_ok_and(|validated| validated == map).then_some(map)
 }
 
 /// Preserve an established binding context only when the current packets are insufficient
@@ -91,7 +91,7 @@ pub fn persist_binding_context(doc: &mut Document, tpl: &Template) -> Result<boo
         }
         // Refuse to save a mismatched context rather than silently bind the wrong data
         // after reopening. This also catches an inconsistent mapping after structural edits.
-        if super::resolve_data_refs_for(tpl, xdp, Some(&tpl.data_refs)) != tpl.data_refs {
+        if super::resolve_data_refs_for(tpl, xdp, Some(&tpl.data_refs))? != tpl.data_refs {
             return Err(XfaError::Malformed("the established XFA data binding context does not match the saved data".into()));
         }
         let mut record = Dict::new();

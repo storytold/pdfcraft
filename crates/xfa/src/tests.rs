@@ -2720,6 +2720,40 @@ fn unmatched_explicit_references_have_a_shared_scan_budget() {
     }
 }
 
+/// Existing bindings must survive ordinary data growth that exceeds fresh discovery's budget.
+#[test]
+fn retained_binding_survives_ordinary_data_growth_and_reopen() {
+    let mut template = r#"<field name="Valid"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>"#.to_string();
+    for index in 0..400 {
+        template.push_str(&format!(r#"<field name="A{index}"><ui><textEdit/></ui><bind match="dataRef" ref="$.Missing{index}"/></field>"#));
+    }
+    let mut doc = data_ref_form(&template, &format!("<Target>value</Target>{}", "<Other/>".repeat(9_900)));
+    let tpl = crate::template_of(&doc).unwrap();
+    let source = som_to_path("data.DemoPage.Valid");
+    let target = som_to_path("data.Target");
+    assert_eq!(tpl.data_refs.get(&source), Some(&target), "initial association must exist");
+    let ops: Vec<_> =
+        (0..200).map(|i| crate::DataOp::Value { path: som_to_path(&format!("data.Added{i}")), text: format!("ordinary-{i}") }).collect();
+    assert!(crate::write_data_ops(&mut doc, &ops, None).unwrap().written);
+    assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("data.Added199")), Some("ordinary-199"));
+    let packets = crate::read_packets(&doc).unwrap().unwrap();
+    assert!(
+        matches!(crate::data::resolve_data_refs_for(&tpl, &packets.xdp, None), Err(XfaError::TooLarge(_))),
+        "discovery must distinguish exhausted budget from no matches"
+    );
+    assert_eq!(crate::data::resolve_data_refs_for(&tpl, &packets.xdp, Some(&tpl.data_refs)).unwrap(), tpl.data_refs);
+    assert!(crate::persist_binding_context(&mut doc, &tpl).unwrap());
+    let mut reopened = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let reopened_tpl = crate::template_of(&reopened).unwrap();
+    assert_eq!(reopened_tpl.data_refs.get(&source), Some(&target));
+    assert_eq!(read_values(&reopened, &demo_field("Valid", ""))[0].1, FieldData::Text("value".into()));
+    assert!(crate::write_datasets_with(&mut reopened, Some(&reopened_tpl), &demo_field("Valid", "after-reopen"), None).unwrap().written);
+    let data = crate::data_of(&reopened).unwrap();
+    assert_eq!(data.text_at(&target), Some("after-reopen"));
+    assert!(data.get(&source).is_none());
+    assert_eq!(data.text_at(&som_to_path("data.Added199")), Some("ordinary-199"));
+}
+
 #[test]
 fn explicit_reference_can_bind_in_an_unnamed_root() {
     let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform><field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><Target>old</Target></xfa:data></xfa:datasets></xdp:xdp>"#;

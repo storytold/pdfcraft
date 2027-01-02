@@ -39,7 +39,9 @@ pub use dates::{iso_to_pattern, pattern_to_iso};
 pub(crate) use import::MAX_IMPORT_BYTES;
 pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
 pub use passwords::{clear_password_values, clear_password_values_with, has_password_values, has_password_values_with};
-pub use path::{binds_shared_data, data_path, has_shared_bindings, parse_datasets, remove_instance_bindings, shared_bind, som_to_path};
+pub use path::{
+    binds_shared_data, data_path, field_instance_data_paths, has_shared_bindings, parse_datasets, remove_instance_bindings, shared_bind, som_to_path,
+};
 pub(crate) use path::{
     default_data_path, fields_with_ids, refresh_binding_paths, resolve_data_refs, resolve_data_refs_for, template_field, template_object,
 };

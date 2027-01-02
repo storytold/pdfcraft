@@ -1,4 +1,4 @@
-use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
+use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS, XfaError};
 
 fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
     let name = n.tag_name().name().to_string();
@@ -79,6 +79,35 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
     tpl.data_refs.get(&path).cloned().unwrap_or(path)
 }
 
+/// Data paths to reset for a template field in all its instances. A row can use a
+/// different binding from the first row; enumerate the original field paths, not the
+/// first target's name. Mapped sources also represent rows without a default data node.
+/// An absent, unmapped field already has its default; do not materialize it on reset.
+pub fn field_instance_data_paths(tpl: &Template, data: &DataNode, som: &str) -> Vec<DataPath> {
+    let source = default_data_path(tpl, som);
+    let Some((_, index)) = source.last() else { return Vec::new() };
+    let names: Vec<_> = source.iter().map(|(name, _)| name.clone()).collect();
+    let cap = crate::script::MAX_FORM_NODES;
+    let mut paths = std::collections::BTreeSet::new();
+    for path in data.paths_named(&names, cap) {
+        if path.last().is_some_and(|(_, i)| i == index) {
+            paths.insert(tpl.data_refs.get(&path).cloned().unwrap_or(path));
+        }
+    }
+    for (from, target) in &tpl.data_refs {
+        if paths.len() >= cap {
+            break;
+        }
+        if from.len() == names.len()
+            && from.last().is_some_and(|(_, i)| i == index)
+            && from.iter().zip(&names).all(|((name, _), expected)| name == expected)
+        {
+            paths.insert(target.clone());
+        }
+    }
+    paths.into_iter().collect()
+}
+
 pub(crate) fn default_data_path(tpl: &Template, som: &str) -> DataPath {
     let mut out = DataPath::new();
     // The children the next segment is looked up in; a named root must match first,
@@ -118,7 +147,7 @@ pub(crate) fn default_data_path(tpl: &Template, som: &str) -> DataPath {
 /// subform without data of its own is passed over (#5442). A reference to a node the data doesn't
 /// have, or that another field binds to, is left out: the field keeps its default path.
 pub(crate) fn resolve_data_refs(tpl: &Template, xdp: &str) -> std::collections::BTreeMap<DataPath, DataPath> {
-    resolve_data_refs_for(tpl, xdp, None)
+    resolve_data_refs_for(tpl, xdp, None).unwrap_or_default()
 }
 
 /// A saved association may predate a scope made by ordinary edits. Still require each
@@ -128,13 +157,13 @@ pub(crate) fn resolve_data_refs_for(
     tpl: &Template,
     xdp: &str,
     saved: Option<&std::collections::BTreeMap<DataPath, DataPath>>,
-) -> std::collections::BTreeMap<DataPath, DataPath> {
+) -> Result<std::collections::BTreeMap<DataPath, DataPath>, XfaError> {
     let objects = data_objects(tpl);
     let has_ref = |node: &Node| matches!(node, Node::Field(f) if !f.relative_data_ref.is_empty());
     if saved.is_some_and(|m| m.is_empty()) || !objects.iter().any(|(_, node)| has_ref(node)) {
-        return Default::default();
+        return Ok(Default::default());
     }
-    let Some(data) = parse_datasets(xdp) else { return Default::default() };
+    let Some(data) = parse_datasets(xdp) else { return Ok(Default::default()) };
     // A reference may name many repeated data scopes. Bound both the number and the
     // retained bytes of their indexed paths, including temporary target matches. A partial
     // map could miss a collision, so fall back to default paths if the budget is exceeded.
@@ -149,6 +178,7 @@ pub(crate) fn resolve_data_refs_for(
     // object contributes once for a target name path, even if it has several instances.
     let mut bound = std::collections::HashMap::<Vec<String>, usize>::new();
     let mut found = Vec::new();
+    let retained = saved.map(RetainedBindings::new);
     for (som, node) in &objects {
         if matches!(node, Node::Field(f) if !f.binds_data()) {
             continue;
@@ -175,9 +205,12 @@ pub(crate) fn resolve_data_refs_for(
             });
             let cap =
                 ((MAX_BINDING_BYTES.saturating_sub(bytes)) / width).min(crate::script::MAX_FORM_NODES.saturating_sub(found.len())).saturating_add(1);
-            let Some(targets) = data.paths_named_with_budget(&target_names, cap, &mut remaining) else { return Default::default() };
+            let targets = match &retained {
+                Some(retained) => retained.targets(&data, &path, &target_names, keep, cap, &mut remaining)?,
+                None => data.paths_named_with_budget(&target_names, cap, &mut remaining).ok_or_else(binding_limit)?,
+            };
             if targets.len() == cap {
-                return Default::default();
+                return Err(binding_limit());
             }
             let mut mapped = false;
             for target in targets {
@@ -202,10 +235,10 @@ pub(crate) fn resolve_data_refs_for(
                                 break;
                             }
                             Ok(None) => {}
-                            Err(()) => return Default::default(),
+                            Err(()) => return Err(binding_limit()),
                         }
                     }
-                    let Ok(existing) = data.get_with_budget(&from, &mut remaining) else { return Default::default() };
+                    let Ok(existing) = data.get_with_budget(&from, &mut remaining) else { return Err(binding_limit()) };
                     nearest == Some(keep) && existing.is_none()
                 };
                 if !valid {
@@ -228,9 +261,9 @@ pub(crate) fn resolve_data_refs_for(
         }
         // A bound list consumes its value children, even though its binding names the parent.
         if target.last().is_some_and(|(name, _)| name == "value") && bound.contains_key(&names(&target[..target.len() - 1])) {
-            let Ok(parent) = data.get_with_budget(&target[..target.len() - 1], &mut remaining) else { return Default::default() };
+            let Ok(parent) = data.get_with_budget(&target[..target.len() - 1], &mut remaining) else { return Err(binding_limit()) };
             if let Some(parent) = parent {
-                let Some(left) = remaining.checked_sub(parent.children.len()) else { return Default::default() };
+                let Some(left) = remaining.checked_sub(parent.children.len()) else { return Err(binding_limit()) };
                 remaining = left;
                 if parent.holds_picks() {
                     continue;
@@ -239,7 +272,61 @@ pub(crate) fn resolve_data_refs_for(
         }
         resolved.insert(path, target);
     }
-    resolved
+    Ok(resolved)
+}
+
+fn binding_limit() -> XfaError {
+    XfaError::TooLarge("the XFA data binding validation exceeds its work or size limit".into())
+}
+
+/// Retaining an association requires checking only its actual indexed source and target.
+/// Scanning unrelated names again is both unnecessary and can exhaust the discovery budget
+/// after ordinary edits grow the data. Keep the same template, instance and collision tests.
+type RetainedPairs<'a> = Vec<(&'a DataPath, &'a DataPath)>;
+struct RetainedBindings<'a> {
+    by_source: std::collections::HashMap<Vec<&'a str>, RetainedPairs<'a>>,
+}
+
+impl<'a> RetainedBindings<'a> {
+    fn new(saved: &'a std::collections::BTreeMap<DataPath, DataPath>) -> Self {
+        let mut by_source = std::collections::HashMap::<_, RetainedPairs<'a>>::new();
+        for (from, target) in saved {
+            by_source.entry(from.iter().map(|(name, _)| name.as_str()).collect()).or_default().push((from, target));
+        }
+        Self { by_source }
+    }
+
+    fn targets(
+        &self,
+        data: &DataNode,
+        path: &DataPath,
+        target_names: &[String],
+        keep: usize,
+        cap: usize,
+        remaining: &mut usize,
+    ) -> Result<Vec<DataPath>, XfaError> {
+        let key: Vec<_> = path.iter().map(|(name, _)| name.as_str()).collect();
+        let mut targets = Vec::new();
+        for &(from, target) in self.by_source.get(&key).into_iter().flatten() {
+            *remaining = remaining.checked_sub(1).ok_or_else(binding_limit)?;
+            // This is the same source the discovery walk would build from the retained
+            // scope of a matching target, with the template's own indices below it.
+            if from.get(keep..) != Some(&path[keep..])
+                || target.get(..keep) != from.get(..keep)
+                || target.len() != target_names.len()
+                || !target.iter().zip(target_names).all(|((name, _), expected)| name == expected)
+            {
+                continue;
+            }
+            if data.get_with_budget(target, remaining).map_err(|()| binding_limit())?.is_some() {
+                targets.push(target.clone());
+                if targets.len() == cap {
+                    break;
+                }
+            }
+        }
+        Ok(targets)
+    }
 }
 
 /// Recalculate the binding-dependent paths used by relayout.
