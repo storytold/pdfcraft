@@ -1,10 +1,11 @@
 use super::create::finite;
 use super::draw::set_appearance;
-use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, page_refs};
+use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, turned_page_refs};
 use super::modify::{callout_line, callout_text_box, fillable, touch, unlocked};
 use super::text_style;
 use super::types::{BorderShape, FLAG_LOCKED, LineEnding, Meta, NoteIcon, Rgb};
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
+use pdfcraft_geom::{Rotation, displayed_top};
 
 // ── reading ─────────────────────────────────────────────────────────────────────────────────
 
@@ -142,10 +143,12 @@ pub fn is_group_subordinate(d: &Dict) -> bool {
     d.name(b"RT") == Some(b"Group") && d.reference(b"IRT").is_some()
 }
 
-/// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge.
+/// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge as displayed
+/// (keep in step with `pdfcraft_render::inspect`).
 pub fn summaries(doc: &Document) -> Vec<Summary> {
     let mut out = Vec::new();
-    let Ok(pages) = page_refs(doc) else { return out };
+    let Ok(walked) = turned_page_refs(doc) else { return out };
+    let (pages, rotations): (Vec<ObjRef>, Vec<Rotation>) = walked.into_iter().unzip();
     let lists: Vec<Vec<Object>> = pages.iter().map(|p| annots(doc, *p)).collect();
     // Where each annotation is first listed, so a reply's `/IRT` finds its parent by reference.
     let mut slots: std::collections::HashMap<ObjRef, (usize, usize)> = std::collections::HashMap::new();
@@ -254,7 +257,8 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             });
         }
     }
-    out.sort_by(|a, b| a.page.cmp(&b.page).then(b.rect[3].total_cmp(&a.rect[3])));
+    let top = |s: &Summary| displayed_top(s.rect, rotations.get(s.page).copied().unwrap_or_default(), s.no_rotate);
+    out.sort_by(|a, b| a.page.cmp(&b.page).then_with(|| top(a).total_cmp(&top(b))));
     out
 }
 

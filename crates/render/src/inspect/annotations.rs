@@ -7,6 +7,7 @@ use super::model::{
 };
 use super::navigation::text_string;
 use super::{Dictionary, DocInfo, Entry, HashMap, HashSet, Inspector, Object, ObjectId, OnceCell};
+use pdfcraft_geom::{Rotation, displayed_top};
 
 /// References followed in a row to a 3D stream, as far as `Structure::dereference` follows them.
 const MAX_REFERENCE_CHAIN: usize = 128;
@@ -588,7 +589,13 @@ impl<'a> Inspector<'a> {
             }
             info.annotations.push(annotation);
         }
-        info.annotations.sort_by(|a, b| a.page.cmp(&b.page).then(b.rect[3].total_cmp(&a.rect[3])));
+        // From the top of each page as displayed (keep in step with `pdfcraft_annot::summaries`).
+        let pages = &info.pages;
+        let top = |a: &Annotation| {
+            let rotation = pages.get(a.page).map_or(0, |p| p.rotation);
+            displayed_top(a.rect, Rotation::from_degrees(i64::from(rotation)), a.no_rotate)
+        };
+        info.annotations.sort_by(|a, b| a.page.cmp(&b.page).then_with(|| top(a).total_cmp(&top(b))));
         link_replies(&mut info.annotations);
         fill_group_text(&mut info.annotations);
     }
