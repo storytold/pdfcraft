@@ -100,7 +100,8 @@ impl FieldTool {
             FieldTool::CheckBox => NewField::CheckBox,
             FieldTool::Radio => match join.filter(|f| f.kind == FormFieldKind::Radio) {
                 Some(g) => {
-                    let taken: Vec<&str> = g.widgets.iter().filter_map(|w| w.on_state.as_deref()).collect();
+                    // A new button exports its state name, so it must not be one a button exports either.
+                    let taken: Vec<&str> = (0..g.widgets.len()).flat_map(|i| [g.widgets[i].on_state.as_deref(), g.export_of(i)]).flatten().collect();
                     let export =
                         (1..=u64::MAX).map(|i| format!("Choice{i}")).find(|c| !taken.contains(&c.as_str())).unwrap_or_else(|| "Choice".into());
                     NewField::Radio { group: Some(g.name.clone()), export }

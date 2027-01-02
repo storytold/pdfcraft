@@ -35,6 +35,14 @@ fn opt_with_added(f: &Field, state: &str, added: usize) -> Option<Object> {
     Some(Object::Array(all.map(|e| Object::String(PdfString::text(e))).collect()))
 }
 
+/// Whether a new button of the on state `state` would export what another choice of `f` does: `f`
+/// has an export value per button, none of its buttons has that state (so the new one exports its
+/// state name, see [`opt_with_added`]), and that name is already a button's export value.
+fn export_clashes(f: &Field, state: &str) -> bool {
+    let Some(exports) = f.button_exports() else { return false };
+    !f.widgets.iter().any(|w| w.on_state.as_deref() == Some(state)) && exports.iter().any(|(e, _)| e == state)
+}
+
 /// The `/Kids` of `field` with the widgets `added` at the end, after every one of its `widgets`: an
 /// indirect array is read, and a widget found only through its `/Parent` is listed too. The added
 /// ones would otherwise come before it, out of step with [`opt_with_added`].
@@ -73,6 +81,11 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
         && let Some(why) = existing.iter().find_map(|f| clash(&name, &f.name))
     {
         return invalid(why);
+    }
+    if let (Some(g), NewField::Radio { export, .. }) = (&radio_group, kind)
+        && export_clashes(g, export)
+    {
+        return invalid("export value conflicts with another button choice");
     }
     let af = ensure_form(doc)?;
     let mut w = widget_dict(page_ref, rect);

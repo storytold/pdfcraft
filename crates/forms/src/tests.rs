@@ -3510,6 +3510,28 @@ fn added_and_duplicated_buttons_keep_the_export_values() {
     assert!(field(&all, &check).widget_on(0) && field(&all, &check).widget_on(1));
 }
 
+/// A new button that would export what another choice of its group does is refused, and the
+/// document stays as it was; one of a state the group has already joins that choice.
+#[test]
+fn a_new_button_cannot_export_what_another_choice_does() {
+    let objs =
+        ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>", "<< /Type /Page /Parent 2 0 R >>"];
+    let mut doc = document(&objs.map(String::from));
+    let radio = |group: &str, export: &str| NewField::Radio { group: Some(group.into()), export: export.into() };
+    let group = add_field(&mut doc, 0, [50.0, 600.0, 64.0, 614.0], &NewField::Radio { group: None, export: "Choice1".into() }, None).unwrap();
+    set_props(&mut doc, &group, &FieldProps { export_value: Some((0, "Choice2".into())), ..FieldProps::default() }).unwrap();
+    let before = doc.clone();
+    assert!(add_field(&mut doc, 0, [80.0, 600.0, 94.0, 614.0], &radio(&group, "Choice2"), None).is_err());
+    assert_eq!(fields(&doc).len(), fields(&before).len());
+    assert_eq!(field(&fields(&doc), &group).widgets.len(), 1);
+    // The state of the first button is the same choice, and a free state is another.
+    add_field(&mut doc, 0, [80.0, 600.0, 94.0, 614.0], &radio(&group, "Choice1"), None).unwrap();
+    add_field(&mut doc, 0, [110.0, 600.0, 124.0, 614.0], &radio(&group, "Choice3"), None).unwrap();
+    let all = fields(&reopen(&doc));
+    let f = field(&all, &group);
+    assert_eq!((0..f.widgets.len()).filter_map(|i| f.export_of(i)).collect::<Vec<_>>(), ["Choice2", "Choice2", "Choice3"]);
+}
+
 /// The group's own buttons stay first when its `/Kids` is an indirect array, or leaves out a button
 /// that only names the group as its `/Parent`: a new button is listed after them, as in `/Opt`.
 #[test]
