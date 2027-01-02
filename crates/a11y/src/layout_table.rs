@@ -101,7 +101,7 @@ impl Retag<'_> {
             return Err(LayoutTableError::TooLarge);
         }
         Ok(match k {
-            Object::Array(items) => Object::Array(items.iter().map(|i| self.convert_kids(i, depth)).collect::<Result<_, _>>()?),
+            Object::Array(items) => Object::Array(items.iter().map(|i| self.convert_kids(i, depth + 1)).collect::<Result<_, _>>()?),
             Object::Ref(r) => match &*self.doc.get(*r) {
                 Object::Dict(d) if d.contains(b"S") => {
                     self.queue.push(*r);
@@ -350,6 +350,18 @@ mod tests {
         assert_eq!(cells[0].as_dict().and_then(|c| c.name(b"S")), Some(&b"P"[..]));
         assert_eq!(cells[1], Object::Ref(r(10)));
         assert_eq!(ty(&d, 10), b"P");
+    }
+
+    #[test]
+    fn direct_child_arrays_past_the_depth_limit_are_refused() {
+        let mut d = doc("", &["<< /S /Document /K [4 0 R] >>", "<< /S /Table /K [] >>"]);
+        let mut nested = Object::Array(Vec::new());
+        for _ in 0..MAX_DEPTH + 2 {
+            nested = Object::Array(vec![nested]);
+        }
+        d.update_dict(r(4), |dict| dict.set(b"K".to_vec(), nested)).unwrap();
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
+        assert_eq!(ty(&d, 4), b"Table", "a refused table is left unchanged");
     }
 
     #[test]
