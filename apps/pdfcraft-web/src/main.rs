@@ -92,7 +92,7 @@ fn main() {
                         {
                             app.comment_prefs.author = author.chars().take(200).collect();
                         }
-                        bridge.listen(opens.clone());
+                        bridge.listen(opens.clone(), cc.egui_ctx.clone());
                         app.host_save = Some(bridge.save_fn());
                         app.host_dirty = Some(bridge.dirty_fn());
                         bridge.post_ready();
@@ -191,12 +191,14 @@ fn app_canvas() -> Option<web_sys::HtmlCanvasElement> {
 ///   says `file: false` and a host sends `bytes`.
 /// - `pdfcraft:open` (from the host): `{ name, bytes }` holding a PDF. It opens in a tab, like a
 ///   `?file=` URL; a file over [`host::MAX_OPEN_BYTES`] is refused before it is copied.
-/// - `pdfcraft:save` (to the host): `{ name, saveAs, bytes }` when the user saves through the
-///   connected bridge. The host stores the file and reports its own errors.
+/// - `pdfcraft:save` (to the host): `{ name, saveAs, bytes, id }`. After storing the file, the
+///   host sends `pdfcraft:saved` with that `id`. On failure or cancellation it withholds the
+///   acknowledgement. After 60 seconds an unconfirmed save fails and the document stays open.
 /// - `pdfcraft:dirty` whenever unsaved work appears or goes away, `pdfcraft:failed` when the app
 ///   couldn't start.
 #[cfg(target_arch = "wasm32")]
 mod host {
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
 
@@ -215,6 +217,8 @@ mod host {
     #[derive(Clone)]
     pub struct Bridge {
         host: Rc<Host>,
+        /// Only one save may be in flight. Late and repeated replies cannot complete a later save.
+        pending: Rc<RefCell<Option<(String, pdfcraft_ui_egui::HostSaveReceipt)>>>,
     }
 
     impl Bridge {
@@ -223,7 +227,7 @@ mod host {
         /// another origin (messages only go to this origin, so the browser would drop every save
         /// without an error while the document showed as saved, #2167).
         pub fn connect(canvas: &web_sys::HtmlCanvasElement) -> Option<Self> {
-            Some(Self { host: Rc::new(Host::connect(APP, canvas)?) })
+            Some(Self { host: Rc::new(Host::connect(APP, canvas)?), pending: Default::default() })
         }
 
         pub fn post_ready(&self) {
@@ -236,17 +240,38 @@ mod host {
         }
 
         /// Hear `pdfcraft:open` and hand the file to the app's intake, like a `?file=` download.
-        pub fn listen(&self, opens: IntakeSender) {
-            self.host.listen(move |message| {
-                if let Message::Open { name, data } = message {
-                    queue_open(name.as_deref().unwrap_or(DEFAULT_NAME), &data, &opens);
+        pub fn listen(&self, opens: IntakeSender, ctx: egui::Context) {
+            let pending = self.pending.clone();
+            self.host.listen(move |message| match message {
+                Message::Open { name, data } => queue_open(name.as_deref().unwrap_or(DEFAULT_NAME), &data, &opens),
+                Message::Saved { id } => {
+                    if let Some((_, receipt)) = pending.borrow_mut().take_if(|(expected, _)| *expected == id) {
+                        receipt.confirm();
+                        ctx.request_repaint();
+                    }
                 }
+                _ => {}
             });
         }
 
         pub fn save_fn(&self) -> pdfcraft_ui_egui::HostSaveFn {
             let host = self.host.clone();
-            Box::new(move |name, bytes, save_as| host.post_save(name, bytes, None, save_as))
+            let pending = self.pending.clone();
+            let started = js_sys::Date::now();
+            let sequence = Cell::new(0u64);
+            Box::new(move |name, bytes, save_as| {
+                let next = sequence.get().checked_add(1).ok_or("Too many save requests")?;
+                sequence.set(next);
+                let id = format!("{started}-{next}");
+                let receipt = pdfcraft_ui_egui::HostSaveReceipt::default();
+                // In page mode the host can answer synchronously inside post_save.
+                *pending.borrow_mut() = Some((id.clone(), receipt.clone()));
+                if let Err(error) = host.post_save(name, bytes, Some(&id), save_as) {
+                    pending.borrow_mut().take();
+                    return Err(error);
+                }
+                Ok(receipt)
+            })
         }
 
         pub fn dirty_fn(&self) -> pdfcraft_ui_egui::HostDirtyFn {
