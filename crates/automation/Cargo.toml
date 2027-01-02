@@ -35,6 +35,8 @@ mcp = ["dep:base64", "dep:craft-jsonrpc", "dep:craft-mcp-server"]
 # Synthetic printer profiles for the app-managed print colour tests.
 craft-cms = { workspace = true }
 craft-image-codecs = { workspace = true }
+# Writes the GeoTIFFs of the georeferencing tests.
+craft-tiff = { workspace = true }
 # Word exports read back as Word reads them.
 craft-docx = { workspace = true }
 craft-wordmodel = { workspace = true }

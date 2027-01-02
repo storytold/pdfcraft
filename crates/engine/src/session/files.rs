@@ -1,11 +1,20 @@
 use super::{
-    Arc, CombineSource, Combined, DataFormat, DocId, EditError, Hairlines, HairlinesFixed, Hidden, ImagePage, ImageResolution,
+    Arc, CombineSource, Combined, DataFormat, DocId, EditError, Hairlines, HairlinesFixed, Hidden, ImagePage, ImageResolution, ImagesCreated,
     LOW_RESOLUTION_PRINT_DPI, OptimizeReport, SaveOptions, Session, SourceKind, SplitPart, check_reopens, decode_text, guard, office_to_pdf,
     open_source, open_source_with, optimize, print, print_layer_states, print_raster, set_default_layer_state, source_kind, writable, write_full,
 };
 
 /// Why printer's marks were refused for a print that goes as pictures.
 const MARKS_AS_PICTURES: &str = "printer marks print with the pages as they are, not as pictures: leave out as_image and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
+
+/// Whether a converted image keeps the georeferencing of a GeoTIFF: it does as a document of
+/// its own, and not as pages that are then copied into another document, which says nothing of
+/// the PDF version they need.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Georeference {
+    Keep,
+    Leave,
+}
 
 /// Whether a conversion may run LibreOffice for an Office document (seconds, in another
 /// process) or must refuse it because the caller is on the frame thread.
@@ -47,6 +56,23 @@ impl Session {
         self.write_new(&pdfcraft_create::from_images_with(images, resolution, page)?)
     }
 
+    /// [`Self::create_from_images_with`] for a document of its own, keeping the georeferencing
+    /// of a GeoTIFF: a geographic WGS 84 (EPSG:4326) TIFF of one image, placed by one tiepoint
+    /// and a pixel scale, north up, gives a page registered to latitude and longitude, and the
+    /// document then says PDF 2.0. [`ImagesCreated::georeferencing`] says, for each file that
+    /// carries GeoTIFF tags, what its page is registered to or why its georeferencing was not
+    /// kept; such a file is placed as an ordinary image, and a document with none kept is the
+    /// one [`Self::create_from_images_with`] makes.
+    pub fn create_from_images_georeferenced(
+        &self,
+        images: &[(String, Vec<u8>)],
+        resolution: ImageResolution,
+        page: ImagePage,
+    ) -> Result<ImagesCreated, EditError> {
+        let (doc, georeferencing) = pdfcraft_create::from_images_georeferenced(images, resolution, page)?;
+        Ok(ImagesCreated { bytes: self.write_new(&doc)?, georeferencing })
+    }
+
     /// A new document from plain text (US Letter, 11 pt Helvetica, or the bundled Inter face for
     /// text with Latin, Greek or Cyrillic letters Helvetica can't draw). Text neither can draw is
     /// refused, naming the line and the character (never set as `?`).
@@ -71,6 +97,12 @@ impl Session {
         self.convert(name, bytes, Office::Convert, ImagePage::Image)
     }
 
+    /// [`Self::convert_to_pdf`] for a file opened as a document of its own: an image keeps the
+    /// georeferencing of a GeoTIFF, as [`Self::create_from_images_georeferenced`] keeps it.
+    pub fn convert_to_new_pdf(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<(SourceKind, ImagesCreated), EditError> {
+        self.convert_reporting(name, bytes, Office::Convert, ImagePage::Image, Georeference::Keep)
+    }
+
     /// [`Self::convert_to_pdf`], putting an image source on `page`. A PDF, text or Office source is
     /// unaffected: only an image is laid onto a sheet of a chosen size.
     pub fn convert_to_pdf_with(&self, name: &str, bytes: &Arc<Vec<u8>>, page: ImagePage) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
@@ -85,6 +117,17 @@ impl Session {
     }
 
     fn convert(&self, name: &str, bytes: &Arc<Vec<u8>>, office: Office, page: ImagePage) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
+        self.convert_reporting(name, bytes, office, page, Georeference::Leave).map(|(kind, created)| (kind, created.bytes))
+    }
+
+    fn convert_reporting(
+        &self,
+        name: &str,
+        bytes: &Arc<Vec<u8>>,
+        office: Office,
+        page: ImagePage,
+        georeference: Georeference,
+    ) -> Result<(SourceKind, ImagesCreated), EditError> {
         let Some(kind) = source_kind(name, bytes) else {
             return Err(EditError::Source(format!(
                 "{name}: this file type can't be converted; use a PDF, an image, a .txt file or a Word, Excel or PowerPoint file"
@@ -97,11 +140,15 @@ impl Session {
         }
         let title = name.rsplit_once('.').map_or(name, |(s, _)| s);
         // Image decoders read untrusted bytes: a panic in one must not take the app down.
+        let plain = |pdf: Result<Arc<Vec<u8>>, EditError>| pdf.map(|bytes| ImagesCreated { bytes, georeferencing: Vec::new() });
         let created = guard(|| match kind {
-            SourceKind::Pdf => open_source(name, bytes).map(|_| bytes.clone()),
-            SourceKind::Image => self.create_from_images_with(&[(name.to_string(), bytes.to_vec())], ImageResolution::Embedded, page),
-            SourceKind::Text => self.create_from_text(title, &decode_text(bytes)),
-            SourceKind::Office => office_to_pdf(name, bytes),
+            SourceKind::Pdf => plain(open_source(name, bytes).map(|_| bytes.clone())),
+            SourceKind::Image if georeference == Georeference::Keep => {
+                self.create_from_images_georeferenced(&[(name.to_string(), bytes.to_vec())], ImageResolution::Embedded, page)
+            }
+            SourceKind::Image => plain(self.create_from_images_with(&[(name.to_string(), bytes.to_vec())], ImageResolution::Embedded, page)),
+            SourceKind::Text => plain(self.create_from_text(title, &decode_text(bytes))),
+            SourceKind::Office => plain(office_to_pdf(name, bytes)),
         })
         .map_err(|_| EditError::Source(format!("{name}: the file could not be read")))?;
         Ok((kind, created?))

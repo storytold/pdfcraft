@@ -277,6 +277,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
+- **2026-12-30 (M10, GeoTIFF):** Create PDF keeps the georeferencing of a GeoTIFF when it is geographic WGS 84 (EPSG:4326) with pixels as areas, one image, one tiepoint and a pixel scale, north up: the page gets a viewport over the image as drawn with a geospatial measure dictionary, and the document is PDF 2.0. Any other georeferencing (projected systems, other datums, pixels as points, a transformation matrix, several tiepoints or images, damaged tags) is not carried: the image is placed as before and the notice or `doc_create`'s `georeferencing` entry says why. Ordinary TIFFs give the same file as before. Not opened in another geospatial reader. Estimates unchanged.
+
 - **2026-12-21 (M8, #10677)** The redaction audit skips full comparisons for covers outside all text on a page.
 
 - **2026-11-05 (M7, edit text):** An `ff`, `ffi` or `ffl` ligature that a font names in its `/Differences`, as TeX's Type 1 subsets do without a `/ToUnicode`, reads as U+FB00, U+FB03 or U+FB04 in Edit text, and an edit keeps it. The names were missing from `pdfcraft_fonts`' glyph-name table (Annex D has `fi` and `fl` only), so "diﬀerent" listed as "dierent", and any edit of the paragraph wrote "dierent" to the page. The renderer's text layer already read them.

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{EditError, SourceProblem};
+use crate::{EditError, Georeferencing, SourceProblem};
 
 /// A file to combine: its name (the bookmark title), bytes, and page range (`None`: all).
 pub type CombineSource = (String, Arc<Vec<u8>>, Option<String>);
@@ -13,6 +13,15 @@ pub type CombineSource = (String, Arc<Vec<u8>>, Option<String>);
 pub struct Combined {
     pub bytes: Arc<Vec<u8>>,
     pub renamed_fields: Vec<(String, String)>,
+}
+
+/// A PDF made from files as a document of its own: the new PDF bytes, and for each GeoTIFF
+/// among the files the page that shows it and the ground that page is registered to, or why its
+/// georeferencing was not kept. Empty when no file carries GeoTIFF tags.
+#[derive(Debug)]
+pub struct ImagesCreated {
+    pub bytes: Arc<Vec<u8>>,
+    pub georeferencing: Vec<Georeferencing>,
 }
 
 /// Convert the Office document `bytes` named `name` (Word, Excel, PowerPoint, OpenDocument,

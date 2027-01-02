@@ -390,6 +390,7 @@ Estimates unchanged.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-30 | minor | M10: Create PDF keeps the georeferencing of a geographic WGS 84 GeoTIFF as a PDF 2.0 geospatial viewport (`create.from-geotiff`, partial); other georeferencing is reported and not carried. Estimates unchanged. |
 | 2026-11-05 | patch | M7: Edit text reads an `ff`/`ffi`/`ffl` ligature named in `/Differences` (TeX subsets), and an edit no longer drops it from the word |
 | 2026-11-04 | patch | M7 #6145: a paragraph holding a tab edits when rewritten run by run (the tab is written as a space) |
 | 2026-11-20 | patch | M2 #7867: headless text extraction reads the displayed copy, including generated field and comment appearances and signature status layers when shown; estimates unchanged. |

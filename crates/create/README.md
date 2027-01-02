@@ -18,6 +18,28 @@ Layer L4. Create a PDF (Acrobat's Create a PDF tool), execution plan M10.2:
   resolution (1–1200 dpi), without resampling or recompressing image pixels. Use 72 dpi
   for one point per pixel, or `ImageResolution::Embedded` for the same behavior as
   `from_images`. The largest page side is still capped at 14,400 points;
+- `from_images_georeferenced(images, resolution, page)`: `from_images_with` for a document of
+  its own, keeping the georeferencing of a GeoTIFF (`georef.rs`; OGC GeoTIFF 1.1, OGC 19-008r4).
+  Carried: a geographic WGS 84 raster (`GTModelTypeGeoKey` 2, `GeodeticCRSGeoKey` 4326, in
+  degrees from Greenwich) whose pixels are areas (`GTRasterTypeGeoKey` 1 or absent), placed by
+  one `ModelTiepointTag` and a `ModelPixelScaleTag`, north up, in a file that gives one page
+  (reduced-resolution copies aside). Its page gets a viewport (`/VP`) whose `/BBox` is the
+  rectangle the content stream draws the image in, after the resolution, the fit to a sheet and
+  its margins, and whose measure dictionary (`/Subtype /GEO`, ISO 32000-2:2020 12.10) pairs the
+  rectangle's corners (`/LPTS`, in the unit square of the `/BBox`; `/Bounds` is the whole
+  square) with their latitude and longitude, in that order (`/GPTS`), under a geographic
+  coordinate system `/EPSG 4326`. The document then says PDF 2.0; a document with nothing
+  carried is byte for byte the one `from_images_with` makes. Not carried, and reported per file
+  as a `GeoUnsupported` with the image placed as an ordinary one: projected, geocentric,
+  user-defined and other geographic coordinate systems (other datums, prime meridians or
+  angular units), `RasterPixelIsPoint`, a `ModelTransformationTag` (rotation or shear), several
+  tiepoints, a negative pixel scale (south up or mirrored), an `Orientation` tag other than 1,
+  several images in one file, corners outside ±90° or ±180°, and missing or damaged tags
+  (wrong types or counts, an unknown directory version, repeated keys, values that are not
+  finite, a zero scale). A vertical coordinate system is ignored. Nothing is written on the
+  image XObject itself, and there is no `/PtData`, `/DCS` or `/PDU`. `from_images` and
+  `from_images_with` never georeference, so pages made to be copied into another document
+  (Combine, Insert pages, Create from multiple files) are as they were;
 - `from_text(text, …)`: plain text set in Helvetica, wrapped and paginated. Text Helvetica
   can't draw is set in the bundled Inter face instead (Latin, Greek and Cyrillic letters), with
   the same page, margins, wrapping and form feeds; text Inter can't draw either is refused,

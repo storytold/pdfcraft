@@ -64,6 +64,7 @@ features total).
 | Source | Acrobat | PdfCraft | Fidelity | Tests and evidence |
 |---|---|---|---|---|
 | JPEG, PNG, TIFF (multipage, and BigTIFF), GIF, BMP, JPEG 2000 | yes | yes (ICC profiles kept; DPI choices) | good | `create.from-images`, `create.from-multipage-tiff`, `bigtiff_images_become_pages` |
+| GeoTIFF georeferencing | yes | partial: geographic WGS 84 (EPSG:4326), pixels as areas, one image, one tiepoint and a pixel scale, north up, written as a PDF 2.0 viewport with a geospatial measure dictionary; anything else is placed as an ordinary image and reported | untested in other readers | `create.from-geotiff` |
 | PCX | yes | yes: 8-bit with 1 or 3 planes and 1-bit with 1 to 4 planes; other layouts are refused | good | `pcx_images_become_pages`, `a_pcx_run_may_cross_planes_but_not_scanlines` (#6396, #7378); not yet named in `create.from-images` |
 | Plain text | yes | yes | good | `create.from-text` |
 | Clipboard (image or text) | yes | yes | good | `create.from-clipboard` |
@@ -111,6 +112,7 @@ features total).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-30 | minor | Create PDF keeps the georeferencing of a geographic WGS 84 GeoTIFF (`create.from-geotiff`, partial). |
 | 2026-11-26 | minor | Rows brought up to date: Create PDF reads PCX (#6396, #7378); the portfolio view is partial (#5259); Markdown export is listed (#5208); OCR's editable output, the tesseract engine and its languages, rotation and deskew, scan clean-up and camera images are basic, not none. |
 | 2026-10-22 | minor | Office documents (Word, Excel, PowerPoint, OpenDocument, RTF) open from File ▸ Open as new PDFs, converted by an installed LibreOffice; `create.from-office` partial. |
 | 2026-10-19 | patch | Certificates row: `.p7b`/`.p7c` bundles (DER or PEM `PKCS7`/`CMS`) are read for trust import. |
