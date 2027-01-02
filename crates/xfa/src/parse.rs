@@ -893,6 +893,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .filter(|t| !t.is_empty());
     Field {
         common: parse_common(n, warnings),
+        barcode_type: ui_el.filter(|_| kind == Ui::Barcode).and_then(|e| e.attribute("type")).map(str::to_owned),
         ui: kind,
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),

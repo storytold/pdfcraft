@@ -287,10 +287,15 @@ impl Layouter<'_> {
 
     /// Draw `v` in `rect`; `scope` is the SOM of what holds it, for the fields it embeds.
     pub(super) fn draw_value_text(&mut self, v: &Value, rect: Rect, font: &Font, para: &Para, scope: &str) -> Result<(), XfaError> {
+        let block = self.layout_value_text(v, rect, font, para, scope)?;
+        self.push_block(block)
+    }
+
+    pub(super) fn layout_value_text(&self, v: &Value, rect: Rect, font: &Font, para: &Para, scope: &str) -> Result<text::Block, XfaError> {
         let rich = match v {
             Value::Text(t) => text::plain(t),
             Value::Rich(r) => r.clone(),
-            _ => return Ok(()),
+            _ => return Ok(text::Block::default()),
         };
         let face = Face::of(font);
         // Each pass over the text — a re-measure that shrinks it, or the final layout — counts
@@ -336,7 +341,7 @@ impl Layouter<'_> {
                 s.face.size *= scale;
             }
         }
-        self.push_block(block)
+        Ok(block)
     }
 
     /// Draw a `draw` element (static text, an image, a line, a rectangle or an arc) in `rect`,

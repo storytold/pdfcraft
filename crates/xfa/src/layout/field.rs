@@ -5,6 +5,37 @@ use super::{
     XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
 };
 
+/// Code 2 of 5 encodes decimal digits. Inspect the declared type, never infer
+/// a symbology from the value itself.
+fn two_of_five(f: &Field) -> bool {
+    f.barcode_type.as_deref().is_some_and(|kind| {
+        ["code2of5Industrial", "code2of5Interleaved", "code2of5Matrix", "code2of5Standard"].iter().any(|t| kind.trim().eq_ignore_ascii_case(t))
+    })
+}
+
+fn mark_barcode(block: &mut text::Block, area: Rect) {
+    // Add the mark after wrapping. Fit it and the first line together
+    // horizontally so the value stays on its original baseline.
+    if let Some(first) = block.spans.first()
+        && area.w > 0.0
+    {
+        let (left, baseline) = (first.x, first.baseline);
+        let mut face = first.face.clone();
+        let gap = face.width("! ");
+        let line = block.spans.iter().take_while(|s| s.baseline == baseline).count();
+        let Some(last) = block.spans.get(line.saturating_sub(1)) else { return };
+        let width = last.x + last.face.width(&last.text) - left + gap;
+        let scale = (area.w / width).min(1.0);
+        let start = area.x + (area.w - width * scale) / 2.0;
+        for span in &mut block.spans[..line] {
+            span.x = start + (span.x - left + gap) * scale;
+            span.face.h_scale *= scale;
+        }
+        face.h_scale *= scale;
+        block.spans.insert(0, text::Span { x: start, baseline, text: "!".into(), face, link: None });
+    }
+}
+
 impl Layouter<'_> {
     /// Draw field `f` at `rect`: its border (a button's is its widget's box), its caption, then its
     /// widget, or its value as plain text when it is non-interactive, a barcode, or a text field
@@ -115,9 +146,21 @@ impl Layouter<'_> {
                     .or_else(|| f.value.plain())
                     .unwrap_or_default();
                 if !value.trim().is_empty() {
+                    let invalid = two_of_five(f) && !value.bytes().all(|b| b.is_ascii_digit());
                     let mut para = fctx.para.clone();
                     para.h_align = HAlign::Center;
-                    self.draw_value_text(&Value::Text(value), ui.inset(&f.ui_margin), &fctx.font, &para, &fctx.som)?;
+                    let area = ui.inset(&f.ui_margin);
+                    let mut block = self.layout_value_text(&Value::Text(value), area, &fctx.font, &para, &fctx.som)?;
+                    if invalid {
+                        self.warn_once("Code 2 of 5 barcode values must contain only digits 0 to 9");
+                        if block.spans.is_empty() {
+                            // Normalization can discard the entire invalid input.
+                            block = self.layout_value_text(&Value::Text("!".into()), area, &fctx.font, &para, &fctx.som)?;
+                        } else {
+                            mark_barcode(&mut block, area);
+                        }
+                    }
+                    self.push_block(block)?;
                 }
                 return Ok(());
             }
