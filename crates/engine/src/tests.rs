@@ -9808,6 +9808,29 @@ fn xfa_click_listener_of_a_removed_row_does_not_write_into_the_row_that_takes_it
     assert_eq!(notes(&s), ["one", "two"], "{:?}", all(&s));
 }
 
+#[test]
+fn xfa_check_box_click_listener_of_a_removed_row_does_not_write_into_the_row_that_takes_its_index() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="row" layout="tb"><occur min="1" max="4" initial="2"/>
+<field name="chk" w="0.3in" h="0.3in"><ui><checkButton/></ui><items><integer>1</integer><integer>0</integer></items>
+<event activity="click"><script contentType="application/x-javascript">xfa.form.form._row.removeInstance(0);</script></event></field>
+<field name="note" w="2in" h="0.3in"><ui><textEdit/></ui>
+<event activity="click" ref="chk"><script contentType="application/x-javascript">this.rawValue = "touched";</script></event></field>
+</subform>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><row><note>one</note></row><row><note>two</note></row></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+    let all = |s: &Session| s.get(id).unwrap().form.iter().map(|f| (f.name.clone(), f.value.join(""))).collect::<Vec<_>>();
+    let notes = |s: &Session| all(s).into_iter().filter(|(n, _)| n.contains("note")).map(|(_, v)| v).collect::<Vec<_>>();
+    assert_eq!(notes(&s), ["one", "two"], "{:?}", all(&s));
+    let chk = s.get(id).unwrap().form.iter().find(|f| f.name.contains("chk")).unwrap().name.clone();
+    s.apply(id, Edit::SetFieldValue { name: chk, value: FieldValue::Check(true) }).unwrap();
+    // The clicked row is gone, and its listener did not run on the row that moved into its index.
+    assert_eq!(notes(&s), ["two"], "{:?}", all(&s));
+}
+
 /// An XFA form's choice lists, signature and picture fields open as their kinds of field, take
 /// values that scripts read, and are saved into the datasets.
 #[test]

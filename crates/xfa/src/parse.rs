@@ -1030,7 +1030,9 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
         if content.is_empty() {
             content.push(Rect::new(0.0, 0.0, width, height));
         }
-        let items = pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned)).collect();
+        let mut items: Vec<Node> =
+            pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned)).collect();
+        clear_self_clicks(&mut items);
         // A page area with no `<occur>` has no limit and no minimum (a subform's default of one
         // would exhaust it, and demand a page for every master).
         let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
@@ -1093,6 +1095,26 @@ fn break_applies(b: XmlNode, warnings: &mut Vec<String>) -> bool {
     true
 }
 
+/// A click script that names its own field and index is a local click, not a sibling's
+/// listener: it keeps the native action (print, reset, ...) of a local script. Returns the
+/// siblings' SOM indices.
+fn clear_self_clicks(nodes: &mut [Node]) -> crate::model::SomIndices {
+    let indices = crate::model::SomIndices::of(nodes);
+    for (i, node) in nodes.iter_mut().enumerate() {
+        if let Node::Field(f) = node
+            && let Some(name) = &f.common.name
+        {
+            let own = indices.at(i);
+            for s in &mut f.scripts {
+                if s.click_source.as_ref().is_some_and(|(n, idx)| n == name && *idx == own) {
+                    s.click_source = None;
+                }
+            }
+        }
+    }
+    indices
+}
+
 /// A `subform` element: its own attributes, its page set if it has one, and the nodes it holds,
 /// `depth` levels down (for the nesting limit). `set_layout` is the layout a `subformSet` takes
 /// on from its container, in place of its own.
@@ -1111,21 +1133,7 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
             }
         }
     }
-    // A click script that names its own field and index is a local click, not a sibling's
-    // listener: it keeps the native action (print, reset, ...) of a local script.
-    let indices = crate::model::SomIndices::of(&children_out);
-    for (i, node) in children_out.iter_mut().enumerate() {
-        if let Node::Field(f) = node
-            && let Some(name) = &f.common.name
-        {
-            let own = indices.at(i);
-            for s in &mut f.scripts {
-                if s.click_source.as_ref().is_some_and(|(n, idx)| n == name && *idx == own) {
-                    s.click_source = None;
-                }
-            }
-        }
-    }
+    let indices = clear_self_clicks(&mut children_out);
     // A button with no local script still needs a click action for its listeners
     // (XFA 3.3, example 11.5). Match siblings with the same indices as the live form.
     let sources: std::collections::HashSet<_> = children_out
@@ -1230,10 +1238,13 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
             set.set = true;
             Node::Subform(Box::new(set))
         }
-        "area" => Node::Area(Box::new(Area {
-            common: parse_common(c, warnings),
-            children: c.children().filter(|k| k.is_element()).filter_map(|k| parse_node(k, warnings, depth + 1, Layout::Positioned)).collect(),
-        })),
+        "area" => {
+            let common = parse_common(c, warnings);
+            let mut children: Vec<Node> =
+                c.children().filter(|k| k.is_element()).filter_map(|k| parse_node(k, warnings, depth + 1, Layout::Positioned)).collect();
+            clear_self_clicks(&mut children);
+            Node::Area(Box::new(Area { common, children }))
+        }
         "field" => Node::Field(Box::new(parse_field(c, warnings))),
         "draw" => Node::Draw(Box::new(Draw { common: parse_common(c, warnings), value: parse_value(child(c, "value"), warnings) })),
         "exclGroup" => Node::ExclGroup(Box::new(ExclGroup {

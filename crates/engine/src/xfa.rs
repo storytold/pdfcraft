@@ -1634,15 +1634,17 @@ pub(crate) fn on_changes(
         let button = clicked.as_deref().filter(|b| *b != som);
         for activity in steps.iter().copied() {
             for at in [Some(som.as_str()), button].into_iter().flatten() {
+                let since = r.removed_soms.len();
                 for ev in r.events_of(at, activity) {
-                    r.run(&ev, &value)?;
+                    r.run_queued(&ev, since, &value)?;
                 }
             }
         }
         if let Some(b) = button {
             let mut ran_exit = false;
+            let since = r.removed_soms.len();
             for ev in r.events_of(b, "exit") {
-                ran_exit |= r.run(&ev, &value)?.is_some();
+                ran_exit |= r.run_queued(&ev, since, &value)?.is_some();
             }
             if ran_exit {
                 exited.push(b.to_string());
@@ -1654,14 +1656,16 @@ pub(crate) fn on_changes(
         // reached because an earlier script stopped the run, is still to run when the field
         // loses focus.
         let mut ran_exit = false;
+        let since = r.removed_soms.len();
         for ev in r.events_of(&som, "exit") {
-            ran_exit |= r.run(&ev, &value)?.is_some();
+            ran_exit |= r.run_queued(&ev, since, &value)?.is_some();
         }
         if ran_exit {
             exited.push(som.clone());
         }
+        let since = r.removed_soms.len();
         for ev in r.events_of(&som, "validate") {
-            let Some(o) = r.run(&ev, &value)? else { continue };
+            let Some(o) = r.run_queued(&ev, since, &value)? else { continue };
             if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
                 r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
             }
