@@ -385,7 +385,7 @@ fn non_finite_builder_input_is_refused_and_leaves_the_document_untouched() {
         ("empty ink", Shape::Ink { strokes: vec![vec![]] }),
         (
             "degenerate line",
-            Shape::Line { from: [10.0, 10.0], to: [10.0, 10.5], start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::None },
+            Shape::Line { from: [10.0, 10.0], to: [10.0, 10.0], start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::None },
         ),
         ("nan polygon", Shape::Polygon { vertices: vec![[0.0, 0.0], [f64::INFINITY, 10.0], [5.0, 5.0]], cloud: false }),
         ("two point polygon", Shape::Polygon { vertices: vec![[0.0, 0.0], [10.0, 10.0]], cloud: false }),

@@ -20,6 +20,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
 mod create;
 mod draw;
+mod extent;
 mod info;
 mod lookup;
 mod model3d;

@@ -37,6 +37,7 @@ pub(crate) fn draw_appearance(doc: &mut Document, r: ObjRef) -> Result<(), Annot
     let direct = with_direct_values(doc, &d);
     let Some(stream) = build_appearance(doc, &d, &direct, page) else { return Err(AnnotError::Unsupported(subtype)) };
     let built = Built::new(stream, &direct);
+    built.refuse_lost_text_box(&direct)?;
     apply_appearance(doc, r, &d, built)
 }
 
@@ -313,6 +314,22 @@ impl Built {
             markup_rect = None;
         }
         Built { stream, missing, rect, markup_rect, callout_rd }
+    }
+
+    /// A callout whose `/Rect` less `/RD`, as the redraw stores them (its own where the redraw
+    /// leaves them), is a text box a reader drops is refused, so the edit is undone whole.
+    fn refuse_lost_text_box(&self, d: &Dict) -> Result<(), AnnotError> {
+        if !d.contains(b"CL") {
+            return Ok(());
+        }
+        let outer = self.markup_rect.or_else(|| appearance::normalised_rect(d));
+        let rd = self.callout_rd.or_else(|| appearance::inset(d));
+        match (outer, rd) {
+            (Some(outer), Some(rd)) if pdfcraft_geom::inset_box(outer, rd).is_none() => {
+                Err(AnnotError::Invalid("invalid rectangle (too small)".into()))
+            }
+            _ => Ok(()),
+        }
     }
 }
 

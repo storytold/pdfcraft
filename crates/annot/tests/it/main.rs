@@ -8,3 +8,4 @@ mod support {
 mod malformed;
 mod properties;
 mod round_trip;
+mod small_shapes;

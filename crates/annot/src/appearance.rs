@@ -15,6 +15,7 @@
 //! standard-14 widths and the Thai face's shaped advances (no other font program is bundled).
 //! A stamp's text line draws Latin, Greek and Cyrillic that Helvetica lacks from the Inter face too.
 
+use crate::extent::{border_within, boxed, spans};
 use pdfcraft_cos::{Dict, Object, PdfString, Stream};
 use pdfcraft_fonts::shaped_text::{self, Piece, ShapedFonts};
 use pdfcraft_fonts::{first_undrawable, literal, win_ansi, wrap_with};
@@ -867,7 +868,7 @@ fn appearance_context<'a>(doc: &'a Document, d: &'a Dict, page: Option<[f64; 4]>
 
 /// `/Rect` as lower-left and upper-right corners (a rectangle may be written with either pair of
 /// opposite corners, ISO 32000-2 §7.9.5); `None` unless it is four numbers.
-fn normalised_rect(d: &Dict) -> Option<[f64; 4]> {
+pub(crate) fn normalised_rect(d: &Dict) -> Option<[f64; 4]> {
     let [x0, y0, x1, y1] = <[f64; 4]>::try_from(nums(d, b"Rect")?).ok()?;
     Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
 }
@@ -1248,13 +1249,15 @@ fn draw_box(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) ->
     // A plain square or circle lies within /Rect less /RD (Table 180), its stroke centred
     // half the width inside that box.
     let shape = rect_less_rd(d, rect).unwrap_or(rect);
-    let inset = w / 2.0;
-    let [x0, y0, x1, y1] = [shape[0] + inset, shape[1] + inset, shape[2] - inset, shape[3] - inset];
+    let border = border_within(shape, w);
+    let half = border / 2.0;
+    let [x0, y0, x1, y1] = [shape[0] + half, shape[1] + half, shape[2] - half, shape[3] - half];
     if let Some(f) = fill {
         c.push_str(&rg(f));
     }
     if let Some(s) = stroke {
-        c.push_str(&format!("{}{} w\n{}", rg_stroke(s), n(w), dash(d)));
+        let drawn = if context.cloud.is_some() { w } else { border };
+        c.push_str(&format!("{}{} w\n{}", rg_stroke(s), n(drawn), dash(d)));
     }
     if let Some(intensity) = context.cloud {
         let bump = cloud_bump(w, intensity);
@@ -1266,7 +1269,7 @@ fn draw_box(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) ->
             c.push_str(&format!("1 j\n{}", cloud_path(&ellipse_points(inner, bump), bump)));
         } else {
             // Checked before `ellipse_points`, whose thousands of points would each be written in full.
-            c.push_str(&ellipse(x0, y0, x1, y1));
+            c.push_str(&format!("{} w\n{}", n(border), ellipse(x0, y0, x1, y1)));
         }
     } else if subtype == b"Square" {
         c.push_str(&format!("{} {} {} {} re\n", n(x0), n(y0), n(x1 - x0), n(y1 - y0)));
@@ -1541,7 +1544,7 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
     // fit that box to `/Rect`; the page rotation then shows it the right way up.
     let turn = stamp_turn(d);
     let draw = stamp_box(d, rect);
-    if turn != 0 && (draw[2] < 1.0 || draw[3] < 1.0) {
+    if turn != 0 && !spans(draw[2], draw[3]) {
         return None;
     }
     let turned = |mut stream: Stream| {
@@ -1610,11 +1613,12 @@ fn shaped_border(
         }
         None => shape.inside(full, bw, full),
     };
-    if rect[2] - rect[0] < 1.0 || rect[3] - rect[1] < 1.0 {
+    if !boxed(rect) {
         return None;
     }
-    let h = bw / 2.0;
-    let [x0, y0, x1, y1] = [full[0] + h, full[1] + h, full[2] - h, full[3] - h];
+    let bw = border_within(full, bw);
+    let half = bw / 2.0;
+    let [x0, y0, x1, y1] = [full[0] + half, full[1] + half, full[2] - half, full[3] - half];
     let path = match shape {
         crate::BorderShape::Circle => {
             let (cx, cy, r) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0).min(y1 - y0) / 2.0);
@@ -1658,7 +1662,7 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     } else {
         let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
         let (dw, dh) = if matches!(turn, 90 | 270) { (rh, rw) } else { (rw, rh) };
-        if dw < 1.0 || dh < 1.0 {
+        if !spans(dw, dh) {
             return None;
         }
         ([0.0, 0.0, dw, dh], Some(pdfcraft_model::view_matrix_for(turn, rect)))
@@ -1669,7 +1673,7 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         let cl = nums(d, b"CL").filter(|l| l.len() == 4 || l.len() == 6)?;
         let rd = callout_rd(d)?;
         rect = [full[0] + rd[0], full[1] + rd[1], full[2] - rd[2], full[3] - rd[3]];
-        if rect[2] - rect[0] < 1.0 || rect[3] - rect[1] < 1.0 {
+        if !boxed(rect) {
             return None;
         }
         // The leader line, for a callout (Table 177 `/IT`; [`is_callout`]).
@@ -1720,16 +1724,17 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
             c.push_str(&format!("{}{} {} {} {} re f\n", rg(bg), n(rect[0]), n(rect[1]), n(rect[2] - rect[0]), n(rect[3] - rect[1])));
         }
         if bw > 0.0 {
-            let h = bw / 2.0;
+            let border = border_within(rect, bw);
+            let half = border / 2.0;
             c.push_str(&format!(
                 "{}{} w\n{}{} {} {} {} re S\n[] 0 d\n",
                 rg_stroke(line_color),
-                n(bw),
+                n(border),
                 dash(d),
-                n(rect[0] + h),
-                n(rect[1] + h),
-                n(rect[2] - rect[0] - bw),
-                n(rect[3] - rect[1] - bw)
+                n(rect[0] + half),
+                n(rect[1] + half),
+                n(rect[2] - rect[0] - border),
+                n(rect[3] - rect[1] - border)
             ));
         }
     }

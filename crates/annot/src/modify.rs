@@ -3,6 +3,7 @@ use super::create::{
     ink_bounds, normalize, num_array, on_side, polygon_rect, rect_for, rgb,
 };
 use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, store_built};
+use super::extent::{MIN_SPAN, boxed};
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
 use super::text_style::{self, TextStyle};
@@ -379,6 +380,9 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
     Ok(())
 }
 
+/// The narrowest line, in points, that text is wrapped to when its box is fitted to it.
+const MIN_WRAP_WIDTH: f64 = 1.0;
+
 /// Fit `text` in the appearance's own axes, preserving the wrap width and top-left corner.
 /// Existing circles and font-size changes can grow the box without shrinking it.
 /// `None` keeps the old rectangle, so only the appearance is redrawn.
@@ -405,14 +409,18 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
     // saved in the annotation when they were placed, even if the page was turned later.
     let turn = if callout { 0 } else { appearance::text_turn(&d) };
     let w = if matches!(turn, 90 | 270) { tb[3] - tb[1] } else { tb[2] - tb[0] };
-    let w = if w.is_finite() && w >= 1.0 {
+    let w = if w.is_finite() && w >= MIN_SPAN {
+        // Too narrow for any text: wrapping would put each character on its own line.
+        if w - 2.0 * pad < MIN_WRAP_WIDTH {
+            return None;
+        }
         w
     } else {
         // No usable old width: fall back to the creation-time width (at most 300 pt).
         let longest = text.lines().map(|l| measure(l, size)).fold(0.0, f64::max);
         (longest + 2.0 * pad + 4.0).clamp(40.0, 300.0)
     };
-    let lines = pdfcraft_fonts::wrap_with(text, size, (w - 2.0 * pad).max(1.0), measure);
+    let lines = pdfcraft_fonts::wrap_with(text, size, (w - 2.0 * pad).max(MIN_WRAP_WIDTH), measure);
     let h = appearance::text_lines_height(&lines, size) + 2.0 * pad + 2.0;
     let h = match existing {
         Some(old) if grow_only || BorderShape::of(&d) == BorderShape::Circle => h.max(displayed_sides(&d, old).1),
@@ -793,7 +801,9 @@ pub fn set_rect(doc: &mut Document, page: usize, index: usize, rect: [f64; 4], m
     let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
     if subtype == "Stamp" {
         let rect = normalize(rect);
-        if !finite(&rect) || rect[2] <= rect[0] || rect[3] <= rect[1] {
+        // A custom stamp's picture is scaled by viewers, so any positive size keeps it.
+        let fits = if d.contains(b"PCPicture") { rect[2] > rect[0] && rect[3] > rect[1] } else { boxed(rect) };
+        if !finite(&rect) || !fits {
             return Err(AnnotError::Invalid("invalid rectangle (too small)".into()));
         }
         doc.update_dict(r, |d| {
@@ -837,7 +847,7 @@ pub(crate) fn text_box_of(d: &Dict) -> Option<[f64; 4]> {
     }
     let rd = appearance::inset(d)?;
     let tb = [rect[0] + rd[0], rect[1] + rd[1], rect[2] - rd[2], rect[3] - rd[3]];
-    (tb[2] - tb[0] >= 1.0 && tb[3] - tb[1] >= 1.0).then_some(tb)
+    boxed(tb).then_some(tb)
 }
 
 /// Give text box or typewriter text `d`, whose text box is `tb`, the border `shape` (`width`
@@ -1135,7 +1145,7 @@ fn resize_ink(doc: &mut Document, r: ObjRef, rect: [f64; 4], meta: &Meta) -> Res
     };
     let margin = [inner[0] - old[0], inner[1] - old[1], old[2] - inner[2], old[3] - inner[3]].map(|m| m.max(0.0));
     let target = [rect[0] + margin[0], rect[1] + margin[1], rect[2] - margin[2], rect[3] - margin[3]];
-    if !finite(&rect) || target[2] < target[0] || target[3] < target[1] || rect[2] - rect[0] < 1.0 || rect[3] - rect[1] < 1.0 {
+    if !finite(&rect) || target[2] < target[0] || target[3] < target[1] || !boxed(rect) {
         return Err(AnnotError::Invalid("invalid rectangle (too small)".into()));
     }
     // An axis with no extent (a straight stroke) is centred rather than scaled.
@@ -1177,7 +1187,8 @@ pub(crate) fn callout_text_box(doc: &Document, d: &Dict) -> Option<[f64; 4]> {
     let rd = nums(b"RD").filter(|v| v.len() == 4 && finite(v) && v.iter().all(|x| *x >= 0.0))?;
     let r = normalize([r[0], r[1], r[2], r[3]]);
     let tb = [r[0] + rd[0], r[1] + rd[1], r[2] - rd[2], r[3] - rd[3]];
-    (tb[2] - tb[0] >= 1.0 && tb[3] - tb[1] >= 1.0).then_some(tb)
+    // The inspector's rule, so both list the same callouts as having a text box.
+    pdfcraft_geom::inset_box(r, [rd[0], rd[1], rd[2], rd[3]]).map(|_| tb)
 }
 
 /// As [`apply_text_box`]. For a callout, `lead` (its arrow point and optional knee, dragged by
@@ -1197,7 +1208,7 @@ pub(crate) fn callout_text_box(doc: &Document, d: &Dict) -> Option<[f64; 4]> {
 /// knee or the arrow point leaves it in Acrobat), and otherwise meets the middle of that side.
 fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[[f64; 2]]>, meta: &Meta, new_text: bool) -> Result<(), AnnotError> {
     let rect = normalize(rect);
-    if !finite(&rect) || rect[2] - rect[0] < 1.0 || rect[3] - rect[1] < 1.0 {
+    if !finite(&rect) || !boxed(rect) {
         return Err(AnnotError::Invalid("invalid rectangle (too small)".into()));
     }
     let d = annot_dict(doc, r);
@@ -1257,7 +1268,9 @@ fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[
             // The end is on the box, so only the arrow point and the knee need room around them.
             let pad = border_width_of(&d) / 2.0 + appearance::arrow_size(border_width_of(&d)) + 1.0;
             let lead_box = grow(bounds(lead.iter().copied()).unwrap_or_default(), pad);
-            ([rect[0].min(lead_box[0]), rect[1].min(lead_box[1]), rect[2].max(lead_box[2]), rect[3].max(lead_box[3])], Some(line.concat()))
+            let outer = [rect[0].min(lead_box[0]), rect[1].min(lead_box[1]), rect[2].max(lead_box[2]), rect[3].max(lead_box[3])];
+            let rd = [rect[0] - outer[0], rect[1] - outer[1], outer[2] - rect[2], outer[3] - rect[3]];
+            (outer, Some((line.concat(), rd)))
         }
         _ => (rect, None),
     };
@@ -1267,9 +1280,9 @@ fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[
     doc.update_dict(r, |d| {
         d.set(b"Rect".to_vec(), num_array(&outer));
         match &cl {
-            Some(l) => {
+            Some((l, rd)) => {
                 d.set(b"CL".to_vec(), num_array(l));
-                d.set(b"RD".to_vec(), num_array(&[rect[0] - outer[0], rect[1] - outer[1], outer[2] - rect[2], outer[3] - rect[3]]));
+                d.set(b"RD".to_vec(), num_array(rd));
             }
             // An oval or a circle goes around the text box again.
             None if free_text => shape_text_box(d, rect, shape, width, style),
@@ -1442,7 +1455,7 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
     let regrow = width.filter(|_| typewriter).and_then(|w| {
         let by = w.max(0.0) - if d.contains(b"BS") || d.contains(b"Border") { old_width } else { 0.0 };
         let rect = grow(text_box_of(&d)?, by);
-        (by != 0.0 && finite(&rect) && rect[2] - rect[0] >= 1.0 && rect[3] - rect[1] >= 1.0).then_some((rect, w.max(0.0)))
+        (by != 0.0 && finite(&rect) && boxed(rect)).then_some((rect, w.max(0.0)))
     });
     let circle_style = regrow.and_then(|_| circle_text_style(doc, &direct, shape));
     let before = d;

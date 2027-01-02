@@ -179,7 +179,7 @@ fn invalid_geometry_is_rejected() {
     let mut doc = fixture();
     let bad = [
         Shape::TextMarkup { kind: Markup::Highlight, quads: vec![] },
-        Shape::Rectangle { rect: [0.0, 0.0, 0.5, 10.0] },
+        Shape::Rectangle { rect: [0.0, 0.0, 0.0004, 10.0] },
         Shape::Line { from: [1.0, 1.0], to: [1.0, 1.0], start: LineEnding::None, end: LineEnding::None },
         Shape::Ink { strokes: vec![vec![]] },
         Shape::Note { at: [f64::NAN, 0.0], icon: NoteIcon::Note },
@@ -3540,7 +3540,7 @@ fn lines_and_polygons_are_reshaped_by_their_points() {
     assert_eq!(summaries(&doc2).into_iter().find(|s| s.index == l).unwrap().points, vec![[100.0, 100.0], [100.0, 300.0]]);
     // Two ends exactly, far enough apart.
     assert!(matches!(set_points(&mut doc, 0, l, &[[1.0, 1.0]], &meta("")), Err(AnnotError::Invalid(_))));
-    assert!(matches!(set_points(&mut doc, 0, l, &[[1.0, 1.0], [1.2, 1.0]], &meta("")), Err(AnnotError::Invalid(_))));
+    assert!(matches!(set_points(&mut doc, 0, l, &[[1.0, 1.0], [1.0004, 1.0]], &meta("")), Err(AnnotError::Invalid(_))));
     assert!(matches!(set_points(&mut doc, 0, l, &[[f64::NAN, 1.0], [10.0, 1.0]], &meta("")), Err(AnnotError::Invalid(_))));
     // A polygon's corner.
     let g = add_annotation(
@@ -5057,10 +5057,10 @@ fn a_callout_refuses_points_it_cant_have() {
     })
     .unwrap();
     assert!(matches!(set_points(&mut doc, 0, c, &[[1.0, 1.0]], &meta("x")), Err(AnnotError::Invalid(_))));
-    // Nor with an /RD that puts the box outside /Rect (negative) or leaves no box (under 1 pt):
+    // Nor with an /RD that puts the box outside /Rect (negative) or leaves no box (under 0.001 pt):
     // set_points refuses, and summaries offer no text box to drag.
     let outer = rect(&list(&doc, 0)[c]);
-    for rd in [[-5.0, 50.0, 0.0, 0.0], [0.0, 0.0, outer[2] - outer[0] - 0.5, 0.0]] {
+    for rd in [[-5.0, 50.0, 0.0, 0.0], [0.0, 0.0, outer[2] - outer[0] - 0.0004, 0.0]] {
         doc.update_dict(r, |d| d.set(b"RD".to_vec(), num_array(&rd))).unwrap();
         assert!(matches!(set_points(&mut doc, 0, c, &[[1.0, 1.0]], &meta("x")), Err(AnnotError::Invalid(_))), "{rd:?}");
         assert_eq!(summaries(&doc).into_iter().find(|s| s.index == c).and_then(|s| s.text_box), None, "{rd:?}");
