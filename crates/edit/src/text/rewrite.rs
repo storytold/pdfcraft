@@ -1216,7 +1216,14 @@ pub(crate) fn rewrite_block_from(
     if !source_advances.is_empty() && flat.chars().filter(|ch| source_advances.get(ch).copied().flatten().is_none()).all(is_variation_selector) {
         source_advances.clear();
     }
-    let source_chars: HashSet<char> = source_advances.iter().filter_map(|(&ch, width)| width.map(|_| ch)).collect();
+    let mut source_chars: HashSet<char> = source_advances.iter().filter_map(|(&ch, width)| width.map(|_| ch)).collect();
+    // Encoding charges distinct characters together. Validate the superset
+    // of all source runs before choosing glyphs for the substitute face,
+    // so the fallback covers both measurement and emission.
+    if !source_chars.is_empty() && source.metrics.as_ref().is_some_and(|m| m.encode(&source_chars.iter().collect::<String>()).is_none()) {
+        source_chars.clear();
+        source_advances.clear();
+    }
     let partial_reuse = !source_chars.is_empty();
     // The chosen style also determines the real Japanese fallback outlines and advances.
     let (family, bold, italic) = style.family.unwrap_or((source_family(&b.base_font), b.bold, b.italic));

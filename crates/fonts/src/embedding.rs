@@ -199,7 +199,14 @@ pub fn embed_mapping(
     }
     let glyph_map = if cff { cid_encoding.as_bytes() } else { gids.as_slice() };
     let mut programs = ProgramMatch::new(bytes);
-    if let Some(resource) = same_resource(doc, fonts, &name, &mut programs, glyph_map, cmap.as_bytes()) {
+    // The `/W` the resource would be written with.
+    let expected_widths = if cff {
+        Object::Array(cff_widths.iter().flat_map(|(gid, w)| [Object::Int(i64::from(*gid)), Object::Array(vec![Object::Real(*w)])]).collect())
+    } else {
+        Object::Array(vec![Object::Int(1), Object::Array(widths.clone())])
+    };
+    let wanted = Wanted { name: &name, cff, glyph_map, unicode: cmap.as_bytes(), widths: &expected_widths };
+    if let Some(resource) = same_resource(doc, fonts, &wanted, &mut programs) {
         return Ok(resource);
     }
     let bounds = m.bounds.ok_or("font has no outline bounds")?;
@@ -310,15 +317,53 @@ fn written<'a>(doc: &'a Document, fonts: &'a Dict) -> impl Iterator<Item = Writt
     })
 }
 
-/// A resource in `fonts` that already is this embedding: the same font name, program, glyph map
-/// and Unicode map. Editing the same text again reuses it instead of adding another copy.
-fn same_resource(doc: &Document, fonts: &Dict, name: &str, programs: &mut ProgramMatch, glyph_map: &[u8], unicode: &[u8]) -> Option<String> {
+/// What an embedding writes, for [`same_resource`] to compare a resource against.
+struct Wanted<'a> {
+    name: &'a str,
+    cff: bool,
+    /// The CID-to-glyph stream (TrueType), or the CMap in `/Encoding` (CFF).
+    glyph_map: &'a [u8],
+    unicode: &'a [u8],
+    /// The descendant font's `/W`.
+    widths: &'a Object,
+}
+
+// Serialization can turn an integral real into an integer. Match the two
+// levels of /W arrays structurally, and the numbers by their written values.
+fn same_widths(a: &Object, b: &Object) -> bool {
+    fn number(a: &Object, b: &Object) -> bool {
+        a.as_f64().is_some_and(|v| Some(v) == b.as_f64())
+    }
+    let (Some(a), Some(b)) = (a.as_array(), b.as_array()) else { return false };
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| match (x.as_array(), y.as_array()) {
+            (Some(x), Some(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| number(x, y)),
+            _ => number(x, y),
+        })
+}
+
+/// A resource in `fonts` that already is this embedding: the same font name, program, glyph map,
+/// Unicode map and widths, in the places [`build_type0_font_dict`] and [`build_cid_font_dict`] put
+/// them. Editing the same text again reuses it instead of adding another copy; a resource that
+/// differs in any of them (a file's own `PCFull` name) is never taken for it.
+fn same_resource(doc: &Document, fonts: &Dict, want: &Wanted, programs: &mut ProgramMatch) -> Option<String> {
     written(doc, fonts)
         .find(|w| {
-            let glyphs = w.cid.get(b"CIDToGIDMap").or_else(|| w.top.get(b"Encoding"));
-            w.top.name(b"BaseFont") == Some(name.as_bytes())
-                && stream_is(doc, w.top.get(b"ToUnicode"), unicode)
-                && stream_is(doc, glyphs, glyph_map)
+            // CFF carries its glyph map in the CMap `/Encoding` and has no `/CIDToGIDMap`; TrueType
+            // has the map stream and the identity `/Encoding`.
+            let glyphs_ok = if want.cff {
+                w.cid.get(b"CIDToGIDMap").is_none()
+                    && w.cid.name(b"Subtype") == Some(b"CIDFontType0")
+                    && stream_is(doc, w.top.get(b"Encoding"), want.glyph_map)
+            } else {
+                w.top.name(b"Encoding") == Some(b"Identity-H")
+                    && w.cid.name(b"Subtype") == Some(b"CIDFontType2")
+                    && stream_is(doc, w.cid.get(b"CIDToGIDMap"), want.glyph_map)
+            };
+            w.top.name(b"BaseFont") == Some(want.name.as_bytes())
+                && glyphs_ok
+                && stream_is(doc, w.top.get(b"ToUnicode"), want.unicode)
+                && w.cid.get(b"W").is_some_and(|v| same_widths(&doc.resolve(v), want.widths))
                 && programs.written(doc, w)
         })
         .map(|w| w.resource)
@@ -329,6 +374,13 @@ mod tests {
     use super::*;
     use crate::pdf::Metrics;
     use pdfcraft_cos::Stream;
+
+    #[test]
+    fn reopened_widths_match_integral_reals() {
+        let widths = |n| Object::Array(vec![Object::Int(2), Object::Array(vec![n])]);
+        assert!(same_widths(&widths(Object::Int(601)), &widths(Object::Real(601.0))));
+        assert!(!same_widths(&widths(Object::Int(601)), &widths(Object::Real(601.1))));
+    }
 
     /// Offset of a table in an sfnt, from its table directory.
     fn table(bytes: &[u8], tag: &[u8; 4]) -> usize {

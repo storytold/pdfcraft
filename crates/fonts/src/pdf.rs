@@ -23,7 +23,93 @@ enum Codes {
     One,
     Two,
     /// Codespace ranges `(length, low, high)` from an embedded CMap.
-    Ranges(Vec<(usize, Vec<u8>, Vec<u8>)>),
+    Ranges(CodeSpace),
+}
+
+/// The codespace ranges in file order. Disjoint spans are indexed by
+/// length and lower bound; overlapping spans use bounded first-byte lists.
+#[derive(Clone, Debug, PartialEq)]
+struct CodeSpace {
+    ranges: Vec<(usize, Vec<u8>, Vec<u8>)>,
+    index: std::sync::Arc<CodeIndex>,
+    dropped: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum CodeIndex {
+    Sorted([Vec<u32>; 4]),
+    ByFirst(Vec<Vec<u32>>),
+}
+
+impl CodeSpace {
+    fn new(ranges: Vec<(usize, Vec<u8>, Vec<u8>)>) -> Self {
+        // Ranges of different lengths may share any prefix. Within a
+        // length, disjoint byte spans need just one binary search, even if
+        // all 65,536 ranges start with the same byte.
+        let mut sorted: [Vec<u32>; 4] = Default::default();
+        for (i, (len, _, _)) in ranges.iter().enumerate() {
+            if let Some(bucket) = sorted.get_mut(len.wrapping_sub(1)) {
+                bucket.push(i as u32);
+            }
+        }
+        let disjoint = sorted.iter_mut().all(|bucket| {
+            bucket.sort_unstable_by(|&a, &b| ranges[a as usize].1.cmp(&ranges[b as usize].1));
+            bucket.windows(2).all(|pair| ranges[pair[0] as usize].2 < ranges[pair[1] as usize].1)
+        });
+        if disjoint && ranges.iter().all(|(_, lo, hi)| lo <= hi) {
+            return Self { ranges, dropped: false, index: std::sync::Arc::new(CodeIndex::Sorted(sorted)) };
+        }
+        // At most 256 comparisons per code and 256 KiB of indices per font,
+        // even when every range spans all first bytes. Keep file-order prefixes:
+        // a retained match can never override a dropped one.
+        const MAX_CANDIDATES: usize = 256;
+        let mut dropped = false;
+        let mut by_first: Vec<Vec<u32>> = vec![Vec::new(); 256];
+        for (k, (_, lo, hi)) in ranges.iter().enumerate() {
+            let (Some(&lo), Some(&hi), Ok(k)) = (lo.first(), hi.first(), u32::try_from(k)) else { continue };
+            for first in lo..=hi {
+                let bucket = &mut by_first[usize::from(first)];
+                if bucket.len() == MAX_CANDIDATES {
+                    dropped = true;
+                } else {
+                    bucket.push(k);
+                }
+            }
+        }
+        CodeSpace { ranges, dropped, index: std::sync::Arc::new(CodeIndex::ByFirst(by_first)) }
+    }
+
+    /// The length of the code that starts `s`: that of the first range (in file order) holding it.
+    fn len_at(&self, s: &[u8]) -> Option<usize> {
+        let matches = |&k: &u32| {
+            let (len, lo, hi) = &self.ranges[k as usize];
+            s.get(..*len).is_some_and(|b| b.iter().zip(lo.iter().zip(hi)).all(|(x, (l, h))| x >= l && x <= h))
+        };
+        let first = match self.index.as_ref() {
+            CodeIndex::ByFirst(buckets) => buckets.get(usize::from(*s.first()?))?.iter().copied().find(matches),
+            CodeIndex::Sorted(buckets) => buckets
+                .iter()
+                .enumerate()
+                .filter_map(|(i, bucket)| {
+                    let prefix = s.get(..=i)?;
+                    let pos = bucket.partition_point(|&k| self.ranges[k as usize].1.as_slice() <= prefix);
+                    bucket.get(pos.checked_sub(1)?).copied().filter(matches)
+                })
+                .min(),
+        }?;
+        Some(self.ranges[first as usize].0)
+    }
+}
+
+#[test]
+fn dense_disjoint_prefix_retains_four_byte_code() {
+    let mut ranges: Vec<_> = (0..=255).map(|b| (3, vec![1, 0, b], vec![1, 0, b])).collect();
+    ranges.push((4, vec![1, 1, 0, 0], vec![1, 1, 0, 0]));
+    let codes = CodeSpace::new(ranges);
+    assert!(!codes.dropped);
+    assert_eq!(codes.len_at(&[1, 0, 255, 0]), Some(3));
+    assert_eq!(codes.len_at(&[1, 1, 0, 0]), Some(4));
+    assert_eq!(codes.len_at(&[1, 1, 0]), None);
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +183,8 @@ pub struct Metrics {
     /// limit): how the font's codes split into characters is then a guess, and a caller that must
     /// know which text a string holds (redaction) refuses to rely on it.
     pub codespaces_dropped: bool,
+    /// The width limit left some entries of `/W` unread.
+    pub widths_dropped: bool,
 }
 
 fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
@@ -654,6 +742,9 @@ fn descriptor_flags(doc: &Document, descriptor: &Dict) -> u32 {
 /// range counts two (it covers at least two codes). So a CMap with at most this many codes is kept whole;
 /// mappings past the budget are ignored, so a stream of them can't take minutes or gigabytes.
 const MAX_CMAP_ENTRIES: usize = 1 << 20;
+
+/// Range-and-character pairs and candidate codes one [`Metrics::encode`] call checks.
+const MAX_ENCODE_CHECKS: usize = 1 << 26;
 /// Most codespace or CID ranges kept from a CMap; Adobe's largest published CMaps have a few
 /// thousand.
 const MAX_CMAP_RANGES: usize = 1 << 16;
@@ -1194,6 +1285,7 @@ impl Metrics {
             glyphless: false,
             past_allowance: false,
             codespaces_dropped: false,
+            widths_dropped: false,
         }
     }
 
@@ -1232,7 +1324,7 @@ impl Metrics {
         m.code_len = match &m.codes {
             Codes::One => 1,
             Codes::Two => 2,
-            Codes::Ranges(r) => r.last().map_or(2, |x| x.0.clamp(1, 4)),
+            Codes::Ranges(r) => r.ranges.last().map_or(2, |x| x.0.clamp(1, 4)),
         };
         m.unicode = unicode_map(doc, font, m.composite, &mut reads);
         if m.std14.is_some() && !m.glyphless {
@@ -1283,7 +1375,9 @@ impl Metrics {
                 let (spaces, cids, dropped) = parse_cmap(&data);
                 m.codespaces_dropped = dropped;
                 if !spaces.is_empty() {
-                    m.codes = Codes::Ranges(spaces);
+                    let space = CodeSpace::new(spaces);
+                    m.codespaces_dropped |= space.dropped;
+                    m.codes = Codes::Ranges(space);
                 }
                 m.cid_map = Spans::new(cids);
             }
@@ -1297,34 +1391,10 @@ impl Metrics {
                 m.default = dw;
                 m.explicit_default = true;
             }
-            if let Some(w) = desc.get(b"W").map(|w| doc.resolve(w)).and_then(|w| w.as_array().cloned()) {
-                let mut ranges = Vec::new();
-                let mut i = 0;
-                while i < w.len() {
-                    let Some(c0) = doc.resolve(&w[i]).as_f64().map(|v| v as u32) else { break };
-                    match w.get(i + 1).map(|o| doc.resolve(o)) {
-                        Some(a) if a.as_array().is_some() => {
-                            for (k, x) in a.as_array().into_iter().flatten().enumerate() {
-                                // A run past the last CID ends there: wrapping would give CID 0 its width.
-                                let Some(cid) = u32::try_from(k).ok().and_then(|k| c0.checked_add(k)) else { break };
-                                if let Some(v) = doc.resolve(x).as_f64() {
-                                    m.cid_widths.insert(cid, v);
-                                }
-                            }
-                            i += 2;
-                        }
-                        Some(c1) => {
-                            if let (Some(c1), Some(v)) = (c1.as_f64(), w.get(i + 2).and_then(|x| doc.resolve(x).as_f64()))
-                                && ranges.len() < MAX_CMAP_ENTRIES
-                            {
-                                ranges.push((c0, c1 as u32, v));
-                            }
-                            i += 3;
-                        }
-                        None => break,
-                    }
-                }
-                m.cid_ranges = Spans::new(ranges);
+            if let Some(w) = desc.get(b"W").map(|w| doc.resolve(w))
+                && let Some(widths) = w.as_array()
+            {
+                m.read_cid_widths(doc, widths, MAX_CMAP_ENTRIES);
             }
             descriptor = dict(doc, desc.get(b"FontDescriptor"));
         } else {
@@ -1393,6 +1463,46 @@ impl Metrics {
         m
     }
 
+    fn read_cid_widths(&mut self, doc: &Document, w: &[Object], limit: usize) {
+        let mut ranges = Vec::new();
+        let mut i = 0;
+        // Widths read from arrays, counting an array again each time it is listed: `[c [..]]`
+        // pairs naming one long shared array would otherwise read it once per pair.
+        let mut remaining = limit;
+        while i < w.len() {
+            let Some(c0) = doc.resolve(&w[i]).as_f64().map(|v| v as u32) else { break };
+            match w.get(i + 1).map(|o| doc.resolve(o)) {
+                Some(a) if a.as_array().is_some() => {
+                    for (k, x) in a.as_array().into_iter().flatten().enumerate() {
+                        if remaining == 0 {
+                            self.widths_dropped = true;
+                            break;
+                        }
+                        remaining -= 1;
+                        // A run past the last CID ends there: wrapping would give CID 0 its width.
+                        let Some(cid) = u32::try_from(k).ok().and_then(|k| c0.checked_add(k)) else { break };
+                        if let Some(v) = doc.resolve(x).as_f64() {
+                            self.cid_widths.insert(cid, v);
+                        }
+                    }
+                    i += 2;
+                }
+                Some(c1) => {
+                    if let (Some(c1), Some(v)) = (c1.as_f64(), w.get(i + 2).and_then(|x| doc.resolve(x).as_f64())) {
+                        if ranges.len() == limit {
+                            self.widths_dropped = true;
+                        } else {
+                            ranges.push((c0, c1 as u32, v));
+                        }
+                    }
+                    i += 3;
+                }
+                None => break,
+            }
+        }
+        self.cid_ranges = Spans::new(ranges);
+    }
+
     /// Split a string into `(code, byte length)`.
     pub fn codes(&self, s: &[u8]) -> Vec<(u32, usize)> {
         let mut out = Vec::with_capacity(s.len());
@@ -1401,10 +1511,7 @@ impl Metrics {
             let len = match &self.codes {
                 Codes::One => 1,
                 Codes::Two => 2,
-                Codes::Ranges(r) => r
-                    .iter()
-                    .find(|(len, lo, hi)| s.get(i..i + len).is_some_and(|b| b.iter().zip(lo.iter().zip(hi)).all(|(x, (l, h))| x >= l && x <= h)))
-                    .map_or(r.first().map_or(1, |x| x.0), |x| x.0),
+                Codes::Ranges(r) => r.len_at(&s[i..]).unwrap_or_else(|| r.ranges.first().map_or(1, |x| x.0)),
             };
             let len = len.min(s.len() - i).max(1);
             out.push((be(&s[i..i + len]), len));
@@ -1605,12 +1712,27 @@ impl Metrics {
                 keep(&mut reverse, ch, code);
             }
         }
+        // Each (range, character) pair, and each code a range then tries, is charged to one
+        // allowance: a character a range can only show through tens of thousands of codes (U+FFFD),
+        // asked of every range of a large CMap, would otherwise run for minutes. Spent, the text
+        // does not encode and the caller substitutes another font.
+        let spent = std::cell::Cell::new(0usize);
         for range in &self.unicode.ranges {
             for &c in &wanted {
-                if let Some(code) = range.first_code(c, |m| self.shows(m, c)) {
+                spent.set(spent.get() + 1);
+                if spent.get() > MAX_ENCODE_CHECKS {
+                    return None;
+                }
+                if let Some(code) = range.first_code(c, |m| {
+                    spent.set(spent.get() + 1);
+                    spent.get() <= MAX_ENCODE_CHECKS && self.shows(m, c)
+                }) {
                     keep(&mut reverse, c, code);
                 }
             }
+        }
+        if spent.get() > MAX_ENCODE_CHECKS {
+            return None;
         }
         let mut out = Vec::with_capacity(text.len() * self.code_len);
         let mut rest = text;
