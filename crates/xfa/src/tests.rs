@@ -1491,6 +1491,48 @@ fn rich_draw_form(w: &str, body: &str) -> String {
 }
 
 #[test]
+fn rich_text_baseline_offsets_move_spans_without_resizing_them() {
+    let body = r#"line<span style="vertical-align:+3pt">up<span style="vertical-align:baseline">reset</span><i>inherited</i></span><span style="vertical-align:-2pt">down</span>end"#;
+    let form = layout_xml(&rich_draw_form("5in", body)).unwrap();
+    let span = |word| {
+        form.pages[0]
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text(s) if s.text == word => Some(s),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing separate span for {word}"))
+    };
+    let line = span("line");
+    assert!(span("up").baseline < line.baseline);
+    assert_eq!(span("inherited").baseline, span("up").baseline);
+    assert_eq!(span("reset").baseline, line.baseline);
+    assert!(span("down").baseline > line.baseline);
+    assert_eq!(span("end").baseline, line.baseline);
+    assert_eq!(span("up").face.size, line.face.size);
+    assert_eq!(span("down").face.size, line.face.size);
+}
+
+#[test]
+fn a_wrapped_links_hit_areas_follow_its_raised_text() {
+    let links = |shift| {
+        let body = format!(r#"<a href="https://example.com/"><span style="vertical-align:{shift}">unbrokenlinktext</span></a>"#);
+        let mut doc = Document::open(Arc::new(shell(&rich_draw_form("30pt", &body)))).unwrap();
+        render_into(&mut doc).unwrap();
+        text_links(&doc)
+    };
+    let ordinary = links("baseline");
+    let raised = links("2pt");
+    assert!(ordinary.len() > 1);
+    assert_eq!(ordinary.len(), raised.len());
+    for ((_, a), (_, b)) in ordinary.iter().zip(&raised) {
+        assert!(b[1] > a[1] && b[3] > a[3]);
+        assert_eq!((b[0], b[2]), (a[0], a[2]));
+    }
+}
+
+#[test]
 fn rich_text_spaceruns_keep_each_space_and_wrap_like_ordinary_spaces() {
     let lines = |width, body| {
         let form = layout_xml(&rich_draw_form(width, body)).unwrap();

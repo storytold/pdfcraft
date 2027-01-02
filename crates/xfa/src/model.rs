@@ -840,6 +840,8 @@ pub struct Run {
     pub italic: Option<bool>,
     pub underline: Option<bool>,
     pub size: Option<f64>,
+    /// Points above the line's baseline, negative below it.
+    pub baseline_shift: f64,
     /// `xfa-font-horizontal-scale`, as a fraction.
     pub h_scale: Option<f64>,
     /// A floating field embedded in the text (`xfa:embed="#id"`), shown by its value.

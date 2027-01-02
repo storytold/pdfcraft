@@ -579,14 +579,15 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
         underline: Option<bool>,
         size: Option<f64>,
         h_scale: Option<f64>,
+        baseline_shift: f64,
         /// In a space run each non-breaking space represents one ordinary, breakable space.
         space_run: bool,
         /// The `href` of the `<a>` the text is in.
         link: Option<std::sync::Arc<str>>,
     }
     /// `base` with the CSS declarations in `css` applied: weight, style, underline, size,
-    /// horizontal scale and space runs. Anything else is ignored.
-    fn styled(base: &Style, css: Option<&str>) -> Style {
+    /// horizontal scale, inline baseline adjustments and space runs. Anything else is ignored.
+    fn styled(base: &Style, css: Option<&str>, inline: bool) -> Style {
         let mut s = base.clone();
         for decl in css.unwrap_or("").split(';') {
             let Some((k, v)) = decl.split_once(':') else { continue };
@@ -596,6 +597,14 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                 "font-style" => s.italic = Some(v == "italic" || v == "oblique"),
                 "text-decoration" => s.underline = Some(v.contains("underline")),
                 "font-size" => s.size = measure_css(v).filter(|x| *x > 0.0),
+                // Relative to the line, not the parent span (XFA 3.3, pp. 1198–1199).
+                "vertical-align" if inline => {
+                    if v == "baseline" {
+                        s.baseline_shift = 0.0;
+                    } else if let Some(shift) = measure_css(v) {
+                        s.baseline_shift = shift;
+                    }
+                }
                 "xfa-font-horizontal-scale" => s.h_scale = scale(v),
                 "xfa-spacerun" if matches!(v, "yes" | "no") => s.space_run = v == "yes",
                 _ => {}
@@ -627,6 +636,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                             underline: style.underline,
                             size: style.size,
                             h_scale: style.h_scale,
+                            baseline_shift: style.baseline_shift,
                             embed: None,
                             link: style.link.clone(),
                         },
@@ -645,7 +655,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                     });
                     out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
                     explicit.push(false);
-                    walk(c, &styled(style, c.attribute("style")), out, explicit, skipped_uri, depth + 1);
+                    walk(c, &styled(style, c.attribute("style"), false), out, explicit, skipped_uri, depth + 1);
                     // The next text starts a new paragraph.
                     out.paragraphs.push(Paragraph::default());
                     explicit.push(false);
@@ -655,7 +665,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                     explicit.push(true);
                 }
                 "span" | "b" | "i" | "u" | "a" | "div" | "font" => {
-                    let mut st = styled(style, c.attribute("style"));
+                    let mut st = styled(style, c.attribute("style"), c.tag_name().name() != "div");
                     match c.tag_name().name() {
                         "b" => st.bold = Some(true),
                         "i" => st.italic = Some(true),
@@ -680,6 +690,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                                 underline: st.underline,
                                 size: st.size,
                                 h_scale: st.h_scale,
+                                baseline_shift: st.baseline_shift,
                                 embed: Some(e),
                                 link: st.link.clone(),
                             },
