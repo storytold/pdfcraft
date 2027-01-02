@@ -753,6 +753,9 @@ fn named_children_come_before_attributes_and_unmodelled_members() {
     assert_eq!((o.error, o.result.as_deref()), (None, Some("X|attr|B")));
     let o = go_on(&root, "[this.items.className, this.event.className, this.locale.className].join('|')", "box");
     assert_eq!((o.error, o.result.as_deref()), (None, Some("field|field|field")));
+    let ev = XfaEvent { target: "form1[0].box[0]".into(), ..Default::default() };
+    let out = crate::formcalc::run_formcalc("$.locale.className", &ev, &XfaDoc::default(), &root, Limits::default());
+    assert_eq!((out.error, out.result.as_deref()), (None, Some("field")));
     // Without such a child the name reaches the property: a field with no `<items>` reads an
     // items object with no entries.
     let o = go_on(&root, "this.items.className + '|' + this.items.nodes.length", "plain");

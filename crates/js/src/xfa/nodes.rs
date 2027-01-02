@@ -244,6 +244,7 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "index" | "instanceIndex" => JsValue::from(index as f64),
         "presence" => s(&presence),
         "access" => s(&access),
+        "locale" => s(host(ctx)?.borrow().locale(idx)),
         "isNull" => JsValue::from(value.is_empty()),
         "mandatory" => s(&props::node_mandatory(&host(ctx)?.borrow(), idx)),
         "fillColor" | "fontColor" | "borderColor" => {
@@ -374,7 +375,6 @@ const SINK_MEMBERS: &[&str] = &[
     "layout",
     "model",
     "oneOfChild",
-    "locale",
     "relevant",
     "colSpan",
     "dataNode",

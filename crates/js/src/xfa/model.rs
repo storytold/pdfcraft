@@ -84,6 +84,8 @@ impl XfaEvent {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct XfaDoc {
     pub file_name: String,
+    /// The form configuration's ambient locale. Empty or absent uses the engine's en_US fallback.
+    pub ambient_locale: Option<String>,
     /// The current page, 0-based.
     pub page: usize,
     pub page_count: usize,
