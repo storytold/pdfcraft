@@ -412,6 +412,32 @@ mod pm_marker_tests {
         assert_eq!(parse_date("05/09/2026 5:30 p", "mm/dd/yyyy h:MM").map(|d| d.hh), Some(17));
         assert_eq!(parse_date("05/09/2026 5:30 pm", "mm/dd/yyyy h:MM").map(|d| d.hh), Some(17));
     }
+
+    /// "5:30 p.m." used to be accepted as half past five in the morning, and "12:15 a.m." as noon.
+    #[test]
+    fn dotted_am_and_pm_are_read_as_am_and_pm() {
+        let f = Format::Time("h:MM tt".into());
+        for (typed, shown) in [("5:30 p.m.", "5:30 pm"), ("5:30 P.M.", "5:30 pm"), ("5:30 p. m.", "5:30 pm"), ("12:15 a.m.", "12:15 am")] {
+            assert_eq!(keystroke(&f, "time", typed).as_deref(), Ok(typed));
+            assert_eq!(format_value(&f, typed), shown, "{typed}");
+        }
+        assert_eq!(parse_date("2026 05 Sep. 5:30", "yyyy dd mmm HH:MM").map(|d| d.hh), Some(5), "a dot after \"Sep\" is no PM marker");
+        let attached = parse_date("5:30 a.m.May 8 2026", "h:MM tt mmm d yyyy").map(|d| (d.hh, d.m, d.d));
+        assert_eq!(attached, Some((5, 5, 8)), "a month right after the marker");
+    }
+
+    /// Hungarian writes Friday "P": the marker is not that day, and that day is not the marker.
+    #[test]
+    fn a_weekday_named_p_and_a_dotted_pm_are_told_apart() {
+        let mut names = ENGLISH_DATE_NAMES;
+        names.days_short[5] = "P";
+        names.months[4] = "május";
+        let hour = |typed: &str, fmt: &str| format::parse_date_in(typed, fmt, 50, &names).map(|d| d.hh);
+        for typed in ["5:30 p.m.", "5:30 p. m.", "5:30 P.M."] {
+            assert_eq!(hour(typed, "h:MM tt"), Some(17), "{typed}");
+        }
+        assert_eq!(hour("2026 8 P. május 5:30", "yyyy d ddd mmmm h:MM"), Some(5));
+    }
 }
 
 #[cfg(test)]
