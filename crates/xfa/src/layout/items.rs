@@ -137,6 +137,8 @@ pub struct Widget {
     pub name: String,
     /// The template's scripting object model path, for data round trips.
     pub som: String,
+    /// Whether this widget came from the page area itself.
+    pub on_master: bool,
     pub tooltip: Option<String>,
     pub face: Face,
     pub h_align: HAlign,

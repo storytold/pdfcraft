@@ -319,6 +319,7 @@ impl Layouter<'_> {
             kind,
             name,
             som,
+            on_master: self.on_master,
             tooltip,
             face,
             h_align,

@@ -31,6 +31,8 @@ pub struct XfaNode {
     pub name: String,
     /// The SOM expression naming this instance (`form[0].head[0].familyName[0]`).
     pub som: String,
+    /// Whether this field belongs to a page master rather than the body.
+    pub master_field: bool,
     pub kind: Option<XfaKind>,
     /// Fields: the raw value (ISO dates, on values for buttons); empty when null.
     pub value: String,
@@ -80,6 +82,9 @@ impl XfaEvent {
     }
 }
 
+/// Widget SOM paths by physical page and whether they belong to the page master.
+pub type PageFields = std::collections::HashMap<(usize, bool), HashSet<String>>;
+
 /// About the document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct XfaDoc {
@@ -87,6 +92,8 @@ pub struct XfaDoc {
     /// The current page, 0-based.
     pub page: usize,
     pub page_count: usize,
+    /// Absent when a layout cannot safely be matched to the current instances.
+    pub page_fields: Option<std::sync::Arc<PageFields>>,
     /// Whether the viewer highlights form fields (`app.runtimeHighlight`).
     pub highlight: bool,
 }

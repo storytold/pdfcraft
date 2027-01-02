@@ -14334,6 +14334,43 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("open an attached file")), "{:?}", out.console);
 }
 
+#[test]
+fn xfa_page_content_returns_live_fields_from_the_requested_page_and_layer() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="master" layout="tb">
+ <pageSet><pageArea name="master">
+  <field name="head" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>header</text></value></field>
+  <contentArea x="0.5in" y="0.5in" w="7in" h="9in"/>
+ </pageArea></pageSet>
+ <field name="head" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>body</text></value></field>
+ <field name="go" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">
+    var body = xfa.layout.pageContent(1, "field");
+    var header = xfa.layout.pageContent(1, "field", true);
+    var beyond = xfa.layout.pageContent(2, "field");
+    var first = xfa.layout.pageContent(0, "field");
+    var top = xfa.layout.pageContent(0, "field", true);
+    console.println([first.length, first.item(0).rawValue, top.length, top.item(0).rawValue].join("|"));
+    body.item(0).rawValue = [body.length, body.item(0).name, header.length, header.item(0).name, beyond.length].join("|");
+  </script></event></field>
+ <subform name="second" layout="tb"><breakBefore targetType="pageArea"/>
+  <field name="later" w="3in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="omitted" presence="hidden" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+</subform></template></xdp:xdp>"#;
+    for root in ["form", "master"] {
+        let template = xdp.replacen(r#"subform name="master""#, &format!(r#"subform name="{root}""#), 1);
+        let mut s = Session::new();
+        let id = s.open("fields.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let out = s.run_javascript(id, "", Some("go")).unwrap();
+        assert_eq!(out.error, None);
+        let later = s.get(id).unwrap().form.iter().find(|f| f.name == "later").unwrap();
+        assert_eq!(later.value, ["1|later|1|head|0"]);
+        assert_eq!(out.console, ["2|body|1|header"]);
+    }
+}
+
 /// In a two-page XFA form a button's click script sees the bare `event` as another viewer
 /// gives it: named `Mouse Up`, of type `Field`, its target the document with `numPages` 2 (what
 /// `xfa.layout.pageCount()` says too); a text field's change and exit scripts see `Keystroke`

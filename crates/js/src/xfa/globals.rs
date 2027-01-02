@@ -164,6 +164,35 @@ fn layout_page0(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(JsValue::from(host(ctx)?.borrow().doc.page as f64))
 }
 
+/// Query the last layout in form order. Return live nodes, so a change made
+/// through the list goes through the same setter as a direct SOM reference.
+fn page_content(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let page = arg(args, 0).to_number(ctx)?;
+    if !page.is_finite() || page < 0.0 || page.fract() != 0.0 {
+        return Err(super::error("pageContent needs a zero-based page index"));
+    }
+    if text(&arg(args, 1), ctx)? != "field" {
+        return Err(super::error("pageContent supports generated fields only"));
+    }
+    let master = arg(args, 2).to_boolean();
+    let mut items = Vec::new();
+    {
+        let h = host(ctx)?.borrow();
+        let pages = h.doc.page_fields.as_ref().ok_or_else(|| super::error("pageContent has no matching layout"))?;
+        if let Some(paths) = pages.get(&(page as usize, master)) {
+            for (i, n) in h.nodes.iter().enumerate() {
+                if n.gone {
+                    return Err(super::error("pageContent needs a new layout after removing instances"));
+                }
+                if n.kind == super::XfaKind::Field && n.master_field == master && paths.contains(n.som.as_ref()) {
+                    items.push(i);
+                }
+            }
+        }
+    }
+    super::instances::list_object(ctx, &items)
+}
+
 /// `xfa.layout.pageCount()` and `absPageCount()`: the document's page count.
 fn layout_page_count(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(host(ctx)?.borrow().doc.page_count as f64))
@@ -243,6 +272,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     let layout = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(layout_page), js_string!("page"), 1)
         .function(NativeFunction::from_fn_ptr(layout_page0), js_string!("absPage"), 1)
+        .function(NativeFunction::from_fn_ptr(page_content), js_string!("pageContent"), 3)
         .function(NativeFunction::from_fn_ptr(layout_page_count), js_string!("pageCount"), 0)
         .function(NativeFunction::from_fn_ptr(layout_page_count), js_string!("absPageCount"), 0)
         // On screen every page is a sheet of its own: the sheet is the page, counted from 0

@@ -41,6 +41,8 @@ pub enum NodeKind {
 pub struct FormNode {
     pub name: String,
     pub som: String,
+    /// Fields originating in a page area can share their SOM with body fields.
+    pub master_field: bool,
     pub kind: Option<NodeKind>,
     pub value: String,
     pub numeric: bool,
@@ -188,6 +190,7 @@ struct Walker<'a> {
     tpl: &'a Template,
     data: Option<&'a DataNode>,
     ov: &'a Overrides,
+    on_master: bool,
     events: Vec<ScriptEvent>,
     /// An unnamed inactive template container cannot be reactivated through a SOM override:
     /// it shares its parent's path. Its scripts must not be recorded against that parent.
@@ -296,6 +299,7 @@ impl<'a> Walker<'a> {
             name: f.common.name.clone().unwrap_or_else(|| "field".into()),
             som: som.clone(),
             kind: Some(NodeKind::Field),
+            master_field: self.on_master,
             value,
             numeric: f.numeric,
             presence: self.presence(Some("field"), &som, f.common.presence),
@@ -398,6 +402,7 @@ impl<'a> Walker<'a> {
                             name: sf.common.name.clone().unwrap_or_else(|| "#subform".into()),
                             som: som.clone(),
                             kind: Some(NodeKind::Subform),
+                            master_field: false,
                             value: String::new(),
                             numeric: false,
                             presence: self.presence(sf.common.name.as_deref(), &som, sf.common.presence),
@@ -520,8 +525,18 @@ pub(crate) fn form_tree_with_byte_limit(
 
 /// The live form within `bytes_left`; `pictures`: reserve the fields' display pictures too.
 fn build_form(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>, bytes_left: usize, pictures: bool) -> LiveForm {
-    let mut w =
-        Walker { tpl, data, ov, events: Vec::new(), suppress_events: false, bytes_left, pending_fields: VecDeque::new(), nodes: 0, truncated: false };
+    let mut w = Walker {
+        tpl,
+        data,
+        ov,
+        on_master: false,
+        events: Vec::new(),
+        suppress_events: false,
+        bytes_left,
+        pending_fields: VecDeque::new(),
+        nodes: 0,
+        truncated: false,
+    };
     let root = Node::Subform(Box::new(tpl.root.clone()));
     let mut nodes = w.children(std::slice::from_ref(&root), "", 0);
     let mut root_node = nodes.pop().unwrap_or_default();
@@ -529,6 +544,7 @@ fn build_form(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &Ha
     // in XFA; they hang off the root here, under their page area's name, one node per page made
     // from it, as the layouter names them, so their click scripts can run.
     if let Some(ps) = &tpl.root.page_set {
+        w.on_master = true;
         for (i, area) in ps.areas.iter().enumerate() {
             // A name two areas share stays one node: its pages can't be told apart by it.
             let unique = area.name.as_ref().is_some_and(|n| ps.areas.iter().filter(|a| a.name.as_ref() == Some(n)).count() == 1);
@@ -789,7 +805,7 @@ pub fn reset_default(tpl: &Template, som: &str) -> Option<String> {
 pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> {
     let mut out: HashMap<String, usize> = HashMap::new();
     let Some(ps) = &tpl.root.page_set else { return out };
-    let is_area = |name: &str| tpl.root.common.name.as_deref() != Some(name) && ps.areas.iter().any(|a| a.name.as_deref() == Some(name));
+    let is_area = |name: &str| ps.areas.iter().any(|a| a.name.as_deref() == Some(name));
     // The flat page list laying the form out writes.
     let pages = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|c| c.get(b"Pages")).map(|p| doc.resolve(p)));
     let kids =
@@ -806,7 +822,8 @@ pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> 
         let first = som.split('.').next().unwrap_or_default();
         let Some((name, rest)) = first.split_once('[') else { continue };
         let Some(index) = rest.strip_suffix(']').and_then(|i| i.parse::<usize>().ok()) else { continue };
-        if !is_area(name) {
+        // Only the legacy fallback has to infer the area from a SOM prefix.
+        if tpl.root.common.name.as_deref() == Some(name) || !is_area(name) {
             continue;
         }
         let pages = out.entry(name.to_string()).or_insert(1);
