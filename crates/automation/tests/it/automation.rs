@@ -7496,6 +7496,49 @@ fn redacting_through_tools() {
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc })), Err(ToolError::InvalidArgs(_))));
 }
 
+/// #12059: a field the file leaves to the viewer to draw shows its value on the page, so the search
+/// marks it, and what matches in the page's own text is marked once.
+#[test]
+fn redact_mark_finds_field_values_drawn_by_the_viewer() {
+    let dir = workdir("redact-shown-form");
+    let content = "BT /Helv 12 Tf 20 100 Td (For Jane Doe) Tj ET";
+    let stale = "BT /Helv 12 Tf 2 10 Td (Old Name) Tj ET\n";
+    let mut a = auto(&dir);
+    for (need, appearance) in [(false, ""), (true, "/AP << /N 8 0 R >>")] {
+        let form = format!("<< /Fields [5 0 R] /NeedAppearances {need} /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >>");
+        let widget =
+            format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (client) /V (Jane Doe) /Rect [20 200 200 230] /F 4 /P 3 0 R {appearance} >>");
+        let bytes = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [5 0 R] /Resources << /Font << /Helv 6 0 R >> >> /Contents 7 0 R >>",
+            &form,
+            &widget,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            &format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            &format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 180 30] /Resources << /Font << /Helv 6 0 R >> >> /Length {} >>\nstream\n{stale}endstream",
+                stale.len()
+            ),
+        ]);
+        let path = format!("shown-{need}.pdf");
+        std::fs::write(dir.join(&path), bytes).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
+        let words = ok(&mut a, "redact_mark", json!({ "doc": doc, "words": ["Jane Doe"] }));
+        assert_eq!((&words["marked"], &words["matched_words"][0]["marked"]), (&json!(2), &json!(2)), "the page's text and the field: {words}");
+        ok(&mut a, "redact_apply", json!({ "doc": doc }));
+        let text = page_text(&mut a, doc)[0].clone();
+        assert!(text.contains("For") && !text.contains("Jane"), "{text}");
+        let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
+        assert!(!fields.to_string().contains("Jane"), "{fields}");
+        if need {
+            // The stored look the viewer replaces still counts.
+            let doc = ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
+            assert_eq!(ok(&mut a, "redact_mark", json!({ "doc": doc, "find": "Old Name" }))["marked"], 1);
+        }
+    }
+}
+
 /// #7893: an SSN typeset with en or em dashes is marked and removed like one with hyphens.
 #[test]
 fn redact_pattern_finds_numbers_typeset_with_dashes() {
