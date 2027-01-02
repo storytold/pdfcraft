@@ -63,6 +63,18 @@ Undo/Redo and completed Save As, without reinitializing script globals.
   `app.runtimeHighlight` and `setFocus()` communicate with the native viewer. Automation
   reports viewer requests and does not open an external application or change a real viewer.
 
+## Checking a field before commit
+
+A Keystroke script can call `AFNumber_Keystroke`, `AFPercent_Keystroke`,
+`AFDate_Keystroke`, `AFTime_Keystroke` or `AFSpecial_Keystroke`. Date, time and special
+also accept the `KeystrokeEx` form with a picture or mask. Each call checks the current
+`event.value` with the native form rule. A refusal sets `event.rc` to false and reports
+the reason. A successful call can normalise the value and preserves any earlier refusal.
+
+These checks run on commit. They do not filter individual characters as the user types.
+The value may contain up to 65,536 UTF-16 units. Field names, pictures and masks may
+contain up to 1,024 each.
+
 ## Native menus and input
 
 `app.popUpMenuEx` supports nested menus, separators, marked/disabled items, explicit return

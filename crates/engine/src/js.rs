@@ -310,6 +310,25 @@ fn validate_script_target(target: Option<&str>, identity: Option<u64>, fields: &
     Ok(())
 }
 
+/// Interpret only the parameters that the native commit rules use.
+fn check_commit(rule: pdfcraft_js::CommitRule, field: &str, value: &str) -> Result<String, String> {
+    use pdfcraft_forms::af::{self, Format};
+    use pdfcraft_js::CommitRule;
+    let preset = |list: &[&str], i: usize| list.get(i).map(|p| p.to_string()).ok_or_else(|| format!("Unknown date or time preset {i}"));
+    let format = match rule {
+        CommitRule::Number => Format::Number { decimals: 0, sep: 0, neg: 0, currency: String::new(), prepend: false },
+        CommitRule::Percent => Format::Percent { decimals: 0, sep: 0 },
+        CommitRule::DatePreset(i) => Format::Date(preset(&af::DATE_PRESETS, i)?),
+        CommitRule::TimePreset(i) => Format::Time(preset(&af::TIME_PRESETS, i)?),
+        CommitRule::Date(picture) => Format::Date(picture),
+        CommitRule::Time(picture) => Format::Time(picture),
+        CommitRule::Special(i @ 0..=3) => Format::Special(i as u8),
+        CommitRule::Special(i) => return Err(format!("Unknown special format preset {i}")),
+        CommitRule::Mask(mask) => Format::Mask(mask),
+    };
+    af::keystroke(&format, field, value)
+}
+
 /// Snapshot a current form field using page geometry already read once for this runner.
 /// Values/appearances come from `doc` and `f`, never from the cached calculation plan.
 pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> pdfcraft_js::FieldState {
@@ -575,6 +594,7 @@ impl JsRunner {
         // The page templates a script can show or add a page from (#1429).
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
         let doc = pdfcraft_js::DocInfo {
+            commit_check: Some(pdfcraft_js::CommitCheck(check_commit)),
             file_name: file_name.to_string(),
             num_pages: pages.len(),
             page: 0,
