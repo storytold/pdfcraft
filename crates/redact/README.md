@@ -215,7 +215,9 @@ sanitize::sanitize(&mut doc)?;                             // all of them
 
 Categories: metadata (`/Info`, XMP), file attachments, comments, form fields (flattened so the
 values stay visible), hidden text (render modes 3 and 7, or wholly off the page), hidden layers
-(content of off optional-content groups, then the groups), bookmarks, links/actions/JavaScript,
+(content of off optional-content groups, then the groups; the colours, fonts, position and clipping
+paths it sets for the content after it stay, since they apply although it isn't drawn; clipping by its text, render
+modes 4 to 7, doesn't), bookmarks, links/actions/JavaScript,
 and private data (`/PieceInfo`, prepress `/OPI` and `/Alternates`, and pages' thumbnails, `/Thumb`,
 which picture the page as it was). XMP metadata, private data other than thumbnails, associated files (`/AF`) and
 additional actions (`/AA`) are removed from every object reachable from the catalog that owns
