@@ -7,7 +7,7 @@ use std::fmt;
 use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
 
 use crate::OrganizeError;
-use crate::attachment_clip::{embedded_stream, find_unique};
+use crate::attachment_clip::find_unique;
 use crate::attachments::entries;
 
 /// The most objects one check reads; a larger document is refused as unchecked.
@@ -59,47 +59,64 @@ pub fn describe_uses(uses: &[AttachmentUse]) -> String {
 /// object that cannot be read, or a document with more than a million reachable objects.
 pub fn attachment_uses(doc: &Document, key: &str) -> Result<Vec<AttachmentUse>, OrganizeError> {
     let (own_key, value) = find_unique(doc, key)?;
-    let spec = doc.resolve(&value);
-    let stream = spec.as_dict().and_then(|s| embedded_stream(doc, s)).map(|(r, _)| r);
-    let mut targets: HashSet<ObjRef> = stream.into_iter().collect();
+    let mut targets: HashSet<ObjRef> = HashSet::new();
+    let mut skip = tree_nodes(doc);
     if let Object::Ref(r) = &value {
         targets.insert(*r);
     }
+    let (holder, streams) = embedded_files(doc, &value);
+    targets.extend(holder);
+    targets.extend(streams);
     let mut found: BTreeSet<AttachmentUse> = BTreeSet::new();
-    let mut skip = tree_nodes(doc);
     for (k, v) in entries(doc) {
-        let holds = |o: &Object| match o {
-            Object::Ref(r) => targets.contains(r),
-            _ => false,
-        };
-        if let Object::Ref(r) = &v {
-            skip.insert(r.num);
-        }
-        if k != own_key && (holds(&v) || doc.resolve(&v).as_dict().and_then(|s| embedded_stream(doc, s)).is_some_and(|(r, _)| targets.contains(&r))) {
+        let (holder, streams) = embedded_files(doc, &v);
+        let spec = if let Object::Ref(r) = &v { Some(*r) } else { None };
+        if k != own_key && spec.iter().chain(&holder).chain(&streams).any(|r| targets.contains(r)) {
             found.insert(AttachmentUse::Attachment(PdfString::literal(k).to_text()));
         }
+        skip.extend(spec.iter().chain(&holder).map(|r| r.num));
     }
     let mut walk = Walk { doc, targets: &targets, skip, owners: owners(doc), found };
     walk.run()?;
     Ok(walk.found.into_iter().collect())
 }
 
-/// The numbers of the objects that make up the `/EmbeddedFiles` name tree (root and `/Kids`).
+/// The `/EF` dictionary of the file specification `value` when it is indirect, and every embedded
+/// stream it names.
+fn embedded_files(doc: &Document, value: &Object) -> (Option<ObjRef>, Vec<ObjRef>) {
+    let spec = doc.resolve(value);
+    let Some(ef) = spec.as_dict().and_then(|s| s.get(b"EF")) else { return (None, Vec::new()) };
+    let holder = if let Object::Ref(r) = ef { Some(*r) } else { None };
+    let files = doc.resolve(ef);
+    let streams = files.as_dict().into_iter().flat_map(|d| d.iter()).filter_map(|(_, v)| if let Object::Ref(r) = v { Some(*r) } else { None });
+    (holder, streams.collect())
+}
+
+/// The numbers of the objects that make up the `/EmbeddedFiles` name tree: its root, `/Kids` and
+/// the arrays that hold them and the entries.
 fn tree_nodes(doc: &Document) -> HashSet<u32> {
     let mut nodes = HashSet::new();
     let Some(root) = doc.root() else { return nodes };
     let catalog = doc.get(root);
     let names = catalog.as_dict().and_then(|c| c.get(b"Names")).map(|n| doc.resolve(n));
-    let Some(Object::Ref(top)) = names.as_deref().and_then(Object::as_dict).and_then(|n| n.get(b"EmbeddedFiles")) else { return nodes };
-    let mut pending = vec![*top];
-    while let Some(r) = pending.pop() {
-        if nodes.len() >= MAX_OBJECTS || !nodes.insert(r.num) {
+    let Some(top) = names.as_deref().and_then(Object::as_dict).and_then(|n| n.get(b"EmbeddedFiles")) else { return nodes };
+    let mut pending = vec![top.clone()];
+    while let Some(node) = pending.pop() {
+        if let Object::Ref(r) = &node
+            && (nodes.len() >= MAX_OBJECTS || !nodes.insert(r.num))
+        {
             continue;
         }
-        let node = doc.get(r);
-        if let Some(Object::Array(kids)) = node.as_dict().and_then(|n| n.get(b"Kids")).map(|k| doc.resolve(k)).as_deref() {
-            pending.extend(kids.iter().filter_map(|k| if let Object::Ref(k) = k { Some(*k) } else { None }));
+        let node = doc.resolve(&node);
+        let Some(dict) = node.as_dict() else { continue };
+        for key in [b"Names".as_slice(), b"Kids".as_slice()] {
+            if let Some(Object::Ref(r)) = dict.get(key) {
+                nodes.insert(r.num);
+            }
         }
+        let kids = dict.get(b"Kids").map(|k| doc.resolve(k));
+        // Only indirect kids are followed, so each is visited once.
+        pending.extend(kids.as_deref().and_then(Object::as_array).into_iter().flatten().filter(|k| matches!(k, Object::Ref(_))).cloned());
     }
     nodes
 }
@@ -157,7 +174,7 @@ fn refs_in(o: &Object, embedded_tree: bool, out: &mut Vec<ObjRef>) {
 struct Walk<'a> {
     doc: &'a Document,
     targets: &'a HashSet<ObjRef>,
-    /// Objects whose references to the file are not uses: the name tree and its specifications.
+    /// Objects whose references to the file are not uses: the name tree, its specifications and their `/EF`.
     skip: HashSet<u32>,
     owners: HashMap<u32, AttachmentUse>,
     found: BTreeSet<AttachmentUse>,

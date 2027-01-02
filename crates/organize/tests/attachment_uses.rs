@@ -157,3 +157,46 @@ fn the_list_names_the_first_few_and_counts_the_rest() {
     assert!(text.ends_with("and 3 more"), "{text}");
     assert_eq!(describe_uses(&many[..2]), "page 1, page 2");
 }
+
+/// The attachments name tree of `doc`, resolved.
+fn tree(doc: &Document) -> Dict {
+    let catalog = doc.get(doc.root().unwrap());
+    let names = doc.resolve(catalog.as_dict().unwrap().get(b"Names").unwrap());
+    doc.resolve(names.as_dict().unwrap().get(b"EmbeddedFiles").unwrap()).as_dict().unwrap().clone()
+}
+
+#[test]
+fn an_attachments_own_tree_and_ef_are_not_uses_however_they_are_stored() {
+    let (mut doc, spec, _) = attached();
+    let root = doc.root().unwrap();
+    let list = doc.resolve(tree(&doc).get(b"Names").unwrap()).as_ref().clone();
+
+    let indirect = doc.add(list.clone());
+    set(&mut doc, root, "Names", Object::Dict(dict([("EmbeddedFiles", Object::Dict(dict([("Names", Object::Ref(indirect))])))])));
+    assert_eq!(uses(&doc), [], "an indirect entry array under a direct tree root");
+
+    let leaf = doc.add(Object::Dict(dict([("Names", list)])));
+    let kids = doc.add(Object::Array(vec![Object::Ref(leaf)]));
+    set(&mut doc, root, "Names", Object::Dict(dict([("EmbeddedFiles", Object::Dict(dict([("Kids", Object::Ref(kids))])))])));
+    assert_eq!(uses(&doc), [], "an indirect kid under a direct tree root");
+
+    let ef = doc.resolve(doc.get(spec).as_dict().unwrap().get(b"EF").unwrap()).as_ref().clone();
+    let ef = doc.add(ef);
+    set(&mut doc, spec, "EF", Object::Ref(ef));
+    assert_eq!(uses(&doc), [], "an indirect /EF");
+
+    let other = doc.add(Object::Dict(dict([("Type", Object::name("Filespec")), ("EF", Object::Ref(ef))])));
+    set(&mut doc, PAGE, "AF", Object::Ref(other));
+    assert_eq!(uses(&doc), [AttachmentUse::Page(1)], "another specification shares the /EF");
+}
+
+#[test]
+fn a_stream_shared_through_either_ef_entry_is_a_use() {
+    let (mut doc, spec, stream) = attached();
+    let wide = doc.add(doc.get(stream).as_ref().clone());
+    set(&mut doc, spec, "EF", Object::Dict(dict([("F", Object::Ref(stream)), ("UF", Object::Ref(wide))])));
+    assert_eq!(uses(&doc), []);
+    let other = doc.add(Object::Dict(dict([("EF", Object::Dict(dict([("F", Object::Ref(stream))])))])));
+    set(&mut doc, PAGE, "AF", Object::Ref(other));
+    assert_eq!(uses(&doc), [AttachmentUse::Page(1)]);
+}
