@@ -5,7 +5,10 @@ use super::host::{
     write_value,
 };
 use super::model::{DISPLAY_HIDDEN, DISPLAY_VISIBLE, FieldType, Request};
-use super::{Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, js_string};
+use super::{
+    Attribute, Context, JsArray, JsError, JsFunction, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer,
+    js_string,
+};
 
 macro_rules! getter {
     ($ctx:expr, $name:expr, |$f:ident, $c:ident| $body:expr) => {{
@@ -15,6 +18,21 @@ macro_rules! getter {
         }
         function($ctx, NativeFunction::from_copy_closure_with_captures(get, $name.clone()))
     }};
+}
+
+/// Styling a rich text field requires rich value and appearance authoring.
+fn rich_text_unsupported(member: &str, ctx: &mut Context) -> JsResult<JsValue> {
+    let error = JsNativeError::error().with_message(format!("Field.{member} rich text authoring is not supported in PdfCraft")).into_opaque(ctx);
+    error.define_property_or_throw(
+        js_string!("name"),
+        boa_engine::property::PropertyDescriptor::builder().value(js_string!("NotSupportedError")).writable(true).configurable(true),
+        ctx,
+    )?;
+    Err(JsError::from_opaque(error.into()))
+}
+
+fn rich_text_setter(ctx: &mut Context, member: &'static str) -> JsFunction {
+    function(ctx, NativeFunction::from_copy_closure(move |_, _, ctx| rich_text_unsupported(member, ctx)))
 }
 
 /// Resolve public name lookups to their first matching object, preserving ordinary getField behavior.
@@ -78,6 +96,22 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
+    let rich_text_get = getter!(ctx, n, |f, _c| if f.kind == FieldType::Text { JsValue::from(f.rich_text) } else { JsValue::undefined() });
+    let rich_text_set = rich_text_setter(ctx, "richText");
+    let rich_value_get = getter!(ctx, n, |f, c| {
+        if f.rich_text {
+            return rich_text_unsupported("richValue", c);
+        }
+        JsValue::undefined()
+    });
+    let rich_value_set = rich_text_setter(ctx, "richValue");
+    let default_style_get = getter!(ctx, n, |f, c| {
+        if f.rich_text {
+            return rich_text_unsupported("defaultStyle", c);
+        }
+        JsValue::undefined()
+    });
+    let default_style_set = rich_text_setter(ctx, "defaultStyle");
     let display_get = getter!(ctx, n, |f, _c| JsValue::from(f.display));
     let display_set = {
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
@@ -382,6 +416,11 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("name"), Some(fname), None, rw)
         .accessor(js_string!("readonly"), Some(readonly_get), Some(readonly_set), rw)
         .accessor(js_string!("required"), Some(required_get), Some(required_set), rw)
+        .accessor(js_string!("richText"), Some(rich_text_get), Some(rich_text_set), rw)
+        // Unsupported styling access is explicit and non-enumerable so ordinary field
+        // inspection can still serialize the supported properties.
+        .accessor(js_string!("richValue"), Some(rich_value_get), Some(rich_value_set), Attribute::CONFIGURABLE)
+        .accessor(js_string!("defaultStyle"), Some(default_style_get), Some(default_style_set), Attribute::CONFIGURABLE)
         .accessor(js_string!("display"), Some(display_get), Some(display_set), rw)
         .accessor(js_string!("hidden"), Some(hidden_get), Some(hidden_set), rw)
         .accessor(js_string!("numItems"), Some(num_items), None, rw)
