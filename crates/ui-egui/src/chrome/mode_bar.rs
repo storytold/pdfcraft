@@ -116,6 +116,11 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 /// that are not commands of their own.
 fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
     let mut entries = app.menu_bar(ctx).help_entries(crate::menus::shell_target(ctx), &crate::menus::layout_options());
+    for id in ["tab.move_left", "tab.move_right"] {
+        if let Some(spec) = pdfcraft_engine::commands::command(id) {
+            entries.push(HelpEntry::new(CommandRef::new(id), tl!(spec.label)).with_path([tl!("Tab")]));
+        }
+    }
     for group in TOOL_GROUPS {
         if group.availability == Availability::Ready {
             let select = CommandRef::with_params("tool.group", serde_json::json!({ "group": group.id }));

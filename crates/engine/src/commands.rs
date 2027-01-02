@@ -299,6 +299,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     // also run from Combine files, which has no document open.
     c("view.next_tab", "Next tab", VIEW, Some(Shortcut { command: false, shift: false, mac_ctrl: true, key: "Tab" }), Nothing, "chevron_right"),
     c("view.previous_tab", "Previous tab", VIEW, Some(Shortcut { command: false, shift: true, mac_ctrl: true, key: "Tab" }), Nothing, "chevron_left"),
+    // The current document tab can also be moved without dragging. Ordering belongs to the window UI.
+    c("tab.move_left", "Move Tab Left", None, None, Document, "chevron_left"),
+    c("tab.move_right", "Move Tab Right", None, None, Document, "chevron_right"),
     // View-local history also appears in the Page navigation section; don't duplicate its menu.
     c("view.previous_view", "Previous view", None, Some(Shortcut::cmd("[")), Document, "chevron_left"),
     c("view.next_view", "Next view", None, Some(Shortcut::cmd("]")), Document, "chevron_right"),

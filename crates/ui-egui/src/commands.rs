@@ -371,6 +371,8 @@ impl PdfCraftApp {
                 }))
             && (spec.needs != commands::Needs::TwoPageView || self.active.and_then(|i| self.views.get(i)).is_some_and(crate::DocView::cover_applies))
             && match spec.id {
+                "tab.move_left" => self.active_key().is_some_and(|key| self.can_move_tab_in_strip_by(key, -1)),
+                "tab.move_right" => self.active_key().is_some_and(|key| self.can_move_tab_in_strip_by(key, 1)),
                 "comment.copy" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.session.comments.primary().is_some()),
                 "comment.paste" => self.comment_clipboard.is_some(),
                 "view.previous_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.back.is_empty()),
@@ -470,9 +472,15 @@ impl PdfCraftApp {
             },
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
-            commands::Needs::Document if self.active.is_some() && spec.id == "view.previous_view" => tl!("No previous view").to_string(),
-            commands::Needs::Document if self.active.is_some() && spec.id == "view.next_view" => tl!("No next view").to_string(),
-            commands::Needs::Document if self.active.is_some() && spec.id == "comment.copy" => tl!("Select a comment to copy").to_string(),
+            commands::Needs::Document if self.active.is_some() => match spec.id {
+                "view.previous_view" => tl!("No previous view"),
+                "view.next_view" => tl!("No next view"),
+                "tab.move_left" => tl!("This tab is already first"),
+                "tab.move_right" => tl!("This tab is already last"),
+                "comment.copy" => tl!("Select a comment to copy"),
+                _ => tl!("Switch to a document tab first"),
+            }
+            .to_string(),
             // Documents are open, but Home or the Combine files tab is in front: the command needs
             // one of the document tabs, not another file (#8918).
             _ if !self.views.is_empty() => tl!("Switch to a document tab first").to_string(),
@@ -711,6 +719,11 @@ impl PdfCraftApp {
             }
             "view.next_tab" => self.step_tab(true),
             "view.previous_tab" => self.step_tab(false),
+            "tab.move_left" | "tab.move_right" => {
+                if let Some(key) = self.active_key() {
+                    self.move_tab_in_strip_by(key, if id == "tab.move_left" { -1 } else { 1 });
+                }
+            }
             "view.theme" => self.toggle_theme(ctx),
             command if command.starts_with("measure.") => crate::measure_ui::command(self, command),
             "view.theme.system" => self.set_theme_preference(ModeChoice::System),

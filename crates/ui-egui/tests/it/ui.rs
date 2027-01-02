@@ -2793,6 +2793,117 @@ fn dragging_a_tab_moves_it_and_keeps_the_same_document_active() {
 }
 
 #[test]
+fn move_tab_commands_follow_the_active_tab_and_stop_at_strip_edges() {
+    let mut h = three_tab_harness();
+    let original: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
+    let active = h.state().active_ids().map(|(_, id)| id);
+
+    assert!(h.execute("tab.move_left"));
+    assert_eq!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), [original[0], original[2], original[1]]);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), active);
+
+    assert!(h.execute("tab.move_right"));
+    assert_eq!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), original);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), active);
+
+    assert!(!h.execute("tab.move_right"));
+    assert_eq!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), original);
+}
+
+#[test]
+fn tab_menu_moves_the_tab_clicked_without_switching_documents() {
+    let mut h = three_tab_harness();
+    let original: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
+    let active = h.state().active_ids().map(|(_, id)| id);
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "first.pdf").click_secondary();
+    h.run_steps(2);
+    assert!(h.get_by_label("Move Tab Left").accesskit_node().is_disabled());
+    h.get_by_label("Move Tab Right").click();
+    h.run_steps(3);
+    assert_eq!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), [original[1], original[0], original[2]]);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), active);
+}
+
+#[test]
+fn moving_tabs_in_a_split_pane_keeps_the_pinned_boundary() {
+    use egui::accesskit::Role;
+    use pdfcraft_ui_egui::panes::Place;
+
+    let mut h = harness(|app| {
+        for name in ["first.pdf", "middle.pdf", "pinned.pdf", "last.pdf"] {
+            app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).unwrap();
+        }
+    });
+    h.set_size(egui::vec2(2000.0, 900.0));
+    // Pin only after the two earlier documents have left the main pane. Their
+    // indices still precede the pinned tab when it joins them in the second pane.
+    h.state_mut().move_tab_to(0, Place::Second);
+    h.state_mut().move_tab_to(1, Place::Second);
+    h.state_mut().set_tab_pinned(2, true);
+    h.state_mut().move_tab_to(2, Place::Second);
+    h.run_steps(4);
+
+    let tab_left = |h: &Harness<'static, PdfCraftApp>, name: &str| h.get_by_role_and_label(Role::Tab, name).rect().left();
+    assert!(tab_left(&h, "pinned.pdf (pinned)") < tab_left(&h, "first.pdf"));
+    assert!(tab_left(&h, "first.pdf") < tab_left(&h, "middle.pdf"));
+    h.get_by_role_and_label(Role::Tab, "middle.pdf").click();
+    h.run_steps(2);
+    assert!(h.execute("tab.move_left"));
+    h.run_steps(3);
+    assert!(tab_left(&h, "pinned.pdf (pinned)") < tab_left(&h, "middle.pdf"));
+    assert!(tab_left(&h, "middle.pdf") < tab_left(&h, "first.pdf"));
+}
+
+#[test]
+fn command_palette_moves_the_active_tab_with_the_keyboard() {
+    let mut h = three_tab_harness();
+    let original: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    h.run_steps(3);
+    h.event(egui::Event::Text("Move Tab Left".into()));
+    h.run_steps(2);
+    let row =
+        h.get_by(|node| node.role() == egui::accesskit::Role::ListBoxOption && node.label().is_some_and(|label| label.starts_with("Move Tab Left")));
+    assert!(!row.accesskit_node().is_disabled(), "the active tab can move left");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), [original[0], original[2], original[1]]);
+}
+
+#[test]
+fn escape_cancels_a_tab_drag_and_the_next_drag_still_works() {
+    let mut h = three_tab_harness();
+    let original: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
+    let destination = h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").rect().right_center() - egui::vec2(10.0, 0.0);
+    drag_named_tab(&mut h, "first.pdf", destination, false);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: destination, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), original);
+
+    let destination = h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").rect().right_center() - egui::vec2(10.0, 0.0);
+    drag_named_tab(&mut h, "first.pdf", destination, true);
+    assert_ne!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), original);
+}
+
+#[test]
+fn focus_loss_cancels_a_tab_drag() {
+    let mut h = three_tab_harness();
+    let original: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
+    let destination = h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").rect().right_center() - egui::vec2(10.0, 0.0);
+    drag_named_tab(&mut h, "first.pdf", destination, false);
+    h.input_mut().focused = false;
+    h.event(egui::Event::WindowFocused(false));
+    h.run_steps(1);
+    h.input_mut().focused = true;
+    h.event(egui::Event::WindowFocused(true));
+    h.event(egui::Event::PointerButton { pos: destination, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), original);
+}
+
+#[test]
 fn a_tab_dropped_where_it_was_stays_and_a_click_still_selects_it() {
     let mut h = three_tab_harness();
     let ids: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
