@@ -18,6 +18,7 @@
 //! The order is applied by writing each page's widgets in it: the pages have no `/Tabs`, so
 //! viewers tab in annotation order.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::data::DataNode;
@@ -301,7 +302,19 @@ impl<'t> Tree<'t> {
     /// The object `reference` names, from `id`: its first part is looked for among `id`'s
     /// children, then each container's above it; the rest go down from there.
     fn resolve(&mut self, id: usize, reference: &str) -> Option<usize> {
-        let parts: Vec<&str> = reference.split('.').map(str::trim).collect();
+        // A period escaped in a SOM name is part of that name. Split first so the
+        // literal period never becomes another step, then decode each name once.
+        let mut backslash = false;
+        let parts: Vec<_> = reference
+            .split(|c| {
+                let separator = c == '.' && !backslash;
+                backslash = c == '\\';
+                separator
+            })
+            .take(MAX_REF_PARTS + 1)
+            .map(str::trim)
+            .map(|part| if part.contains(r"\.") { Cow::Owned(part.replace(r"\.", ".")) } else { Cow::Borrowed(part) })
+            .collect();
         if parts.len() > MAX_REF_PARTS {
             return None;
         }

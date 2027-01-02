@@ -6081,6 +6081,18 @@ fn class_and_dotted_traversal_references_resolve_as_som_paths() {
     assert_eq!(widget_soms(&positioned_form(&body)), ["a[0]", "S[0].z[0]", "b[0]", "S[0].x[0]", "S[0].y[0]"]);
 }
 
+#[test]
+fn traversal_keeps_escaped_periods_in_indexed_field_names() {
+    let body = r#"<field name="start" w="2in" h="0.3in"><ui><textEdit/></ui>
+<traversal><traverse ref="rows[0].cost\.net[1]"/></traversal></field>
+<subform name="rows" y="1in" layout="tb" w="3in" h="2in">
+ <field name="cost.net" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <field name="cost.net" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform>"#;
+    let order = widget_soms(&positioned_form(body));
+    assert_eq!(order, ["start[0]", "rows[0].cost.net[1]", "rows[0].cost.net[0]"]);
+}
+
 /// Links that loop or name nothing end the chain, and the rest follow in rows; every field is
 /// still written once (they are written in the template out of order).
 #[test]
