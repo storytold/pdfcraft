@@ -50,6 +50,12 @@ impl NewNodes {
     pub(super) fn new() -> NewNodes {
         NewNodes { nodes: MAX_NEW_NODES, name_bytes: MAX_NEW_NAME_BYTES }
     }
+
+    pub(super) fn take_name_bytes(&mut self, bytes: usize) -> bool {
+        let Some(left) = self.name_bytes.checked_sub(bytes) else { return false };
+        self.name_bytes = left;
+        true
+    }
 }
 
 /// A data tree being built for writing.
@@ -66,7 +72,7 @@ impl Build {
     /// The node at `path` below this one, created as needed. `None` when the path is deeper
     /// than [`MAX_DEPTH`], an index is above [`MAX_INDEX`], or creating it would spend more
     /// new nodes or name bytes than `budget` holds.
-    pub(super) fn at(&mut self, path: &[(String, usize)], budget: &mut NewNodes) -> Option<&mut Build> {
+    pub(super) fn at(&mut self, path: &[(String, usize)], prefix: &str, budget: &mut NewNodes) -> Option<&mut Build> {
         if path.len() > MAX_DEPTH {
             return None;
         }
@@ -79,12 +85,12 @@ impl Build {
             let have = node.by_name.get(&name).map_or(0, Vec::len);
             if *idx >= have {
                 let need = idx - have + 1;
-                let bytes = need.saturating_mul(name.len());
-                if need > budget.nodes || bytes > budget.name_bytes {
+                // The inherited prefix is copied into every new element's serialized name.
+                let bytes = need.saturating_mul(name.len().saturating_add(prefix.len()));
+                if need > budget.nodes || !budget.take_name_bytes(bytes) {
                     return None;
                 }
                 budget.nodes -= need;
-                budget.name_bytes -= bytes;
                 let start = node.children.len();
                 node.children.extend((0..need).map(|_| Build { name: name.clone(), ..Default::default() }));
                 node.by_name.entry(name.clone()).or_default().extend(start..start + need);
@@ -96,19 +102,22 @@ impl Build {
     }
 
     /// The tree as XML. Depth is bounded by [`Build::at`].
-    fn write(&self, out: &mut String) {
+    fn write(&self, out: &mut String, prefix: &str, reset_namespace: bool) {
+        let namespace = if reset_namespace { " xmlns=\"\"" } else { "" };
         if self.children.is_empty() {
-            out.push_str(&format!("<{}>{}</{}>", self.name, escape(&self.text).0, self.name));
+            out.push_str(&format!("<{prefix}{}{namespace}>{}</{prefix}{}>", self.name, escape(&self.text).0, self.name));
             return;
         }
-        out.push_str(&format!("<{}>", self.name));
-        self.write_children(out);
-        out.push_str(&format!("</{}>", self.name));
+        out.push_str(&format!("<{prefix}{}{namespace}>", self.name));
+        self.write_children(out, prefix, false);
+        out.push_str(&format!("</{prefix}{}>", self.name));
     }
 
-    pub(super) fn write_children(&self, out: &mut String) {
+    /// Tree children, with the enclosing record's lexical prefix (including its colon, if any).
+    /// A new record under a default-namespaced XFA envelope resets that default at its root.
+    pub(super) fn write_children(&self, out: &mut String, prefix: &str, reset_namespace: bool) {
         for c in &self.children {
-            c.write(out);
+            c.write(out, prefix, reset_namespace);
         }
     }
 }
@@ -140,7 +149,7 @@ pub(super) fn build_children(wants: &[Want], warnings: &mut Vec<String>) -> Stri
     let mut root = Build::default();
     let mut budget = NewNodes::new();
     for w in wants {
-        match root.at(&w.path, &mut budget) {
+        match root.at(&w.path, "", &mut budget) {
             Some(node) => node.text = w.text.clone(),
             None => skipped(warnings, TOO_MANY, &w.som),
         }
@@ -149,7 +158,7 @@ pub(super) fn build_children(wants: &[Want], warnings: &mut Vec<String>) -> Stri
         }
     }
     let mut out = String::new();
-    root.write_children(&mut out);
+    root.write_children(&mut out, "", false);
     out
 }
 
