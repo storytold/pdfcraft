@@ -45,6 +45,13 @@ pub(crate) fn document_attachment_key(doc: &Document, key: Option<&str>, name: O
     }
 }
 
+fn add_warning(out: &mut Value, note: String) {
+    match out.get_mut("warnings").and_then(Value::as_array_mut) {
+        Some(list) => list.push(json!(note)),
+        None => out["warnings"] = json!([note]),
+    }
+}
+
 impl Automation {
     pub(crate) fn attachment_copy(&mut self, a: &Args) -> Result<Value> {
         self.attachment_copy_with(a, |session, id, key| session.apply(id, Edit::DeleteAttachment { key: key.to_string() }))
@@ -72,7 +79,13 @@ impl Automation {
             Some(clip) => clip.map_err(failed)?,
             None => return Err(failed(format!("document {} can't be read for editing", from.0))),
         };
-        let (size, associated, relationship) = (clip.bytes.len(), clip.associated, clip.relationship.clone());
+        let (size, associated, relationship, related) = (clip.bytes.len(), clip.associated, clip.relationship.clone(), clip.related_files);
+        if cut && clip.related_files {
+            return Err(ToolError::InvalidArgs(format!(
+                "{key:?} lists related files (/RF) and a paste can't carry them, so it was not cut from document {}: copy it instead",
+                from.0
+            )));
+        }
         if cut {
             self.refuse_cut_while_used(from, &key)?;
         }
@@ -96,11 +109,10 @@ impl Automation {
         out["cut"] = json!(cut);
         if associated {
             let how = relationship.map(|r| format!(" ({r})")).unwrap_or_default();
-            let note = format!("the file's association with its document{how} was not carried: it is pasted as a plain attachment");
-            match out.get_mut("warnings").and_then(Value::as_array_mut) {
-                Some(list) => list.push(json!(note)),
-                None => out["warnings"] = json!([note]),
-            }
+            add_warning(&mut out, format!("the file's association with its document{how} was not carried: it is pasted as a plain attachment"));
+        }
+        if related {
+            add_warning(&mut out, "the file's related files (/RF) were not carried: only the file itself is pasted".into());
         }
         Ok(out)
     }
@@ -117,7 +129,7 @@ impl Automation {
             return Ok(());
         }
         Err(ToolError::InvalidArgs(format!(
-            "the file {key:?} is still used in document {}: {}. A cut would leave those pointing at a file that is gone: copy it instead, or remove what uses it first",
+            "the file {key:?} is still used in document {}: {}. A cut takes it off the attachments list, and a link that opens it by name would find nothing: copy it instead, or remove what uses it first",
             from.0,
             pdfcraft_organize::describe_uses(&uses)
         )))

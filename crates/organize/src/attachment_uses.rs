@@ -1,32 +1,45 @@
-//! What else in a document still uses a document-level attachment's file, so removing the
-//! attachment would leave it pointing at a file that is gone.
+//! What else in a document still uses a document-level attachment's file. Taking the attachment
+//! off the attachments list leaves what refers to the file without an attachment, and what opens
+//! it by name (an embedded go-to link, a portfolio's initial file) with nothing to open.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
+use pdfcraft_cos::{Document, Object, PdfString};
 
 use crate::OrganizeError;
 use crate::attachment_clip::find_unique;
 use crate::attachments::entries;
+
+mod owners;
+mod scan;
+mod walk;
+
+#[cfg(test)]
+mod tests;
+
+use owners::Owners;
+use scan::chain;
 
 /// The most objects one check reads; a larger document is refused as unchecked.
 const MAX_OBJECTS: usize = 1_000_000;
 /// The most uses [`describe_uses`] names before counting the rest.
 const MAX_NAMED: usize = 5;
 
-/// One place that still uses an attachment's file specification or its embedded stream.
+/// One place that still uses an attachment's file specification or its embedded stream, or opens
+/// the file by its key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AttachmentUse {
-    /// The catalog (its `/AF` list of associated files).
+    /// The catalog (its `/AF` list of associated files, a portfolio's `/Collection`).
     Catalog,
     /// A page, by 1-based number (its `/AF`).
     Page(usize),
-    /// An annotation, by the 1-based number of its page (a file attachment's `/FS`, its `/AF`).
+    /// An annotation, by the 1-based number of its page (a file attachment's `/FS`, its `/AF`, an
+    /// embedded go-to action).
     Annotation { page: usize },
     /// Another entry of the attachments name tree, by its key, naming the same file.
     Attachment(String),
-    /// Any other object, by object number (an XObject, structure element, property list, action…).
+    /// Any other object, by object number (an XObject, structure element, bookmark, action…).
     Other(u32),
 }
 
@@ -50,178 +63,153 @@ pub fn describe_uses(uses: &[AttachmentUse]) -> String {
 }
 
 /// Everything reachable from the trailer that refers to the file specification of the attachment
-/// filed under `key`, or to its embedded stream, other than the attachment's own name-tree entry
-/// and the specification's own `/EF`. Empty when nothing else uses the file. The document is not
-/// changed.
+/// filed under `key`, or to its embedded stream, or opens it by `key` (an embedded go-to action
+/// whose target is that child file, a portfolio's `/Collection /D`), other than the attachment's
+/// own name-tree entry and what only that entry's specification reaches. Empty when nothing else
+/// uses the file. The document is not changed.
 ///
-/// An object that nothing reachable refers to is not looked at. Refused, so a caller never treats
-/// "could not check" as "unused": no such attachment, a key that more than one entry carries, an
-/// object that cannot be read, or a document with more than a million reachable objects.
+/// Objects are matched by number. An object that nothing reachable refers to is not looked at.
+/// Not seen: a file name inside JavaScript, and an embedded go-to path that reaches the file
+/// through a parent or a nested target.
+///
+/// Refused, so a caller never treats "could not check" as "unused": no such attachment, a key that
+/// more than one entry carries, an object that cannot be read, or a document with more than a
+/// million reachable objects.
 pub fn attachment_uses(doc: &Document, key: &str) -> Result<Vec<AttachmentUse>, OrganizeError> {
+    uses_within(doc, key, MAX_OBJECTS)
+}
+
+/// [`attachment_uses`] reading at most `cap` objects.
+fn uses_within(doc: &Document, key: &str, cap: usize) -> Result<Vec<AttachmentUse>, OrganizeError> {
     let (own_key, value) = find_unique(doc, key)?;
-    let mut targets: HashSet<ObjRef> = HashSet::new();
-    let mut skip = tree_nodes(doc);
-    if let Object::Ref(r) = &value {
-        targets.insert(*r);
+    let mut check = Check::new(doc, key, cap);
+    check.take_own(&value);
+    let mut found = BTreeSet::new();
+    check.other_entries(&own_key, &mut found);
+    if collection_opens(doc, key) {
+        found.insert(AttachmentUse::Catalog);
     }
-    let (holder, streams) = embedded_files(doc, &value);
-    targets.extend(holder);
-    targets.extend(streams);
-    let mut found: BTreeSet<AttachmentUse> = BTreeSet::new();
-    for (k, v) in entries(doc) {
-        let (holder, streams) = embedded_files(doc, &v);
-        let spec = if let Object::Ref(r) = &v { Some(*r) } else { None };
-        if k != own_key && spec.iter().chain(&holder).chain(&streams).any(|r| targets.contains(r)) {
-            found.insert(AttachmentUse::Attachment(PdfString::literal(k).to_text()));
-        }
-        skip.extend(spec.iter().chain(&holder).map(|r| r.num));
-    }
-    let mut walk = Walk { doc, targets: &targets, skip, owners: owners(doc), found };
-    walk.run()?;
-    Ok(walk.found.into_iter().collect())
+    check.walk(&mut found)?;
+    Ok(found.into_iter().collect())
 }
 
-/// The `/EF` dictionary of the file specification `value` when it is indirect, and every embedded
-/// stream it names.
-fn embedded_files(doc: &Document, value: &Object) -> (Option<ObjRef>, Vec<ObjRef>) {
-    let spec = doc.resolve(value);
-    let Some(ef) = spec.as_dict().and_then(|s| s.get(b"EF")) else { return (None, Vec::new()) };
-    let holder = if let Object::Ref(r) = ef { Some(*r) } else { None };
-    let files = doc.resolve(ef);
-    let streams = files.as_dict().into_iter().flat_map(|d| d.iter()).filter_map(|(_, v)| if let Object::Ref(r) = v { Some(*r) } else { None });
-    (holder, streams.collect())
-}
-
-/// The numbers of the objects that make up the `/EmbeddedFiles` name tree: its root, `/Kids` and
-/// the arrays that hold them and the entries.
-fn tree_nodes(doc: &Document) -> HashSet<u32> {
-    let mut nodes = HashSet::new();
-    let Some(root) = doc.root() else { return nodes };
-    let catalog = doc.get(root);
-    let names = catalog.as_dict().and_then(|c| c.get(b"Names")).map(|n| doc.resolve(n));
-    let Some(top) = names.as_deref().and_then(Object::as_dict).and_then(|n| n.get(b"EmbeddedFiles")) else { return nodes };
-    let mut pending = vec![top.clone()];
-    while let Some(node) = pending.pop() {
-        if let Object::Ref(r) = &node
-            && (nodes.len() >= MAX_OBJECTS || !nodes.insert(r.num))
-        {
-            continue;
-        }
-        let node = doc.resolve(&node);
-        let Some(dict) = node.as_dict() else { continue };
-        for key in [b"Names".as_slice(), b"Kids".as_slice()] {
-            if let Some(Object::Ref(r)) = dict.get(key) {
-                nodes.insert(r.num);
-            }
-        }
-        let kids = dict.get(b"Kids").map(|k| doc.resolve(k));
-        // Only indirect kids are followed, so each is visited once.
-        pending.extend(kids.as_deref().and_then(Object::as_array).into_iter().flatten().filter(|k| matches!(k, Object::Ref(_))).cloned());
-    }
-    nodes
-}
-
-/// Which object numbers are a page, an annotation, or a helper they own (an indirect `/AF`, an
-/// annotation's `/FS`), so a use found there is named by its page. The catalog and its indirect
-/// `/AF` belong to the catalog.
-fn owners(doc: &Document) -> HashMap<u32, AttachmentUse> {
-    let mut owners = HashMap::new();
-    let mut claim = |r: ObjRef, by: AttachmentUse| {
-        owners.entry(r.num).or_insert(by);
-    };
-    if let Some(root) = doc.root() {
-        claim(root, AttachmentUse::Catalog);
-        if let Some(Object::Ref(af)) = doc.get(root).as_dict().and_then(|c| c.get(b"AF")) {
-            claim(*af, AttachmentUse::Catalog);
-        }
-    }
-    for (i, page) in pdfcraft_model::pages(doc).iter().enumerate() {
-        let number = i.saturating_add(1);
-        claim(page.obj, AttachmentUse::Page(number));
-        if let Some(Object::Ref(af)) = page.dict.get(b"AF") {
-            claim(*af, AttachmentUse::Page(number));
-        }
-        let annots = page.dict.get(b"Annots").map(|a| doc.resolve(a));
-        for annot in annots.as_deref().and_then(Object::as_array).into_iter().flatten() {
-            let Object::Ref(a) = annot else { continue };
-            claim(*a, AttachmentUse::Annotation { page: number });
-            let dict = doc.get(*a);
-            for helper in [b"AF".as_slice(), b"FS".as_slice()] {
-                if let Some(Object::Ref(h)) = dict.as_dict().and_then(|d| d.get(helper)) {
-                    claim(*h, AttachmentUse::Annotation { page: number });
-                }
-            }
-        }
-    }
-    owners
-}
-
-/// Every reference inside `o`, without following any: direct values, array elements and a
-/// stream's dictionary (its data is not read). `embedded_tree` leaves `/EmbeddedFiles` values out.
-fn refs_in(o: &Object, embedded_tree: bool, out: &mut Vec<ObjRef>) {
-    let mut pending = vec![o];
-    while let Some(o) = pending.pop() {
-        match o {
-            Object::Ref(r) => out.push(*r),
-            Object::Array(a) => pending.extend(a.iter()),
-            Object::Dict(d) => pending.extend(d.iter().filter(|(k, _)| !(embedded_tree && k.as_slice() == b"EmbeddedFiles")).map(|(_, v)| v)),
-            Object::Stream(s) => pending.extend(s.dict.iter().filter(|(k, _)| !(embedded_tree && k.as_slice() == b"EmbeddedFiles")).map(|(_, v)| v)),
-            _ => {}
-        }
-    }
-}
-
-struct Walk<'a> {
+/// What one check knows about the attachment and the document.
+struct Check<'a> {
     doc: &'a Document,
-    targets: &'a HashSet<ObjRef>,
-    /// Objects whose references to the file are not uses: the name tree, its specifications and their `/EF`.
+    key: &'a str,
+    cap: usize,
+    /// Objects a mention of which is a use: the attachment's specification, `/EF` and streams,
+    /// and each object that is only a reference to the next.
+    targets: HashSet<u32>,
+    /// Objects whose mentions of the file are not uses: the name tree, the specifications and
+    /// their `/EF`.
     skip: HashSet<u32>,
-    owners: HashMap<u32, AttachmentUse>,
-    found: BTreeSet<AttachmentUse>,
+    /// The attachment's own specification: what only it reaches is not followed.
+    own_spec: HashSet<u32>,
+    /// The references inside the attachment's own specification when the tree holds it directly.
+    own_edges: HashMap<u32, usize>,
+    /// The name tree's own objects, and the catalog and `/Names`, which may hold it directly.
+    tree: HashSet<u32>,
+    tops: HashSet<u32>,
+    owners: Owners,
 }
 
-impl Walk<'_> {
-    /// Visit each object reachable from the trailer once, noting those that refer to a target.
-    fn run(&mut self) -> Result<(), OrganizeError> {
-        let names_num = self.names_object();
-        let root = self.doc.root().map(|r| r.num);
-        let mut pending = Vec::new();
-        refs_in(&Object::Dict(self.doc.trailer().clone()), false, &mut pending);
-        let known: HashSet<u32> = self.doc.object_numbers().into_iter().collect();
-        let mut seen: HashSet<ObjRef> = HashSet::new();
-        while let Some(r) = pending.pop() {
-            // A reference to an object the file does not have reads as null (ISO 32000-2 §7.3.10).
-            if !known.contains(&r.num) || !seen.insert(r) {
-                continue;
-            }
-            if seen.len() > MAX_OBJECTS {
-                return Err(unchecked("the document has too many objects"));
-            }
-            self.doc.try_get(r.num).map_err(|e| unchecked(&format!("object {} could not be read: {e}", r.num)))?;
-            let object = self.doc.get(r);
-            let tree_holder = Some(r.num) == root || Some(r.num) == names_num;
-            let mut inside = Vec::new();
-            refs_in(&object, tree_holder, &mut inside);
-            if !self.skip.contains(&r.num) && inside.iter().any(|i| self.targets.contains(i)) {
-                let by = self.owners.get(&r.num).cloned().unwrap_or(AttachmentUse::Other(r.num));
-                self.found.insert(by);
-            }
-            // Traversal follows everything, including the name tree, which reaches the specs.
-            let mut all = Vec::new();
-            refs_in(&object, false, &mut all);
-            pending.extend(all);
+impl<'a> Check<'a> {
+    fn new(doc: &'a Document, key: &'a str, cap: usize) -> Self {
+        let nodes = scan::tree_nodes(doc, cap);
+        let tops: HashSet<u32> = doc.root().into_iter().map(|r| r.num).chain(scan::names_object(doc)).collect();
+        Self {
+            doc,
+            key,
+            cap,
+            targets: HashSet::new(),
+            skip: nodes.clone(),
+            own_spec: HashSet::new(),
+            own_edges: HashMap::new(),
+            tree: nodes.into_iter().chain(tops.iter().copied()).collect(),
+            tops,
+            owners: owners::owners(doc),
         }
-        Ok(())
     }
 
-    /// The object number of the catalog's `/Names` dictionary when it is indirect.
-    fn names_object(&self) -> Option<u32> {
-        let root = self.doc.root()?;
-        match self.doc.get(root).as_dict()?.get(b"Names") {
-            Some(Object::Ref(r)) => Some(r.num),
-            _ => None,
+    /// Note the attachment's own specification `value`, its `/EF` and its embedded streams.
+    fn take_own(&mut self, value: &Object) {
+        let spec_chain = chain(self.doc, value);
+        self.targets.extend(&spec_chain);
+        self.skip.extend(&spec_chain);
+        self.own_spec.extend(&spec_chain);
+        let spec = self.doc.resolve(value);
+        if let Some(ef) = spec.as_dict().and_then(|s| s.get(b"EF")) {
+            let holder = chain(self.doc, ef);
+            self.targets.extend(&holder);
+            self.skip.extend(&holder);
+            let files = self.doc.resolve(ef);
+            for (_, v) in files.as_dict().into_iter().flat_map(|d| d.iter()) {
+                self.targets.extend(chain(self.doc, v));
+            }
+        }
+        if !matches!(value, Object::Ref(_)) {
+            for r in scan::refs_in(value, false) {
+                *self.own_edges.entry(r.num).or_default() += 1;
+            }
         }
     }
+
+    /// Other entries of the name tree that name the same file: any reference in their
+    /// specification to a target. Every entry's specification and `/EF` are skipped by the walk.
+    fn other_entries(&mut self, own_key: &[u8], found: &mut BTreeSet<AttachmentUse>) {
+        let mut memo = Memo::default();
+        for (k, v) in entries(self.doc) {
+            let spec = self.doc.resolve(&v);
+            self.skip.extend(chain(self.doc, &v));
+            if let Some(ef) = spec.as_dict().and_then(|s| s.get(b"EF")) {
+                self.skip.extend(chain(self.doc, ef));
+            }
+            if k != own_key && self.entry_uses_file(&v, &spec, &mut memo) {
+                found.insert(AttachmentUse::Attachment(PdfString::literal(k).to_text()));
+            }
+        }
+    }
+
+    /// Whether the entry whose value is `v` (resolving to `spec`) refers to a target. Entries that
+    /// share a specification or an `/EF` are read once.
+    fn entry_uses_file(&self, v: &Object, spec: &Object, memo: &mut Memo) -> bool {
+        let shared = if let Object::Ref(r) = v { Some(r.num) } else { None };
+        if let Some(hit) = shared.and_then(|n| memo.specs.get(&n)) {
+            return *hit;
+        }
+        let hit = chain(self.doc, v).iter().any(|n| self.targets.contains(n)) || self.finds(spec, false) || self.ef_streams_hit(spec, memo);
+        if let Some(n) = shared {
+            memo.specs.insert(n, hit);
+        }
+        hit
+    }
+
+    /// Whether an indirect `/EF` of `spec` names a target stream; a direct one was scanned with it.
+    fn ef_streams_hit(&self, spec: &Object, memo: &mut Memo) -> bool {
+        let Some(Object::Ref(holder)) = spec.as_dict().and_then(|s| s.get(b"EF")) else { return false };
+        if let Some(hit) = memo.holders.get(&holder.num) {
+            return *hit;
+        }
+        let hit = self.finds(&self.doc.resolve(&Object::Ref(*holder)), false);
+        memo.holders.insert(holder.num, hit);
+        hit
+    }
+}
+
+#[derive(Default)]
+struct Memo {
+    specs: HashMap<u32, bool>,
+    holders: HashMap<u32, bool>,
+}
+
+/// Whether a portfolio's `/Collection /D` names the file filed under `key` as its initial one.
+fn collection_opens(doc: &Document, key: &str) -> bool {
+    let Some(root) = doc.root() else { return false };
+    let catalog = doc.get(root);
+    let collection = catalog.as_dict().and_then(|c| c.get(b"Collection")).map(|c| doc.resolve(c));
+    let initial = collection.as_deref().and_then(Object::as_dict).and_then(|c| c.get(b"D")).map(|d| doc.resolve(d));
+    initial.as_deref().and_then(Object::as_string).is_some_and(|s| s.to_text() == key)
 }
 
 fn unchecked(why: &str) -> OrganizeError {

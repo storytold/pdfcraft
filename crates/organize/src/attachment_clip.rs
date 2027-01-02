@@ -31,6 +31,8 @@ pub struct AttachmentClip {
     /// Whether the catalog's `/AF` lists the file specification (ISO 32000-2 §14.13): the document
     /// holds the file as an associated file. Pasting does not carry that.
     pub associated: bool,
+    /// Whether the specification lists related files (`/RF`). Pasting does not carry them.
+    pub related_files: bool,
     /// The file's bytes, decoded.
     pub bytes: Vec<u8>,
 }
@@ -66,6 +68,7 @@ pub fn copy_attachment(doc: &Document, key: &str) -> Result<AttachmentClip, Orga
         modified: date(b"ModDate"),
         relationship: spec.name(b"AFRelationship").and_then(|n| String::from_utf8(n.to_vec()).ok()),
         associated: catalog_lists(doc, &value),
+        related_files: lists_related_files(doc, spec),
         bytes,
     })
 }
@@ -139,6 +142,16 @@ fn catalog_lists(doc: &Document, value: &Object) -> bool {
     let catalog = doc.resolve(&Object::Ref(root));
     let Some(af) = catalog.as_dict().and_then(|c| c.get(b"AF")).map(|o| doc.resolve(o)) else { return false };
     af.as_array().is_some_and(|a| a.iter().any(|o| matches!(o, Object::Ref(r) if r == spec)))
+}
+
+/// Whether the file specification `spec` has a `/RF` that lists any related file.
+fn lists_related_files(doc: &Document, spec: &Dict) -> bool {
+    let related = spec.get(b"RF").map(|r| doc.resolve(r));
+    let Some(related) = related.as_deref().and_then(Object::as_dict) else { return false };
+    related.iter().any(|(_, list)| match &*doc.resolve(list) {
+        Object::Array(items) => !items.is_empty(),
+        other => !matches!(other, Object::Null),
+    })
 }
 
 /// The reference of the file specification of the attachment filed under `key`.
