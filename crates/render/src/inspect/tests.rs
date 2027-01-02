@@ -997,6 +997,234 @@ fn attachments_of_both_kinds_are_listed_and_extracted() {
     );
 }
 
+/// #12095: `/EF /UF` takes precedence over `/EF /F` (ISO 32000-1 §7.11.3) for both listing size
+/// and extraction, falling back to `/EF /F` when `/EF /UF` is `null` (direct or indirect), and
+/// `/Filter []` or `/Filter null` is read as unfiltered rather than passed through decompression.
+#[test]
+fn attachments_prefer_uf_stream_over_f_and_fall_back_past_null() {
+    let stream = |extra: &str, body: &str| format!("<< /Type /EmbeddedFile {extra} /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let bodies = [
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [\
+            (both.txt) 4 0 R \
+            (empty-filter.txt) 12 0 R \
+            (indirect-null-uf.txt) 9 0 R \
+            (null-f.txt) 11 0 R \
+            (null-filter.txt) 14 0 R \
+            (null-uf.txt) 7 0 R\
+        ] >> >> >>"
+            .to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R >>".to_string(),
+        "<< /Type /Filespec /F (both.txt) /UF (both.txt) /EF << /UF 5 0 R /F 6 0 R >> >>".to_string(),
+        stream("", "from /UF ok!"),
+        stream("", "from F"),
+        "<< /Type /Filespec /F (null-uf.txt) /EF << /UF null /F 8 0 R >> >>".to_string(),
+        stream("", "fallback!"),
+        "<< /Type /Filespec /F (indirect-null-uf.txt) /EF << /UF 16 0 R /F 10 0 R >> >>".to_string(),
+        stream("", "indirect-fall"),
+        "<< /Type /Filespec /F (null-f.txt) /EF << /F null /UF 5 0 R >> >>".to_string(),
+        "<< /Type /Filespec /F (empty-filter.txt) /EF << /UF 13 0 R >> >>".to_string(),
+        stream("/Filter []", "plain empty"),
+        "<< /Type /Filespec /F (null-filter.txt) /EF << /UF 15 0 R >> >>".to_string(),
+        stream("/Filter null", "plain null"),
+        "null".to_string(),
+    ];
+    let bytes = Arc::new(pdf_of(&bodies));
+    let info = inspect(bytes.clone(), None).expect("opens");
+    let by_name = |name: &str| info.attachments.iter().find(|a| a.name == name).unwrap_or_else(|| panic!("{name} listed"));
+
+    for (name, expected) in [
+        ("both.txt", b"from /UF ok!".as_slice()),
+        ("null-uf.txt", b"fallback!".as_slice()),
+        ("indirect-null-uf.txt", b"indirect-fall".as_slice()),
+        ("null-f.txt", b"from /UF ok!".as_slice()),
+        ("empty-filter.txt", b"plain empty".as_slice()),
+        ("null-filter.txt", b"plain null".as_slice()),
+    ] {
+        let att = by_name(name);
+        assert_eq!(att.size, Some(expected.len()), "{name}: size");
+        assert_eq!(attachment_data(&bytes, None, att).as_deref(), Ok(expected), "{name}: data");
+    }
+}
+
+/// Indirect `/Filter` (a reference to a filter name or array, or an array containing a reference)
+/// and indirect `/DecodeParms` (a reference to a dictionary, a single-filter array, or indirect
+/// numeric entries) are resolved before decoding so attachments extract as decompressed bytes.
+#[test]
+fn attachments_decode_indirect_filter_and_decode_parms() {
+    let plain_payload = b"hello from indirect flate filter";
+    let flate_plain = zlib_compress(plain_payload);
+    assert_ne!(flate_plain.as_slice(), plain_payload.as_slice());
+
+    // PNG Up predictor (Predictor 12, Columns 3): two 3-byte rows matching the predictor unit test.
+    let flate_predicted = zlib_compress(&[0, 1, 2, 3, 2, 1, 1, 1]);
+    let expected_predicted: &[u8] = &[1, 2, 3, 2, 3, 4];
+
+    let stream = |extra: &str, data: &[u8]| {
+        let mut obj = format!("<< /Type /EmbeddedFile {extra} /Length {} >>\nstream\n", data.len()).into_bytes();
+        obj.extend_from_slice(data);
+        obj.extend_from_slice(b"\nendstream");
+        obj
+    };
+    let bodies = [
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [\
+            (array-elem.txt) 8 0 R \
+            (indirect-array.txt) 6 0 R \
+            (indirect-name.txt) 4 0 R \
+            (parms-dict.txt) 10 0 R \
+            (parms-entry.txt) 12 0 R\
+        ] >> >> >>"
+            .to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+        b"<< /Type /Filespec /F (indirect-name.txt) /EF << /UF 5 0 R >> >>".to_vec(),
+        stream("/Filter 14 0 R", &flate_plain),
+        b"<< /Type /Filespec /F (indirect-array.txt) /EF << /UF 7 0 R >> >>".to_vec(),
+        stream("/Filter 15 0 R", &flate_plain),
+        b"<< /Type /Filespec /F (array-elem.txt) /EF << /UF 9 0 R >> >>".to_vec(),
+        stream("/Filter [14 0 R]", &flate_plain),
+        b"<< /Type /Filespec /F (parms-dict.txt) /EF << /UF 11 0 R >> >>".to_vec(),
+        stream("/Filter 14 0 R /DecodeParms 16 0 R", &flate_predicted),
+        b"<< /Type /Filespec /F (parms-entry.txt) /EF << /UF 13 0 R >> >>".to_vec(),
+        stream("/Filter 15 0 R /DecodeParms [17 0 R]", &flate_predicted),
+        b"/FlateDecode".to_vec(),
+        b"[/FlateDecode]".to_vec(),
+        b"<< /Predictor 12 /Columns 3 >>".to_vec(),
+        b"<< /Predictor 18 0 R /Columns 3 >>".to_vec(),
+        b"12".to_vec(),
+    ];
+    let bytes = Arc::new(pdf_of_bytes(&bodies));
+    let info = inspect(bytes.clone(), None).expect("opens");
+    let by_name = |name: &str| info.attachments.iter().find(|a| a.name == name).unwrap_or_else(|| panic!("{name} listed"));
+
+    for (name, expected) in [
+        ("indirect-name.txt", plain_payload.as_slice()),
+        ("indirect-array.txt", plain_payload.as_slice()),
+        ("array-elem.txt", plain_payload.as_slice()),
+        ("parms-dict.txt", expected_predicted),
+        ("parms-entry.txt", expected_predicted),
+    ] {
+        let att = by_name(name);
+        assert_eq!(attachment_data(&bytes, None, att).as_deref(), Ok(expected), "{name}: decoded data");
+    }
+}
+
+/// Unfiltered streams (absent `/Filter`, direct/indirect `null`, or direct/indirect `[]`) return
+/// exact raw bytes up to the limit and fail with `MemoryLimitExceeded` above it, matching the
+/// filtered path without allocating a 1 GiB fixture.
+#[test]
+fn decode_stream_with_limit_enforces_cap_on_unfiltered_streams() {
+    let mut doc = Document::with_version("1.7");
+    doc.objects.insert((2, 0), Object::Null);
+    doc.objects.insert((3, 0), Object::Array(Vec::new()));
+    doc.objects.insert((4, 0), Object::Name(b"FlateDecode".to_vec()));
+    let insp = Inspector::new(&doc);
+
+    let payload = b"0123456789";
+    let cases: [(&str, Option<Object>); 5] = [
+        ("absent /Filter", None),
+        ("direct /Filter null", Some(Object::Null)),
+        ("indirect /Filter null", Some(Object::Reference((2, 0)))),
+        ("direct /Filter []", Some(Object::Array(Vec::new()))),
+        ("indirect /Filter []", Some(Object::Reference((3, 0)))),
+    ];
+    for (label, filter) in cases {
+        let mut dict = Dictionary::new();
+        if let Some(f) = filter {
+            dict.set("Filter", f);
+        }
+        let stream = lopdf::Stream::new(dict, payload.to_vec());
+        assert_eq!(insp.decode_stream_with_limit(&stream, payload.len()).expect("decodes at limit"), payload.as_slice(), "{label}: at limit");
+        assert!(
+            matches!(
+                insp.decode_stream_with_limit(&stream, payload.len() - 1),
+                Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { limit: 9 }))
+            ),
+            "{label}: above limit"
+        );
+    }
+
+    let mut filtered_dict = Dictionary::new();
+    filtered_dict.set("Filter", Object::Reference((4, 0)));
+    let filtered = lopdf::Stream::new(filtered_dict, zlib_compress(payload));
+    assert_eq!(insp.decode_stream_with_limit(&filtered, payload.len()).expect("decodes at limit"), payload.as_slice(), "indirect flate: at limit");
+    assert!(
+        matches!(
+            insp.decode_stream_with_limit(&filtered, payload.len() - 1),
+            Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { limit: 9 }))
+        ),
+        "indirect flate: above limit"
+    );
+}
+
+/// Multi-filter chains with array-form `/DecodeParms` (direct or indirect, e.g. `[null 8 0 R]`)
+/// pair each filter with its own parameter dictionary when decoding attachments.
+#[test]
+fn attachments_decode_multi_filter_with_array_decode_parms() {
+    let flate_predicted = zlib_compress(&[0, 1, 2, 3, 2, 1, 1, 1]);
+    let hex_flate_predicted: Vec<u8> = flate_predicted.iter().flat_map(|b| format!("{b:02X}").into_bytes()).chain(std::iter::once(b'>')).collect();
+    let expected_predicted: &[u8] = &[1, 2, 3, 2, 3, 4];
+
+    let stream = |extra: &str, data: &[u8]| {
+        let mut obj = format!("<< /Type /EmbeddedFile {extra} /Length {} >>\nstream\n", data.len()).into_bytes();
+        obj.extend_from_slice(data);
+        obj.extend_from_slice(b"\nendstream");
+        obj
+    };
+    let bodies = [
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [\
+            (direct-chain.txt) 4 0 R \
+            (indirect-chain.txt) 6 0 R\
+        ] >> >> >>"
+            .to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+        b"<< /Type /Filespec /F (direct-chain.txt) /EF << /UF 5 0 R >> >>".to_vec(),
+        stream("/Filter [/ASCIIHexDecode /FlateDecode] /DecodeParms [null 8 0 R]", &hex_flate_predicted),
+        b"<< /Type /Filespec /F (indirect-chain.txt) /EF << /UF 7 0 R >> >>".to_vec(),
+        stream("/Filter 9 0 R /DecodeParms 10 0 R", &hex_flate_predicted),
+        b"<< /Predictor 12 /Columns 3 >>".to_vec(),
+        b"[/ASCIIHexDecode 11 0 R]".to_vec(),
+        b"[null 12 0 R]".to_vec(),
+        b"/FlateDecode".to_vec(),
+        b"<< /Predictor 13 0 R /Columns 3 >>".to_vec(),
+        b"12".to_vec(),
+    ];
+    let bytes = Arc::new(pdf_of_bytes(&bodies));
+    let info = inspect(bytes.clone(), None).expect("opens");
+    for name in ["direct-chain.txt", "indirect-chain.txt"] {
+        let att = info.attachments.iter().find(|a| a.name == name).unwrap_or_else(|| panic!("{name} listed"));
+        assert_eq!(attachment_data(&bytes, None, att).as_deref(), Ok(expected_predicted), "{name}: decoded chain");
+    }
+}
+
+/// Malformed, non-name, cyclic, or dangling `/Filter` values are rejected with `ObjectType`
+/// errors rather than silently returning raw stream bytes.
+#[test]
+fn decode_stream_with_limit_rejects_malformed_or_cyclic_filter() {
+    let mut doc = Document::with_version("1.7");
+    doc.objects.insert((2, 0), Object::Reference((2, 0)));
+    doc.objects.insert((3, 0), Object::Integer(42));
+    doc.objects.insert((4, 0), Object::Name(b"FlateDecode".to_vec()));
+    let insp = Inspector::new(&doc);
+
+    let raw = zlib_compress(b"never return raw compressed bytes");
+    let cases: [(&str, Object); 6] = [
+        ("direct integer", Object::Integer(42)),
+        ("indirect integer", Object::Reference((3, 0))),
+        ("cyclic indirect", Object::Reference((2, 0))),
+        ("dangling indirect", Object::Reference((99, 0))),
+        ("array with null element", Object::Array(vec![Object::Name(b"FlateDecode".to_vec()), Object::Null])),
+        ("array with cyclic element", Object::Array(vec![Object::Reference((4, 0)), Object::Reference((2, 0))])),
+    ];
+    for (label, filter) in cases {
+        let mut dict = Dictionary::new();
+        dict.set("Filter", filter);
+        let stream = lopdf::Stream::new(dict, raw.clone());
+        assert!(matches!(insp.decode_stream_with_limit(&stream, 1024), Err(lopdf::Error::ObjectType { .. })), "{label}: expected ObjectType error");
+    }
+}
+
 const LAYERS: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R 7 0 R] /D << /OFF [6 0 R] /RBGroups [[5 0 R 6 0 R] [7 0 R] 8 0 R] >> >> >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
@@ -2931,6 +3159,97 @@ fn an_xfa_form_without_fields_is_static_when_its_config_forbids_dynamic_renderin
     assert_eq!(xfa_of(&config("required"), ""), Some(Xfa::Dynamic));
     assert_eq!(xfa_of("<config/>", ""), Some(Xfa::Dynamic), "no field and no word from the config: dynamic, as before");
     assert_eq!(xfa_of(&config("forbidden"), "/NeedsRendering true"), Some(Xfa::Dynamic), "/NeedsRendering still wins");
+}
+
+/// #12095: an XFA config stream with `/Filter null` (direct or indirect) or `/Filter []` (direct
+/// or indirect) is unfiltered, so `dynamicRender` is still read from its raw bytes.
+#[test]
+fn xfa_config_with_null_or_empty_filter_is_read_as_unfiltered() {
+    let xfa_of = |fields: &str, filter: &str, filter_obj: &str, dynamic_render: &str| {
+        let config = format!(
+            r#"<config xmlns="http://www.xfa.org/schema/xci/3.0/"><acrobat><acrobat7><dynamicRender>{dynamic_render}</dynamicRender></acrobat7></acrobat></config>"#
+        );
+        let bodies = [
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] /XFA [(config) 4 0 R (template) 5 0 R] >> >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R >>".to_string(),
+            format!("<< /Filter {filter} /Length {} >>\nstream\n{config}\nendstream", config.len()),
+            "<< /Length 11 >>\nstream\n<template/>\nendstream".to_string(),
+            filter_obj.to_string(),
+            "<< /FT /Tx /T (name) >>".to_string(),
+        ];
+        inspect(Arc::new(pdf_of(&bodies)), None).expect("opens").xfa
+    };
+
+    for (label, filter, filter_obj) in [
+        ("direct null", "null", "null"),
+        ("indirect null", "6 0 R", "null"),
+        ("direct empty array", "[]", "[]"),
+        ("indirect empty array", "6 0 R", "[]"),
+    ] {
+        assert_eq!(xfa_of("", filter, filter_obj, "forbidden"), Some(Xfa::Static), "{label}: forbidden");
+        assert_eq!(xfa_of("7 0 R", filter, filter_obj, "required"), Some(Xfa::Dynamic), "{label}: required");
+    }
+}
+
+/// An XFA config stream whose `/Filter` is indirect (`/Filter 6 0 R` -> `/FlateDecode` or
+/// `[/FlateDecode]`, or `/Filter [6 0 R]`) is decompressed so `dynamicRender` is read.
+#[test]
+fn xfa_config_with_indirect_filter_is_decompressed() {
+    let xfa_of = |fields: &str, filter: &str, filter_obj: &str, dynamic_render: &str| {
+        let config = format!(
+            r#"<config xmlns="http://www.xfa.org/schema/xci/3.0/"><acrobat><acrobat7><dynamicRender>{dynamic_render}</dynamicRender></acrobat7></acrobat></config>"#
+        );
+        let compressed = zlib_compress(config.as_bytes());
+        let mut config_stream = format!("<< /Filter {filter} /Length {} >>\nstream\n", compressed.len()).into_bytes();
+        config_stream.extend_from_slice(&compressed);
+        config_stream.extend_from_slice(b"\nendstream");
+        let bodies = [
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] /XFA [(config) 4 0 R (template) 5 0 R] >> >>").into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+            config_stream,
+            b"<< /Length 11 >>\nstream\n<template/>\nendstream".to_vec(),
+            filter_obj.as_bytes().to_vec(),
+            b"<< /FT /Tx /T (name) >>".to_vec(),
+        ];
+        inspect(Arc::new(pdf_of_bytes(&bodies)), None).expect("opens").xfa
+    };
+
+    for (label, filter, filter_obj) in [
+        ("indirect name", "6 0 R", "/FlateDecode"),
+        ("indirect array", "6 0 R", "[/FlateDecode]"),
+        ("array with indirect element", "[6 0 R]", "/FlateDecode"),
+    ] {
+        assert_eq!(xfa_of("", filter, filter_obj, "forbidden"), Some(Xfa::Static), "{label}: forbidden");
+        assert_eq!(xfa_of("7 0 R", filter, filter_obj, "required"), Some(Xfa::Dynamic), "{label}: required");
+    }
+}
+
+/// Zlib-compresses `data` for `/FlateDecode` test fixtures.
+fn zlib_compress(data: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut encoder, data).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// Like [`pdf_of`], for objects whose bytes are not UTF-8 (such as compressed streams).
+fn pdf_of_bytes(bodies: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in bodies.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", bodies.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", bodies.len() + 1).as_bytes());
+    out
 }
 
 /// A file whose objects are `bodies` in order (object 1 first), with a cross-reference table.

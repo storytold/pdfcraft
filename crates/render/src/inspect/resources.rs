@@ -9,6 +9,15 @@ use super::{AssertUnwindSafe, Dictionary, DocInfo, Document, HashMap, HashSet, O
 /// find `dynamicRender`. Designer's packets are a few kilobytes; a whole XDP can hold the template.
 const MAX_XFA_CONFIG_BYTES: usize = 16 << 20;
 
+/// Maximum bytes extracted for one attachment (filtered or unfiltered), to defuse decompression
+/// bombs.
+const MAX_ATTACHMENT_BYTES: usize = 1 << 30;
+
+/// The `/DecodeParms` keys that `lopdf`'s Flate/LZW decoders actually read. Resolving only these
+/// keys keeps per-filter work O(1) even if a crafted PDF supplies a huge `/DecodeParms` dictionary
+/// repeated across many filters.
+const DECODE_PARMS_KEYS: [&[u8]; 5] = [b"Predictor", b"Colors", b"Columns", b"BitsPerComponent", b"EarlyChange"];
+
 /// At most this many layers are read from all of `/RBGroups` together.
 const MAX_LAYER_GROUP_ENTRIES: usize = 4096;
 
@@ -98,8 +107,8 @@ impl<'a> Inspector<'a> {
             whole => whole,
         };
         let stream = stream.as_stream().ok()?;
-        let bytes = if stream.dict.get(b"Filter").is_ok() {
-            stream.decompressed_content_with_limit(MAX_XFA_CONFIG_BYTES).ok()?
+        let bytes = if self.is_filtered(stream) {
+            self.decode_stream_with_limit(stream, MAX_XFA_CONFIG_BYTES).ok()?
         } else {
             stream.content.get(..stream.content.len().min(MAX_XFA_CONFIG_BYTES))?.to_vec()
         };
@@ -416,11 +425,8 @@ impl<'a> Inspector<'a> {
         let (size, declared_size) = d
             .and_then(|d| d.get(b"EF").ok())
             .and_then(|o| self.dict(o))
-            .and_then(|ef| ef.get(b"F").ok().or_else(|| ef.get(b"UF").ok()))
-            .and_then(|f| match self.resolve(f) {
-                Object::Stream(s) => Some(self.embedded_size(s)),
-                _ => None,
-            })
+            .and_then(|ef| self.embedded_file_stream(ef))
+            .map(|s| self.embedded_size(s))
             .unwrap_or_default();
         let display = d
             .and_then(|d| self.budgeted_text(d, b"UF", text_budget).or_else(|| self.budgeted_text(d, b"F", text_budget)))
@@ -437,6 +443,114 @@ impl<'a> Inspector<'a> {
         }
     }
 
+    /// The embedded file stream from a file specification's `/EF` dictionary (ISO 32000-1
+    /// §7.11.3): `/UF` takes precedence over `/F`, falling back to `/F` when `/UF` is absent or
+    /// does not resolve to a stream (such as `null`).
+    fn embedded_file_stream<'o>(&self, ef: &'o Dictionary) -> Option<&'o lopdf::Stream>
+    where
+        'a: 'o,
+    {
+        ef.get(b"UF").ok().and_then(|o| self.resolve(o).as_stream().ok()).or_else(|| ef.get(b"F").ok().and_then(|o| self.resolve(o).as_stream().ok()))
+    }
+
+    /// Whether `s` has any stream filter applied: an absent `/Filter`, `null` (direct or
+    /// indirect), or an empty filter array `[]` means the stream bytes are stored unfiltered.
+    fn is_filtered(&self, s: &lopdf::Stream) -> bool {
+        match s.dict.get(b"Filter").ok().map(|f| self.resolve(f)) {
+            None | Some(Object::Null) => false,
+            Some(Object::Array(filters)) => !filters.is_empty(),
+            Some(_) => true,
+        }
+    }
+
+    /// Decodes `stream` with a hard `max_bytes` cap on both filtered and unfiltered payloads,
+    /// validating `/Filter` and resolving indirect `/Filter` and `/DecodeParms` references
+    /// (including array-form `/DecodeParms` for multi-filter chains) before delegating to `lopdf`
+    /// (whose `Stream::filters` does not follow indirect objects and treats malformed `/Filter` as
+    /// unfiltered).
+    pub(super) fn decode_stream_with_limit(&self, stream: &lopdf::Stream, max_bytes: usize) -> lopdf::Result<Vec<u8>> {
+        if !self.is_filtered(stream) {
+            if stream.content.len() > max_bytes {
+                return Err(lopdf::DecompressError::MemoryLimitExceeded { limit: max_bytes }.into());
+            }
+            return Ok(stream.content.clone());
+        }
+        let raw_filter = stream.dict.get(b"Filter")?;
+        let (filters, filter_is_direct) = self.resolved_filter_names(raw_filter)?;
+        let raw_parms = stream.dict.get(b"DecodeParms").ok();
+        let parms_is_direct = match raw_parms {
+            Some(Object::Reference(_) | Object::Array(_)) => false,
+            Some(Object::Dictionary(d)) => !DECODE_PARMS_KEYS.iter().any(|k| matches!(d.get(k), Ok(Object::Reference(_)))),
+            _ => true,
+        };
+        if filter_is_direct && parms_is_direct {
+            return stream.decompressed_content_with_limit(max_bytes);
+        }
+        let resolved_parms = raw_parms.map(|p| self.resolve(p));
+        let mut data = stream.content.clone();
+        for (i, &filter) in filters.iter().enumerate() {
+            let mut dict = Dictionary::new();
+            dict.set("Filter", Self::bounded_filter_name(filter));
+            if let Some(parms) = resolved_parms.and_then(|p| self.decode_parms_at(p, i)) {
+                dict.set("DecodeParms", Object::Dictionary(parms));
+            }
+            data = lopdf::Stream::new(dict, data).decompressed_content_with_limit(max_bytes)?;
+        }
+        Ok(data)
+    }
+
+    /// Validates `/Filter` after following references and returns `(filter_names, is_direct)`.
+    /// Rejects non-`Name`, cyclic, or dangling `/Filter` entries instead of letting `lopdf`
+    /// silently fall back to raw stream bytes.
+    fn resolved_filter_names<'o>(&self, raw_filter: &'o Object) -> lopdf::Result<(Vec<&'o [u8]>, bool)>
+    where
+        'a: 'o,
+    {
+        let mut direct = !matches!(raw_filter, Object::Reference(_));
+        match self.resolve(raw_filter) {
+            Object::Name(name) => Ok((vec![name.as_slice()], direct)),
+            Object::Array(items) => {
+                let mut names = Vec::with_capacity(items.len());
+                for item in items {
+                    if matches!(item, Object::Reference(_)) {
+                        direct = false;
+                    }
+                    match self.resolve(item) {
+                        Object::Name(name) => names.push(name.as_slice()),
+                        other => return Err(lopdf::Error::ObjectType { expected: "Name", found: other.enum_variant() }),
+                    }
+                }
+                Ok((names, direct))
+            }
+            other => Err(lopdf::Error::ObjectType { expected: "Name or Array of Name", found: other.enum_variant() }),
+        }
+    }
+
+    fn bounded_filter_name(name: &[u8]) -> Object {
+        // Every filter lopdf decodes has a short standard name; capping unknown names keeps a
+        // hostile indirect filter array from amplifying a huge name while still failing as
+        // unsupported.
+        if name.len() <= 64 { Object::Name(name.to_vec()) } else { Object::Name(b"Unsupported".to_vec()) }
+    }
+
+    /// Resolves only the `/DecodeParms` keys that `lopdf`'s stream decoders read for filter
+    /// `index` (supporting both single-dict and per-filter array forms, with indirect dictionary
+    /// and numeric entries), keeping per-filter work O(1) regardless of extra dictionary entries.
+    fn decode_parms_at(&self, resolved_parms: &Object, index: usize) -> Option<Dictionary> {
+        let dict = match resolved_parms {
+            Object::Dictionary(d) => d,
+            Object::Array(items) => self.resolve(items.get(index)?).as_dict().ok()?,
+            _ => return None,
+        };
+        let mut resolved = Dictionary::new();
+        for key in DECODE_PARMS_KEYS {
+            if let Ok(n) = dict.get(key).and_then(|v| self.resolve(v).as_i64()) {
+                resolved.set(key.to_vec(), Object::Integer(n));
+            }
+        }
+        Some(resolved)
+    }
+
     /// An embedded file's size and, when it disagrees, the `/Params /Size` it declares. An
     /// unfiltered stream's bytes are the file, so they are counted; a filtered one would have to
     /// be decoded, so its declared size is taken as it stands. A size that is not a
@@ -450,12 +564,7 @@ impl<'a> Inspector<'a> {
             .and_then(|p| p.get(b"Size").ok())
             .and_then(|o| self.resolve(o).as_i64().ok())
             .and_then(|n| usize::try_from(n).ok());
-        let filtered = match s.dict.get(b"Filter").ok().map(|f| self.resolve(f)) {
-            None | Some(Object::Null) => false,
-            Some(Object::Array(filters)) => !filters.is_empty(),
-            Some(_) => true,
-        };
-        if filtered {
+        if self.is_filtered(s) {
             return (declared.or(Some(s.content.len())), None);
         }
         let counted = s.content.len();
@@ -497,13 +606,8 @@ pub fn attachment_data(bytes: &[u8], password: Option<&str>, att: &Attachment) -
         };
         let fs = insp.dict(spec).ok_or("bad file specification")?;
         let ef = fs.get(b"EF").ok().and_then(|o| insp.dict(o)).ok_or("the file is not embedded (external reference)")?;
-        let stream = ef.get(b"UF").ok().or_else(|| ef.get(b"F").ok()).map(|o| insp.resolve(o)).ok_or("no embedded stream")?;
-        let stream = stream.as_stream().map_err(|e| e.to_string())?;
-        if stream.dict.get(b"Filter").is_ok() {
-            stream.decompressed_content_with_limit(1 << 30).map_err(|e| e.to_string())
-        } else {
-            Ok(stream.content.clone())
-        }
+        let stream = insp.embedded_file_stream(ef).ok_or("no embedded stream")?;
+        insp.decode_stream_with_limit(stream, MAX_ATTACHMENT_BYTES).map_err(|e| e.to_string())
     };
     catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|p| Err(format!("reading the attachment crashed: {}", crate::raster::panic_message(&p))))
 }
