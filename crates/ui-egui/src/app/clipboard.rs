@@ -111,10 +111,10 @@ impl PdfCraftApp {
         self.put_flavors(&[Flavor::text(text)])
     }
 
-    /// Every write to the system clipboard passes through here: a written copy replaces whatever Copy comments left,
-    /// so the remembered comment copy is dropped.
-    pub(crate) fn wrote_to_clipboard<T, E>(&mut self, written: Result<T, E>) -> Result<T, E> {
-        if written.is_ok() {
+    /// Only a write that reached the system clipboard replaces the remembered comment copy.
+    /// A failed or fenced write leaves its association and the count of actual writes intact.
+    pub(crate) fn wrote_to_clipboard<E>(&mut self, written: Result<Written, E>) -> Result<Written, E> {
+        if matches!(&written, Ok(Written::Written)) {
             self.comment_clip_written = None;
             self.own_clip_writes += 1;
         }
@@ -672,11 +672,30 @@ mod review_tests {
     fn a_write_to_the_clipboard_drops_the_remembered_comment_copy_and_a_failed_one_keeps_it() {
         let (mut app, _) = app_with_clipboard();
         app.comment_clip_written = written("Rectangle");
-        let failed: Result<(), ()> = Err(());
+        let failed: Result<Written, ()> = Err(());
         assert!(app.wrote_to_clipboard(failed).is_err());
         assert_eq!(app.comment_clip_written, written("Rectangle"));
         assert!(app.put_text("Rectangle"));
         assert_eq!(app.comment_clip_written, None);
+    }
+
+    #[test]
+    fn fenced_text_and_image_writes_keep_the_last_comment_copy() {
+        let (mut app, writes) = app_with_clipboard();
+        app.comment_clip_written = written("Rectangle");
+        app.clipboard.set_synthetic(true);
+        assert!(app.put_text("other text"));
+        let image = ClipboardImage { width: 1, height: 1, rgba: vec![0, 255, 0, 255] };
+        assert!(app.put_image(&image).is_ok());
+        assert!(writes.lock().unwrap().is_empty(), "neither write reached the system clipboard");
+        assert_eq!(app.comment_clip_written, written("Rectangle"), "the previous comment still belongs to the clipboard");
+        assert_eq!(app.own_clip_writes, 0, "fenced writes must not mask text-field copies");
+
+        app.clipboard.set_synthetic(false);
+        assert!(app.put_image(&image).is_ok());
+        assert_eq!(writes.lock().unwrap().len(), 1);
+        assert_eq!(app.comment_clip_written, None, "a successful write replaces the previous copy");
+        assert_eq!(app.own_clip_writes, 1);
     }
 
     #[test]
