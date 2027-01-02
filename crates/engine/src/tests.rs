@@ -19277,6 +19277,99 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
 
+fn add_model_at(session: &mut Session, id: DocId, rect: [f64; 4], poster: Option<MarkFile>) {
+    let edit = Edit::AddModel3d {
+        page: 0,
+        rect,
+        model: Arc::new(b"PRC rest".to_vec()),
+        poster,
+        activation: Activation3d::default(),
+        name: "Bracket".into(),
+    };
+    session.apply(id, edit).unwrap();
+}
+
+fn saved_model_rect(session: &Session, id: DocId) -> [f64; 4] {
+    let doc = pdfcraft_cos::Document::open(session.save_bytes(id).unwrap()).unwrap();
+    let page = &pdfcraft_model::pages(&doc)[0];
+    let annots = doc.resolve(page.dict.get(b"Annots").unwrap());
+    let annot = doc.get(annots.as_array().unwrap()[0].as_ref().unwrap());
+    let values: Vec<f64> =
+        annot.as_dict().unwrap().get(b"Rect").unwrap().as_array().unwrap().iter().filter_map(pdfcraft_cos::Object::as_f64).collect();
+    [values[0], values[1], values[2], values[3]]
+}
+
+fn render_first_page(session: &Session, id: DocId) -> pdfcraft_render::RenderedPage {
+    let doc = session.get(id).unwrap();
+    let mut renderer = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), doc.config.clone());
+    let rendered = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+    assert!(rendered.error.is_none(), "{:?}", rendered.error);
+    rendered
+}
+
+/// A 3D model's poster reads upright as the page is displayed, on every page rotation, and a
+/// picture of another shape keeps its shape in the displayed box. The box and the live model's
+/// data are left as drawn.
+#[test]
+fn a_3d_poster_picture_is_upright_and_keeps_its_shape_on_rotated_pages() {
+    let png = MarkFile { name: "quadrants.png".into(), bytes: quadrant_png(), page: 0 };
+    let pdf = MarkFile { name: "half.pdf".into(), bytes: Arc::new(half_red_page()), page: 0 };
+    let colours = [[240, 20, 20, 255], [20, 180, 20, 255], [20, 20, 240, 255], [230, 180, 20, 255]];
+    for degrees in [0, 90, 180, 270] {
+        // A 120 × 80 box as displayed holds the 2:1 picture as 120 × 60, centred on (100, 100).
+        let (mut session, id) = rotated_blank(degrees);
+        let info = session.get(id).unwrap().info.pages[0].clone();
+        let rect = displayed_rect(&info, 100.0, 100.0, 120.0, 80.0);
+        add_model_at(&mut session, id, rect, Some(pdf.clone()));
+        assert_eq!(saved_model_rect(&session, id), rect, "rotation {degrees}: the rectangle is the box as drawn");
+        let page = render_first_page(&session, id);
+        let (red, paper) = (stamp_pixel(&page, 50, 100), stamp_pixel(&page, 150, 100));
+        assert!(red[0] > 200 && red[1] < 40, "rotation {degrees}: left of the PDF poster is {red:?}");
+        assert!(paper.iter().all(|c| *c > 240), "rotation {degrees}: right is {paper:?}");
+        let (above, below) = (stamp_pixel(&page, 70, 65), stamp_pixel(&page, 70, 135));
+        assert!(above.iter().all(|c| *c > 240) && below.iter().all(|c| *c > 240), "rotation {degrees}: the poster keeps its shape");
+
+        let (mut session, id) = rotated_blank(degrees);
+        add_model_at(&mut session, id, rect, Some(png.clone()));
+        let page = render_first_page(&session, id);
+        for ((x, y), colour) in [(70, 85), (130, 85), (70, 115), (130, 115)].into_iter().zip(colours) {
+            assert_eq!(stamp_pixel(&page, x, y), colour, "rotation {degrees}; displayed point ({x}, {y})");
+        }
+        let (above, below) = (stamp_pixel(&page, 100, 65), stamp_pixel(&page, 100, 135));
+        assert!(above.iter().all(|c| *c > 240) && below.iter().all(|c| *c > 240), "rotation {degrees}: the picture keeps its shape");
+    }
+}
+
+/// The labelled frame of a 3D model with no poster reads across and the right way up, as the page
+/// is displayed: its ink lies nearer the unturned page's label than that label upside down.
+#[test]
+fn a_3d_models_labelled_frame_reads_upright_on_rotated_pages() {
+    let mut upright: Vec<(u32, u32)> = Vec::new();
+    for degrees in [0, 90, 180, 270] {
+        let (mut session, id) = rotated_blank(degrees);
+        let info = session.get(id).unwrap().info.pages[0].clone();
+        let rect = displayed_rect(&info, 100.0, 100.0, 120.0, 80.0);
+        add_model_at(&mut session, id, rect, None);
+        let page = render_first_page(&session, id);
+        // Dark pixels inside the frame (the border is outside this inset) are the label.
+        let ink: Vec<(u32, u32)> = (65..135u32)
+            .flat_map(|y| (45..155u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| stamp_pixel(&page, x, y)[..3].iter().all(|c| *c < 150))
+            .collect();
+        assert!(!ink.is_empty(), "rotation {degrees}: no label drawn");
+        let span = |f: fn(&(u32, u32)) -> u32| ink.iter().map(f).max().unwrap() - ink.iter().map(f).min().unwrap();
+        assert!(span(|p| p.0) > 2 * span(|p| p.1), "rotation {degrees}: the label is turned ({} wide, {} tall)", span(|p| p.0), span(|p| p.1));
+        if degrees == 0 {
+            upright.clone_from(&ink);
+        }
+        let shared = |label: &[(u32, u32)]| ink.iter().filter(|p| label.contains(p)).count();
+        // The box is centred on (100, 100), so half a turn takes pixel x to 199 - x.
+        let turned: Vec<(u32, u32)> = upright.iter().map(|&(x, y)| (199 - x, 199 - y)).collect();
+        let (same, flipped) = (shared(&upright), shared(&turned));
+        assert!(same > flipped + ink.len() / 4, "rotation {degrees}: {same} of {} pixels upright, {flipped} upside down", ink.len());
+    }
+}
+
 #[test]
 fn an_area_is_saved_with_the_layers_as_shown() {
     let content = "/OC /A BDC BT /F1 12 Tf 10 50 Td (ONATFIRST) Tj ET EMC /OC /B BDC BT /F1 12 Tf 10 20 Td (OFFATFIRST) Tj ET EMC";

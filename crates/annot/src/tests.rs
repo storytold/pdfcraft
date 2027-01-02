@@ -5662,7 +5662,15 @@ fn a_3d_model_raises_an_older_document_to_its_version() {
         doc.get(root).as_dict().unwrap().name(b"Version").map(<[u8]>::to_vec)
     };
     let add = |doc: &mut Document, model: &[u8]| {
-        let new = NewModel3d { page: 0, rect: [100.0, 100.0, 300.0, 300.0], model, activation: Activation3d::default(), poster: None, contents: "" };
+        let new = NewModel3d {
+            page: 0,
+            rect: [100.0, 100.0, 300.0, 300.0],
+            rotation: 0,
+            model,
+            activation: Activation3d::default(),
+            poster: None,
+            contents: "",
+        };
         add_3d_model(doc, &new, &meta("m")).unwrap();
     };
     let mut doc = fixture();
@@ -5693,7 +5701,15 @@ fn a_prc_model_declares_the_adobe_extension_before_pdf_2() {
         })
     };
     let add = |doc: &mut Document, model: &[u8]| {
-        let new = NewModel3d { page: 0, rect: [100.0, 100.0, 300.0, 300.0], model, activation: Activation3d::default(), poster: None, contents: "" };
+        let new = NewModel3d {
+            page: 0,
+            rect: [100.0, 100.0, 300.0, 300.0],
+            rotation: 0,
+            model,
+            activation: Activation3d::default(),
+            poster: None,
+            contents: "",
+        };
         add_3d_model(doc, &new, &meta("m")).unwrap();
     };
     let mut doc = fixture();
@@ -5760,6 +5776,7 @@ fn a_3d_poster_outside_its_rectangle_or_without_a_size_is_refused() {
             page: 0,
             rect: [100.0, 100.0, 300.0, 300.0],
             model: b"PRC rest",
+            rotation: 0,
             activation: Activation3d::default(),
             poster: Some(poster),
             contents: "",
@@ -5781,11 +5798,29 @@ fn a_3d_poster_fitted_to_its_rectangle_with_rounding_is_taken() {
         page: 0,
         rect: [0.0, 100.0, 3.6, 110.8],
         model: b"PRC rest",
+        rotation: 0,
         activation: Activation3d::default(),
         poster: Some(poster),
         contents: "",
     };
     assert_eq!(add_3d_model(&mut doc, &new, &meta("m")), Ok(1));
+}
+
+/// A quarter turn can lay the displayed box past the limit on page coordinates, though the
+/// annotation's own rectangle is within it. The poster still fits that box; a non-finite one doesn't.
+#[test]
+fn a_3d_poster_on_a_turned_page_is_taken_near_the_coordinate_limit() {
+    let rect = [9_999_800.0, 0.0, 9_999_900.0, 1000.0];
+    let shown = display_box(rect, 90);
+    assert!(shown[2] > 1e7);
+    let add = |at| {
+        let poster = PosterPicture { xobject: ObjRef { num: 6, generation: 0 }, image: false, size: (10.0, 1.0), at };
+        let activation = Activation3d::default();
+        let new = NewModel3d { page: 0, rect, rotation: 90, model: b"PRC rest", activation, poster: Some(poster), contents: "" };
+        add_3d_model(&mut fixture(), &new, &meta("m"))
+    };
+    assert_eq!(add(shown), Ok(1));
+    assert!(matches!(add([f64::NAN, shown[1], shown[2], shown[3]]), Err(AnnotError::Invalid(_))));
 }
 
 #[test]
