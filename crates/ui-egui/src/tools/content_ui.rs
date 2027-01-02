@@ -1,4 +1,4 @@
-//! Edit a PDF ▸ Add content: the Text tool (click on the page and type), Image (pick a file;
+//! Edit a PDF ▸ Add content: the Text tool (click on the page and type), Image (pick a file or paste a picture;
 //! it lands in the middle of the page), and editing what was added: select, move, resize
 //! (images keep their proportions), double-click text to retype it, format it from the panel,
 //! Delete to remove it. Each change is one undoable engine edit.
@@ -1791,6 +1791,36 @@ mod tests {
         let image = egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255, 0, 0, 128]);
         assert!(app.paste_received_image(&egui::Context::default(), 0, &image));
         assert_eq!(app.last_copied_image.unwrap().2, vec![255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn add_image_from_the_clipboard_places_one_picture_and_undo_removes_it() {
+        use craft::platform::clipboard::{Clipboard, ClipboardImage, MemoryClipboard, Written};
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = crate::PdfCraftApp::for_unit_tests();
+            app.clipboard = Clipboard::new(MemoryClipboard::default());
+            let image = ClipboardImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 255] };
+            assert_eq!(app.clipboard.write_image(&image).unwrap(), Written::Written);
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.create_blank();
+            app.execute(&cc.egui_ctx, "edit.edit_text");
+            app
+        });
+        h.run_steps(4);
+        h.get_by_label("Image").click();
+        h.run_steps(3);
+        h.get_by_label("Add image…");
+        h.get_by_label("Paste image from clipboard").click();
+        h.run_steps(3);
+        let id = h.state().views[0].id;
+        assert_eq!(h.state().session.get(id).unwrap().page_images(0).len(), 1);
+        assert!(h.state().views[0].session.image_selection.is_some());
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().execute(&ctx, "edit.undo"));
+        h.state_mut().clipboard = Clipboard::new(MemoryClipboard::default());
+        assert!(h.state_mut().command(&ctx, "edit.paste_image").is_err(), "an empty clipboard cannot paste the previous picture again");
+        assert!(h.state().session.get(id).unwrap().page_images(0).is_empty());
     }
 
     #[test]

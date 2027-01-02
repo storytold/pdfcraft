@@ -928,6 +928,13 @@ impl PdfCraftApp {
                 self.reveal_tools();
             }
             "edit.image" => self.add_image_dialog(),
+            "edit.paste_image" => {
+                let page = active.and_then(|i| self.views.get(i)).map(crate::DocView::current)?;
+                if !self.paste_image(ctx, page, None) {
+                    return Some(false);
+                }
+                self.select_tool(ctx, "edit");
+            }
             "edit.link" => {
                 self.quick_tool = crate::QuickTool::Link;
                 self.notify_tr("Drag a rectangle to create a link; double-click a link to edit it");
