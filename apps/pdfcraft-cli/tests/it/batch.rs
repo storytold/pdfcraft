@@ -240,3 +240,154 @@ fn cli_batch_log_cannot_escape_root() {
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn hot_folder_pass_skips_recent_and_already_published_inputs() {
+    use std::fs::{FileTimes, OpenOptions};
+    use std::time::{Duration, SystemTime};
+
+    let run_id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-hot-folder-{}-{run_id}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(dir.join("in")).unwrap();
+    let input = dir.join("in/scan.txt");
+    std::fs::write(&input, "Hot folder source text").unwrap();
+    let file = OpenOptions::new().write(true).open(&input).unwrap();
+    let pass = || {
+        let output = Command::new(BIN)
+            .args(["batch", "in", "--root"])
+            .arg(&dir)
+            .args(["--hot-folder", "--steps", "convert", "--out-dir", "out"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    file.set_times(FileTimes::new().set_modified(SystemTime::now() + Duration::from_secs(60))).unwrap();
+    let recent = pass();
+    assert_eq!(recent["files"][0]["reason"], "input is still settling", "{recent}");
+    assert!(!dir.join("out").exists());
+
+    file.set_times(FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(60))).unwrap();
+    drop(file);
+    let first = pass();
+    assert_eq!(first["completed"], 1, "{first}");
+    let target = dir.join("out/scan.txt.pdf");
+    let original_output = std::fs::read(&target).unwrap();
+    let text = Command::new(BIN).arg("text").arg(&target).output().unwrap();
+    assert!(text.status.success());
+    assert!(String::from_utf8_lossy(&text.stdout).contains("Hot folder source text"));
+    let second = pass();
+    assert_eq!(second["files"][0]["reason"], "output already exists", "{second}");
+    assert_eq!(std::fs::read(&target).unwrap(), original_output);
+    assert_eq!(std::fs::read_dir(dir.join("out")).unwrap().count(), 1);
+    assert_eq!(std::fs::read_to_string(input).unwrap(), "Hot folder source text");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hot_folder_log_protects_skipped_outputs_and_allows_unrelated_logs() {
+    use std::fs::{FileTimes, OpenOptions};
+    use std::time::{Duration, SystemTime};
+
+    let run_id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-hot-folder-log-{}-{run_id}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(dir.join("in")).unwrap();
+    let input = dir.join("in/scan.txt");
+    std::fs::write(&input, "Hot folder source text").unwrap();
+
+    // Settling input: destination does not exist yet, and --log must not occupy it.
+    let file = OpenOptions::new().write(true).open(&input).unwrap();
+    file.set_times(FileTimes::new().set_modified(SystemTime::now() + Duration::from_secs(60))).unwrap();
+    let target = dir.join("out/scan.txt.pdf");
+    let settling_blocked = Command::new(BIN)
+        .args(["batch", "in", "--root"])
+        .arg(&dir)
+        .args(["--hot-folder", "--steps", "convert", "--out-dir", "out", "--log", "out/scan.txt.pdf"])
+        .output()
+        .unwrap();
+    assert!(!settling_blocked.status.success(), "{}", String::from_utf8_lossy(&settling_blocked.stderr));
+    assert!(!target.exists(), "a rejected log must not create a settling hot-folder destination");
+
+    // Settle and publish the PDF.
+    file.set_times(FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(60))).unwrap();
+    drop(file);
+    let published = Command::new(BIN)
+        .args(["batch", "in", "--root"])
+        .arg(&dir)
+        .args(["--hot-folder", "--steps", "convert", "--out-dir", "out"])
+        .output()
+        .unwrap();
+    assert!(published.status.success(), "{}", String::from_utf8_lossy(&published.stderr));
+    let original_output = std::fs::read(&target).unwrap();
+
+    // Repeat pass with --log pointing at the skipped destination: must refuse and preserve the PDF.
+    let blocked = Command::new(BIN)
+        .args(["batch", "in", "--root"])
+        .arg(&dir)
+        .args(["--hot-folder", "--steps", "convert", "--out-dir", "out", "--log", "out/scan.txt.pdf"])
+        .output()
+        .unwrap();
+    assert!(!blocked.status.success(), "{}", String::from_utf8_lossy(&blocked.stderr));
+    assert_eq!(std::fs::read(&target).unwrap(), original_output, "existing hot-folder output must not be overwritten by --log");
+
+    // Unrelated log path on the same skipped pass must still succeed.
+    let log_path = dir.join("hot-folder.log");
+    let allowed = Command::new(BIN)
+        .args(["batch", "in", "--root"])
+        .arg(&dir)
+        .args(["--hot-folder", "--steps", "convert", "--out-dir", "out", "--log", "hot-folder.log"])
+        .output()
+        .unwrap();
+    assert!(allowed.status.success(), "{}", String::from_utf8_lossy(&allowed.stderr));
+    let log_text = std::fs::read_to_string(&log_path).expect("unrelated log file should be written");
+    assert!(log_text.contains("output already exists"), "{log_text}");
+    assert_eq!(std::fs::read(&target).unwrap(), original_output);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hot_folder_log_protects_errored_outputs_and_allows_unrelated_logs() {
+    use std::fs::{FileTimes, OpenOptions};
+    use std::time::{Duration, SystemTime};
+
+    let run_id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-hot-folder-err-log-{}-{run_id}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(dir.join("in")).unwrap();
+    let input = dir.join("in/broken.pdf");
+    std::fs::write(&input, b"broken").unwrap();
+    OpenOptions::new()
+        .write(true)
+        .open(&input)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(60)))
+        .unwrap();
+
+    let target = dir.join("out/broken.pdf.pdf");
+    let blocked = Command::new(BIN)
+        .args(["batch", "in", "--root"])
+        .arg(&dir)
+        .args(["--hot-folder", "--steps", "optimize", "--out-dir", "out", "--log", "out/broken.pdf.pdf"])
+        .output()
+        .unwrap();
+    assert!(!blocked.status.success(), "{}", String::from_utf8_lossy(&blocked.stderr));
+    assert!(!target.exists(), "a rejected log must not occupy an errored hot-folder destination");
+    let report: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(report["files"][0]["status"], "error", "{report}");
+    assert!(report["files"][0]["output"].as_str().is_some_and(|p| p.ends_with("broken.pdf.pdf")), "{report}");
+
+    let log_path = dir.join("error.log");
+    let allowed = Command::new(BIN)
+        .args(["batch", "in", "--root"])
+        .arg(&dir)
+        .args(["--hot-folder", "--steps", "optimize", "--out-dir", "out", "--log", "error.log"])
+        .output()
+        .unwrap();
+    assert!(!allowed.status.success(), "a failed batch still exits nonzero");
+    let log_text = std::fs::read_to_string(&log_path).expect("unrelated log file should be written");
+    assert!(log_text.contains("broken.pdf") && log_text.contains("error"), "{log_text}");
+    assert!(!target.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

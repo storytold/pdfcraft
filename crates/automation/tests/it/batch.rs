@@ -296,3 +296,29 @@ fn dry_run_planned_files_are_not_counted_as_skipped() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn hot_folder_rejects_unsafe_names_without_consuming_the_safe_job() {
+    use std::fs::{FileTimes, OpenOptions};
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("in")).unwrap();
+    for (name, data) in [("scan:1.txt", "unsafe name"), ("scan_1.txt", "separate safe job")] {
+        let path = dir.path().join("in").join(name);
+        std::fs::write(&path, data).unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(60)))
+            .unwrap();
+    }
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    let report = result(&mut auto, json!({"paths":["in"],"steps":["convert"],"out_dir":"out","hot_folder":true}));
+    assert_eq!(report["completed"], 1, "{report}");
+    assert_eq!(report["failed"], 1, "{report}");
+    assert!(!dir.path().join("out/scan:1.txt.pdf").exists());
+    assert!(dir.path().join("out/scan_1.txt.pdf").is_file());
+}
