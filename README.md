@@ -266,6 +266,19 @@ Documents restricted by their author show a clear notice, and PdfCraft honours t
 
 ---
 
+## Print on both sides
+
+In **File → Print**, select a printer that supports automatic two-sided printing. Open the **Two-sided** menu below the copies and grayscale controls. For portrait pages, choose **Long edge** to turn pages like a book or **Short edge** to flip them like a calendar. **Printer default** leaves the choice to the printer. For a long document, try pages 1–2 first to check which way the back prints.
+
+If you cannot choose two-sided printing, check the layout and destination.
+
+- **Booklet** replaces the Two-sided menu with **Booklet subset**. Choose **Both sides** for automatic duplex printing.
+- **Cut and stack** requires one-sided sheets. Choose a different page order to print on both sides.
+- In the web app, choose two-sided printing in the browser’s print dialog.
+- On Windows, if PdfCraft says the driver uses its own setting, open **Properties…** for that printer and change it there.
+
+---
+
 ## Every tool, one keystroke away
 
 Press <kbd>⌘K</kbd> to search every tool and command, or browse the **All tools** catalogue. Tools that are still in development are marked with the milestone that will ship them.
