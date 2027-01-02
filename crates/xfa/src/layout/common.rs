@@ -288,7 +288,11 @@ pub(super) fn flows_as_subform(node: &Node) -> bool {
 /// for fills and lines, which are cut at the break.
 pub(super) fn solid_extent(item: &Item) -> Option<(f64, f64)> {
     match item {
-        Item::Text(s) => Some((s.baseline - s.face.size * 0.8, s.baseline + s.face.size * 0.2)),
+        Item::Text(s) => {
+            // Without the template's baseline shift, so the shift is not cancelled by a break.
+            let base = s.baseline + s.lift;
+            Some((base - s.face.size * 0.8, base + s.face.size * 0.2))
+        }
         Item::Image { rect, .. } => Some((rect.y, rect.bottom())),
         Item::Widget(w) => Some((w.rect.y, w.rect.bottom())),
         Item::Turned(t) => Some(t.extent),

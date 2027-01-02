@@ -229,6 +229,10 @@ struct Layouter<'t> {
     /// The fields and draws of the block being placed: (first item, one past the last, top,
     /// bottom) on the last page. A page break keeps each whole (see `split_block`).
     leaves: Vec<(usize, usize, f64, f64)>,
+    /// The underlines of text the template shifted, on the last page: (item, the extent of the
+    /// text without its shift). A page break keeps each on the side of the break its text is on.
+    /// Kept in step with `leaves`.
+    shifted_lines: Vec<(usize, (f64, f64))>,
     /// The empty field a page break is splitting (see `flow_block` and `split_block`).
     splitting: Option<Splitting>,
     /// The items `draw_field` drew for the border of the field drawn last: (first, one past the last).
@@ -327,6 +331,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         label_cache: Cell::new(0),
         drawn_chars: Cell::new(0),
         leaves: Vec::new(),
+        shifted_lines: Vec::new(),
         splitting: None,
         field_border: None,
         views: Views::ALL,

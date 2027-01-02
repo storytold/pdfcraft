@@ -188,7 +188,7 @@ impl Layouter<'_> {
                 // In the face it was measured in, so it takes the lines it was given.
                 let face = Self::field_text_face(f, &fctx.font);
                 let block = text::layout(&text::plain(value.trim_end()), ui.inset(&m), &para, &face, &|_, _| String::new());
-                return self.push_block(block);
+                return self.push_block(block, fctx.font.baseline_shift);
             }
         }
         let face = match (&f.ui, &f.caption) {
