@@ -231,8 +231,7 @@ fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
     Ok(JsValue::undefined())
 }
 
-/// What `app.execMenuItem(name)` asks for, for the menu items forms use: the side panels, Print
-/// and Save As. Other items do nothing.
+/// Menu requests shared by AcroForm and XFA scripts: the side panels, Print and Save As.
 pub(crate) fn menu_item(name: &str) -> Option<Request> {
     Some(match name {
         "ShowHideFileAttachment" => Request::ShowPanel(Panel::Attachments),
@@ -248,12 +247,26 @@ pub(crate) fn menu_item(name: &str) -> Option<Request> {
     })
 }
 
-/// `app.execMenuItem(name)`: queues the request [`menu_item`] gives for the name (Save opens
+/// `app.execMenuItem(name)`: navigate by page, or queue the shared menu request (Save opens
 /// Save As too); an unknown name does nothing.
 fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let item = text(&arg(args, 0), ctx)?;
-    if let Some(r) = menu_item(&item) {
-        host(ctx)?.borrow_mut().request(r);
+    let mut h = host(ctx)?.borrow_mut();
+    let last = h.doc.num_pages.saturating_sub(1);
+    let current = h.doc.page.min(last);
+    let page = match item.as_str() {
+        "NextPage" => Some(current.saturating_add(1).min(last)),
+        "PrevPage" => Some(current.saturating_sub(1)),
+        "FirstPage" => Some(0),
+        "LastPage" => Some(last),
+        _ => None,
+    };
+    if let Some(page) = page {
+        if h.doc.num_pages > 0 && h.doc.page != page {
+            h.navigate_to_page(page);
+        }
+    } else if let Some(r) = menu_item(&item) {
+        h.request(r);
     }
     Ok(JsValue::undefined())
 }

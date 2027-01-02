@@ -116,6 +116,14 @@ impl Host {
         }
         kept
     }
+
+    /// Ask the viewer to move to a validated page and expose it to subsequent script code
+    /// only when the request was kept.
+    pub(crate) fn navigate_to_page(&mut self, page: usize) {
+        if self.request(Request::GoToPage(page)) {
+            self.doc.page = page;
+        }
+    }
 }
 
 pub(crate) type Shared = RefCell<Host>;
