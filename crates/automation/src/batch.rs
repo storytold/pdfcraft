@@ -336,18 +336,32 @@ impl Automation {
     }
 }
 
+/// Create a staging file in `dir` with default process permissions (via umask on Unix) so
+/// published files are not restricted to `0o600`.
+pub(crate) fn new_staging_file(dir: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::fs::Permissions;
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(Permissions::from_mode(0o666));
+    }
+    builder.tempfile_in(dir)
+}
+
 /// Publish atomically without replacing any existing name, even if another writer wins a race.
 pub(crate) fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
     let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
     let candidates = std::iter::once(target.to_path_buf()).chain((2..=10_000).map(|n| dir.join(format!("{stem} ({n}).pdf"))));
     std::fs::create_dir_all(dir).map_err(failed)?;
-    publish_first(dir, candidates, bytes)?.ok_or_else(|| failed("all 10000 output names are occupied"))
+    write_new_first(dir, candidates, bytes)?.ok_or_else(|| failed("all 10000 output names are occupied"))
 }
 
 /// Writes `bytes` atomically to the first of `candidates` (each in `dir`, which exists) that is
 /// free when it is written, never replacing an entry, one another writer makes in between
 /// included: a taken name moves on to the next. `None` when every candidate is taken.
+#[cfg(test)]
 pub(crate) fn publish_first(dir: &Path, candidates: impl IntoIterator<Item = PathBuf>, bytes: &[u8]) -> Result<Option<PathBuf>> {
     persist_first(&tempfile::Builder::new(), dir, candidates, bytes)
 }
@@ -580,5 +594,21 @@ mod tests {
             assert!(log.contains(r"a\\nb.pdf: error"), "log should escape a literal backslash: {log}");
             assert!(!log.contains("a\nb.pdf"), "log should not contain a raw newline in a path: {log}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_uses_umask_permissions_matching_regular_writes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain.pdf");
+        std::fs::write(&plain, b"%PDF-1.4\n").unwrap();
+        let expected_mode = std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777;
+
+        let target = dir.path().join("published.pdf");
+        let published = publish(&target, b"%PDF-1.4\n").unwrap();
+        let actual_mode = std::fs::metadata(&published).unwrap().permissions().mode() & 0o777;
+        assert_eq!(actual_mode, expected_mode);
     }
 }
