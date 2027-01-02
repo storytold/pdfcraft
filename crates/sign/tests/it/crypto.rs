@@ -285,6 +285,10 @@ fn certificates_load_from_pkcs7_bundles() {
         );
         assert_eq!(load_certificates(text.as_bytes()).unwrap(), vec![leaf.clone(), leaf.clone(), root.clone()], "{label}");
     }
+    // A byte-order mark, as Windows editors write it, hides no certificate, also where marked files
+    // were joined.
+    let marked = format!("\u{feff}{}\u{feff}{}", to_pem(&leaf), to_pem(&root));
+    assert_eq!(load_certificates(marked.as_bytes()).unwrap(), vec![leaf.clone(), root.clone()]);
     // An END that closes a different block ends nothing.
     let mismatched = format!("-----BEGIN PKCS7-----\n{b64}\n-----END CERTIFICATE-----\n");
     assert!(load_certificates(mismatched.as_bytes()).is_err());

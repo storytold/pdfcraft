@@ -159,6 +159,13 @@ pub(crate) fn read_input(path: &Path) -> Result<Vec<u8>> {
     read_input_bytes(path).map_err(|e| failed(format!("{}: {e}", path.display())))
 }
 
+/// The JSON of a file a person may have written: UTF-8, or UTF-16 with a byte-order mark. Windows
+/// editors and PowerShell start a file with that mark, which is not part of the JSON.
+pub fn json_file(bytes: &[u8]) -> std::result::Result<serde_json::Value, String> {
+    let (text, _) = pdfcraft_engine::decode_text_file(bytes).ok_or("the file is not UTF-8 or UTF-16 text")?;
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
 /// Write and sync a temporary file in the same directory, then rename over the target.
 /// This flushes staged contents; it does not promise parent-directory durability after a
 /// power loss. Filesystems that refuse sync cause the save to fail before publication.

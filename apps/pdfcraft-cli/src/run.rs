@@ -116,8 +116,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), CliError> {
     }
     let mut auto = automation(args)?;
     if let Some(script) = flag(args, "--script") {
-        let text = std::fs::read_to_string(script).map_err(|e| format!("{script}: {e}"))?;
-        let steps: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| format!("{script}: {e}"))?;
+        let file = std::fs::read(script).map_err(|e| format!("{script}: {e}"))?;
+        let steps: Vec<serde_json::Value> = pdfcraft_automation::json_file(&file)
+            .and_then(|steps| serde_json::from_value(steps).map_err(|e| e.to_string()))
+            .map_err(|e| format!("{script}: {e}"))?;
         if report {
             return run_script_report(&mut auto, &steps);
         }

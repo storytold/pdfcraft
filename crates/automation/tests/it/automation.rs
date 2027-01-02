@@ -17874,6 +17874,9 @@ fn bookmarks_export_import_and_copy_between_documents() {
 
     // b.pdf has two pages: Detail goes to the third, so it arrives without a destination.
     let dst = ok(&mut a, "doc_open", json!({ "path": "b.pdf" }))["doc"].as_u64().unwrap();
+    // As a Windows editor saves the file, with a byte-order mark.
+    let marks = std::fs::read(dir.join("marks.json")).unwrap();
+    std::fs::write(dir.join("marks.json"), [b"\xEF\xBB\xBF", marks.as_slice()].concat()).unwrap();
     let imported = ok(&mut a, "bookmark_import", json!({ "doc": dst, "file": "marks.json" }));
     assert_eq!(imported["unmapped"], json!([[1, 1]]));
     let back = ok(&mut a, "bookmark_export", json!({ "doc": dst }))["bookmarks"].clone();

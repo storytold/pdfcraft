@@ -4,8 +4,14 @@ use std::collections::BTreeSet;
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WORDS: usize = 65536;
 
+/// `value` without the white space around it, or the byte-order mark Windows editors start a file
+/// with.
+fn trimmed(value: &str) -> &str {
+    value.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+}
+
 fn word(value: &str) -> Result<String, String> {
-    let value = value.trim();
+    let value = trimmed(value);
     if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
         return Err("dictionary words must be nonempty single lines of at most 1024 bytes".into());
     }
@@ -21,7 +27,7 @@ pub fn words(text: &str) -> Result<BTreeSet<String>, String> {
         return Err("OCR dictionary exceeds 4 MiB".into());
     }
     let mut words = BTreeSet::new();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+    for line in text.lines().filter(|line| !trimmed(line).is_empty()) {
         words.insert(word(line)?);
         if words.len() > MAX_WORDS {
             return Err("OCR dictionary exceeds 65536 words".into());
@@ -67,6 +73,15 @@ mod tests {
         assert_eq!(words(&text).unwrap(), BTreeSet::from(["extra".into(), "quartz".into()]));
         assert!(update("original\n", &[&"İ".repeat(512)], &[]).unwrap_err().contains("normalized"));
         assert!(update("original\n", &["two\nlines"], &[]).is_err());
+    }
+
+    /// A byte-order mark is not part of a word: at the start of a file a Windows editor saved, or
+    /// on a later line, where updating such a file used to leave it.
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_a_word() {
+        assert_eq!(update("\u{feff}quartz\nzebra\n", &["quartz"], &[]).unwrap(), "quartz\nzebra\n");
+        assert_eq!(update("zebra\n\u{feff}quartz\n", &[], &["quartz"]).unwrap(), "zebra\n");
+        assert!(words("\u{feff}").unwrap().is_empty());
     }
 
     #[test]

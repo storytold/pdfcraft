@@ -665,7 +665,9 @@ pub fn load_certificates(bytes: &[u8]) -> Result<Vec<Certificate>, SignError> {
     let mut out = Vec::new();
     // The block being read: its label and its base64 so far.
     let mut block: Option<(&str, String)> = None;
-    for line in text.lines().map(str::trim) {
+    // A byte-order mark before a block would hide it, and its certificate would be left out without
+    // an error.
+    for line in text.lines().map(|line| line.trim_start_matches('\u{feff}').trim()) {
         if let Some(label) = line.strip_prefix("-----BEGIN ").and_then(|l| l.strip_suffix("-----")) {
             // A block that begins before the open one ended is a file cut short or spliced.
             if block.is_some() {
