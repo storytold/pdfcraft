@@ -50,7 +50,7 @@ pub use write::{
     write_datasets_with,
 };
 
-const XFA_DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
+pub(crate) const XFA_DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
 /// Most data nodes read.
 const MAX_NODES: u32 = 1_000_000;
 const MAX_DEPTH: usize = 64;
