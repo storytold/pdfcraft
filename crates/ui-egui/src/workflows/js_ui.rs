@@ -181,6 +181,14 @@ impl PdfCraftApp {
                         self.open_print();
                     }
                 }
+                Request::Find => {
+                    // A script can finish after the reader has changed tabs.
+                    if by_user && self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.id == id) {
+                        self.execute(ctx, "edit.find");
+                    } else {
+                        self.js_console.log.push(tl!("Find needs a user action in the active document.").to_string());
+                    }
+                }
                 Request::GoToPage(p) => {
                     if let Some(i) = view {
                         self.views[i].go_to_page(p);

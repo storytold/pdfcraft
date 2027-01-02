@@ -55,6 +55,7 @@ fn timeout_for(activity: &str) -> std::time::Duration {
 fn click_only(e: &XfaEffect) -> Option<&'static str> {
     match e {
         XfaEffect::Print => Some("print"),
+        XfaEffect::Find => Some("open Find"),
         XfaEffect::SaveAs => Some("save"),
         XfaEffect::LaunchUrl(_) => Some("open a link"),
         XfaEffect::OpenAttachment { .. } => Some("open an attached file"),
@@ -1125,6 +1126,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                     }
                 }
                 XfaEffect::Print => self.run.out.requests.push(Request::Print),
+                XfaEffect::Find => self.run.out.requests.push(Request::Find),
                 XfaEffect::SaveAs => self.run.out.requests.push(Request::SaveAs),
                 XfaEffect::LaunchUrl(u) => self.run.out.requests.push(Request::LaunchUrl(u.clone())),
                 XfaEffect::OpenAttachment { name, open } => self.run.out.requests.push(Request::OpenAttachment { name: name.clone(), open: *open }),

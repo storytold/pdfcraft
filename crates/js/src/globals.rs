@@ -232,7 +232,7 @@ fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
 }
 
 /// What `app.execMenuItem(name)` asks for, for the menu items forms use: the side panels, Print
-/// and Save As. Other items do nothing.
+/// Find and Save As. Other items do nothing.
 pub(crate) fn menu_item(name: &str) -> Option<Request> {
     Some(match name {
         "ShowHideFileAttachment" => Request::ShowPanel(Panel::Attachments),
@@ -241,6 +241,7 @@ pub(crate) fn menu_item(name: &str) -> Option<Request> {
         "ShowHideSignatures" => Request::ShowPanel(Panel::Signatures),
         "ShowHideOptCont" => Request::ShowPanel(Panel::Layers),
         "Print" => Request::Print,
+        "Find" => Request::Find,
         // Save opens Save As too, as it always has for XFA forms' buttons: a click on a form
         // never overwrites the file unasked.
         "SaveAs" | "Save" => Request::SaveAs,

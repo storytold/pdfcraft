@@ -122,6 +122,7 @@ fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     match crate::menu_item(&item) {
         Some(crate::Request::SaveAs) => effect(ctx, XfaEffect::SaveAs)?,
         Some(crate::Request::Print) => effect(ctx, XfaEffect::Print)?,
+        Some(crate::Request::Find) => effect(ctx, XfaEffect::Find)?,
         Some(crate::Request::ShowPanel(p)) => effect(ctx, XfaEffect::ShowPanel(p))?,
         _ => {}
     }
