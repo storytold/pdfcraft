@@ -1540,6 +1540,37 @@ fn props_cost(props: &Props) -> (usize, usize) {
     total
 }
 
+/// Restore a saved character limit only on the matching template value kind. A
+/// missing or malformed override keeps the design limit. As on the template,
+/// zero removes the limit and exData also accepts -1 for unlimited text.
+fn saved_text_limit(saved: XmlNode, field: &mut Field) {
+    let Some(value) = child(saved, "value") else { return };
+    let Some(node) = value.children().find(|c| c.is_element()) else { return };
+    let kind = node.tag_name().name();
+    let attr = match kind {
+        "text" => "maxChars",
+        "exData" => "maxLength",
+        _ => return,
+    };
+    let Some(raw) = node.attribute(attr).map(str::trim).filter(|s| s.len() <= MAX_OBJECT_PROP_BYTES) else { return };
+    let limit = match raw {
+        "-1" if kind == "exData" => None,
+        _ => {
+            let Ok(n) = raw.parse::<usize>() else { return };
+            (n > 0).then_some(n)
+        }
+    };
+    let mut props = (*field.common.props).clone();
+    let Some(value) = props.elements.iter_mut().find(|p| p.tag == "value") else { return };
+    let Some(content) = value.children.first_mut().filter(|p| p.tag == kind) else { return };
+    content.attrs.retain(|(key, _)| key != attr);
+    content.attrs.push((attr.into(), raw.into()));
+    if props_cost(&props).1 <= MAX_OBJECT_PROP_BYTES {
+        field.common.props = std::sync::Arc::new(props);
+        field.max_chars = limit;
+    }
+}
+
 /// A saved plain tooltip replaces the template text for the widget and for
 /// scripts. An explicit empty toolTip clears it. Preserve assist's other children.
 /// Text past [`MAX_OBJECT_PROP_BYTES`], or that would take the object's properties past
@@ -1644,6 +1675,7 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                     f.access = a;
                 }
                 if auto && c.tag_name().name() == "field" {
+                    saved_text_limit(c, f);
                     saved_tooltip(c, &mut f.common, &mut f.tooltip);
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.
