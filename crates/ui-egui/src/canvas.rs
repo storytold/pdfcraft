@@ -1058,16 +1058,15 @@ impl DocView {
         self.page_raster_out_of_date(page) || self.stale_tiles.iter().any(|k| k.0 == page)
     }
 
-    /// Drops the stale tiles of a page whose `wanted` tiles are all here and fresh. A stale tile
-    /// of an earlier zoom (or one off the viewport) is drawn only where a wanted tile is missing, so
-    /// once none is it shows nothing; kept, it would hold `page_out_of_date` true for good. Its
-    /// texture goes too: a kept tile that is no longer marked stale would come back showing the
-    /// page as it was.
+    /// Drops the stale tiles of a page none of whose `wanted` tiles is missing or stale. A stale
+    /// tile of an earlier zoom (or one off the viewport) is drawn only where a wanted tile is
+    /// missing, so once none is it shows nothing; kept, it would hold `page_out_of_date` true for
+    /// good. A page with no wanted tile at all (drawn whole, after a zoom out below the tiling size,
+    /// or off screen) draws no tile, so all its stale tiles go. Their textures go too: a kept tile
+    /// that is no longer marked stale would come back showing the page as it was.
     fn retire_superseded_tiles(&mut self, wanted: &HashSet<(usize, u64, u32, u32)>) {
-        let pages: HashSet<usize> = wanted.iter().map(|k| k.0).collect();
         let waiting: HashSet<usize> = wanted.iter().filter(|k| !self.tiles.contains_key(k) || self.stale_tiles.contains(k)).map(|k| k.0).collect();
-        let retired: Vec<(usize, u64, u32, u32)> =
-            self.stale_tiles.iter().filter(|k| pages.contains(&k.0) && !waiting.contains(&k.0)).copied().collect();
+        let retired: Vec<(usize, u64, u32, u32)> = self.stale_tiles.iter().filter(|k| !waiting.contains(&k.0)).copied().collect();
         for key in retired {
             self.tiles.remove(&key);
             self.stale_tiles.remove(&key);
@@ -5958,6 +5957,9 @@ trailer << /Root 1 0 R >>
         let wanted: HashSet<(usize, u64, u32, u32)> = [(0, 2, 0, 0)].into_iter().collect();
         v.retire_superseded_tiles(&wanted);
         assert!(v.page_out_of_date(0), "the old tile shows where the new one is missing");
+        // A page with no wanted tile (drawn whole after a zoom out, or off screen) draws none.
+        assert!(!v.page_out_of_date(1), "a page drawn without tiles is not held out of date by them");
+        assert!(!v.tiles.contains_key(&(1, 1, 0, 0)), "its stale tile is not kept unmarked");
         // The current tile is stale itself: it is the one to wait for.
         v.tiles.insert((0, 2, 0, 0), texture("current"));
         v.stale_tiles.insert((0, 2, 0, 0));
@@ -5969,7 +5971,6 @@ trailer << /Root 1 0 R >>
         assert!(!v.page_out_of_date(0), "nothing shows the old picture any more");
         assert!(!v.tiles.contains_key(&(0, 1, 0, 0)), "the old tile is not kept unmarked");
         assert!(v.tiles.contains_key(&(0, 2, 0, 0)), "the fresh tile stays");
-        assert!(v.page_out_of_date(1) && v.tiles.contains_key(&(1, 1, 0, 0)), "a page with no wanted tiles is left alone");
     }
 
     /// #1858: a released drawing stays painted from its points until a raster that has it
@@ -6577,11 +6578,11 @@ trailer << /Root 1 0 R >>
             bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
         }
         bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1100.0)).build_eframe(move |_cc| {
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1500.0)).build_eframe(move |_cc| {
             let mut app = PdfCraftApp::new();
             app.set_option("language", "en").unwrap();
             app.open_bytes("picture.pdf", None, bytes.clone()).unwrap();
-            app.set_option("zoom", "100").unwrap();
+            app.set_option("zoom", "300").unwrap();
             app.quick_tool = QuickTool::EditText;
             app
         });
@@ -6594,8 +6595,11 @@ trailer << /Root 1 0 R >>
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         };
+        // A small texture limit draws the page in tiles over a backdrop.
+        h.ctx.input_mut(|i| i.max_texture_side = 1024);
         h.run_steps(4);
         settle(&mut h);
+        assert!(!h.state().views[0].tiles.is_empty(), "the page is drawn in tiles");
         let page = h.state().views[0].page_screen_rect(0).unwrap();
         let at = |x: f32, y: f32| egui::pos2(page.left() + x / 300.0 * page.width(), page.top() + (400.0 - y) / 400.0 * page.height());
         let red = |pixels: &image::RgbaImage, r: Rect| {
@@ -6631,11 +6635,12 @@ trailer << /Root 1 0 R >>
         assert!(h.state().views[0].image_selection.is_some(), "the picture is selected");
         h.state_mut().views[0].hold_rasters = true;
         drag(&mut h, grab, put, true);
-        // One tile stays stale, as a tile result arriving after the whole-page raster would; then
-        // the whole-page raster is let through.
-        let tile = h.ctx.load_texture("stale-tile", egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), TextureOptions::LINEAR);
-        h.state_mut().views[0].tiles.insert((0, 1, 0, 0), tile);
-        h.state_mut().views[0].stale_tiles.insert((0, 1, 0, 0));
+        // The tiles stay stale, as tiles arriving after the whole-page raster would (a heavy page's
+        // sharp re-renders are held back while the zoom settles, the backdrop's is not); then the
+        // whole-page raster is let through.
+        assert!(h.state().views[0].stale_tiles.iter().any(|k| k.0 == 0), "the page is drawn in tiles, and they are stale");
+        h.state_mut().views[0].slow_pages.insert(0);
+        h.state_mut().views[0].sharp_hold_until = f64::MAX;
         h.state_mut().views[0].hold_rasters = false;
         for _ in 0..400 {
             h.step();
@@ -6667,7 +6672,16 @@ trailer << /Root 1 0 R >>
         assert!(red(&pixels, moving) > 100, "the picture shows where the second drag put it");
         assert_eq!(red(&pixels, old), 0, "nothing shows where it first was");
         assert_eq!(red(&pixels, new), 0, "nor where the first edit put it");
-        h.state_mut().views[0].stale_tiles.clear();
-        h.state_mut().views[0].tiles.clear();
+        // Zoomed out below the tiling size before those tiles arrive, the page is drawn from its
+        // raster alone: the old tiles are no longer drawn, so they cannot hold it out of date.
+        assert!(h.state().views[0].page_out_of_date(0), "the page is out of date again");
+        h.state_mut().views[0].hold_rasters = false;
+        h.state_mut().set_option("zoom", "100").unwrap();
+        h.run_steps(4);
+        settle(&mut h);
+        h.run_steps(2);
+        assert!(!h.state().views[0].page_raster_out_of_date(0), "the whole-page raster is fresh");
+        assert!(!h.state().views[0].page_out_of_date(0), "old tiles do not hold the untiled page out of date");
+        assert!(h.state().views[0].stale_tiles.is_empty(), "nothing stale is kept");
     }
 }
