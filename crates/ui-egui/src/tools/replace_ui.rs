@@ -15,14 +15,33 @@ impl PdfCraftApp {
         if find.case_query.trim().is_empty() {
             return;
         }
+        let id = view.id;
         let query = Replace {
             find: find.case_query.clone(),
             with: find.replacement.clone(),
             case_sensitive: find.options.match_case,
             whole_words: find.options.whole_word,
         };
-        let Some(doc) = self.session.get(view.id) else { return };
-        let (pages, which, found) = if all {
+        let single_target = if all {
+            None
+        } else {
+            // The highlighted match, by where its first and last glyphs are drawn.
+            let Some((page, range)) = find.matches.current_match().map(|m| (m.page, m.range.clone())) else { return };
+            let centre = |g: usize| {
+                view.session.texts.get(&page).and_then(|t| t.glyphs.get(g)).map(|g| [(g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0])
+            };
+            let (Some(start), Some(end)) = (centre(range.start), centre(range.end.saturating_sub(1))) else { return };
+            Some((page, start, end))
+        };
+        if !self.close_text_editors(ctx, i, id) {
+            return;
+        }
+        let Some(view) = self.views.get(i) else { return };
+        let Some(doc) = self.session.get(id) else { return };
+        let (pages, which, found) = if let Some((page, start, end)) = single_target {
+            (vec![page], Which::At { page, start, end }, None)
+        } else {
+            let Some(find) = view.find.as_ref() else { return };
             // What the find bar holds on each page it has searched, so matches no paragraph
             // holds (a form field, a comment) are counted rather than lost.
             // Each by where it is drawn, so one that runs from a paragraph into another is told from one in none.
@@ -32,14 +51,6 @@ impl PdfCraftApp {
                 found.entry(m.page).or_default().push(ends);
             }
             ((0..doc.info.pages.len()).collect::<Vec<_>>(), Which::All, Some(found))
-        } else {
-            // The highlighted match, by where its first and last glyphs are drawn.
-            let Some((page, range)) = find.matches.current_match().map(|m| (m.page, m.range.clone())) else { return };
-            let centre = |g: usize| {
-                view.session.texts.get(&page).and_then(|t| t.glyphs.get(g)).map(|g| [(g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0])
-            };
-            let (Some(start), Some(end)) = (centre(range.start), centre(range.end.saturating_sub(1))) else { return };
-            (vec![page], Which::At { page, start, end }, None)
         };
         let plan = match doc.plan_replace(&pages, &query, which, found.as_ref()) {
             Ok(plan) => plan,
