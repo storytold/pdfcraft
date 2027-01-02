@@ -1673,6 +1673,19 @@ fn headings_are_found_with_their_levels_titles_and_pages() {
 }
 
 #[test]
+fn headings_follow_named_properties_and_nested_direct_structure() {
+    let mut objs = headings_doc();
+    objs[2] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R /Resources 17 0 R >>".into();
+    objs[4] = stream("/H1 /Title BDC /Span /Missing BDC BT /F1 12 Tf (Chapter One) Tj ET EMC EMC");
+    objs[11] = "<< /S /Chapter /Pg 3 0 R /K << /S /Span /K 0 >> >>".into();
+    objs.push("<< /Font << /F1 7 0 R >> /Properties << /Title 18 0 R >> >>".into());
+    objs.push("<< /MCID 0 >>".into());
+    let doc = pdf(&objs, "");
+    let found = headings(&doc);
+    assert_eq!(found.first().map(|h| (h.title.as_str(), h.level, h.obj)), Some(("Chapter One", 1, ref_(12))));
+}
+
+#[test]
 fn tag_content_reads_the_text_of_each_marked_content_reference() {
     let doc = pdf(&headings_doc(), "");
     let items = |n| tag_content(&doc, ref_(n).unwrap()).unwrap().into_iter().map(|i| (i.page, i.mcid, i.text)).collect::<Vec<_>>();
