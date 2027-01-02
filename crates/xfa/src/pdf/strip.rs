@@ -201,6 +201,11 @@ const MAX_STRIP_FIELDS: usize = 1_000_000;
 /// so the user can be told; the caller decides whether the form is one to strip
 /// ([`XfaShape::strippable`]). A document without XFA is left as it is.
 pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
+    strip_with(doc, None)
+}
+
+/// Strip using the binding context of the current form, when available.
+pub fn strip_with(doc: &mut Document, tpl: Option<&crate::model::Template>) -> Result<Stripped, XfaError> {
     let mut out = Stripped::default();
     let Some(root) = doc.root() else { return Ok(out) };
     let Some(mut catalog) = doc.get(root).as_dict().cloned() else { return Ok(out) };
@@ -209,7 +214,7 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
     let Some(mut acro) = doc.resolve(&acro_obj).as_dict().cloned() else { return Ok(out) };
     let Some(xfa) = acro.get(b"XFA").cloned() else { return Ok(out) };
     // What is about to go, while it can still be read.
-    out.unbound_data = unbound_data(doc);
+    out.unbound_data = unbound_data(doc, tpl);
     out.layout_warnings = existing_layout(doc).map(|r| r.warnings).unwrap_or_default();
     let mut streams: Vec<ObjRef> = Vec::new();
     match &*doc.resolve(&xfa) {
@@ -251,7 +256,7 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
         _ => {}
     }
     acro.remove(b"XFA");
-    for key in [b"NeedsRendering".as_slice(), LAYOUT_KEY, crate::script::OVERRIDES_KEY] {
+    for key in [b"NeedsRendering".as_slice(), LAYOUT_KEY, crate::script::OVERRIDES_KEY, crate::data::BINDINGS_KEY] {
         acro.remove(key);
     }
     // The private keys on every field and widget, down the tree (each dictionary once).
@@ -334,11 +339,18 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
 
 /// Values in the datasets that no field of the laid-out form holds (leaf text nodes whose
 /// data path no field binds to). `None` when the template can't be read.
-fn unbound_data(doc: &Document) -> Option<usize> {
+fn unbound_data(doc: &Document, tpl: Option<&crate::model::Template>) -> Option<usize> {
     let data = crate::script::data_of(doc)?;
-    let tpl = crate::script::template_of(doc).ok()?;
+    let parsed;
+    let tpl = match tpl {
+        Some(tpl) => tpl,
+        None => {
+            parsed = crate::script::template_of(doc).ok()?;
+            &parsed
+        }
+    };
     let bound: std::collections::HashSet<crate::data::DataPath> =
-        crate::script::fields_by_som(doc).keys().map(|som| crate::data::data_path(&tpl, som)).collect();
+        crate::script::fields_by_som(doc).keys().map(|som| crate::data::data_path(tpl, som)).collect();
     fn walk(
         n: &crate::data::DataNode,
         path: &mut crate::data::DataPath,

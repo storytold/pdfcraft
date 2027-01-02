@@ -66,11 +66,8 @@ pub struct Document {
     pub xfa: Option<XfaLayout>,
     /// The parsed template of a laid-out XFA form, for its scripts.
     pub(crate) xfa_template: Option<Arc<pdfcraft_xfa::model::Template>>,
-    /// The parsed template of an XFA form one of whose fields shares its data node with others,
-    /// read once for sharing an edit among them when [`Document::xfa_template`] is `None` (no
-    /// scripts, or scripts off). `Some(None)`: no field shares one, or the template could not be
-    /// read (it is not read again); `None`: not read yet.
-    pub(crate) xfa_shared_template: Option<Option<Arc<pdfcraft_xfa::model::Template>>>,
+    /// Data bindings are fixed for the current import, even without JavaScript.
+    pub(crate) xfa_bindings: Option<Arc<pdfcraft_xfa::model::Template>>,
     /// A script of the XFA form ran away, so its scripts are off (see [`Document::xfa_scripts_off`]).
     pub(crate) xfa_scripts_off: bool,
     /// SOM paths of the XFA fields whose exit scripts ran with a value change ([`xfa::on_changes`])

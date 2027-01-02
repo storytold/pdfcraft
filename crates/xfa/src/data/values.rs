@@ -246,7 +246,8 @@ pub fn read_values(doc: &Document, fields: &[FieldDatum]) -> Vec<(String, FieldD
 }
 
 /// [`read_values`] with the form's parsed template when the caller has it; `None` parses the
-/// document's.
+/// current datasets, while a cached template preserves the form's established binding context.
+/// Reparse that template when the datasets are explicitly replaced by an import.
 pub fn read_values_with(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> Vec<(String, FieldData)> {
     with_template(doc, tpl, |t| values_at(doc, t, fields)).into_iter().map(|(i, v)| (fields[i].name.clone(), v)).collect()
 }

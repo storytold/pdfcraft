@@ -91,6 +91,11 @@ that warning and keeps the existing layout and accepted widget values.
   goes the other way, so a form filled here shows its values in Adobe's viewers and a form
   filled there shows them here. The engine does both: values on open (recorded in the
   document's warnings), the packet after every form edit.
+  An explicit relative reference `$.A.B` resolves only in the closest existing data scope;
+  unresolved or conflicting references keep their normal path. An ordinary edit does not
+  retarget fields merely because it creates another scope. PdfCraft retains the resolved
+  indexed paths across save/reopen, shifts them when a row is removed, and resolves afresh
+  on an explicit data import or when an external editor changes the XDP packets.
 
 Layout measures each container once per (node, width): width-less containers would otherwise
 be measured exponentially often in their nesting. A measurement budget backs this up.
@@ -119,6 +124,7 @@ be measured exponentially often in their nesting. A measurement budget backs thi
   | --- | --- | --- |
   | `/PCSom` | generated fields | the field's SOM path, so values go back to the data |
   | `/PCXfaLayout` | AcroForm | what laying out produced, so a saved form is not laid out again |
+  | `/PCXfaBindings` | AcroForm | indexed source/target paths only if fresh resolution would differ, plus a digest of the saved XDP packets. Validated against explicit references and binding collisions on read; reset on import and stripped with the XFA. Other viewers ignore it. No typed password values are included |
   | `/PCXfaOverrides` | AcroForm | `<< /Presence << /som (hidden) … >> /Access << /som (readOnly) … >> >>`: presence and access scripts set, by SOM path (instance 0 of a repeating subform stands for all); applied to the template before every layout, so undo, save and reopen keep them. Adobe's viewers draw from the XFA packets and don't read it; at most 10 000 entries are read or written |
   | `/PCXfaDate` | generated date and time fields | `true`: text the field's date or time pattern doesn't read is kept, and shown, as typed rather than refused, as an XFA form keeps it; the forms layer reads it |
   | `/PCXfaNode` | generated fields above a signature field | `true`: the field names a step of the signature field's SOM path; a new layout replaces it with the fields it holds |

@@ -2528,6 +2528,288 @@ fn xfa_bytes(doc: &Document) -> Vec<u8> {
 /// Writing field values into the datasets keeps every data node no field binds to as written,
 /// changes the bound values in place and adds a missing one beside them. Writing the same values
 /// again changes nothing, and a field bound to structured content is reported, not flattened.
+/// A form whose root `data` holds `template` in a subform `DemoPage`, and whose data root holds `data`.
+fn data_ref_form(template: &str, data: &str) -> Document {
+    let xdp = format!(
+        r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="data"><subform name="DemoPage">{template}</subform></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><data>{data}</data></xfa:data></xfa:datasets></xdp:xdp>"##
+    );
+    Document::open(Arc::new(shell(&xdp))).unwrap()
+}
+
+fn demo_field(name: &str, text: &str) -> Vec<FieldDatum> {
+    vec![FieldDatum { obj: pdfcraft_cos::ObjRef::new(9000, 0), name: format!("data[0].DemoPage[0].{name}[0]"), data: FieldData::Text(text.into()) }]
+}
+
+/// #5442: `$.A.B` in a subform without data of its own is read and written where the data has it,
+/// also after another field gave that subform a data node, during the same binding context.
+#[test]
+fn an_explicit_data_reference_binds_above_a_subform_without_data() {
+    let template = r#"<field name="Line"><ui><textEdit/></ui><bind match="dataRef" ref="$.GV_LINE1"/></field><field name="Request"><ui><textEdit/></ui><bind match="dataRef" ref="$.IS_CREATE_VENDOR.REQUEST_ID"/></field><field name="Other"><ui><textEdit/></ui></field>"#;
+    let mut doc = data_ref_form(template, "<GV_LINE1>abc</GV_LINE1><IS_CREATE_VENDOR><REQUEST_ID>9000000123</REQUEST_ID></IS_CREATE_VENDOR>");
+    let tpl = crate::template_of(&doc).unwrap();
+    let read =
+        |doc: &Document, name: &str| crate::read_values_with(doc, Some(&tpl), &demo_field(name, "")).into_iter().map(|(_, value)| value).next();
+    assert_eq!(read(&doc, "Line"), Some(FieldData::Text("abc".into())));
+    assert_eq!(read(&doc, "Request"), Some(FieldData::Text("9000000123".into())));
+    for (name, text) in [("Line", "xyz"), ("Other", "new")] {
+        assert!(crate::write_datasets_with(&mut doc, Some(&tpl), &demo_field(name, text), None).unwrap().written);
+    }
+    assert_eq!(read(&doc, "Line"), Some(FieldData::Text("xyz".into())));
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("data.GV_LINE1")), Some("xyz"));
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Other")), Some("new"));
+    assert!(data.get(&som_to_path("data.DemoPage.Line")).is_none());
+}
+
+/// A reference must stop at an existing scope even when only an ancestor has the target.
+#[test]
+fn explicit_reference_stops_at_the_nearest_existing_data_scope() {
+    let template = r#"<subform name="Inner"><field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field></subform>"#;
+    let field = |text: &str| {
+        vec![FieldDatum {
+            obj: pdfcraft_cos::ObjRef::new(9000, 0),
+            name: "data[0].DemoPage[0].Inner[0].Alias[0]".into(),
+            data: FieldData::Text(text.into()),
+        }]
+    };
+    let mut doc = data_ref_form(template, "<Target>outer</Target><DemoPage><Target>middle</Target><Inner><Other>keep</Other></Inner></DemoPage>");
+    assert!(read_values(&doc, &field("")).is_empty());
+    assert!(write_datasets(&mut doc, &field("new")).unwrap().written);
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("data.Target")), Some("outer"));
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Target")), Some("middle"));
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Inner.Alias")), Some("new"));
+    let mut doc = data_ref_form(template, "<Target>outer</Target><DemoPage><Inner><Target>inner</Target></Inner></DemoPage>");
+    assert_eq!(read_values(&doc, &field(""))[0].1, FieldData::Text("inner".into()));
+    assert!(write_datasets(&mut doc, &field("updated")).unwrap().written);
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Inner.Target")), Some("updated"));
+    assert_eq!(data.text_at(&som_to_path("data.Target")), Some("outer"));
+}
+
+#[test]
+fn persisted_binding_context_checks_the_packets_and_is_reset_by_import() {
+    let template =
+        r#"<field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field><field name="Other"><ui><textEdit/></ui></field>"#;
+    let mut doc = data_ref_form(template, "<Target>old</Target>");
+    let tpl = crate::template_of(&doc).unwrap();
+    assert!(crate::write_datasets_with(&mut doc, Some(&tpl), &demo_field("Other", "scope-created"), None).unwrap().written);
+    assert!(crate::persist_binding_context(&mut doc, &tpl).unwrap());
+    assert_eq!(crate::template_of(&doc).unwrap().data_refs, tpl.data_refs);
+    assert!(!crate::persist_binding_context(&mut doc, &tpl).unwrap(), "same context is not rewritten");
+    // A forged private record cannot give Alias an unrelated target, even with the
+    // fingerprint of this exact packet. The document's own explicit reference is required.
+    let mut forged = doc.clone();
+    let (acro_ref, mut acro) = crate::script::acroform(&forged).unwrap();
+    let mut record = forged.resolve(acro.get(crate::data::BINDINGS_KEY).unwrap()).as_dict().unwrap().clone();
+    let mut entries = record.get(b"Paths").unwrap().as_array().unwrap().clone();
+    let mut pair = entries[0].as_array().unwrap().clone();
+    pair[1] = Object::Array(vec![
+        Object::String(pdfcraft_cos::PdfString::text("data")),
+        Object::Int(0),
+        Object::String(pdfcraft_cos::PdfString::text("DemoPage")),
+        Object::Int(0),
+        Object::String(pdfcraft_cos::PdfString::text("Other")),
+        Object::Int(0),
+    ]);
+    entries[0] = Object::Array(pair);
+    record.set(b"Paths".to_vec(), Object::Array(entries));
+    acro.set(crate::data::BINDINGS_KEY.to_vec(), Object::Dict(record));
+    if let Some(r) = acro_ref {
+        forged.set(r, Object::Dict(acro));
+    } else {
+        forged.update_dict(forged.root().unwrap(), |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+    }
+    assert!(read_values(&forged, &demo_field("Alias", "")).is_empty());
+    // A changed packet from another writer is resolved from its own nearest scope.
+    let mut changed = doc.clone();
+    crate::write_data_value(&mut changed, &som_to_path("data.DemoPage.Target"), "local").unwrap();
+    let local = read_values(&changed, &demo_field("Alias", ""));
+    assert_eq!(local[0].1, FieldData::Text("local".into()));
+    // Even an import of the exact exported contents establishes a fresh context.
+    let xml = crate::export_data(&doc, false, "form.pdf").unwrap();
+    crate::import_data(&mut doc, &xml, Some("data"), None).unwrap();
+    assert!(!crate::script::acroform(&doc).unwrap().1.contains(crate::data::BINDINGS_KEY));
+    assert!(read_values(&doc, &demo_field("Alias", "")).is_empty());
+}
+
+#[test]
+fn explicit_reference_cannot_consume_a_bound_lists_pick() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="data"><field name="Choices"><ui><choiceList open="multiSelect"/></ui></field><subform name="Page"><field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Choices.value"/></field></subform></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><data><Choices><value>A</value><value>B</value></Choices></data></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    let field = |v: &str| {
+        vec![FieldDatum { obj: pdfcraft_cos::ObjRef::new(9000, 0), name: "data[0].Page[0].Alias[0]".into(), data: FieldData::Text(v.into()) }]
+    };
+    assert!(read_values(&doc, &field("")).is_empty());
+    assert!(write_datasets(&mut doc, &field("C")).unwrap().written);
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.value_at(&som_to_path("data.Choices")).as_deref(), Some("A\nB"));
+    assert_eq!(data.text_at(&som_to_path("data.Page.Alias")), Some("C"));
+}
+
+/// Each repeated scope must be resolved independently, not using the first row's association.
+#[test]
+fn explicit_reference_is_specific_to_each_existing_repeated_scope() {
+    let template = r#"<subform name="Row"><occur min="1" max="-1"/><field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field></subform>"#;
+    let field = |i: usize, text: &str| {
+        vec![FieldDatum {
+            obj: pdfcraft_cos::ObjRef::new(9000, 0),
+            name: format!("data[0].DemoPage[0].Row[{i}].Alias[0]"),
+            data: FieldData::Text(text.into()),
+        }]
+    };
+    let mut doc = data_ref_form(
+        template,
+        "<Target>outer</Target><DemoPage><Row><Target>first</Target></Row><Row><Other>second</Other></Row><Row><Target>third</Target></Row></DemoPage>",
+    );
+    let tpl = crate::template_of(&doc).unwrap();
+    let read = |doc: &Document, i| crate::read_values_with(doc, Some(&tpl), &field(i, "")).into_iter().map(|(_, v)| v).next();
+    assert_eq!(read(&doc, 0), Some(FieldData::Text("first".into())));
+    assert_eq!(read(&doc, 1), None);
+    assert_eq!(read(&doc, 2), Some(FieldData::Text("third".into())));
+    for (i, text) in [(0, "updated-first"), (1, "updated-second"), (2, "updated-third")] {
+        assert!(crate::write_datasets_with(&mut doc, Some(&tpl), &field(i, text), None).unwrap().written);
+    }
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Row[0].Target")), Some("updated-first"));
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Row[1].Alias")), Some("updated-second"));
+    assert!(data.get(&som_to_path("data.DemoPage.Row[1].Target")).is_none());
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Row[2].Target")), Some("updated-third"));
+    assert_eq!(data.text_at(&som_to_path("data.Target")), Some("outer"));
+    let doc = data_ref_form(template, "<DemoPage><Row><Other>first</Other></Row><Row><Target>second</Target></Row></DemoPage>");
+    assert!(read_values(&doc, &field(0, "")).is_empty());
+    assert_eq!(read_values(&doc, &field(1, ""))[0].1, FieldData::Text("second".into()));
+}
+
+/// Later instances may bind differently, and either path can affect rendered text.
+#[test]
+fn explicit_reference_drawn_and_embedded_paths_cover_all_instances() {
+    let template = r##"<subform name="Row"><occur min="1" max="-1"/>
+    <field name="Alias" access="nonInteractive"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>
+    <field name="Float" id="float" presence="hidden"><ui><textEdit/></ui><bind match="dataRef" ref="$.Embedded"/></field>
+    <draw><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p><span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#float"/></p></body></exData></value></draw>
+    </subform>"##;
+    let bound = "<Row><Target>bound</Target><Embedded>embedded</Embedded></Row>";
+    let fallback = "<Row><Other>local</Other></Row>";
+    for rows in [format!("{fallback}{bound}"), format!("{bound}{fallback}")] {
+        let doc = data_ref_form(template, &format!("<DemoPage>{rows}</DemoPage>"));
+        let tpl = crate::template_of(&doc).unwrap();
+        let path = |name| som_to_path(&format!("data.DemoPage.Row[1].{name}"));
+        assert!(crate::script::path_is_drawn(&tpl, &path("Alias")));
+        assert!(crate::script::path_is_drawn(&tpl, &path("Target")));
+        assert!(crate::script::path_is_embedded(&tpl, &path("Float")));
+        assert!(crate::script::path_is_embedded(&tpl, &path("Embedded")));
+        assert!(!crate::script::path_is_drawn(&tpl, &path("Other")));
+        assert!(!crate::script::path_is_embedded(&tpl, &path("Other")));
+    }
+}
+
+#[test]
+fn unmatched_explicit_references_have_a_shared_scan_budget() {
+    let mut template = r#"<field name="Valid"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>"#.to_string();
+    for index in 0..400 {
+        template.push_str(&format!(r#"<field name="A{index}"><ui><textEdit/></ui><bind match="dataRef" ref="$.Missing{index}"/></field>"#));
+    }
+    let path = som_to_path("data.DemoPage.Valid");
+    for (siblings, expected) in [(500, som_to_path("data.Target")), (25_000, path.clone())] {
+        let start = std::time::Instant::now();
+        let doc = data_ref_form(&template, &format!("<Target>value</Target>{}", "<Other/>".repeat(siblings)));
+        let tpl = crate::template_of(&doc).unwrap();
+        eprintln!("binding with {siblings} unrelated nodes: {:?}", start.elapsed());
+        assert_eq!(crate::data_path(&tpl, "data[0].DemoPage[0].Valid[0]"), expected, "all-or-nothing budget fallback with {siblings} siblings");
+    }
+}
+
+/// Existing bindings must survive ordinary data growth that exceeds fresh discovery's budget.
+#[test]
+fn retained_binding_survives_ordinary_data_growth_and_reopen() {
+    let mut template = r#"<field name="Valid"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>"#.to_string();
+    for index in 0..400 {
+        template.push_str(&format!(r#"<field name="A{index}"><ui><textEdit/></ui><bind match="dataRef" ref="$.Missing{index}"/></field>"#));
+    }
+    let mut doc = data_ref_form(&template, &format!("<Target>value</Target>{}", "<Other/>".repeat(9_900)));
+    let tpl = crate::template_of(&doc).unwrap();
+    let source = som_to_path("data.DemoPage.Valid");
+    let target = som_to_path("data.Target");
+    assert_eq!(tpl.data_refs.get(&source), Some(&target), "initial association must exist");
+    let ops: Vec<_> =
+        (0..200).map(|i| crate::DataOp::Value { path: som_to_path(&format!("data.Added{i}")), text: format!("ordinary-{i}") }).collect();
+    assert!(crate::write_data_ops(&mut doc, &ops, None).unwrap().written);
+    assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("data.Added199")), Some("ordinary-199"));
+    let packets = crate::read_packets(&doc).unwrap().unwrap();
+    assert!(
+        matches!(crate::data::resolve_data_refs_for(&tpl, &packets.xdp, None), Err(XfaError::TooLarge(_))),
+        "discovery must distinguish exhausted budget from no matches"
+    );
+    assert_eq!(crate::data::resolve_data_refs_for(&tpl, &packets.xdp, Some(&tpl.data_refs)).unwrap(), tpl.data_refs);
+    assert!(crate::persist_binding_context(&mut doc, &tpl).unwrap());
+    let mut reopened = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let reopened_tpl = crate::template_of(&reopened).unwrap();
+    assert_eq!(reopened_tpl.data_refs.get(&source), Some(&target));
+    assert_eq!(read_values(&reopened, &demo_field("Valid", ""))[0].1, FieldData::Text("value".into()));
+    assert!(crate::write_datasets_with(&mut reopened, Some(&reopened_tpl), &demo_field("Valid", "after-reopen"), None).unwrap().written);
+    let data = crate::data_of(&reopened).unwrap();
+    assert_eq!(data.text_at(&target), Some("after-reopen"));
+    assert!(data.get(&source).is_none());
+    assert_eq!(data.text_at(&som_to_path("data.Added199")), Some("ordinary-199"));
+}
+
+#[test]
+fn explicit_reference_can_bind_in_an_unnamed_root() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform><field name="Alias"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><Target>old</Target></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    let field = |v: &str| vec![FieldDatum { obj: pdfcraft_cos::ObjRef::new(9000, 0), name: "Alias[0]".into(), data: FieldData::Text(v.into()) }];
+    assert_eq!(read_values(&doc, &field(""))[0].1, FieldData::Text("old".into()));
+    assert!(write_datasets(&mut doc, &field("new")).unwrap().written);
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("Target")), Some("new"));
+    assert!(data.get(&som_to_path("Alias")).is_none());
+}
+
+#[test]
+fn password_typed_in_an_unbound_subform_is_cleared_without_touching_unrelated_data() {
+    let template = r#"<field name="Secret"><ui><passwordEdit/></ui></field>"#;
+    let mut doc = data_ref_form(template, "<Secret>unrelated</Secret>");
+    assert!(!crate::has_password_values(&doc));
+    assert!(write_datasets(&mut doc, &demo_field("Secret", "typed-test-value")).unwrap().written);
+    assert!(crate::has_password_values(&doc));
+    assert_eq!(crate::clear_password_values(&mut doc).unwrap(), 1);
+    assert!(!crate::has_password_values(&doc));
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("data.Secret")), Some("unrelated"));
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Secret")), Some(""));
+}
+
+/// A field without a reference keeps its own scope, and a node several fields name is left alone.
+#[test]
+fn data_references_do_not_mix_up_fields() {
+    let field = |name: &str, bind: &str| format!(r#"<field name="{name}"><ui><textEdit/></ui>{bind}</field>"#);
+    let to_name = r#"<bind match="dataRef" ref="$.Name"/>"#;
+    for template in [field("Name", ""), field("A", to_name) + &field("B", to_name)] {
+        let mut doc = data_ref_form(&template, "<Name>Ann</Name>");
+        let name = if template.contains("dataRef") { "A" } else { "Name" };
+        assert!(read_values(&doc, &demo_field(name, "")).is_empty());
+        assert!(write_datasets(&mut doc, &demo_field(name, "Bea")).unwrap().written);
+        assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("data.Name")), Some("Ann"));
+    }
+}
+
+/// A password bound by reference is found and cleared before saving.
+#[test]
+fn a_password_bound_by_reference_is_cleared() {
+    let template = r#"<field name="Secret"><ui><passwordEdit/></ui><bind match="dataRef" ref="$.PW"/></field>"#;
+    let mut doc = data_ref_form(template, "<PW>hunter2</PW>");
+    assert!(crate::has_password_values(&doc));
+    crate::clear_password_values(&mut doc).unwrap();
+    assert!(!String::from_utf8(xfa_bytes(&doc)).unwrap().contains("hunter2"));
+    assert!(write_datasets(&mut doc, &demo_field("Secret", "typed-test-value")).unwrap().written);
+    assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("data.PW")), Some("typed-test-value"));
+    assert!(crate::has_password_values(&doc));
+    assert_eq!(crate::clear_password_values(&mut doc).unwrap(), 1);
+    assert!(!crate::has_password_values(&doc));
+    assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("data.PW")), Some(""));
+}
+
 #[test]
 fn writing_values_keeps_the_data_no_field_binds_to() {
     // Regression: the data element was rebuilt from the fields alone, dropping everything else.

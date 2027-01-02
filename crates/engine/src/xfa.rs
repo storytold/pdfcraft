@@ -154,6 +154,38 @@ pub(crate) struct XfaRun<'a> {
     pub relaid: bool,
     /// A script removed a repeat instance, so one of its SOM paths may now name another instance.
     pub instances_removed: &'a mut Vec<String>,
+    pub binding_update: Option<Arc<Template>>,
+}
+
+/// Replace a document's binding context without reactivating scripts that were disabled.
+/// Undo/redo also retain the context they replaced.
+pub(crate) fn replace_binding_context(
+    bindings: &mut Option<Arc<Template>>,
+    scripts: &mut Option<Arc<Template>>,
+    new: Option<Arc<Template>>,
+) -> Option<Arc<Template>> {
+    let previous = std::mem::replace(bindings, new);
+    if scripts.is_some() {
+        *scripts = bindings.clone();
+    }
+    previous
+}
+
+/// Adopt a structural binding change only if its replacement layout completed.
+pub(crate) fn adopt_binding_update(
+    bindings: &mut Option<Arc<Template>>,
+    scripts: &mut Option<Arc<Template>>,
+    update: Option<Arc<Template>>,
+    relaid: bool,
+    completed: bool,
+) -> Result<(), crate::EditError> {
+    if let Some(tpl) = update {
+        if !completed || !relaid {
+            return Err(crate::EditError::Write("the XFA binding change could not be laid out safely".into()));
+        }
+        replace_binding_context(bindings, scripts, Some(tpl));
+    }
+    Ok(())
 }
 
 /// The answers to one event's message boxes (`xfa.host.messageBox`, `$host.messageBox`,
@@ -581,6 +613,9 @@ fn data_text(info: &FieldInfo) -> String {
 struct Runner<'a, 'b> {
     doc: &'a mut pdfcraft_cos::Document,
     tpl: &'a Template,
+    /// Reindex a copy only when a script removes a bound instance.
+    updated_tpl: Option<Arc<Template>>,
+    expected_binding_removals: Vec<pdfcraft_xfa::DataPath>,
     run: &'a mut XfaRun<'b>,
     clock: Clock,
     runs: usize,
@@ -640,6 +675,8 @@ impl<'a, 'b> Runner<'a, 'b> {
         Runner {
             doc,
             tpl,
+            updated_tpl: run.binding_update.clone(),
+            expected_binding_removals: Vec::new(),
             run,
             clock: Clock::start(budget_ms),
             runs: 0,
@@ -706,7 +743,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // The value changes in the live form below: the scripts' copy is made again.
         self.js_root = None;
         let refreshed = match self.cached.as_mut() {
-            Some(live) => pdfcraft_xfa::refresh_value(live, self.tpl, self.data.as_ref(), som).is_some(),
+            Some(live) => pdfcraft_xfa::refresh_value(live, self.updated_tpl.as_deref().unwrap_or(self.tpl), self.data.as_ref(), som).is_some(),
             None => true,
         };
         if !refreshed {
@@ -716,8 +753,8 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     fn live(&mut self) -> &LiveForm {
         if self.cached.is_none() {
-            let uses = pdfcraft_xfa::page_area_uses(self.doc, self.tpl);
-            let live = pdfcraft_xfa::form_tree_paged(self.tpl, self.data.as_ref(), &self.ov, &uses);
+            let uses = pdfcraft_xfa::page_area_uses(self.doc, self.updated_tpl.as_deref().unwrap_or(self.tpl));
+            let live = pdfcraft_xfa::form_tree_paged(self.updated_tpl.as_deref().unwrap_or(self.tpl), self.data.as_ref(), &self.ov, &uses);
             if live.truncated && !self.truncated_warned {
                 self.truncated_warned = true;
                 self.error(format!(
@@ -740,7 +777,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let mut by_path: HashMap<pdfcraft_xfa::DataPath, Vec<String>> = HashMap::new();
             for (som, name) in &by_som {
-                by_path.entry(pdfcraft_xfa::data_path(self.tpl, som)).or_default().push(name.clone());
+                by_path.entry(pdfcraft_xfa::data_path(self.updated_tpl.as_deref().unwrap_or(self.tpl), som)).or_default().push(name.clone());
             }
             for names in by_path.values_mut() {
                 names.sort();
@@ -795,6 +832,14 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// Change the data's structure (and the in-memory copy scripts read): the form is rebuilt
     /// for the next script.
     fn data_op(&mut self, op: pdfcraft_xfa::DataOp) {
+        if let pdfcraft_xfa::DataOp::Remove(path) = &op
+            && (self.updated_tpl.is_some() || !self.tpl.data_refs.is_empty())
+            && self.data.as_ref().and_then(|d| d.get(path)).is_some()
+        {
+            let tpl = self.updated_tpl.get_or_insert_with(|| Arc::new(self.tpl.clone()));
+            pdfcraft_xfa::remove_instance_bindings(Arc::make_mut(tpl), path);
+            self.expected_binding_removals.push(path.clone());
+        }
         self.data.get_or_insert_with(Default::default).apply(&op);
         self.pending.push(op);
         self.invalidate();
@@ -805,12 +850,13 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// lines). Returns whether anything changed.
     fn set_value(&mut self, som: &str, value: &str) -> bool {
         use pdfcraft_forms::FieldKind as K;
-        let path = pdfcraft_xfa::data_path(self.tpl, som);
+        let path = pdfcraft_xfa::data_path(self.updated_tpl.as_deref().unwrap_or(self.tpl), som);
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
         // A bound non-interactive field draws its data as text, with no widget to update: a new
         // value there is drawn only by laying the form out again.
-        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
+        let embedded = pdfcraft_xfa::path_is_embedded(self.updated_tpl.as_deref().unwrap_or(self.tpl), &path)
+            || pdfcraft_xfa::path_is_drawn(self.updated_tpl.as_deref().unwrap_or(self.tpl), &path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
@@ -871,7 +917,21 @@ impl<'a, 'b> Runner<'a, 'b> {
         let mut wrote = false;
         if !self.pending.is_empty() {
             let ops = std::mem::take(&mut self.pending);
-            let r = pdfcraft_xfa::write_data_ops(self.doc, &ops, self.run.datasets).map_err(|e| e.to_string())?;
+            let expected = std::mem::take(&mut self.expected_binding_removals);
+            let r = if expected.is_empty() {
+                pdfcraft_xfa::write_data_ops(self.doc, &ops, self.run.datasets).map_err(|e| e.to_string())?
+            } else {
+                // Commit the structural rewrite and the reindexing together. If the packet
+                // could not take the removal, do not keep writes based on the shifted map.
+                let mut next = self.doc.clone();
+                let result = pdfcraft_xfa::write_data_ops(&mut next, &ops, self.run.datasets).map_err(|e| e.to_string())?;
+                if result.removed != expected {
+                    return Err("the XFA row removal could not be applied with its data bindings".into());
+                }
+                *self.doc = next;
+                self.run.binding_update = self.updated_tpl.clone();
+                result
+            };
             if r.stream.is_some() {
                 self.run.datasets = r.stream;
             }
@@ -921,7 +981,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // Set before the layout: one that fails part way may already have replaced fields.
         self.run.relaid = true;
         self.embedded_changed = false;
-        let report = pdfcraft_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
+        let report = pdfcraft_xfa::rerender(self.doc, self.updated_tpl.as_deref().unwrap_or(self.tpl)).map_err(|e| e.to_string())?;
         if report.pages != self.run.page_count {
             // Later scripts read the new page count (`xfa.layout.pageCount()`) from a new session.
             self.run.page_count = report.pages;
@@ -965,11 +1025,11 @@ impl<'a, 'b> Runner<'a, 'b> {
         for som in unshown {
             // A floating field rich text embeds goes back to its default with every row that
             // holds it (below).
-            if pdfcraft_xfa::field_is_embedded(self.tpl, &som) {
+            if pdfcraft_xfa::field_is_embedded(self.updated_tpl.as_deref().unwrap_or(self.tpl), &som) {
                 continue;
             }
-            let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
-            let path = pdfcraft_xfa::data_path(self.tpl, &som);
+            let Some(text) = pdfcraft_xfa::reset_default(self.updated_tpl.as_deref().unwrap_or(self.tpl), &som) else { continue };
+            let path = pdfcraft_xfa::data_path(self.updated_tpl.as_deref().unwrap_or(self.tpl), &som);
             self.reset_data(path, text);
         }
         // Names no widget answers to may still name a floating field (below).
@@ -988,18 +1048,18 @@ impl<'a, 'b> Runner<'a, 'b> {
             if matches!(info.kind, pdfcraft_forms::FieldKind::PushButton | pdfcraft_forms::FieldKind::Signature) {
                 continue;
             }
-            let path = pdfcraft_xfa::data_path(self.tpl, som);
+            let path = pdfcraft_xfa::data_path(self.updated_tpl.as_deref().unwrap_or(self.tpl), som);
             self.reset_data(path, data_text(info));
         }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
-        for (som, default) in pdfcraft_xfa::embedded_fields(self.tpl) {
+        for (som, default) in pdfcraft_xfa::embedded_fields(self.updated_tpl.as_deref().unwrap_or(self.tpl)) {
             if by_som.contains_key(&som) || !wanted(&som) {
                 continue;
             }
             // Every row that holds it, not only the first.
-            let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
-            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            let tpl = self.updated_tpl.as_deref().unwrap_or(self.tpl);
+            let paths = self.data.as_ref().map(|d| pdfcraft_xfa::field_instance_data_paths(tpl, d, &som)).unwrap_or_default();
             for path in paths {
                 if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
                     self.embedded_changed = true;
@@ -1016,7 +1076,8 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// list's picks (`value` elements) are compared as its lines (the write replaces them).
     fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
         if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
-            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
+            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.updated_tpl.as_deref().unwrap_or(self.tpl), &path)
+                || pdfcraft_xfa::path_is_drawn(self.updated_tpl.as_deref().unwrap_or(self.tpl), &path);
             self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
             self.changes.values += 1;
         }
@@ -1029,7 +1090,8 @@ impl<'a, 'b> Runner<'a, 'b> {
         let mut counts: HashMap<(String, String), usize> = HashMap::new();
         {
             // A copy of the shared reference: `live()` borrows `self` mutably.
-            let tpl = self.tpl;
+            let updated = self.updated_tpl.clone();
+            let tpl = updated.as_deref().unwrap_or(self.tpl);
             let live = self.live();
             for e in effects {
                 if let XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } = e
@@ -1075,7 +1137,9 @@ impl<'a, 'b> Runner<'a, 'b> {
                     }
                 }
                 XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => {
-                    let Some((parent, parent_som, name, index)) = split_instance(self.tpl, som) else { continue };
+                    let Some((parent, parent_som, name, index)) = split_instance(self.updated_tpl.as_deref().unwrap_or(self.tpl), som) else {
+                        continue;
+                    };
                     let key = (parent_som, name.clone());
                     let have = counts.get(&key).copied().unwrap_or(0);
                     if matches!(e, XfaEffect::AddInstance { .. }) {
@@ -1171,7 +1235,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             prev_text: String::new(),
             answers: self.run.answers.given.get(used..).unwrap_or_default().to_vec(),
         };
-        let tpl = self.tpl;
+        let updated = self.updated_tpl.clone();
+        let tpl = updated.as_deref().unwrap_or(self.tpl);
         let root = match &self.js_root {
             Some(r) => Arc::clone(r),
             None => {
@@ -1350,8 +1415,8 @@ impl Runner<'_, '_> {
     #[cfg(test)]
     fn check_live(&mut self) {
         let Some(live) = self.cached.as_ref() else { return };
-        let uses = pdfcraft_xfa::page_area_uses(self.doc, self.tpl);
-        let fresh = pdfcraft_xfa::form_tree_paged(self.tpl, self.data.as_ref(), &self.ov, &uses);
+        let uses = pdfcraft_xfa::page_area_uses(self.doc, self.updated_tpl.as_deref().unwrap_or(self.tpl));
+        let fresh = pdfcraft_xfa::form_tree_paged(self.updated_tpl.as_deref().unwrap_or(self.tpl), self.data.as_ref(), &self.ov, &uses);
         let (mut have, mut want) = (Vec::new(), Vec::new());
         collect_fields(&live.root, &mut have, 0);
         collect_fields(&fresh.root, &mut want, 0);

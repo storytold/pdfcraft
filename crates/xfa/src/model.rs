@@ -698,6 +698,9 @@ pub struct Field {
     /// `<bind match="none">`: the field takes no part in data binding, so no data node fills it
     /// (XFA 3.3 p. 194).
     pub data_unbound: bool,
+    /// The names of an explicit data reference relative to the field's scope: `$.A.B` is
+    /// `["A", "B"]`. Empty for any other bind.
+    pub relative_data_ref: Vec<String>,
     /// `<keep intact="contentArea">` or `"pageArea"`: a page break doesn't split the field (XFA 3.3
     /// p. 292). A field's default is `none`.
     pub keep_intact: bool,
@@ -935,6 +938,9 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
+    /// Where fields with an explicit data reference bind, by their default indexed data path.
+    /// An instance binds only to a target resolved in that instance's data scope.
+    pub data_refs: std::collections::BTreeMap<crate::data::DataPath, crate::data::DataPath>,
     /// The data paths of fields whose data the page draws as text, not in a widget
     /// ([`Field::draws_data_as_text`]), by name alone: a write there changes text on the page.
     pub drawn_paths: std::collections::BTreeSet<Vec<String>>,

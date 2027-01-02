@@ -152,7 +152,7 @@ fn radio_button(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, datum: 
 pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
     let fields = pdfcraft_forms::fields(doc);
     let data = xfa_field_data(doc);
-    let differ = pdfcraft_xfa::read_values(doc, &data)
+    let differ = pdfcraft_xfa::read_values_with(doc, cx.xfa_bindings.as_deref(), &data)
         .into_iter()
         .filter(|(name, value)| {
             let Some(f) = fields.iter().find(|f| f.name == *name) else { return false };
@@ -173,8 +173,10 @@ pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> R
             }
         })
         .count();
-    let r = pdfcraft_xfa::strip(doc).map_err(|e| EditError::Write(e.to_string()))?;
+    let r = pdfcraft_xfa::strip_with(doc, cx.xfa_bindings.as_deref()).map_err(|e| EditError::Write(e.to_string()))?;
     cx.xfa_removed.extend(r.notes());
+    cx.xfa = None;
+    cx.xfa_bindings = None;
     if differ > 0 {
         cx.xfa_removed.push(format!(
             "{differ} field(s) held a value other than the form's XFA data (data PdfCraft could not read into them); the data's version is gone"
@@ -194,7 +196,7 @@ pub(crate) fn sync_xfa_state(doc: &mut Document) {
                 // Back after an undo: the XFA's own warnings apply again, the strip's don't.
                 doc.xfa_warnings.retain(|w| !w.starts_with(XFA_REMOVED_PREFIX));
                 if doc.xfa_template.is_none() && !doc.xfa_scripts_off {
-                    doc.xfa_template = xfa::template(cos);
+                    doc.xfa_template = doc.xfa_bindings.clone().filter(|t| pdfcraft_xfa::has_scripts(t)).or_else(|| xfa::template(cos));
                 }
             }
             doc.xfa = Some(report);
@@ -202,7 +204,9 @@ pub(crate) fn sync_xfa_state(doc: &mut Document) {
         None => {
             doc.xfa = None;
             doc.xfa_template = None;
-            doc.xfa_shared_template = None;
+            if pdfcraft_xfa::xfa_shape(cos).is_none() {
+                doc.xfa_bindings = None;
+            }
             // Only what the strip said stays (the XFA's own warnings no longer apply).
             doc.xfa_warnings.retain(|w| w.starts_with(XFA_REMOVED_PREFIX));
         }
@@ -264,10 +268,12 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
             answers: Default::default(),
             relaid: false,
             instances_removed: &mut cx.xfa_instances_removed,
+            binding_update: None,
         };
         let r = guard(|| xfa::on_data_replaced(doc, &tpl, calculate, &mut run))
             .unwrap_or_else(|m| Err(format!("laying the form out again failed unexpectedly ({m})")));
         cx.xfa_datasets = run.datasets;
+        xfa::adopt_binding_update(&mut cx.xfa_bindings, &mut cx.xfa, run.binding_update.take(), run.relaid, r.is_ok())?;
         cx.xfa_ran_away |= run.ran_away;
         // The next XFA run of a batch starts from the page count this one left.
         cx.pages = run.page_count;
@@ -279,7 +285,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
             cx.xfa_out.errors.push(e);
         }
     }
-    let taken = xfa_values_from_datasets(doc).map_err(EditError::Write)?;
+    let taken = xfa_values_from_datasets_with(doc, cx.xfa_bindings.as_deref()).map_err(EditError::Write)?;
     if !taken.is_empty() {
         cx.xfa_out.console.push(format!("{} field value(s) taken from the imported data", taken.len()));
     }
@@ -287,7 +293,8 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
     // emptied, so the data replaced is the data shown.
     if cx.xfa.is_none() && calculate {
         let data = xfa_field_data(doc);
-        let present: std::collections::HashSet<String> = pdfcraft_xfa::read_values(doc, &data).into_iter().map(|(n, _)| n).collect();
+        let present: std::collections::HashSet<String> =
+            pdfcraft_xfa::read_values_with(doc, cx.xfa_bindings.as_deref(), &data).into_iter().map(|(n, _)| n).collect();
         for f in pdfcraft_forms::fields(doc) {
             if present.contains(&f.name) || f.value.is_empty() {
                 continue;
@@ -311,8 +318,12 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
 /// Give the fields the values the XFA datasets hold (a form filled in another viewer). Returns
 /// the names of the fields that changed.
 pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document) -> Result<Vec<String>, String> {
+    xfa_values_from_datasets_with(doc, None)
+}
+
+fn xfa_values_from_datasets_with(doc: &mut pdfcraft_cos::Document, tpl: Option<&pdfcraft_xfa::model::Template>) -> Result<Vec<String>, String> {
     let data = xfa_field_data(doc);
-    let updates = xfa_updates_from_datasets(doc, None, &data);
+    let updates = xfa_updates_from_datasets(doc, tpl, &data);
     // All at once: one by one, each value would read the whole form again, which took minutes
     // on a form with thousands of fields.
     let Ok(results) = pdfcraft_forms::set_values(doc, &updates) else { return Ok(Vec::new()) };

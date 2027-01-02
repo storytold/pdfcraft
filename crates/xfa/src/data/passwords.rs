@@ -99,7 +99,7 @@ fn acro_password_fields(doc: &Document) -> Option<Vec<(String, String)>> {
 /// writer can't read holds no value it wrote, so there is nothing typed in it to clear. An error
 /// when the password fields can't all be found (a field tree deeper than the field walk reaches):
 /// the save is refused rather than written with a typed password left in the data.
-fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
+fn password_dataset_wants(doc: &Document, tpl: Option<&Template>) -> Result<Vec<Want>, XfaError> {
     if datasets_stream_ref(doc).is_none() {
         return Ok(Vec::new());
     }
@@ -112,7 +112,7 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
     };
     let Ok(Some(packet)) = datasets_packet(doc) else { return Ok(Vec::new()) };
     let Some(data) = parse_datasets_packet(&packet) else { return Ok(Vec::new()) };
-    Ok(with_template(doc, None, |tpl| {
+    Ok(with_template(doc, tpl, |tpl| {
         let mut candidates: Vec<(String, DataPath, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         if let Some(t) = tpl {
@@ -208,21 +208,31 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
 /// password fields can't all be found counts as holding some, so that clearing them
 /// ([`clear_password_values`]) reports why the document can't be written without them.
 pub fn has_password_values(doc: &Document) -> bool {
-    !password_dataset_wants(doc).is_ok_and(|w| w.is_empty())
+    has_password_values_with(doc, None)
+}
+
+/// Check passwords using the binding context of the current form, when available.
+pub fn has_password_values_with(doc: &Document, tpl: Option<&Template>) -> bool {
+    !password_dataset_wants(doc, tpl).is_ok_and(|w| w.is_empty())
 }
 
 /// Clear typed password values from `doc`'s XFA datasets packet (restoring a template default
 /// where the field has one, else emptying the element), replacing the datasets stream in place
 /// (#3944). Returns how many password fields were cleared in the datasets.
 pub fn clear_password_values(doc: &mut Document) -> Result<usize, XfaError> {
-    let wants = password_dataset_wants(doc)?;
+    clear_password_values_with(doc, None)
+}
+
+/// Clear passwords using the same binding context as the writes.
+pub fn clear_password_values_with(doc: &mut Document, tpl: Option<&Template>) -> Result<usize, XfaError> {
+    let wants = password_dataset_wants(doc, tpl)?;
     if wants.is_empty() {
         return Ok(0);
     }
     let count = wants.len();
     let reuse = datasets_stream_ref(doc);
     let report = rewrite(doc, &[Op::Values(&wants)], reuse)?;
-    if !report.written || !password_dataset_wants(doc)?.is_empty() {
+    if !report.written || !password_dataset_wants(doc, tpl)?.is_empty() {
         let reason = report.warnings.first().map_or("the XFA datasets password values could not be cleared", String::as_str);
         return Err(XfaError::Malformed(reason.to_string()));
     }

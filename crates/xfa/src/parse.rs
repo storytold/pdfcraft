@@ -919,6 +919,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
         data_ref: child(n, "bind").and_then(|b| b.attribute("ref")).map(|r| r.trim().to_string()).filter(|r| !r.is_empty()),
         data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
+        relative_data_ref: child(n, "bind").map(relative_data_ref).unwrap_or_default(),
         scripts,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
@@ -929,6 +930,17 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
     }
+}
+
+/// The names in a `<bind match="dataRef" ref="$.A.B">`; empty for other binds and for references
+/// with indices, predicates or escapes.
+fn relative_data_ref(bind: XmlNode) -> Vec<String> {
+    if bind.attribute("match").is_none_or(|m| m.trim() != "dataRef") {
+        return Vec::new();
+    }
+    let Some(names) = bind.attribute("ref").and_then(|r| r.trim().strip_prefix("$.")) else { return Vec::new() };
+    let plain = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+    if names.split('.').all(plain) { names.split('.').map(str::to_string).collect() } else { Vec::new() }
 }
 
 /// Whether a `<validate>` element makes its object one that must be filled in: `nullTest="error"`
@@ -1482,27 +1494,12 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         page_roles,
         embedded,
         embedded_paths: Default::default(),
+        data_refs: Default::default(),
         drawn_paths: Default::default(),
         cache: Default::default(),
     };
-    let mut paths = std::collections::BTreeSet::new();
-    let mut drawn = std::collections::BTreeSet::new();
-    // Every field, not only those with an `id`: a field drawn as text needs none.
-    for (som, f) in crate::data::fields_with_som(&tpl) {
-        let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
-        if !embedded && !f.draws_data_as_text() {
-            continue;
-        }
-        let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
-        if embedded {
-            paths.insert(path.clone());
-        }
-        if f.draws_data_as_text() {
-            drawn.insert(path);
-        }
-    }
-    tpl.embedded_paths = paths;
-    tpl.drawn_paths = drawn;
+    tpl.data_refs = crate::data::resolve_data_refs(&tpl, xml);
+    crate::data::refresh_binding_paths(&mut tpl);
     Ok((tpl, warnings))
 }
 

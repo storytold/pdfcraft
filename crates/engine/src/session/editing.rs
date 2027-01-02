@@ -38,19 +38,6 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
     })
 }
 
-/// The template for sharing values among copies of a field: the one the edit or the document
-/// already has (`known`), else the unfiltered one, parsed once and kept in `kept` only if a field
-/// shares a data node.
-fn sharing_template(
-    known: Option<std::sync::Arc<pdfcraft_xfa::model::Template>>,
-    kept: &mut Option<Option<std::sync::Arc<pdfcraft_xfa::model::Template>>>,
-    next: &pdfcraft_cos::Document,
-) -> Option<std::sync::Arc<pdfcraft_xfa::model::Template>> {
-    known.or_else(|| {
-        kept.get_or_insert_with(|| pdfcraft_xfa::template_of(next).ok().filter(pdfcraft_xfa::has_shared_bindings).map(std::sync::Arc::new)).clone()
-    })
-}
-
 /// Give the copies of each field in `written` that share a data node the value the edit gave
 /// it (with `tpl`, the form's template, if it is an XFA form), reporting what could not be
 /// shared. Returns the copies that refused the value, which the data write leaves out.
@@ -312,6 +299,7 @@ impl Session {
         let is_xfa = doc.info.xfa.is_some();
         let scope = scope_of(&edit);
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
+        cx.xfa_bindings = doc.xfa_bindings.clone();
         if !js_off {
             cx.xfa = doc.xfa_template.clone();
         }
@@ -468,25 +456,24 @@ impl Session {
         // Copies of a field that share one data node (`match="global"`) take the value the edit
         // gave one of them, before every field's value is written into the data (where an
         // unchanged copy would put the old value back) and before scripts read it. Scripts on or
-        // off: the binding is the form's, not a script's, so a form without scripts (whose
-        // template `xfa::template` leaves out) parses its template once, kept only if a field
-        // shares a node, so the edits after skip the parse.
+        // off: the binding is the form's, not a script's, the binding template is kept even for forms without scripts.
         let shared_tpl = if is_xfa && (!written.is_empty() || matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content)) {
-            sharing_template(cx.xfa.clone().or_else(|| doc.xfa_template.clone()), &mut doc.xfa_shared_template, &next)
+            cx.xfa_bindings.clone().filter(|tpl| pdfcraft_xfa::has_shared_bindings(tpl))
         } else {
             None
         };
         let mut xfa_skipped = share_bound_values(&mut next, shared_tpl.as_deref().filter(|_| is_xfa), &written, &mut cx)?;
-        let sync_skip = |cos: &pdfcraft_cos::Document, skipped: &std::collections::HashSet<pdfcraft_cos::ObjRef>| {
-            let mut all = skipped.clone();
-            if let Some(tpl) = shared_tpl.as_deref() {
-                all.extend(crate::xfa_form::unchanged_shared_copies(cos, tpl, &doc.form, &written));
-            }
-            all
-        };
+        let sync_skip =
+            |cos: &pdfcraft_cos::Document, skipped: &std::collections::HashSet<pdfcraft_cos::ObjRef>, tpl: Option<&pdfcraft_xfa::model::Template>| {
+                let mut all = skipped.clone();
+                if let Some(tpl) = tpl {
+                    all.extend(crate::xfa_form::unchanged_shared_copies(cos, tpl, &doc.form, &written));
+                }
+                all
+            };
         if let Some(tpl) = cx.xfa.clone() {
             if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
-                let skip = sync_skip(&next, &xfa_skipped);
+                let skip = sync_skip(&next, &xfa_skipped, cx.xfa_bindings.as_deref());
                 let datasets = &mut cx.xfa_datasets;
                 let notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, Some(&tpl), datasets, &skip))
                     .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
@@ -505,6 +492,7 @@ impl Session {
                     answers: Default::default(),
                     relaid: false,
                     instances_removed: &mut cx.xfa_instances_removed,
+                    binding_update: None,
                 };
                 // Every changed field's scripts, then the calculations once (after a reset,
                 // only those). The values before the edit tell a click from a value set again.
@@ -513,6 +501,7 @@ impl Session {
                 let ran = guard(|| xfa::on_changes(&mut next, &tpl, &changed, &before, &mut run, &mut exited))
                     .unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
                 cx.xfa_datasets = run.datasets;
+                xfa::adopt_binding_update(&mut cx.xfa_bindings, &mut cx.xfa, run.binding_update.take(), run.relaid, ran.is_ok())?;
                 cx.xfa_ran_away |= run.ran_away;
                 cx.xfa_relaid |= run.relaid;
                 // A relayout here replaced field objects after sharing ran, so earlier object refs
@@ -541,8 +530,8 @@ impl Session {
         // XFA forms keep their values in the datasets packet too, for Adobe's viewers.
         let mut xfa_notes = Vec::new();
         if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
-            let skip = sync_skip(&next, &xfa_skipped);
-            let (tpl, datasets) = (shared_tpl.as_deref().or(cx.xfa.as_deref()), &mut cx.xfa_datasets);
+            let skip = sync_skip(&next, &xfa_skipped, cx.xfa_bindings.as_deref());
+            let (tpl, datasets) = (cx.xfa_bindings.as_deref(), &mut cx.xfa_datasets);
             xfa_notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, tpl, datasets, &skip))
                 .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                 .map_err(EditError::Write)
@@ -558,7 +547,7 @@ impl Session {
                     // Layout replaces pages and widgets, even if the page count is unchanged.
                     // Undo/redo must rebuild these too instead of refreshing only field values.
                     scope = Scope::Full;
-                    rerun_layout_ready(&mut next, &mut cx);
+                    rerun_layout_ready(&mut next, &mut cx)?;
                 }
             }
         }
@@ -601,7 +590,8 @@ impl Session {
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone(), crate::HistoryStep::next()));
+        let previous_bindings = xfa::replace_binding_context(&mut doc.xfa_bindings, &mut doc.xfa_template, cx.xfa_bindings.clone());
+        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone(), crate::HistoryStep::next(), previous_bindings));
         if editor.undo.len() > MAX_UNDO {
             editor.undo.remove(0);
         }
@@ -617,11 +607,12 @@ impl Session {
             discard_edit_callbacks(&cx);
             // Roll back: the edit produced something we cannot display.
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _, lineage, _)) = ed.undo.pop()
+                && let Some((_, prev, keys, _, lineage, _, bindings)) = ed.undo.pop()
             {
                 ed.cos = prev;
                 ed.keys = keys;
                 ed.redaction_lineage = lineage;
+                xfa::replace_binding_context(&mut doc.xfa_bindings, &mut doc.xfa_template, bindings);
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -666,21 +657,23 @@ impl Session {
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
-        let (label, prev, keys, scope, lineage, step) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        let (label, prev, keys, scope, lineage, step, bindings) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
         let current = std::mem::replace(&mut editor.cos, prev);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
-        editor.redo.push((label.clone(), current, current_keys, scope, current_lineage, step));
+        let current_bindings = xfa::replace_binding_context(&mut doc.xfa_bindings, &mut doc.xfa_template, bindings);
+        editor.redo.push((label.clone(), current, current_keys, scope, current_lineage, step, current_bindings));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.redo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step, bindings)) = ed.redo.pop()
             {
                 let prev = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
                 let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
-                ed.undo.push((label, prev, keys, scope, lineage, step));
+                let current_bindings = xfa::replace_binding_context(&mut doc.xfa_bindings, &mut doc.xfa_template, bindings);
+                ed.undo.push((label, prev, keys, scope, lineage, step, current_bindings));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -706,21 +699,23 @@ impl Session {
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
-        let (label, next, keys, scope, lineage, step) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        let (label, next, keys, scope, lineage, step, bindings) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
         let current = std::mem::replace(&mut editor.cos, next);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
-        editor.undo.push((label.clone(), current, current_keys, scope, current_lineage, step));
+        let current_bindings = xfa::replace_binding_context(&mut doc.xfa_bindings, &mut doc.xfa_template, bindings);
+        editor.undo.push((label.clone(), current, current_keys, scope, current_lineage, step, current_bindings));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.undo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step, bindings)) = ed.undo.pop()
             {
                 let next = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
                 let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
-                ed.redo.push((label, next, keys, scope, lineage, step));
+                let current_bindings = xfa::replace_binding_context(&mut doc.xfa_bindings, &mut doc.xfa_template, bindings);
+                ed.redo.push((label, next, keys, scope, lineage, step, current_bindings));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -1081,11 +1076,11 @@ fn reindex_annots_3d(list: &mut [pdfcraft_render::Annot3d], cos: &pdfcraft_cos::
 /// After a new layout: the form's `layout:ready` scripts run again, reading its page count, as
 /// after a layout its scripts asked for. Not after a script of this edit ran away: the form's
 /// scripts turn off once it is done.
-fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
+fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
     if cx.xfa_ran_away {
-        return;
+        return Ok(());
     }
-    let Some(tpl) = cx.xfa.clone() else { return };
+    let Some(tpl) = cx.xfa.clone() else { return Ok(()) };
     let highlight = cx.highlight();
     let page_count = pdfcraft_organize::page_count(next).unwrap_or(cx.pages);
     let mut run = xfa::XfaRun {
@@ -1098,9 +1093,11 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
         answers: Default::default(),
         relaid: false,
         instances_removed: &mut cx.xfa_instances_removed,
+        binding_update: None,
     };
     let ran = guard(|| xfa::on_layout(next, &tpl, &mut run)).unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
     cx.xfa_datasets = run.datasets;
+    xfa::adopt_binding_update(&mut cx.xfa_bindings, &mut cx.xfa, run.binding_update.take(), run.relaid, ran.is_ok())?;
     cx.xfa_ran_away |= run.ran_away;
     cx.xfa_relaid |= run.relaid;
     cx.pages = run.page_count;
@@ -1109,6 +1106,7 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
     if let Err(e) = ran {
         cx.xfa_out.errors.push(e);
     }
+    Ok(())
 }
 
 /// The optional content groups `cos` lists as layers, in order (what the inspection reads: a group

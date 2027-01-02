@@ -8996,6 +8996,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         answers: Default::default(),
         relaid: false,
         instances_removed: &mut Vec::new(),
+        binding_update: None,
     };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut stopped, &mut exited).unwrap();
     assert!(exited.is_empty(), "no exit ran: {exited:?}");
@@ -9010,6 +9011,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         answers: Default::default(),
         relaid: false,
         instances_removed: &mut Vec::new(),
+        binding_update: None,
     };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut running, &mut exited).unwrap();
     assert_eq!(exited.len(), 1, "the exit ran: {exited:?}");
@@ -9903,6 +9905,248 @@ fn xfa_data_exports_imports_and_pictures_round_trip_through_the_session() {
     let d2 = s.get(id2).unwrap();
     assert_eq!(d2.form.iter().find(|f| f.name == "country").unwrap().value, vec!["FR".to_string()]);
     assert_eq!(d2.page_images(0).len(), 2);
+}
+
+/// Actually open each saved file before any import; ordinary writes must not retarget Alias.
+fn check_xfa_pre_import_roundtrip(bytes: Arc<Vec<u8>>, scripts_enabled: bool) {
+    let path = pdfcraft_xfa::som_to_path;
+    let mut reopened = Session::new();
+    reopened.set_javascript(scripts_enabled);
+    let fresh = reopened.open("before-import.pdf", None, bytes, None).unwrap();
+    let field = |s: &Session| s.get(fresh).unwrap().form.iter().find(|f| f.name == "Alias" || f.name.ends_with(".Alias[0]")).unwrap().clone();
+    assert_eq!(field(&reopened).value, ["before"]);
+    let name = field(&reopened).name;
+    reopened.apply(fresh, Edit::SetFieldValue { name: name.clone(), value: FieldValue::Text("reopened-edit".into()) }).unwrap();
+    let data = pdfcraft_xfa::data_of(&reopened.get(fresh).unwrap().editor.as_ref().unwrap().cos).unwrap();
+    assert_eq!(data.text_at(&path("form.Target")), Some("reopened-edit"));
+    assert!(data.get(&path("form.Page.Target")).is_none());
+    assert!(data.get(&path("form.Page.Alias")).is_none());
+    let replacement = b"<form><Page><Target>changed-scope</Target><Secret/></Page></form>";
+    reopened.apply(fresh, Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(replacement.to_vec()) }).unwrap();
+    assert_eq!(field(&reopened).value, ["changed-scope"]);
+    reopened.revert(fresh).unwrap();
+    assert_eq!(field(&reopened).value, ["before"]);
+    reopened.apply(fresh, Edit::SetFieldValue { name, value: FieldValue::Text("after-revert".into()) }).unwrap();
+    let data = pdfcraft_xfa::data_of(&reopened.get(fresh).unwrap().editor.as_ref().unwrap().cos).unwrap();
+    assert_eq!(data.text_at(&path("form.Target")), Some("after-revert"));
+    assert!(data.get(&path("form.Page.Target")).is_none());
+}
+
+/// Import replaces the context of explicit data references; a normal write keeps the context.
+#[test]
+fn xfa_explicit_data_reference_rebinds_after_import_and_history() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="Page" layout="tb">
+  <field name="Alias" w="3in" h="0.3in"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>
+  <field name="Other" w="3in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="Pin" w="3in" h="0.3in"><ui><passwordEdit/></ui><bind match="dataRef" ref="$.Secret"/></field>
+  <field name="Calculated" w="3in" h="0.3in"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">Alias.rawValue</script></calculate></field>
+ </subform>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Target>old</Target><Secret/></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let path = pdfcraft_xfa::som_to_path;
+    for (has_scripts, scripts_enabled) in [(true, true), (true, false), (false, true)] {
+        let config = if has_scripts {
+            xdp.to_string()
+        } else {
+            xdp.replace(r#"<calculate><script contentType="application/x-javascript">Alias.rawValue</script></calculate>"#, "")
+        };
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        s.set_javascript(scripts_enabled);
+        let id = s.open("binding.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&config)), None).unwrap();
+        let name = |s: &Session, n: &str| {
+            s.get(id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).unwrap().name.clone()
+        };
+        let value = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name(s, n)).unwrap().value.join("\n");
+        let set = |s: &mut Session, n: &str, v: &str| {
+            let field = name(s, n);
+            s.apply(id, Edit::SetFieldValue { name: field, value: FieldValue::Text(v.into()) }).unwrap();
+        };
+        let data = |s: &Session| pdfcraft_xfa::data_of(&s.get(id).unwrap().editor.as_ref().unwrap().cos).unwrap();
+        assert_eq!(value(&s, "Alias"), "old");
+        set(&mut s, "Other", "another");
+        set(&mut s, "Alias", "before");
+        // Autosave must preserve bindings even when the form has no typed password.
+        check_xfa_pre_import_roundtrip(s.recovery_snapshot(id).unwrap().bytes, scripts_enabled);
+        set(&mut s, "Pin", "synthetic-password");
+        assert_eq!(data(&s).text_at(&path("form.Target")), Some("before"));
+        assert_eq!(data(&s).text_at(&path("form.Secret")), Some("synthetic-password"));
+        for bytes in [
+            s.save_bytes(id).unwrap(),
+            s.save_full_bytes(id).unwrap(),
+            s.recovery_snapshot(id).unwrap().bytes,
+            s.optimized_bytes(id, &optimize::Settings::default(), &[]).unwrap().0,
+        ] {
+            let saved = pdfcraft_cos::Document::open(bytes).unwrap();
+            assert_eq!(pdfcraft_xfa::data_of(&saved).unwrap().text_at(&path("form.Secret")), Some(""));
+        }
+        assert_eq!(data(&s).text_at(&path("form.Secret")), Some("synthetic-password"));
+        // Actually open each saved file in a fresh session before any import. The ordinary
+        // write created Page.Other, which must not retarget Alias on a fresh open.
+        for bytes in [
+            s.save_bytes(id).unwrap(),
+            s.save_full_bytes(id).unwrap(),
+            s.recovery_snapshot(id).unwrap().bytes,
+            s.optimized_bytes(id, &optimize::Settings::default(), &[]).unwrap().0,
+        ] {
+            check_xfa_pre_import_roundtrip(bytes, scripts_enabled);
+        }
+        let imported = "<form><Page><Target>imported</Target><Secret/></Page></form>";
+        s.apply(id, Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(imported.as_bytes().to_vec()) }).unwrap();
+        assert_eq!(value(&s, "Alias"), "imported");
+        if has_scripts && scripts_enabled {
+            assert_eq!(value(&s, "Calculated"), "imported");
+        } else {
+            assert!(value(&s, "Calculated").is_empty());
+        }
+        assert!(s.apply(id, Edit::ImportData { name: "bad.xml".into(), bytes: Arc::new(b"<form><Page></form>".to_vec()) }).is_err());
+        assert_eq!(value(&s, "Alias"), "imported");
+        s.undo(id).unwrap();
+        assert_eq!(value(&s, "Alias"), "before");
+        s.redo(id).unwrap();
+        assert_eq!(value(&s, "Alias"), "imported");
+        set(&mut s, "Alias", "after");
+        assert_eq!(data(&s).text_at(&path("form.Page.Target")), Some("after"));
+        assert!(data(&s).get(&path("form.Target")).is_none());
+        let persisted = s.save_bytes(id).unwrap();
+        let other_id = s.open("imported.pdf", None, persisted, None).unwrap();
+        let reopened = s.get(other_id).unwrap().form.iter().find(|f| f.name == "Alias" || f.name.ends_with(".Alias[0]")).unwrap();
+        assert_eq!(reopened.value, vec!["after".to_string()]);
+        s.undo(id).unwrap();
+        s.undo(id).unwrap();
+        set(&mut s, "Alias", "restored");
+        assert_eq!(data(&s).text_at(&path("form.Target")), Some("restored"));
+        assert!(data(&s).get(&path("form.Page.Target")).is_none());
+    }
+}
+
+/// A script write to an explicitly bound field must update subsequent calculations in the same event.
+#[test]
+fn xfa_explicit_reference_script_write_refreshes_calculations() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="Page" layout="tb">
+  <field name="Alias" w="3in" h="0.3in"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>
+  <field name="Calculated" w="3in" h="0.3in"><ui><textEdit/></ui><bind match="none"/><calculate><script contentType="application/x-javascript">Alias.rawValue + "!"</script></calculate></field>
+  <field name="change" w="2in" h="0.3in"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">Alias.rawValue = "new";</script></event></field>
+ </subform>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Target>old</Target></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let mut s = Session::new();
+    let id = s.open("alias-script.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let value = |s: &Session, n: &str| {
+        s.get(id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).unwrap().value.join("\n")
+    };
+    assert_eq!(value(&s, "Alias"), "old");
+    assert_eq!(value(&s, "Calculated"), "old!");
+    let button = s.get(id).unwrap().form.iter().find(|f| f.name == "change" || f.name.ends_with(".change[0]")).unwrap().name.clone();
+    let out = s.run_javascript(id, "", Some(&button)).unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(value(&s, "Alias"), "new");
+    assert_eq!(value(&s, "Calculated"), "new!");
+    let data = pdfcraft_xfa::data_of(&s.get(id).unwrap().editor.as_ref().unwrap().cos).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form.Target")), Some("new"));
+    assert!(data.get(&pdfcraft_xfa::som_to_path("form.Page.Alias")).is_none());
+}
+
+/// Both the default and resolved paths can change text rendered in a repeating form.
+#[test]
+fn xfa_explicit_reference_redraws_later_instances() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="Row" layout="tb"><occur min="1" max="-1"/>
+  <field name="Alias" access="nonInteractive" w="3in" h="0.3in"><ui><textEdit/></ui><bind match="dataRef" ref="$.Target"/></field>
+  <field name="Float" id="float" presence="hidden" w="1in" h="0.3in"><ui><textEdit/></ui><bind match="dataRef" ref="$.Embedded"/></field>
+  <draw w="5in" h="0.4in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Float: <span xfa:embed="#float"/></p></body></exData></value></draw>
+ </subform>
+ <field name="drawn" w="2in" h="0.3in"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.resolveNode("form.Row[1].Alias").rawValue = "Updated-drawn";</script></event></field>
+ <field name="embedded" w="2in" h="0.3in"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.resolveNode("form.Row[1].Float").rawValue = "Updated-float";</script></event></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Row><Alias>First-drawn</Alias><Float>First-float</Float></Row><Row><Target>Second-drawn</Target><Embedded>Second-float</Embedded></Row></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    // Also reverse which row uses the explicit reference: caching the first row's target
+    // must not retarget a later default binding.
+    let reversed = xdp.replace(
+        "<Row><Alias>First-drawn</Alias><Float>First-float</Float></Row><Row><Target>Second-drawn</Target><Embedded>Second-float</Embedded></Row>",
+        "<Row><Target>First-drawn</Target><Embedded>First-float</Embedded></Row><Row><Alias>Second-drawn</Alias><Float>Second-float</Float></Row>",
+    );
+    for (xml, drawn, floating) in [(xdp, "Target", "Embedded"), (reversed.as_str(), "Alias", "Float")] {
+        let mut s = Session::new();
+        let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+        let text = |s: &Session| page_texts(s, id).join("\n");
+        let before = text(&s);
+        for value in ["First-drawn", "First-float", "Second-drawn", "Second-float"] {
+            assert!(before.contains(value), "{value}: {before}");
+        }
+        for (button, old, new) in [("drawn", "Second-drawn", "Updated-drawn"), ("embedded", "Second-float", "Updated-float")] {
+            let out = s.run_javascript(id, "", Some(button)).unwrap();
+            assert_eq!(out.error, None, "{out:?}");
+            let after = text(&s);
+            assert!(after.contains(new) && !after.contains(old), "{after}");
+            assert!(after.contains("First-drawn") && after.contains("First-float"), "{after}");
+        }
+        let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        let data = pdfcraft_xfa::data_of(&cos).unwrap();
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path(&format!("form.Row[1].{drawn}"))), Some("Updated-drawn"));
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path(&format!("form.Row[1].{floating}"))), Some("Updated-float"));
+    }
+}
+
+/// Removing a row must reindex both sides of the binding; password cleanup follows the survivor.
+#[test]
+fn xfa_removed_row_preserves_surviving_bindings_and_clears_passwords() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="table" layout="tb">
+  <subform name="Row" layout="tb"><occur min="1" max="-1"/><field name="Pin" w="3in" h="0.3in"><ui><passwordEdit/></ui><bind match="dataRef" ref="$.Target"/></field></subform>
+ </subform>
+ <field name="removeRow" w="2in" h="0.3in"><ui><button/></ui><caption><value><text>Remove</text></value></caption><event activity="click"><script contentType="application/x-javascript">table._Row.removeInstance(0);</script></event></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><table><Row><Target/></Row><Row><Pin/></Row><Row><Target/></Row></table></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let path = pdfcraft_xfa::som_to_path;
+    let field = |s: &Session, row: usize| {
+        let doc = s.get(id).unwrap();
+        let fields = pdfcraft_xfa::fields_by_som(&doc.editor.as_ref().unwrap().cos);
+        fields.get(&format!("form[0].table[0].Row[{row}].Pin[0]")).unwrap().clone()
+    };
+    let data = |s: &Session| pdfcraft_xfa::data_of(&s.get(id).unwrap().editor.as_ref().unwrap().cos).unwrap();
+    for (row, value) in [(1, "synthetic-second"), (2, "synthetic-third")] {
+        let name = field(&s, row);
+        s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text(value.into()) }).unwrap();
+    }
+    assert_eq!(data(&s).text_at(&path("form.table.Row[1].Pin")), Some("synthetic-second"));
+    assert_eq!(data(&s).text_at(&path("form.table.Row[2].Target")), Some("synthetic-third"));
+    s.run_javascript(id, "", Some("removeRow")).unwrap();
+    assert_eq!(data(&s).count(&path("form.table"), "Row"), 2);
+    assert_eq!(data(&s).text_at(&path("form.table.Row[0].Pin")), Some("synthetic-second"));
+    assert_eq!(data(&s).text_at(&path("form.table.Row[1].Target")), Some("synthetic-third"));
+    s.undo(id).unwrap();
+    assert_eq!(data(&s).count(&path("form.table"), "Row"), 3);
+    s.redo(id).unwrap();
+    assert_eq!(data(&s).count(&path("form.table"), "Row"), 2);
+    let name = field(&s, 0);
+    s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text("synthetic-survivor".into()) }).unwrap();
+    assert_eq!(data(&s).text_at(&path("form.table.Row[0].Pin")), Some("synthetic-survivor"));
+    assert!(data(&s).get(&path("form.table.Row[0].Target")).is_none());
+    for bytes in [
+        s.save_bytes(id).unwrap(),
+        s.save_full_bytes(id).unwrap(),
+        s.recovery_snapshot(id).unwrap().bytes,
+        s.optimized_bytes(id, &optimize::Settings::default(), &[]).unwrap().0,
+    ] {
+        let cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        let saved = pdfcraft_xfa::data_of(&cos).unwrap();
+        assert_eq!(saved.text_at(&path("form.table.Row[0].Pin")), Some(""));
+        assert_eq!(saved.text_at(&path("form.table.Row[1].Target")), Some(""));
+    }
 }
 
 /// Importing data into a static form replaces every value, emptying the fields the file
@@ -14862,6 +15106,49 @@ fn a_reset_clears_a_floating_field_in_every_row() {
     assert_eq!(text.matches("Amount: none").count(), 2, "both rows reset: {text}");
 }
 
+/// Reset must follow each row's established binding and preserve unrelated data.
+#[test]
+fn reset_floating_rows_uses_each_instances_own_binding() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="row" layout="tb"><occur min="1" max="-1"/>
+  <field name="amount" id="floatAmount" presence="hidden" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>none</text></value><bind match="dataRef" ref="$.Target"/></field>
+  <draw w="5in" h="0.4in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Amount: <span xfa:embed="#floatAmount"/></p></body></exData></value></draw>
+ </subform>
+ <field name="clear" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">xfa.host.resetData();</script></event></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>{ROWS}</form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let explicit = "<row><Target>10</Target></row>";
+    let local = "<row><amount>20</amount><Target>unrelated</Target></row>";
+    for rows in [format!("{explicit}{local}"), format!("{local}{explicit}")] {
+        let config = xdp.replace("{ROWS}", &rows);
+        let mut s = Session::new();
+        let id = s.open("mixed-rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&config)), None).expect("opens");
+        let text = page_texts(&s, id).join("\n");
+        assert!(text.contains("Amount: 10") && text.contains("Amount: 20"), "{text}");
+        let o = s.run_javascript(id, "", Some("clear")).expect("clicks");
+        assert_eq!(o.error, None, "{o:?}");
+        let text = page_texts(&s, id).join("\n");
+        assert_eq!(text.matches("Amount: none").count(), 2, "both rows reset: {text}");
+        let saved = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        let data = pdfcraft_xfa::data_of(&saved).unwrap();
+        let bound = usize::from(rows.starts_with(local));
+        let local = 1 - bound;
+        let path = |row, field| pdfcraft_xfa::som_to_path(&format!("form.row[{row}].{field}"));
+        assert_eq!(data.text_at(&path(bound, "Target")), Some("none"));
+        assert_eq!(data.text_at(&path(local, "amount")), Some("none"));
+        assert_eq!(data.text_at(&path(local, "Target")), Some("unrelated"));
+        assert!(data.get(&path(bound, "amount")).is_none());
+    }
+}
+
 /// An XFA button's click script may show the attachments panel; a text field's exit script
 /// asking the same is noted on the console and ignored.
 #[test]
@@ -18504,6 +18791,23 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     }
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
+}
+
+/// #5442: a value typed into a field of an unbound subform is written where its data already is (the
+/// data root), not under the subform's name, and the field reads it back.
+#[test]
+fn a_field_in_an_unbound_subform_writes_the_data_root() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="data" layout="tb"><pageSet><pageArea name="P"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet><subform name="DemoPage" layout="tb"><field name="GV" w="2in" h="0.3in"><ui><textEdit/></ui><bind match="dataRef" ref="$.GV"/></field></subform></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><data><GV>abc</GV></data></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("u.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let name = s.get(id).unwrap().form.iter().find(|f| f.name.starts_with("GV") || f.name.contains("GV")).unwrap().name.clone();
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value, ["abc"]);
+    s.apply(id, Edit::SetFieldValue { name: name.clone(), value: FieldValue::Text("xyz".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    assert!(!appears_in_pdf(&saved, "<DemoPage>"), "no subform node is written");
+    let mut t = Session::new();
+    let reopened = t.open("saved.pdf", None, saved, None).unwrap();
+    assert_eq!(t.get(reopened).unwrap().form.iter().find(|f| f.name == name).unwrap().value, ["xyz"]);
 }
 
 // Copies of a globally bound field (`<bind match="global"/>`) share one data value (XFA 3.3

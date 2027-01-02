@@ -52,7 +52,9 @@ pub fn write_datasets_reusing(doc: &mut Document, fields: &[FieldDatum], reuse: 
 }
 
 /// [`write_datasets_reusing`] with the form's parsed template when the caller has it (it says
-/// which SOM segments are areas, see [`data_path`]); `None` parses the document's.
+/// which SOM segments are areas and which data references were established, see [`data_path`]).
+/// Reuse it for ordinary edits of a form; after replacing the datasets, parse a new template.
+/// `None` always parses the currently supplied document's datasets.
 pub fn write_datasets_with(
     doc: &mut Document,
     tpl: Option<&Template>,
@@ -260,6 +262,9 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
             acro.set(b"XFA".to_vec(), Object::Ref(r));
         }
         _ => return Ok(report),
+    }
+    if ops.iter().any(|op| matches!(op, Op::ReplaceData(_))) {
+        acro.remove(super::BINDINGS_KEY);
     }
     match acro_ref {
         Some(ar) => doc.set(ar, Object::Dict(acro)),

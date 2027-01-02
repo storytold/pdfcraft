@@ -120,7 +120,7 @@ fn access_name(a: Access) -> &'static str {
     }
 }
 
-fn acroform(doc: &Document) -> Option<(Option<pdfcraft_cos::ObjRef>, Dict)> {
+pub(crate) fn acroform(doc: &Document) -> Option<(Option<pdfcraft_cos::ObjRef>, Dict)> {
     let root = doc.root()?;
     let catalog = doc.get(root);
     let o = catalog.as_dict()?.get(b"AcroForm")?.clone();
@@ -892,11 +892,25 @@ pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> 
 
 /// The parsed template of a document's XFA packets.
 pub fn template_of(doc: &Document) -> Result<Template, XfaError> {
+    template_of_with_context(doc, true)
+}
+
+/// An explicit import establishes bindings afresh, even if its data happens to equal a
+/// previously saved packet.
+pub fn template_of_fresh(doc: &Document) -> Result<Template, XfaError> {
+    template_of_with_context(doc, false)
+}
+
+fn template_of_with_context(doc: &Document, use_saved: bool) -> Result<Template, XfaError> {
     let packets = crate::read_packets(doc)?.ok_or(XfaError::NotXfa)?;
     if packets.xdp.trim().is_empty() {
         return Err(XfaError::Malformed("the XFA packets hold no template".into()));
     }
     let (mut tpl, _) = crate::parse(&packets.xdp)?;
+    if use_saved && let Some(map) = crate::data::saved_bindings(doc, &tpl, &packets.xdp) {
+        tpl.data_refs = map;
+        crate::data::refresh_binding_paths(&mut tpl);
+    }
     crate::linked_images::resolve(&mut tpl, doc);
     Ok(tpl)
 }
@@ -961,7 +975,12 @@ fn script_display_picture(f: &Field) -> Option<String> {
 /// field's own picture (kept or left out), shrinks, so one may now fit: rebuild the tree.
 pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
-    let path = data_path(tpl, som);
+    let path = crate::data::default_data_path(tpl, som);
+    // The fast walk follows live-form names, not an explicit reference's target.
+    // Rebuild rather than reporting success while the alias still holds the old value.
+    if tpl.data_refs.get(&path).is_some_and(|target| target != &path) {
+        return None;
+    }
     if path.is_empty() {
         return None;
     }

@@ -5,7 +5,8 @@
 //! Binding is the default "normal" one: a field's data node is named after the field and nested
 //! under nodes named after its named ancestor subforms, repeated instances as repeated sibling
 //! elements. Areas are named in SOM expressions but are not data scopes, so their contents bind
-//! under the area's parent ([`data_path`]). Explicit `bind ref` expressions are not followed.
+//! under the area's parent ([`data_path`]). Of explicit `bind ref` expressions, only a field's
+//! `$.A.B` is followed, to a node the data already has.
 
 use std::collections::HashMap;
 
@@ -15,6 +16,7 @@ use crate::XfaError;
 use crate::model::{Field, Node, SomIndices, Template, Ui};
 use crate::packets::{Encoding, encode};
 
+mod bindings;
 mod build;
 mod dates;
 mod import;
@@ -25,6 +27,8 @@ mod times;
 mod values;
 mod write;
 
+pub use bindings::persist_binding_context;
+pub(crate) use bindings::{BINDINGS_KEY, saved_bindings};
 use build::MAX_INDEX;
 pub use build::build_data;
 #[cfg(test)]
@@ -34,9 +38,13 @@ pub use dates::{iso_to_pattern, pattern_to_iso};
 #[cfg(test)]
 pub(crate) use import::MAX_IMPORT_BYTES;
 pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
-pub use passwords::{clear_password_values, has_password_values};
-pub use path::{binds_shared_data, data_path, has_shared_bindings, parse_datasets, shared_bind, som_to_path};
-pub(crate) use path::{fields_with_ids, fields_with_som, template_field, template_object};
+pub use passwords::{clear_password_values, clear_password_values_with, has_password_values, has_password_values_with};
+pub use path::{
+    binds_shared_data, data_path, field_instance_data_paths, has_shared_bindings, parse_datasets, remove_instance_bindings, shared_bind, som_to_path,
+};
+pub(crate) use path::{
+    default_data_path, fields_with_ids, refresh_binding_paths, resolve_data_refs, resolve_data_refs_for, template_field, template_object,
+};
 pub(crate) use times::{
     canonical_to_pattern, is_time_field, pattern_to_canonical, time_display_picture, time_letters, time_pattern, time_pattern_is_ambiguous,
 };
@@ -83,26 +91,63 @@ impl DataNode {
     /// Every path to a node whose names, from here, are `names`: each instance of each step (a
     /// repeating subform's rows), at most `cap` of them, in document order.
     pub fn paths_named(&self, names: &[String], cap: usize) -> Vec<DataPath> {
-        fn walk(n: &DataNode, names: &[String], path: &mut DataPath, out: &mut Vec<DataPath>, cap: usize) {
+        let mut remaining = usize::MAX;
+        self.paths_named_with_budget(names, cap, &mut remaining).unwrap_or_default()
+    }
+
+    /// Like paths_named, but count every examined child, including misses, against a
+    /// shared work allowance. None means exhaustion, never a partial set of matches.
+    fn paths_named_with_budget(&self, names: &[String], cap: usize, remaining: &mut usize) -> Option<Vec<DataPath>> {
+        fn walk(n: &DataNode, names: &[String], path: &mut DataPath, out: &mut Vec<DataPath>, cap: usize, remaining: &mut usize) -> Option<()> {
             let Some((first, rest)) = names.split_first() else {
                 if out.len() < cap {
                     out.push(path.clone());
                 }
-                return;
+                return Some(());
             };
-            for (i, c) in n.children.iter().filter(|c| &c.name == first).enumerate() {
+            let mut index = 0;
+            for c in &n.children {
                 if out.len() >= cap {
-                    return;
+                    return Some(());
                 }
-                path.push((first.clone(), i));
-                walk(c, rest, path, out, cap);
+                *remaining = remaining.checked_sub(1)?;
+                if &c.name != first {
+                    continue;
+                }
+                path.push((first.clone(), index));
+                index += 1;
+                walk(c, rest, path, out, cap, remaining)?;
                 path.pop();
             }
+            Some(())
         }
         let mut out = Vec::new();
         // The depth is the length of `names`, a template's own path.
-        walk(self, names, &mut DataPath::new(), &mut out, cap);
-        out
+        walk(self, names, &mut DataPath::new(), &mut out, cap, remaining)?;
+        Some(out)
+    }
+
+    /// Indexed lookup with the same scan accounting as paths_named_with_budget.
+    /// Exhaustion is distinct from a missing node.
+    fn get_with_budget(&self, path: &[(String, usize)], remaining: &mut usize) -> Result<Option<&DataNode>, ()> {
+        let mut node = self;
+        for (name, index) in path {
+            let mut matched = 0;
+            let mut next = None;
+            for c in &node.children {
+                *remaining = remaining.checked_sub(1).ok_or(())?;
+                if &c.name == name {
+                    if matched == *index {
+                        next = Some(c);
+                        break;
+                    }
+                    matched += 1;
+                }
+            }
+            let Some(child) = next else { return Ok(None) };
+            node = child;
+        }
+        Ok(Some(node))
     }
 
     /// How many children of the node at `parent` are named `name`.
@@ -220,5 +265,34 @@ impl DataNode {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scan_budget_tests {
+    use super::*;
+
+    /// A miss is work too; a limited search must not return a partial binding set.
+    #[test]
+    fn budget_covers_hits_misses_and_indexed_lookups() {
+        let data = DataNode {
+            children: ["other", "match", "other", "match"].into_iter().map(|name| DataNode { name: name.into(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let names = ["match".to_string()];
+        let missing = ["missing".to_string()];
+        let mut budget = data.children.len();
+        assert_eq!(data.paths_named_with_budget(&missing, 10, &mut budget), Some(Vec::new()));
+        assert!(data.paths_named_with_budget(&names, 10, &mut budget).is_none());
+        let mut budget = data.children.len();
+        let paths = data.paths_named_with_budget(&names, 10, &mut budget).unwrap();
+        assert_eq!(paths, [vec![("match".into(), 0)], vec![("match".into(), 1)]]);
+        assert!(data.get_with_budget(&paths[1], &mut budget).is_err());
+        let mut budget = data.children.len() - 1;
+        assert!(data.paths_named_with_budget(&names, 10, &mut budget).is_none(), "not the first match as a partial result");
+        let mut budget = data.children.len() - 1;
+        assert!(data.get_with_budget(&paths[1], &mut budget).is_err());
+        let mut budget = data.children.len();
+        assert_eq!(data.get_with_budget(&paths[1], &mut budget).unwrap(), data.get(&paths[1]));
     }
 }

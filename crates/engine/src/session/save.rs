@@ -25,7 +25,7 @@ impl Session {
         // file so that revision stays in the chain. A full rewrite (redaction, new encryption,
         // a reconstructed file) still writes the current graph on its own.
         let rewrite = editor.cos.full_save_required() || editor.cos.encryption_changed() || editor.cos.revisions().is_empty();
-        let cos = writable(&editor.cos)?;
+        let cos = writable(&editor.cos, doc.xfa_bindings.as_deref())?;
         guard(|| {
             if on_saved || rewrite {
                 write_incremental(&cos, &opts)
@@ -48,7 +48,7 @@ impl Session {
         }
         let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         let opts = SaveOptions { mod_date: self.now().map(pdfcraft_cos::pdf_date), ..SaveOptions::default() };
-        let cos = writable(&editor.cos)?;
+        let cos = writable(&editor.cos, doc.xfa_bindings.as_deref())?;
         guard(|| write_full(&cos, &opts)).map_err(EditError::Write)?.map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
     }
 
@@ -86,7 +86,7 @@ impl Session {
             if !typed.is_empty() && doc.info.xfa.is_some() {
                 let mut datasets = None;
                 // `eprintln!` panics on a broken stderr pipe, which would leave the document half rebased.
-                match xfa_sync_datasets(&mut editor.cos, doc.xfa_template.as_deref(), &mut datasets) {
+                match xfa_sync_datasets(&mut editor.cos, doc.xfa_bindings.as_deref(), &mut datasets) {
                     Ok(warnings) if warnings.is_empty() => {}
                     // The warnings can name form fields, so only their number is printed.
                     Ok(warnings) => {
@@ -168,6 +168,11 @@ impl Session {
             .into_iter()
             .find_map(|k| pdfcraft_cos::Document::open_with_password(base.clone(), k.reopen.as_deref()).ok().map(|c| (c, k)))
             .ok_or_else(|| EditError::Reopen("the saved file can't be opened".into()))?;
+        doc.xfa_bindings = pdfcraft_xfa::template_of(&cos).ok().map(Arc::new);
+        doc.xfa_template = doc
+            .xfa_bindings
+            .clone()
+            .filter(|t| !doc.xfa_scripts_off && pdfcraft_xfa::existing_layout(&cos).is_some() && pdfcraft_xfa::has_scripts(t));
         editor.cos = cos;
         editor.keys = keys;
         editor.redaction_lineage = editor.saved_redaction_lineage.clone();
@@ -235,15 +240,17 @@ impl Session {
     /// staying encrypted. `None` for a clean or unknown document. Nothing is marked as written.
     pub fn recovery_snapshot(&self, id: DocId) -> Option<RecoverySnapshot> {
         let d = self.get(id).filter(|d| d.dirty)?;
-        // The working bytes hold typed Password-field values (#3926, #3944): a recovery file
-        // is written from a copy without them, and none is written if that copy fails.
-        let bytes = match d.editor.as_ref().filter(|e| pdfcraft_forms::has_password_values(&e.cos) || pdfcraft_xfa::has_password_values(&e.cos)) {
-            Some(e) => {
-                match writable(&e.cos).and_then(|c| write_incremental(&c, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))) {
-                    Ok(b) => Arc::new(b),
-                    Err(_) => return None,
-                }
-            }
+        // A recovery file must carry the same binding context as a normal save, even
+        // without typed passwords. Keep the existing working bytes if writable has nothing
+        // to sanitize or persist; otherwise write its copy or omit the snapshot on error.
+        let bytes = match d.editor.as_ref().filter(|e| {
+            d.xfa_bindings.is_some() || pdfcraft_forms::has_password_values(&e.cos) || pdfcraft_xfa::has_password_values_with(&e.cos, None)
+        }) {
+            Some(e) => match writable(&e.cos, d.xfa_bindings.as_deref()) {
+                Ok(std::borrow::Cow::Borrowed(_)) => d.bytes.clone(),
+                Ok(std::borrow::Cow::Owned(c)) => Arc::new(write_incremental(&c, &SaveOptions::default()).ok()?),
+                Err(_) => return None,
+            },
             None => d.bytes.clone(),
         };
         Some(RecoverySnapshot {
@@ -393,7 +400,7 @@ impl Session {
             opts.date = self.signing_date();
         }
         // A typed Password-field value is not signed into the file (#3926), as it isn't saved.
-        let cos = drawn_for_first_signature(writable(&editor.cos)?);
+        let cos = drawn_for_first_signature(writable(&editor.cos, d.xfa_bindings.as_deref())?);
         Ok(Arc::new(pdfcraft_sign::sign(&cos, id, &opts)?))
     }
 
@@ -412,7 +419,7 @@ impl Session {
         if opts.date.is_empty() {
             opts.date = self.signing_date();
         }
-        let cos = drawn_for_first_signature(writable(&editor.cos)?);
+        let cos = drawn_for_first_signature(writable(&editor.cos, d.xfa_bindings.as_deref())?);
         let signed = Arc::new(pdfcraft_sign::sign_with_timestamp(&cos, id, &opts, tsa)?);
         // Checked like a save before anyone writes it (#2166).
         self.check_save(doc, &signed)?;
@@ -426,7 +433,7 @@ impl Session {
         let editor = d.editor.as_ref().ok_or_else(|| EditError::ReadOnly(d.read_only_reason.clone().unwrap_or_default()))?;
         shows_what_is_signed(d, &editor.cos)?;
         let date = if date.is_empty() { self.signing_date() } else { date };
-        let cos = writable(&editor.cos)?;
+        let cos = writable(&editor.cos, d.xfa_bindings.as_deref())?;
         let stamped = Arc::new(pdfcraft_sign::timestamp_document(&cos, tsa, &date)?);
         self.check_save(doc, &stamped)?;
         Ok(stamped)
@@ -439,7 +446,7 @@ impl Session {
         let editor = d.editor.as_ref().ok_or_else(|| EditError::ReadOnly(d.read_only_reason.clone().unwrap_or_default()))?;
         // It writes the rebuilt graph too, so it is held to what the page shows, as signing is.
         shows_what_is_signed(d, &editor.cos)?;
-        let cos = writable(&editor.cos)?;
+        let cos = writable(&editor.cos, d.xfa_bindings.as_deref())?;
         let embedded = Arc::new(pdfcraft_sign::dss::embed(&cos, evidence)?);
         self.check_save(doc, &embedded)?;
         Ok(embedded)

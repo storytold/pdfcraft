@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
-use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
+use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, date_letters, iso_to_pattern};
+use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, default_data_path, fields_with_ids, is_time_field, time_letters};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -10,7 +10,7 @@ use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_w
 pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> HashMap<String, EmbedSource<'t>> {
     let mut out = HashMap::new();
     for (id, som, f) in fields_with_ids(tpl) {
-        let path = data_path(tpl, &som);
+        let path = default_data_path(tpl, &som);
         // Floating fields use the display picture, and the edit picture only without one (p. 221):
         // a time in a display picture this doesn't read stays as it is.
         // A date display picture stays with the date branch, whatever the edit picture is.
@@ -26,7 +26,8 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         let labels = (f.ui == Ui::ChoiceList && !f.item_values.is_empty()).then(|| ChoiceLabels::new(f));
         let mut src =
             EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), picture, labelled: RefCell::new(None) };
-        src.value = src.shown(src.data_value(data, &src.path));
+        let first = tpl.data_refs.get(&src.path).unwrap_or(&src.path);
+        src.value = src.shown(src.data_value(data, first));
         out.insert(id.to_string(), src);
     }
     out
@@ -35,6 +36,7 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
 /// What an embedded field shows: see [`collect_values`].
 pub(crate) struct EmbedSource<'t> {
     pub(super) labels: Option<ChoiceLabels<'t>>,
+    /// The field's default path, used to identify its instance before resolving references.
     pub(super) path: DataPath,
     pub(super) default: String,
     /// The value of its first instance, as shown.

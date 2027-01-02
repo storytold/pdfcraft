@@ -1,4 +1,4 @@
-use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
+use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS, XfaError};
 
 fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
     let name = n.tag_name().name().to_string();
@@ -75,12 +75,46 @@ pub fn som_to_path(som: &str) -> DataPath {
 /// area's parent, as Adobe's viewers write it. The template tells which segments are areas;
 /// segments it doesn't have (page-set objects, or a SOM from another template) are kept.
 pub fn data_path(tpl: &Template, som: &str) -> DataPath {
+    let path = default_data_path(tpl, som);
+    tpl.data_refs.get(&path).cloned().unwrap_or(path)
+}
+
+/// Data paths to reset for a template field in all its instances. A row can use a
+/// different binding from the first row; enumerate the original field paths, not the
+/// first target's name. Mapped sources also represent rows without a default data node.
+/// An absent, unmapped field already has its default; do not materialize it on reset.
+pub fn field_instance_data_paths(tpl: &Template, data: &DataNode, som: &str) -> Vec<DataPath> {
+    let source = default_data_path(tpl, som);
+    let Some((_, index)) = source.last() else { return Vec::new() };
+    let names: Vec<_> = source.iter().map(|(name, _)| name.clone()).collect();
+    let cap = crate::script::MAX_FORM_NODES;
+    let mut paths = std::collections::BTreeSet::new();
+    for path in data.paths_named(&names, cap) {
+        if path.last().is_some_and(|(_, i)| i == index) {
+            paths.insert(tpl.data_refs.get(&path).cloned().unwrap_or(path));
+        }
+    }
+    for (from, target) in &tpl.data_refs {
+        if paths.len() >= cap {
+            break;
+        }
+        if from.len() == names.len()
+            && from.last().is_some_and(|(_, i)| i == index)
+            && from.iter().zip(&names).all(|((name, _), expected)| name == expected)
+        {
+            paths.insert(target.clone());
+        }
+    }
+    paths.into_iter().collect()
+}
+
+pub(crate) fn default_data_path(tpl: &Template, som: &str) -> DataPath {
     let mut out = DataPath::new();
-    // The template children the next segment is looked up in; `None` until the root matched,
-    // and again once a segment is not a container the template has.
-    let mut level: Option<&[Node]> = None;
+    // The children the next segment is looked up in; a named root must match first,
+    // whereas an unnamed root has no segment. None once a segment cannot be matched.
     let segments = som_to_path(som);
     let page_area_index = page_area_index(tpl, &segments);
+    let mut level: Option<&[Node]> = (tpl.root.common.name.is_none() && page_area_index.is_none()).then_some(tpl.root.children.as_slice());
     for (i, (name, index)) in segments.into_iter().enumerate() {
         // A page area's SOM index is the page made from it; see [`page_area_index`].
         let index = if i == 0 { page_area_index.unwrap_or(index) } else { index };
@@ -108,7 +142,260 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
     out
 }
 
-/// For a SOM path that starts at a page area (`Area[n].…`), the index its first segment takes in
+/// Where the fields with an explicit data reference bind in the datasets of `xdp`
+/// ([`Template::data_refs`]). `$` is the data node of the nearest subform that has one, so a
+/// subform without data of its own is passed over (#5442). A reference to a node the data doesn't
+/// have, or that another field binds to, is left out: the field keeps its default path.
+pub(crate) fn resolve_data_refs(tpl: &Template, xdp: &str) -> std::collections::BTreeMap<DataPath, DataPath> {
+    resolve_data_refs_for(tpl, xdp, None).unwrap_or_default()
+}
+
+/// A saved association may predate a scope made by ordinary edits. Still require each
+/// restored path to name the field's own explicit reference and to pass the same collision
+/// and instance checks as a newly resolved reference.
+pub(crate) fn resolve_data_refs_for(
+    tpl: &Template,
+    xdp: &str,
+    saved: Option<&std::collections::BTreeMap<DataPath, DataPath>>,
+) -> Result<std::collections::BTreeMap<DataPath, DataPath>, XfaError> {
+    let objects = data_objects(tpl);
+    let has_ref = |node: &Node| matches!(node, Node::Field(f) if !f.relative_data_ref.is_empty());
+    if saved.is_some_and(|m| m.is_empty()) || !objects.iter().any(|(_, node)| has_ref(node)) {
+        return Ok(Default::default());
+    }
+    let Some(data) = parse_datasets(xdp) else { return Ok(Default::default()) };
+    // A reference may name many repeated data scopes. Bound both the number and the
+    // retained bytes of their indexed paths, including temporary target matches. A partial
+    // map could miss a collision, so fall back to default paths if the budget is exceeded.
+    const MAX_BINDING_BYTES: usize = 64 << 20;
+    // A miss still scans children. Share the work budget across all references/scopes,
+    // including the indexed lookups used to check nearest scope and collisions.
+    const MAX_BINDING_SCAN: usize = 8_000_000;
+    let mut remaining = MAX_BINDING_SCAN;
+    let mut bytes = 0usize;
+    let names = |path: &[(String, usize)]| path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    // Preserve the conservative collision check by names across template objects. Each
+    // object contributes once for a target name path, even if it has several instances.
+    let mut bound = std::collections::HashMap::<Vec<String>, usize>::new();
+    let mut found = Vec::new();
+    let retained = saved.map(RetainedBindings::new);
+    for (som, node) in &objects {
+        if matches!(node, Node::Field(f) if !f.binds_data()) {
+            continue;
+        }
+        let path = default_data_path(tpl, som);
+        let path_names = names(&path);
+        *bound.entry(path_names.clone()).or_default() += 1;
+        let Node::Field(f) = node else { continue };
+        if f.relative_data_ref.is_empty() || path.len() > MAX_DEPTH {
+            continue;
+        }
+        let min = usize::from(tpl.root.common.name.is_some());
+        for keep in (min..path.len()).rev() {
+            // Later instances below the retained scope must not share the first instance's node.
+            if path[keep..].iter().any(|(_, i)| *i != 0) {
+                continue;
+            }
+            let target_names: Vec<String> = path_names.iter().take(keep).chain(&f.relative_data_ref).cloned().collect();
+            if target_names.len() > MAX_DEPTH {
+                continue;
+            }
+            let width = path_names.iter().chain(&target_names).fold(std::mem::size_of::<(DataPath, DataPath)>(), |n, name| {
+                n.saturating_add(name.len()).saturating_add(std::mem::size_of::<(String, usize)>())
+            });
+            let cap =
+                ((MAX_BINDING_BYTES.saturating_sub(bytes)) / width).min(crate::script::MAX_FORM_NODES.saturating_sub(found.len())).saturating_add(1);
+            let targets = match &retained {
+                Some(retained) => retained.targets(&data, &path, &target_names, keep, cap, &mut remaining)?,
+                None => data.paths_named_with_budget(&target_names, cap, &mut remaining).ok_or_else(binding_limit)?,
+            };
+            if targets.len() == cap {
+                return Err(binding_limit());
+            }
+            let mut mapped = false;
+            for target in targets {
+                // Ref segments name the first instance, but retained subform segments can
+                // have their own distinct instance numbers.
+                if target.iter().any(|(_, i)| *i >= super::MAX_INDEX) || target[keep..].iter().any(|(_, i)| *i != 0) {
+                    continue;
+                }
+                let mut from = target[..keep].to_vec();
+                from.extend_from_slice(&path[keep..]);
+                // Resolve $ against the closest existing data scope, not the closest scope
+                // that happens to contain the target. An unnamed root has the data root as
+                // its scope; never climb past a named root.
+                let valid = if let Some(saved) = saved {
+                    saved.get(&from) == Some(&target)
+                } else {
+                    let mut nearest = None;
+                    for n in (min..from.len()).rev() {
+                        match data.get_with_budget(&from[..n], &mut remaining) {
+                            Ok(Some(_)) => {
+                                nearest = Some(n);
+                                break;
+                            }
+                            Ok(None) => {}
+                            Err(()) => return Err(binding_limit()),
+                        }
+                    }
+                    let Ok(existing) = data.get_with_budget(&from, &mut remaining) else { return Err(binding_limit()) };
+                    nearest == Some(keep) && existing.is_none()
+                };
+                if !valid {
+                    continue;
+                }
+                bytes += width;
+                found.push((from, target));
+                mapped = true;
+            }
+            if mapped {
+                *bound.entry(target_names).or_default() += 1;
+            }
+        }
+    }
+    let alone = |path: &DataPath| bound.get(&names(path)) == Some(&1);
+    let mut resolved = std::collections::BTreeMap::new();
+    for (path, target) in found {
+        if !alone(&path) || !alone(&target) {
+            continue;
+        }
+        // A bound list consumes its value children, even though its binding names the parent.
+        if target.last().is_some_and(|(name, _)| name == "value") && bound.contains_key(&names(&target[..target.len() - 1])) {
+            let Ok(parent) = data.get_with_budget(&target[..target.len() - 1], &mut remaining) else { return Err(binding_limit()) };
+            if let Some(parent) = parent {
+                let Some(left) = remaining.checked_sub(parent.children.len()) else { return Err(binding_limit()) };
+                remaining = left;
+                if parent.holds_picks() {
+                    continue;
+                }
+            }
+        }
+        resolved.insert(path, target);
+    }
+    Ok(resolved)
+}
+
+fn binding_limit() -> XfaError {
+    XfaError::TooLarge("the XFA data binding validation exceeds its work or size limit".into())
+}
+
+/// Retaining an association requires checking only its actual indexed source and target.
+/// Scanning unrelated names again is both unnecessary and can exhaust the discovery budget
+/// after ordinary edits grow the data. Keep the same template, instance and collision tests.
+type RetainedPairs<'a> = Vec<(&'a DataPath, &'a DataPath)>;
+struct RetainedBindings<'a> {
+    by_source: std::collections::HashMap<Vec<&'a str>, RetainedPairs<'a>>,
+}
+
+impl<'a> RetainedBindings<'a> {
+    fn new(saved: &'a std::collections::BTreeMap<DataPath, DataPath>) -> Self {
+        let mut by_source = std::collections::HashMap::<_, RetainedPairs<'a>>::new();
+        for (from, target) in saved {
+            by_source.entry(from.iter().map(|(name, _)| name.as_str()).collect()).or_default().push((from, target));
+        }
+        Self { by_source }
+    }
+
+    fn targets(
+        &self,
+        data: &DataNode,
+        path: &DataPath,
+        target_names: &[String],
+        keep: usize,
+        cap: usize,
+        remaining: &mut usize,
+    ) -> Result<Vec<DataPath>, XfaError> {
+        let key: Vec<_> = path.iter().map(|(name, _)| name.as_str()).collect();
+        let mut targets = Vec::new();
+        for &(from, target) in self.by_source.get(&key).into_iter().flatten() {
+            *remaining = remaining.checked_sub(1).ok_or_else(binding_limit)?;
+            // This is the same source the discovery walk would build from the retained
+            // scope of a matching target, with the template's own indices below it.
+            if from.get(keep..) != Some(&path[keep..])
+                || target.get(..keep) != from.get(..keep)
+                || target.len() != target_names.len()
+                || !target.iter().zip(target_names).all(|((name, _), expected)| name == expected)
+            {
+                continue;
+            }
+            if data.get_with_budget(target, remaining).map_err(|()| binding_limit())?.is_some() {
+                targets.push(target.clone());
+                if targets.len() == cap {
+                    break;
+                }
+            }
+        }
+        Ok(targets)
+    }
+}
+
+/// Recalculate the binding-dependent paths used by relayout.
+pub(crate) fn refresh_binding_paths(tpl: &mut Template) {
+    let mut embedded = std::collections::BTreeSet::new();
+    let mut drawn = std::collections::BTreeSet::new();
+    let names = |path: &DataPath| path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    for (som, f) in fields_with_som(tpl) {
+        let is_embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
+        if !is_embedded && !f.draws_data_as_text() {
+            continue;
+        }
+        let path = names(&default_data_path(tpl, &som));
+        if is_embedded {
+            embedded.insert(path.clone());
+        }
+        if f.draws_data_as_text() {
+            drawn.insert(path);
+        }
+    }
+    // A template field's first instance may use its default path while later ones bind
+    // elsewhere (or vice versa). Match each association by the original field names,
+    // without treating the resolved targets themselves as template sources.
+    let mut embedded_targets = std::collections::BTreeSet::new();
+    let mut drawn_targets = std::collections::BTreeSet::new();
+    for (source, target) in &tpl.data_refs {
+        let source = names(source);
+        if embedded.contains(&source) {
+            embedded_targets.insert(names(target));
+        }
+        if drawn.contains(&source) {
+            drawn_targets.insert(names(target));
+        }
+    }
+    embedded.extend(embedded_targets);
+    drawn.extend(drawn_targets);
+    tpl.embedded_paths = embedded;
+    tpl.drawn_paths = drawn;
+}
+
+/// Remove the mappings of a deleted instance and shift later siblings on both sides.
+pub fn remove_instance_bindings(tpl: &mut Template, removed: &DataPath) {
+    let Some(((name, index), parent)) = removed.split_last() else { return };
+    let shift = |mut path: DataPath| -> Option<DataPath> {
+        if path.starts_with(parent)
+            && let Some((n, i)) = path.get_mut(parent.len())
+            && n == name
+        {
+            if *i == *index {
+                return None;
+            }
+            if *i > *index {
+                *i -= 1;
+            }
+        }
+        Some(path)
+    };
+    tpl.data_refs = std::mem::take(&mut tpl.data_refs)
+        .into_iter()
+        .filter_map(|(source, target)| {
+            let source = shift(source)?;
+            // A surviving field whose target was removed must not write into its replacement.
+            Some((source, shift(target)?))
+        })
+        .collect();
+    refresh_binding_paths(tpl);
+}
+
+/// For a SOM path that starts at a page area (`Area[n].â€¦`), the index its first segment takes in
 /// the data path, `None` for any other path. Each page made from a page area has its own SOM
 /// index, so the master content repeated on each page (a page number, an office-use box) binds
 /// apart on every page. A field whose bind shares one data node (`match="global"`, or an
@@ -273,17 +560,34 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
     named_at(children, last, *last_index, 0)
 }
 
-/// Every field with an `id`, with the SOM path [`fields_with_som`] gives it.
-pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
-    fields_with_som(tpl).into_iter().filter_map(|(som, f)| Some((f.common.id.as_deref()?, som, f))).collect()
+/// Every field, with its template SOM path (excluding exclusion group buttons).
+pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
+    data_objects(tpl)
+        .into_iter()
+        .filter_map(|(som, node)| match node {
+            Node::Field(f) => Some((som, f.as_ref())),
+            _ => None,
+        })
+        .collect()
 }
 
-/// Every field, with the SOM path the layout gives it: the root subform's fields under the
-/// root, a page area's under the area (as master pages lay them out), each named object adding
-/// its name and its number among its siblings (repeating subforms as their first instance).
-/// Bounded by [`MAX_DEPTH`].
-pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
-    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(String, &'a Field)>, depth: usize) {
+/// Every field with an `id` ([`data_objects`]).
+pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
+    data_objects(tpl)
+        .into_iter()
+        .filter_map(|(som, node)| match node {
+            Node::Field(f) => Some((f.common.id.as_deref()?, som, f.as_ref())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every field and exclusion group, with the SOM path the layout gives it: the root subform's
+/// fields under the root, a page area's under the area (as master pages lay them out), each
+/// named object adding its name and its number among its siblings (repeating subforms as their
+/// first instance). Bounded by [`MAX_DEPTH`].
+fn data_objects(tpl: &Template) -> Vec<(String, &Node)> {
+    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(String, &'a Node)>, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -295,7 +599,7 @@ pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
                 None => som.to_string(),
             };
             match n {
-                Node::Field(f) => out.push((here, f)),
+                Node::Field(_) | Node::ExclGroup(_) => out.push((here, n)),
                 Node::Subform(s) => {
                     walk(&s.children, &here, out, depth + 1);
                     if let Some(ps) = &s.page_set {
@@ -305,7 +609,7 @@ pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
                     }
                 }
                 Node::Area(a) => walk(&a.children, &here, out, depth + 1),
-                Node::ExclGroup(_) | Node::Draw(_) => {}
+                Node::Draw(_) => {}
             }
         }
     }
