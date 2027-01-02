@@ -27,8 +27,8 @@ impl AppleEvents {
         Self { _registration: registration, inbox }
     }
 
-    /// Forwards the events to the app: opened documents go to `sender`, a quit goes to the quit
-    /// menu's handler on `ctx`. Events arriving later wake `ctx`.
+    /// Forwards the events to the app: opened documents go to `sender`, and Quit asks the
+    /// document-window host to run every window's save guard. Events arriving later wake `ctx`.
     ///
     /// The inbox belongs to the main thread (it is not `Send`, and drains inside its own wake
     /// would borrow it twice), so the returned function does the forwarding: the frame calls it
@@ -43,7 +43,7 @@ impl AppleEvents {
                 match event {
                     Event::Open(paths) => sender.open(paths),
                     Event::Quit => {
-                        craft::quit::on_menu_event(&ctx, craft::quit::QUIT_MENU_ID);
+                        pdfcraft_ui_egui::tab_windows::request_application_quit(&ctx);
                     }
                 }
             }

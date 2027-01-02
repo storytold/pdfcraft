@@ -524,7 +524,7 @@ pub(crate) fn fdf_body(fdf: &Document) -> Result<Dict, DataError> {
         .ok_or(DataError::UnknownFormat)
 }
 
-pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, DataError> {
+pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8], before_comments: &mut dyn FnMut(&mut Document)) -> Result<Report, DataError> {
     let fdf = Document::open(std::sync::Arc::new(bytes.to_vec())).map_err(|e| DataError::Malformed(e.to_string()))?;
     let body = fdf_body(&fdf)?;
     let mut report = Report::default();
@@ -588,6 +588,9 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         }
         d.remove(b"Page");
         d.set(b"P".to_vec(), Object::Ref(page));
+        if report.comments == 0 {
+            before_comments(doc);
+        }
         let r = place(doc, page, d)?;
         later.remove(&r);
         if let Some(rect) = popup.as_ref().and_then(|p| rect_strict(&fdf, p.get(b"Rect"))) {

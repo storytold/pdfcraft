@@ -128,12 +128,23 @@ fn host_save_of_an_attachment_tab_asks_where_to_go() {
     }));
 
     app.attachment_action(&ctx, outer, 0, true);
+    let first = app.active_ids().unwrap().1;
+    assert_ne!(first, outer);
+    // The link reuses the live attachment instead of opening a second copy.
+    app.active = Some(0);
+    app.open_embedded_link(&ctx, outer, source.clone(), pdfcraft_render::RemoteDestination::Named("start".into()));
+    assert_eq!(app.views.len(), 2);
+    assert_eq!(app.active_ids().unwrap().1, first);
+    assert_eq!(app.save_to_host(&ctx, first, "report.pdf", SaveTarget::InPlace), Some(true));
+
+    // Exercise the link's own open path as well. Both kinds of tab must ask
+    // for a destination, even though the attachment and its parent share a name.
+    app.close_tab(1);
     app.open_embedded_link(&ctx, outer, source, pdfcraft_render::RemoteDestination::Named("start".into()));
-    assert_eq!(app.views.len(), 3);
-    for index in [1, 2] {
-        let id = app.views[index].id;
-        assert_eq!(app.save_to_host(&ctx, id, "report.pdf", SaveTarget::InPlace), Some(true));
-    }
+    assert_eq!(app.views.len(), 2);
+    let second = app.views[1].id;
+    assert_ne!(first, second);
+    assert_eq!(app.save_to_host(&ctx, second, "report.pdf", SaveTarget::InPlace), Some(true));
     assert_eq!(app.save_to_host(&ctx, outer, "report.pdf", SaveTarget::InPlace), Some(true));
     assert_eq!(*asked.lock().unwrap(), [true, true, false]);
 }
