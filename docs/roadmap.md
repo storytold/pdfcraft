@@ -243,8 +243,9 @@ In order. Each item names its entry in [gaps.md](gaps.md).
 7. **1.0 polish (M14):** performance budgets and lazy loading (gap 13), end-to-end right-to-left
    qualification and the missing languages (gap 14), keyboard-only operation, a screen-reader audit.
 
-Decided against for now (owner, 2026-10-05): self-installing updates and an update check at start.
-Help ▸ Check for updates is manual only.
+Desktop releases check for updates at startup by default. You can
+[turn off the startup check](../README.md#check-for-updates-manually) and still use
+Help ▸ Check for updates… at any time.
 
 ## Milestones
 

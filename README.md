@@ -448,6 +448,17 @@ emerge --ask app-text/pdfcraft-bin
 
 Logs, environment variables and other development notes are in [docs/development.md](docs/development.md).
 
+### Check for updates manually
+
+To stop update prompts when you open PdfCraft, open **PdfCraft → Settings…**
+(**Command-comma**) on macOS or **Edit → Preferences…** (**Ctrl-comma**) on Windows
+and Linux. In **General & Interface**, clear **Check for updates when PdfCraft starts**
+and choose **OK**.
+
+PdfCraft remembers this choice the next time it starts. Choose **Help → Check for updates…**
+whenever you want to check. This setting only controls PdfCraft’s own startup check. If the
+notification comes from the ArtCraft Launcher, check its notification settings separately.
+
 ## What's next
 
 PdfCraft is young and moving fast. The aim is a workbench where you can view, organize, annotate, fill, sign and edit PDFs, for professional and everyday workflows.
