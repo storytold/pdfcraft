@@ -626,7 +626,7 @@ pub(crate) fn xfa_share_bound_values(
                 FieldValue::Check(true) => vec![on_states.get(&peer.obj).cloned().unwrap_or_else(|| "1".into())],
                 FieldValue::Check(false) => Vec::new(),
                 // The datasets give only the values above.
-                FieldValue::Widget(_) | FieldValue::ChoiceIndices(_) => return None,
+                FieldValue::Widget(_) | FieldValue::ChoiceIndices(_) | FieldValue::Rich(_) => return None,
             };
             Some(pdfcraft_forms::FieldChange {
                 name: peer.name.clone(),

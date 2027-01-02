@@ -371,7 +371,7 @@ impl PdfCraftApp {
                 // own backdrop stays off, or places applied redactions left holding the removed text
                 // (the Apply redactions dialog then says it after its count): said, not silent.
                 // Before the scripts' output, so an alert they raise still shows.
-                self.notify_first_edit_notice(id);
+                self.notify_edit_notices(id);
                 if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     self.count_applied_redactions(i);
                 }
@@ -405,13 +405,15 @@ impl PdfCraftApp {
         }
     }
 
-    /// Shows the first notice the last edit left on document `id`, if any.
-    fn notify_first_edit_notice(&mut self, id: pdfcraft_engine::DocId) {
-        if let Some(n) = self.session.get(id).and_then(|d| d.edit_notices.first()).cloned() {
-            self.notify(match &n {
+    /// Shows every notice the last edit left on document `id`, one message each.
+    fn notify_edit_notices(&mut self, id: pdfcraft_engine::DocId) {
+        let notices = self.session.get(id).map(|d| d.edit_notices.clone()).unwrap_or_default();
+        for n in &notices {
+            self.notify(match n {
                 pdfcraft_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
                 pdfcraft_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
                 pdfcraft_engine::EditNotice::RedactionElsewhere(e) => crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string()),
+                pdfcraft_engine::EditNotice::RichTextLost { .. } => n.to_string(),
                 pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
                     crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
                 }

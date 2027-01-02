@@ -2,7 +2,7 @@
 //! prepare a form (add fields one at a time or as a table, change and delete them).
 
 use pdfcraft_engine::form_scripts::{CalcOp, Calculate, Format, NOTATION_NOT_STORABLE, Validate, notation_storable};
-use pdfcraft_engine::{CalculationIssue, Edit, FieldProps, FieldValue, FormField, FormFieldKind, NewField, field_flags};
+use pdfcraft_engine::{CalculationIssue, Edit, FieldProps, FieldValue, FormField, FormFieldKind, NewField, field_flags, parse_rich_value};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, ToolError, failed};
@@ -260,6 +260,15 @@ fn value_for(f: &FormField, v: &Value) -> Result<FieldValue> {
                 FieldValue::Radio(Some(f.state_for_export(&s).map_or_else(|| s.clone(), str::to_owned)))
             }
         }
+        // {"rich": "<body …>…</body>"} fills a text field with a rich value (ISO 32000-1 §12.7.3.4).
+        (FormFieldKind::Text, Value::Object(o)) => {
+            if let Some(extra) = o.keys().find(|k| *k != "rich") {
+                return Err(wrong(&format!("unknown property {extra:?} in a rich value; use {{\"rich\": \"<body>…</body>\"}}")));
+            }
+            FieldValue::Rich(
+                o.get("rich").and_then(Value::as_str).ok_or_else(|| wrong("use {\"rich\": \"<body>…</body>\"} for rich text"))?.to_owned(),
+            )
+        }
         (FormFieldKind::Combo | FormFieldKind::List, Value::Array(a)) => FieldValue::Choice(
             a.iter().map(|x| x.as_str().map(str::to_owned).ok_or_else(|| wrong("list values must be strings"))).collect::<Result<_>>()?,
         ),
@@ -325,6 +334,15 @@ impl Automation {
                 let o = &mut more;
                 if let Some(t) = &f.tooltip {
                     o.insert("tooltip".into(), json!(t));
+                }
+                if f.kind == FormFieldKind::Text && f.has(field_flags::RICH_TEXT) {
+                    o.insert("rich_text".into(), json!(true));
+                }
+                if let Some(r) = doc.rich_value_of(f) {
+                    o.insert("rich_value".into(), json!(r.rv));
+                    if let Some(ds) = r.ds {
+                        o.insert("default_style".into(), json!(ds));
+                    }
                 }
                 if let Some(s) = doc.field_check_style(&f.name) {
                     o.insert("check_style".into(), json!(s.label().to_lowercase()));
@@ -433,17 +451,23 @@ impl Automation {
         let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch { label: "Fill in form".into(), edits } };
         let mut out = self.apply(a, edit)?;
         out["filled"] = json!(values.len());
-        // A value the box cuts off at a fixed font size is saved whole but shows only in part:
-        // said, not silent (#4018).
-        let doc = self.doc(a)?;
-        let cut: Vec<Value> = values
-            .keys()
-            .filter_map(|name| doc.field_overflow(name).map(|(page, o)| (name, page, o)))
-            .map(|(name, page, o)| {
-                let page = page.map(|p| format!(" (page {})", p.saturating_add(1))).unwrap_or_default();
-                json!(format!("form field {name:?}{page}: {o}, so the box shows only part of it (the whole value is saved)"))
+        // Markup and properties of a rich value that are not modelled keep their text but not their
+        // look: said, so a fill is not reported as formatted when it was not.
+        let mut cut: Vec<Value> = values
+            .iter()
+            .filter_map(|(name, v)| {
+                let rv = v.as_object()?.get("rich")?.as_str()?;
+                let ignored = parse_rich_value(rv, None).ok()?.ignored;
+                (!ignored.is_empty()).then(|| json!(format!("form field {name:?}: rich text not applied: {}", ignored.join(", "))))
             })
             .collect();
+        let doc = self.doc(a)?;
+        // A value the box cuts off at a fixed font size is saved whole but shows only in part:
+        // said, not silent (#4018).
+        cut.extend(values.keys().filter_map(|name| doc.field_overflow(name).map(|(page, o)| (name, page, o))).map(|(name, page, o)| {
+            let page = page.map(|p| format!(" (page {})", p.saturating_add(1))).unwrap_or_default();
+            json!(format!("form field {name:?}{page}: {o}, so the box shows only part of it (the whole value is saved)"))
+        }));
         if !cut.is_empty() {
             match out.get_mut("warnings").and_then(Value::as_array_mut) {
                 Some(w) => w.extend(cut),
