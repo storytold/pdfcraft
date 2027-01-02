@@ -57,6 +57,8 @@ pub struct FieldChange {
     pub line_width: Option<f64>,
     pub border_style: Option<String>,
     pub user_name: Option<String>,
+    /// Replace the default on state of a check box or radio group, or clear it.
+    pub button_default: Option<Option<String>>,
     pub icon: Option<Option<u64>>,
     /// A combo box's or list box's new items (export value, text), from `setItems`.
     pub options: Option<Vec<(String, String)>>,
@@ -301,6 +303,10 @@ fn apply_one_change(
     let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else {
         return Ok(());
     };
+    // Field callbacks also use this path outside an ApplyScriptChanges edit.
+    if c.button_default.is_some() && doc.permissions().is_some_and(|p| !p.modify()) {
+        return Err(FormError::Invalid("changing button defaults requires document modification permission".into()));
+    }
     // New items go first, so a value among them is written against them.
     let reread;
     let f = match &c.options {
@@ -381,7 +387,7 @@ fn apply_one_change(
             .transpose()?,
         ..Default::default()
     };
-    if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() {
+    if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() || c.button_default.is_some() {
         crate::author::set_props_object(
             doc,
             &c.name,
@@ -390,6 +396,7 @@ fn apply_one_change(
                 appearance: (appearance != crate::LookPatch::default()).then_some(appearance),
                 font_size: c.text_size,
                 tooltip: c.user_name.clone(),
+                default_value: c.button_default.clone(),
                 ..Default::default()
             },
         )?;

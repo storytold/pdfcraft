@@ -606,7 +606,9 @@ fn set_states(doc: &mut Document, f: &Field, on: Option<&str>, pick: Option<usiz
         };
         // A widget without appearances for its states gets PdfCraft's own.
         let has_ap = doc.get(w.obj).as_dict().and_then(|d| d.get(b"AP").cloned()).is_some();
-        if !has_ap {
+        // An unlabelled radio must not acquire its sibling's on state
+        // during reset. That would make the selected button ambiguous.
+        if !has_ap && (f.kind != FieldKind::Radio || w.on_state.is_some()) {
             let on_name = w.on_state.clone().unwrap_or_else(|| on.unwrap_or("Yes").to_string());
             let ap = appearance::check_box_states(doc, w, f.kind, &on_name, &f.da);
             doc.update_dict(w.obj, |d| d.set(b"AP".to_vec(), Object::Dict(ap)))?;

@@ -327,6 +327,32 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
         FieldKind::CheckBox | FieldKind::Radio => f.widgets.iter().filter_map(|w| w.on_state.clone()).map(|o| (o.clone(), o)).collect(),
         _ => f.options.clone(),
     };
+    if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) {
+        // /DV is one name. It cannot distinguish exclusive radio widgets with the same state.
+        let mut repeated = std::collections::HashSet::new();
+        if f.kind == FieldKind::Radio && !f.has(pdfcraft_forms::flags::RADIOS_IN_UNISON) {
+            let mut seen = std::collections::HashSet::new();
+            for (state, _) in &s.options {
+                if !seen.insert(state) {
+                    repeated.insert(state);
+                }
+            }
+        }
+        // Keep real widget indices even when some widgets supplied no option.
+        let mut options = s.options.iter().enumerate();
+        s.button_widgets = f
+            .widgets
+            .iter()
+            .map(|w| {
+                let state = w.on_state.as_ref()?;
+                let (i, _) = options.next()?;
+                (!repeated.contains(state)).then_some(i)
+            })
+            .collect();
+        if let Some(state) = f.default.first().and_then(|v| f.state_for(v)) {
+            s.button_default = s.options.iter().position(|o| o.0 == state);
+        }
+    }
     s.caption = f.widgets.first().and_then(|w| w.caption.clone());
     s.caption_mixed = f.widgets.iter().any(|w| w.caption != s.caption);
     s.line_width = look.width;
@@ -422,6 +448,8 @@ fn changes(
                 line_width: (a.line_width != b.line_width).then_some(a.line_width),
                 border_style: (a.border_style != b.border_style).then(|| a.border_style.clone()),
                 user_name: (a.user_name != b.user_name).then(|| a.user_name.clone()),
+                button_default: (a.default != b.default && matches!(a.kind, pdfcraft_js::FieldType::CheckBox | pdfcraft_js::FieldType::RadioButton))
+                    .then(|| a.default.first().cloned()),
                 icon: (a.icon != b.icon || (a.icon_written && b.icon_mixed)).then_some(a.icon),
                 text_color: a.text_color.as_deref().filter(|_| a.text_color != b.text_color).map(<[_]>::to_vec),
                 fill_color: a.fill_color.as_deref().filter(|_| a.fill_color != b.fill_color).map(<[_]>::to_vec),
@@ -443,6 +471,7 @@ fn changes(
                 || c.line_width.is_some()
                 || c.border_style.is_some()
                 || c.user_name.is_some()
+                || c.button_default.is_some()
                 || c.icon.is_some()
                 || c.options.is_some()
                 || !c.actions.is_empty())
@@ -1268,6 +1297,7 @@ impl Session {
                 line_width,
                 border_style,
                 user_name,
+                button_default,
                 icon,
                 text_color,
                 fill_color,
@@ -1284,6 +1314,7 @@ impl Session {
                 || line_width.is_some()
                 || border_style.is_some()
                 || user_name.is_some()
+                || button_default.is_some()
                 || icon.is_some()
                 || text_color.is_some()
                 || fill_color.is_some()
@@ -1382,6 +1413,24 @@ impl Session {
             self.field_highlight = on;
         }
         let mut edits = Vec::new();
+        if let Some(doc) = reset_document.as_mut() {
+            // Apply the same defaults to the preview and the undoable edit.
+            // A previous radio default may no longer name any widget. The
+            // final shadow below still wins for values set after a reset.
+            let defaults: Vec<_> = changes(states, &o.changed, &o.formatted)
+                .into_iter()
+                .filter_map(|change| {
+                    Some(FieldChange { name: change.name, object: change.object, button_default: Some(change.button_default?), ..Default::default() })
+                })
+                .collect();
+            if !defaults.is_empty() {
+                if doc.permissions().is_some_and(|p| !p.modify()) {
+                    return Err(EditError::NotPermitted("changes to the document"));
+                }
+                pdfcraft_forms::apply_script_changes(doc, &defaults, &mut pdfcraft_forms::NoScripts)?;
+                edits.push(Edit::ApplyScriptChanges { changes: defaults });
+            }
+        }
         for names in resets {
             let names = (!names.is_empty())
                 .then(|| states.iter().filter(|field| reset_name_matches(&field.name, &names)).map(|field| field.name.clone()).collect::<Vec<_>>());
@@ -1396,11 +1445,14 @@ impl Session {
         if let Some(doc) = reset_document {
             let mut values = std::collections::HashMap::new();
             for field in pdfcraft_forms::fields(&doc) {
-                values.entry((u64::from(field.obj.num) << 16) | u64::from(field.obj.generation)).or_insert(field.value);
+                values.entry((u64::from(field.obj.num) << 16) | u64::from(field.obj.generation)).or_insert((field.value, field.default));
             }
             for field in baseline.to_mut() {
-                if let Some(value) = field.object_id.and_then(|id| values.get(&id)) {
+                if let Some((value, default)) = field.object_id.and_then(|id| values.get(&id)) {
                     field.value.clone_from(value);
+                    if matches!(field.kind, pdfcraft_js::FieldType::CheckBox | pdfcraft_js::FieldType::RadioButton) {
+                        field.default.clone_from(default);
+                    }
                 }
             }
         }

@@ -42,6 +42,10 @@ Undo/Redo and completed Save As, without reinitializing script globals.
 
 ## Fields, appearances and icons
 
+- `defaultIsChecked(index, checked)` chooses a check box or radio button's reset state. The
+  zero-based index counts every widget. Omitting `checked` selects that widget as the default.
+  Passing `false` clears it if selected. The live value changes only on reset. A missing on
+  state or one shared by exclusive radio buttons cannot identify a default and raises an error.
 - A value a script assigns with `field.value` is drawn through the field's Format script, as a
   calculated value is; the field keeps the value as assigned.
 - `buttonGetCaption()` reads the first widget. An unindexed `buttonSetCaption()` updates every

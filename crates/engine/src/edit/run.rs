@@ -82,6 +82,9 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
                 Err(EditError::NotPermitted("comments"))
             }
         }
+        Edit::ApplyScriptChanges { changes } if !p.modify() && changes.iter().any(|change| change.button_default.is_some()) => {
+            Err(EditError::NotPermitted("changes to the document"))
+        }
         Edit::SetFieldValue { .. } | Edit::ResetForm { .. } | Edit::SetFieldImage { .. } | Edit::SetFieldImageTarget { .. } | Edit::ApplyScriptChanges { .. } | Edit::XfaEvent { .. } => {
             if p.fill_forms() {
                 Ok(())

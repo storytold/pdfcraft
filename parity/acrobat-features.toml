@@ -4986,9 +4986,9 @@ tier = "P0"
 milestone = "M6"
 status = "shipped"
 commands = ["form.clear"]
-tools = ["form_reset"]
-evidence = ["crates/forms/src/tests.rs::reset_restores_defaults", "crates/ui-egui/tests/it/buttons.rs::buttons_reset_navigate_and_print", "crates/forms/src/tests.rs::clearing_a_kids_value_does_not_bring_back_its_parents"]
-notes = "back to /DV; undoable"
+tools = ["form_reset", "js_run"]
+evidence = ["crates/engine/src/tests.rs::javascript_button_default_changes_reset_without_selecting_the_widget", "crates/forms/src/tests.rs::reset_restores_defaults", "crates/ui-egui/tests/it/buttons.rs::buttons_reset_navigate_and_print", "crates/forms/src/tests.rs::clearing_a_kids_value_does_not_bring_back_its_parents"]
+notes = "Reset restores /DV and supports undo. Field.defaultIsChecked changes the reset state of a check box or radio group without changing the current selection."
 
 [[feature]]
 id = "form.submit-form"

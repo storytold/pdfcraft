@@ -286,6 +286,35 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         })?;
         Ok(JsValue::undefined())
     }
+    fn default_is_checked(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        let i = arg(args, 0).to_number(c)?;
+        let on = args.get(1).is_none_or(|v| v.is_undefined() || v.to_boolean());
+        let f = read(c, name)?;
+        if !matches!(f.kind, FieldType::CheckBox | FieldType::RadioButton) {
+            return Err(error("defaultIsChecked requires a check box or radio button"));
+        }
+        if host(c)?.borrow().event_name == "Format" || !f.default_known {
+            return Err(error("defaultIsChecked cannot change the default in this context"));
+        }
+        if i < 0.0 || i.fract() != 0.0 {
+            return Err(error("defaultIsChecked needs a nonnegative integer widget index"));
+        }
+        let index = f.button_widgets.get(i as usize).copied().flatten();
+        let state = |index: Option<usize>| index.and_then(|j| f.options.get(j)).map(|o| &o.0);
+        let target = state(index).ok_or_else(|| error(format!("{} has no unambiguous on state for widget {i}", f.name)))?;
+        // A radio group has one default. Clearing a different button leaves it intact.
+        if !on && state(f.button_default).or(f.default.first()) != Some(target) {
+            return Ok(JsValue::from(true));
+        }
+        let next: Vec<_> = on.then(|| target.clone()).into_iter().collect();
+        charge(c, name, |f| text_bytes(&f.default), text_bytes(&next))?;
+        write(c, name, |f| {
+            f.default = next;
+            f.button_default = if on { index } else { None };
+        })?;
+        Ok(JsValue::from(true))
+    }
+
     fn set_focus(_: &JsValue, _: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
         let field = read(c, name)?;
         let request = match field.object_id {
@@ -364,6 +393,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let get_item_at = NativeFunction::from_copy_closure_with_captures(get_item_at, n.clone());
     let is_box_checked = NativeFunction::from_copy_closure_with_captures(is_box_checked, n.clone());
     let check_this_box = NativeFunction::from_copy_closure_with_captures(check_this_box, n.clone());
+    let default_is_checked = NativeFunction::from_copy_closure_with_captures(default_is_checked, n.clone());
     let set_focus = NativeFunction::from_copy_closure_with_captures(set_focus, n.clone());
     let button_get_caption = NativeFunction::from_copy_closure_with_captures(button_get_caption, n.clone());
     let button_set_caption = NativeFunction::from_copy_closure_with_captures(button_set_caption, n.clone());
@@ -399,6 +429,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .function(get_item_at, js_string!("getItemAt"), 2)
         .function(is_box_checked, js_string!("isBoxChecked"), 1)
         .function(check_this_box, js_string!("checkThisBox"), 2)
+        .function(default_is_checked, js_string!("defaultIsChecked"), 2)
         .function(set_focus, js_string!("setFocus"), 0)
         .function(set_action, js_string!("setAction"), 2)
         .function(set_items, js_string!("setItems"), 1)
