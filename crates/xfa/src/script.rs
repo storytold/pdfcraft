@@ -382,6 +382,7 @@ impl<'a> Walker<'a> {
                         _ => 0,
                     };
                     let instances = crate::layout::instance_count(&sf.occur, from_data);
+                    let (occur_min, occur_max) = sf.instance_limits.unwrap_or((sf.occur.min, sf.occur.max));
                     for k in 0..instances {
                         // The first instance was counted above.
                         if k > 0 && !self.take() {
@@ -403,8 +404,8 @@ impl<'a> Walker<'a> {
                             presence: self.presence(sf.common.name.as_deref(), &som, sf.common.presence),
                             access: "open".into(),
                             repeatable: sf.occur.max != Some(1),
-                            occur_min: sf.occur.min,
-                            occur_max: sf.occur.max,
+                            occur_min,
+                            occur_max,
                             index,
                             children,
                             display_picture: None,

@@ -1133,6 +1133,7 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         scripts: parse_events(n),
         page_set,
         occur: parse_occur(child(n, "occur")),
+        instance_limits: None,
         break_before_page: before.is_some()
             || break_before_target.is_some()
             || child(n, "break").is_some_and(|b| b.attribute("before").is_some_and(|v| v == "pageArea" || v == "contentArea")),
@@ -1408,6 +1409,57 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// XFA 3.3 ch. 21. Match direct, unqualified elements along the normal data path.
+/// An area contributes no level. Bound sibling scans shared across the whole form.
+fn apply_description_limits(datasets: XmlNode, root: &mut Subform) {
+    const DD: &str = "http://ns.adobe.com/data-description/";
+    fn walk(sf: &mut Subform, parent: XmlNode, visits: &mut u32) {
+        let Some(name) = sf.common.name.as_deref() else { return };
+        let mut matched = None;
+        for node in parent.children() {
+            if *visits == 0 {
+                return;
+            }
+            *visits -= 1;
+            if node.is_element() && node.tag_name().namespace().is_none() && node.tag_name().name() == name {
+                if matched.is_some() {
+                    return;
+                }
+                matched = Some(node);
+            }
+        }
+        let Some(node) = matched else { return };
+        if sf.occur.max != Some(1) {
+            let bound = |attr| node.attribute((DD, attr)).and_then(|v| v.trim().parse::<usize>().ok());
+            let min = sf.occur.min.max(bound("minOccur").unwrap_or(0));
+            // An unbounded description (-1) cannot loosen a template limit.
+            let max = sf.occur.max.into_iter().chain(bound("maxOccur")).min();
+            if max.is_none_or(|m| m >= min) {
+                sf.instance_limits = Some((min, max));
+            }
+        }
+        descend(&mut sf.children, node, visits);
+    }
+    fn descend(nodes: &mut [Node], parent: XmlNode, visits: &mut u32) {
+        for node in nodes {
+            match node {
+                Node::Subform(sf) if !sf.set => walk(sf, parent, visits),
+                Node::Area(area) => descend(&mut area.children, parent, visits),
+                _ => {}
+            }
+        }
+    }
+
+    let Some(name) = root.common.name.as_deref() else { return };
+    let mut defaults = children(datasets, "dataDescription").filter(|d| d.tag_name().namespace() == Some(DD) && d.attribute("name") == Some(name));
+    if let Some(desc) = defaults.next()
+        && defaults.next().is_none()
+    {
+        let mut visits = MAX_NODES;
+        walk(root, desc, &mut visits);
+    }
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1461,6 +1513,11 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     if root_sf.page_set.is_none() {
         // A page set may sit beside the root subform.
         root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0));
+    }
+    if root.tag_name().name() == "xdp"
+        && let Some(datasets) = child(root, "datasets")
+    {
+        apply_description_limits(datasets, &mut root_sf);
     }
     // The form packet beside the template holds the state the form was saved in.
     let saved = root

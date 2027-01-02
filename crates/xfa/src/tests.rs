@@ -2470,6 +2470,40 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn description_limits_row_operations_without_discarding_incoming_rows() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+        <subform name="table">
+            <subform name="row"><occur min="1" max="-1"/></subform>
+            <subform name="note"><occur min="1" max="4"/></subform>
+        </subform>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"
+        <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xmlns:d="http://ns.adobe.com/data-description/">
+            <d:dataDescription name="other"><form><table><row d:maxOccur="1"/></table></form></d:dataDescription>
+            <d:dataDescription name="form"><form><table>
+                <row d:minOccur="2" d:maxOccur="3"/><note d:maxOccur="-1"/>
+            </table></form></d:dataDescription>
+            <xfa:data><form><table><row/><row/><row/><row/></table></form></xfa:data>
+        </xfa:datasets></xdp:xdp>"#,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let live = form_tree(&tpl, parse_datasets(&xml).as_ref(), &Overrides::default());
+    let children = &live.root.children[0].children;
+    let rows: Vec<_> = children.iter().filter(|n| n.name == "row").collect();
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|n| n.occur_min == 2 && n.occur_max == Some(3)));
+    assert_eq!(children.last().unwrap().occur_max, Some(4));
+    let wrong = xml.replace("http://ns.adobe.com/data-description/", "urn:other");
+    let (tpl, _) = parse(&wrong).unwrap();
+    let live = form_tree(&tpl, None, &Overrides::default());
+    assert_eq!(live.root.children[0].children[0].occur_max, None);
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));
