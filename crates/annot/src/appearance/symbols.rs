@@ -273,6 +273,131 @@ pub(super) fn line_layout(d: &Dict, [a, b]: [(f64, f64); 2], w: f64) -> LineLayo
     if all_finite { out } else { plain }
 }
 
+/// Latin Extended letters that WinAnsiEncoding lacks but Helvetica's glyph set has (Czech,
+/// Polish, Turkish, Hungarian, Romanian, …): the character, its glyph name and the base letter
+/// it is measured as.
+const EXTRA_GLYPHS: &[(char, &str, char)] = &[
+    ('Ą', "Aogonek", 'A'),
+    ('ą', "aogonek", 'a'),
+    ('Ă', "Abreve", 'A'),
+    ('ă', "abreve", 'a'),
+    ('Ć', "Cacute", 'C'),
+    ('ć', "cacute", 'c'),
+    ('Č', "Ccaron", 'C'),
+    ('č', "ccaron", 'c'),
+    ('Ď', "Dcaron", 'D'),
+    ('ď', "dcaron", 'd'),
+    ('Đ', "Dcroat", 'D'),
+    ('đ', "dcroat", 'd'),
+    ('Ę', "Eogonek", 'E'),
+    ('ę', "eogonek", 'e'),
+    ('Ě', "Ecaron", 'E'),
+    ('ě', "ecaron", 'e'),
+    ('Ė', "Edotaccent", 'E'),
+    ('ė', "edotaccent", 'e'),
+    ('Ğ', "Gbreve", 'G'),
+    ('ğ', "gbreve", 'g'),
+    ('İ', "Idotaccent", 'I'),
+    ('Į', "Iogonek", 'I'),
+    ('į', "iogonek", 'i'),
+    ('Ł', "Lslash", 'L'),
+    ('ł', "lslash", 'l'),
+    ('Ń', "Nacute", 'N'),
+    ('ń', "nacute", 'n'),
+    ('Ň', "Ncaron", 'N'),
+    ('ň', "ncaron", 'n'),
+    ('Ő', "Ohungarumlaut", 'O'),
+    ('ő', "ohungarumlaut", 'o'),
+    ('Ř', "Rcaron", 'R'),
+    ('ř', "rcaron", 'r'),
+    ('Ś', "Sacute", 'S'),
+    ('ś', "sacute", 's'),
+    ('Ş', "Scedilla", 'S'),
+    ('ş', "scedilla", 's'),
+    ('Ș', "Scommaaccent", 'S'),
+    ('ș', "scommaaccent", 's'),
+    ('Ť', "Tcaron", 'T'),
+    ('ť', "tcaron", 't'),
+    ('Ț', "Tcommaaccent", 'T'),
+    ('ț', "tcommaaccent", 't'),
+    ('Ů', "Uring", 'U'),
+    ('ů', "uring", 'u'),
+    ('Ű', "Uhungarumlaut", 'U'),
+    ('ű', "uhungarumlaut", 'u'),
+    ('Ų', "Uogonek", 'U'),
+    ('ų', "uogonek", 'u'),
+    ('Ū', "Umacron", 'U'),
+    ('ū', "umacron", 'u'),
+    ('Ź', "Zacute", 'Z'),
+    ('ź', "zacute", 'z'),
+    ('Ż', "Zdotaccent", 'Z'),
+    ('ż', "zdotaccent", 'z'),
+    ('ı', "dotlessi", 'i'),
+];
+
+/// The first character of a palette stamp's label that Helvetica has no letter for, which would be
+/// drawn as `?`.
+pub fn undrawable_in_label(label: &str) -> Option<char> {
+    let enc = StampEncoding::new(&[label]);
+    label.chars().find(|c| !enc.extra.iter().any(|e| e.0 == *c) && pdfcraft_fonts::first_undrawable(c.encode_utf8(&mut [0; 4])).is_some())
+}
+
+/// `s` with the [`EXTRA_GLYPHS`] letters replaced by their base letters, to measure it.
+fn fold_extra(s: &str) -> String {
+    s.chars().map(|c| EXTRA_GLYPHS.iter().find(|g| g.0 == c).map_or(c, |g| g.2)).collect()
+}
+
+/// The font encoding of one stamp label: WinAnsi, plus the extra letters it needs, put on
+/// otherwise unused codes through `/Differences`.
+pub(super) struct StampEncoding {
+    extra: Vec<(char, u8, &'static str)>,
+}
+
+impl StampEncoding {
+    pub(super) fn new(texts: &[&str]) -> Self {
+        let used: Vec<u8> = texts.iter().flat_map(|t| t.chars()).filter_map(pdfcraft_fonts::win_ansi_byte).collect();
+        let mut free = (0x80u8..=0x9f).filter(|c| !used.contains(c));
+        let mut extra: Vec<(char, u8, &'static str)> = Vec::new();
+        for c in texts.iter().flat_map(|t| t.chars()) {
+            if pdfcraft_fonts::win_ansi_byte(c).is_some() || extra.iter().any(|e| e.0 == c) {
+                continue;
+            }
+            if let Some(g) = EXTRA_GLYPHS.iter().find(|g| g.0 == c)
+                && let Some(code) = free.next()
+            {
+                extra.push((c, code, g.1));
+            }
+        }
+        Self { extra }
+    }
+
+    fn encode(&self, s: &str) -> Vec<u8> {
+        s.chars()
+            .map(|c| match self.extra.iter().find(|e| e.0 == c) {
+                Some(e) => e.1,
+                None => win_ansi(&c.to_string()).first().copied().unwrap_or(b'?'),
+            })
+            .collect()
+    }
+
+    fn font_encoding(&self) -> Object {
+        if self.extra.is_empty() {
+            return Object::name("WinAnsiEncoding");
+        }
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("Encoding"));
+        d.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+        let differences = self.extra.iter().flat_map(|e| [Object::Int(i64::from(e.1)), Object::name(e.2)]).collect();
+        d.set(b"Differences".to_vec(), Object::Array(differences));
+        Object::Dict(d)
+    }
+}
+
+/// The width of a stamp's label at `size` points in Helvetica, as [`stamp`] draws it before fitting it.
+pub(crate) fn line_width(label: &str, size: f64) -> f64 {
+    text_width(&fold_extra(label), size)
+}
+
 /// How thick the frame of a rubber stamp `h` points high is.
 fn frame_width(h: f64) -> f64 {
     (h * 0.07).clamp(1.0, 3.0)
@@ -363,32 +488,35 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
             n(b0)
         ));
     }
+    let enc = StampEncoding::new(&[label]);
     let title_h = if by.is_some() { h * 0.5 } else { h * 0.52 };
     let place = by_line_place(rect, sign_here);
     let ([left, right], _) = place;
     let mut size = title_h;
-    let tw = text_width(label, size) * 1.12;
+    let tw = line_width(label, size) * 1.12;
     if tw > right - left - 4.0 {
         size *= (right - left - 4.0) / tw;
     }
-    let tw = text_width(label, size) * 1.12;
+    let tw = line_width(label, size) * 1.12;
     let text_col = if sign_here { [1.0, 1.0, 1.0] } else { col };
     let ty = if by.is_some() { y0 + h * 0.48 } else { y0 + (h - size * 0.72) / 2.0 };
     let mut out = c.into_bytes();
     out.extend(format!("BT\n{}/HelvB {} Tf\n1 0 0 1 {} {} Tm ", rg(text_col), n(size), n(left + (right - left - tw) / 2.0), n(ty)).bytes());
-    out.extend(literal(&win_ansi(label)));
+    out.extend(literal(&enc.encode(label)));
     out.extend_from_slice(b" Tj\n");
-    let font = |base: &str| {
+    // The label's extra letters are Helvetica-Bold's alone: the "By" line is written in plain WinAnsi.
+    let encoding = enc.font_encoding();
+    let font = |base: &str, encoding: Object| {
         let mut f = Dict::new();
         f.set(b"Type".to_vec(), Object::name("Font"));
         f.set(b"Subtype".to_vec(), Object::name("Type1"));
         f.set(b"BaseFont".to_vec(), Object::name(base));
-        f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+        f.set(b"Encoding".to_vec(), encoding);
         Object::Dict(f)
     };
     let mut fonts = Dict::new();
-    fonts.set(b"HelvB".to_vec(), font("Helvetica-Bold"));
-    fonts.set(b"Helv".to_vec(), font("Helvetica"));
+    fonts.set(b"HelvB".to_vec(), font("Helvetica-Bold", encoding));
+    fonts.set(b"Helv".to_vec(), font("Helvetica", Object::name("WinAnsiEncoding")));
     if let Some(b) = by {
         show_stamp_line(&mut out, &mut fonts, b, place, |_| y0 + h * 0.18);
     }

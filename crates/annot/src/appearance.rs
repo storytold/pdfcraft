@@ -151,8 +151,9 @@ use crate::{Document, NOTE_SIZE, Rgb, n};
 
 mod symbols;
 
-pub(crate) use symbols::display_stamp;
+pub use symbols::undrawable_in_label;
 use symbols::{CAPTION_SIZE, attach_icon, by_line_place, ellipse, line_caption, line_layout, note_icon, stamp};
+pub(crate) use symbols::{display_stamp, line_width};
 
 /// Length of an arrowhead for a line of width `w`.
 pub fn arrow_size(w: f64) -> f64 {
@@ -708,6 +709,10 @@ pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
         b"Line" if !d.contains(b"PCMeasureValue") => ("the line's caption", line_caption(d)?),
         b"Line" | b"PolyLine" | b"Polygon" => ("the measurement label", text(b"PCMeasureValue")?),
         b"Stamp" if matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) || d.contains(b"PCPicture") => {
+            let kind = d.name(b"Name").and_then(crate::StampKind::from_name).filter(|_| !d.contains(b"PCPicture"));
+            if let Some(c) = kind.and_then(|k| undrawable_in_label(&stamp_label(d, k))) {
+                return Some(("the stamp's label", c));
+            }
             return Some(("the stamp's \"By\" line", undrawable_in_stamp(d, stamp_box(d, normalised_rect(d)?))?));
         }
         // Drawn in Helvetica when the redaction is applied: refused when it is marked.
@@ -1449,6 +1454,12 @@ fn draw_ink(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) ->
     Some(())
 }
 
+/// The text a PdfCraft stamp shows: its own (`/PCLabel`), or its kind's English one.
+fn stamp_label(d: &Dict, kind: crate::StampKind) -> String {
+    let own = d.get(b"PCLabel").and_then(Object::as_string).map(PdfString::to_text);
+    own.filter(|l| !l.trim().is_empty()).unwrap_or_else(|| kind.label().to_owned())
+}
+
 fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -> Option<Stream> {
     let d = context.dict;
     let rect = context.rect;
@@ -1580,7 +1591,7 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             }
             let kind = crate::StampKind::from_name(other)?;
             let by = by_line(d);
-            return Some(turned(stamp(kind.label(), is_sign_here(kind), draw, stroke.unwrap_or(kind.color()), by.as_deref(), opacity, res)));
+            return Some(turned(stamp(&stamp_label(d, kind), is_sign_here(kind), draw, stroke.unwrap_or(kind.color()), by.as_deref(), opacity, res)));
         }
     }
     if turn != 0 {

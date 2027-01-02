@@ -674,10 +674,38 @@ fn english_keys() -> std::collections::BTreeSet<(String, String)> {
     pdfcraft_engine::sign::AppearanceLabels::default().fields().into_iter().for_each(|(_, label)| add(label));
     // (context, source) keys; `@id` rows only reword a command label, which is in `plain`.
     let mut keys: BTreeSet<(String, String)> = plain.into_iter().map(|s| (String::new(), s)).collect();
+    // What the built-in stamps write on the page.
+    let stamps = pdfcraft_engine::StampKind::ALL.into_iter().map(pdfcraft_engine::StampKind::label);
+    let stamps = stamps.chain([crate::stamps_ui::DEFAULT_LINE, crate::stamps_ui::NAMELESS_LINE, crate::stamps_ui::LINE_DATE]);
+    keys.extend(stamps.map(|s| (crate::stamps_ui::CONTEXT.to_owned(), s.to_owned())));
     for (_, _, app) in CRAFT_I18N {
         keys.extend(rows(app).into_iter().filter(|(context, ..)| context != "@id").map(|(context, source, _)| (context, source)));
     }
     keys
+}
+
+/// A built-in stamp follows the interface language only as a whole: without a letter Helvetica can
+/// draw, or with its line untranslated, it stays English.
+#[test]
+fn a_builtin_stamp_is_translated_whole_or_not_at_all() {
+    use crate::stamps_ui::{builtin_label, builtin_line};
+    use pdfcraft_engine::StampKind::{Draft, DynApproved, DynReceived, Void};
+    let session = pdfcraft_engine::Session::new().with_clock(|| 1_792_024_200);
+    let text = |kind, author| (builtin_label(kind, author), builtin_line(&session, kind, author));
+    let full = "stamp\tAPPROVED\tSCHVÁLENO\nstamp\tDRAFT\tKONCEPT\nstamp\tVOID\t無効\n\
+        stamp\tBy {name} at {time}, {date}\tOd {name} dne {date} v {time}\nstamp\tmmm dd, yyyy\tdd.mm.yyyy\n";
+    set_current(fixture_lang("x-stamps", full));
+    let (label, line) = text(DynApproved, "Ada");
+    assert_eq!(label, "SCHVÁLENO");
+    assert!(line.is_some_and(|l| l.starts_with("Od Ada dne ") && !l.contains('{')));
+    assert_eq!(text(Draft, "Ada"), ("KONCEPT", None));
+    assert_eq!(text(Void, "Ada").0, "VOID", "no glyph for it");
+    assert_eq!(text(DynReceived, "Ada").0, "RECEIVED", "no translation");
+    // The line without a name has no translation here.
+    let (label, line) = text(DynApproved, "");
+    assert_eq!(label, "APPROVED");
+    assert!(line.is_some_and(|l| l.starts_with("at ")));
+    set_current(Lang::EN);
 }
 
 /// The translation gaps report (`cargo xtask i18n-report`, a step of `cargo xtask ci`): for

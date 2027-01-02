@@ -221,7 +221,8 @@ impl StampKind {
         }
     }
 
-    /// The text on the stamp.
+    /// The text on the stamp, in English. A stamp placed with another text ([`Shape::Stamp`]'s
+    /// `label`) shows that one.
     pub fn label(self) -> &'static str {
         use StampKind::*;
         match self {
@@ -292,14 +293,25 @@ impl StampKind {
         }
     }
 
-    /// The stamp's size (points) for its label, as placed with a click.
+    /// The stamp's size (points) for its English label, as placed with a click.
     pub fn size(self) -> (f64, f64) {
-        let w = appearance::text_width(self.label(), 16.0) * 1.12 + 24.0;
+        self.size_for(self.label())
+    }
+
+    /// The stamp's size (points) when it says `label`.
+    pub fn size_for(self, label: &str) -> (f64, f64) {
+        let w = appearance::line_width(label, 16.0) * 1.12 + 24.0;
         let h = if self.group() == StampGroup::Dynamic { 42.0 } else { 30.0 };
+        // Room for a typical "By" line at its size (h × 0.22), so a short label doesn't
+        // shrink it out of sight.
+        let w = if self.group() == StampGroup::Dynamic { w.max(appearance::stamp_line_width(TYPICAL_BY_LINE, h * 0.22) + 16.0) } else { w };
         let w = if self.group() == StampGroup::SignHere { w + 14.0 } else { w };
         (w.max(80.0), h)
     }
 }
+
+/// A "By" line as long as most are, to size a dynamic stamp for.
+const TYPICAL_BY_LINE: &str = "By Ada at 12:00 pm, Oct 00, 0000";
 
 /// A line ending (`/LE`): the ten styles in ISO 32000-2 Table 217.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -408,6 +420,8 @@ pub enum Shape {
     Stamp {
         rect: [f64; 4],
         stamp: StampKind,
+        /// The text on it when not [`StampKind::label`]: its translation where it is placed.
+        label: Option<String>,
         by: Option<String>,
     },
     /// A typed signature or initials: filled outlines (each contour as points normalised to

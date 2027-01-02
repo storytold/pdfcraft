@@ -8967,6 +8967,37 @@ fn stamps_through_tools() {
     assert!(matches!(a.call("stamp_custom", &json!({ "doc": doc, "page": 1, "path": "nope.png", "at": [1, 1] })), Err(ToolError::Failed(_))));
 }
 
+/// A stamp is placed with the label and line asked for, says so when a letter can't be drawn, and
+/// refuses a line it would not show.
+#[test]
+fn stamps_with_their_own_text_through_tools() {
+    let dir = workdir("stamps_text");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let stamp = |extra: Value| {
+        let mut call = json!({ "doc": doc, "page": 1, "type": "stamp", "stamp": "approved", "at": [150, 100], "author": "Łukasz" });
+        call.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        call
+    };
+    let placed = ok(&mut a, "comment_add", stamp(json!({ "dynamic": true, "label": "ZATWIERDZONO", "line": "Przez {name}" })));
+    assert!(placed.get("warnings").is_none(), "{placed}");
+    let placed = ok(&mut a, "comment_add", stamp(json!({ "label": "承認" })));
+    assert!(placed["warnings"].to_string().contains('承'), "{placed}");
+    let placed = ok(&mut a, "comment_add", stamp(json!({ "dynamic": true, "line": "Przez {name} 王" })));
+    assert!(placed["warnings"].to_string().contains('王'), "{placed}");
+    for refused in [json!({ "label": " " }), json!({ "label": "X".repeat(201) }), json!({ "line": "Przez {name}" })] {
+        assert!(matches!(a.call("comment_add", &stamp(refused.clone())), Err(ToolError::InvalidArgs(_))), "{refused}");
+    }
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "out/pl.pdf" }));
+    let d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("out/pl.pdf")).unwrap())).unwrap();
+    let pages = d.get(d.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+    let kids = d.resolve(d.get(pages).as_dict().unwrap().get(b"Kids").unwrap()).as_array().unwrap().to_vec();
+    let annots = d.resolve(d.resolve(&kids[0]).as_dict().unwrap().get(b"Annots").unwrap()).as_array().unwrap().to_vec();
+    let first = d.resolve(&annots[0]).as_dict().unwrap().clone();
+    let text = |key: &[u8]| first.get(key).and_then(pdfcraft_cos::Object::as_string).map(|s| s.to_text());
+    assert_eq!((text(b"PCLabel").as_deref(), text(b"PCByLine").as_deref()), (Some("ZATWIERDZONO"), Some("Przez Łukasz")));
+}
+
 /// #4077: a PDF page placed at a given width (a text column, 483 pt) through `rect`, fitted
 /// inside it keeping its shape and centred, and still vector (its text is text).
 #[test]

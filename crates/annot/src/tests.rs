@@ -1502,8 +1502,12 @@ fn author_subject_and_note_icon_change() {
 #[test]
 fn stamps_draw_their_label_and_by_line() {
     let mut doc = fixture();
-    let shape =
-        Shape::Stamp { rect: [100.0, 100.0, 260.0, 142.0], stamp: StampKind::DynApproved, by: Some("By Ada at 2:14 pm, Oct 02, 2026".into()) };
+    let shape = Shape::Stamp {
+        rect: [100.0, 100.0, 260.0, 142.0],
+        stamp: StampKind::DynApproved,
+        label: None,
+        by: Some("By Ada at 2:14 pm, Oct 02, 2026".into()),
+    };
     let i = add_annotation(
         &mut doc,
         &NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Ada".into() },
@@ -1514,7 +1518,7 @@ fn stamps_draw_their_label_and_by_line() {
     assert_eq!((s.subtype.as_str(), s.index), ("Stamp", i));
     let ap = ap_content(&doc, &list(&doc, 0)[i]);
     assert!(ap.contains("(APPROVED) Tj") && ap.contains("(By Ada at 2:14 pm, Oct 02, 2026) Tj") && ap.contains("/HelvB"), "{ap}");
-    let sign = Shape::Stamp { rect: [100.0, 300.0, 220.0, 330.0], stamp: StampKind::SignHere, by: None };
+    let sign = Shape::Stamp { rect: [100.0, 300.0, 220.0, 330.0], stamp: StampKind::SignHere, label: None, by: None };
     let j = add_annotation(
         &mut doc,
         &NewAnnotation { page: 0, style: Style::default_for(&sign), shape: sign, contents: String::new(), author: "Ada".into() },
@@ -1553,7 +1557,7 @@ fn a_stamp_line_draws_names_outside_winansi_and_fits_the_stamp() {
         let line = format!("By {name} at {at}");
         for width in [160.0, 90.0] {
             let rect = [100.0, 100.0, 100.0 + width, 142.0];
-            let dynamic = Shape::Stamp { rect, stamp: StampKind::DynApproved, by: Some(line.clone()) };
+            let dynamic = Shape::Stamp { label: None, rect, stamp: StampKind::DynApproved, by: Some(line.clone()) };
             let custom = Shape::CustomStamp { rect, name: "Logo".into(), picture, image: true, size: (width, 32.0), line: Some(line.clone()) };
             for shape in [dynamic, custom] {
                 let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: name.into() };
@@ -1574,6 +1578,7 @@ fn a_stamp_line_draws_names_outside_winansi_and_fits_the_stamp() {
 /// when it has no line.
 fn dynamic_stamp_line(name: &str, width: f64, height: f64) -> Option<(f64, String)> {
     let shape = Shape::Stamp {
+        label: None,
         rect: [100.0, 100.0, 100.0 + width, 100.0 + height],
         stamp: StampKind::DynApproved,
         by: Some(format!("By {name} at 10:37 pm, Dec 24, 2026")),
@@ -1624,7 +1629,7 @@ fn a_stamp_is_marked_only_for_a_character_it_draws() {
             let (w, h) = if turn == 90 { (height, width) } else { (width, height) };
             let rect = [100.0, 100.0, 100.0 + w, 100.0 + h];
             let line = format!("By {name} at 10:37 pm, Dec 24, 2026");
-            let dynamic = Shape::Stamp { rect, stamp: StampKind::DynApproved, by: Some(line.clone()) };
+            let dynamic = Shape::Stamp { label: None, rect, stamp: StampKind::DynApproved, by: Some(line.clone()) };
             let custom = Shape::CustomStamp { rect, name: "Logo".into(), picture, image: true, size: (width, 32.0), line: Some(line) };
             for shape in [dynamic, custom] {
                 let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Ada".into() };
@@ -1642,8 +1647,12 @@ fn a_stamp_is_marked_only_for_a_character_it_draws() {
 /// later: it can still be restyled, which draws the line and marks it.
 #[test]
 fn a_widened_stamp_that_had_no_line_can_be_restyled() {
-    let stamp =
-        Shape::Stamp { rect: [100.0, 100.0, 112.0, 142.0], stamp: StampKind::DynApproved, by: Some("By 王 at 10:37 pm, Dec 24, 2026".into()) };
+    let stamp = Shape::Stamp {
+        label: None,
+        rect: [100.0, 100.0, 112.0, 142.0],
+        stamp: StampKind::DynApproved,
+        by: Some("By 王 at 10:37 pm, Dec 24, 2026".into()),
+    };
     let mut doc = fixture();
     let new = NewAnnotation { page: 0, style: Style::default_for(&stamp), shape: stamp, contents: String::new(), author: "王".into() };
     let i = add_annotation(&mut doc, &new, &meta("s")).unwrap();
@@ -1653,6 +1662,32 @@ fn a_widened_stamp_that_had_no_line_can_be_restyled() {
     let d = &list(&doc, 0)[i];
     assert!(ap_content(&doc, d).contains("(By ? at"), "{}", ap_content(&doc, d));
     assert_eq!(pdfcraft_fonts::undrawn_mark(d), Some('王'));
+}
+
+/// A stamp placed with a translated label shows it, also once restyled, with the Central European
+/// letters WinAnsi lacks; one Helvetica has no glyph for is reported.
+#[test]
+fn a_stamp_shows_the_label_it_was_placed_with() {
+    let mut doc = fixture();
+    let place = |doc: &mut Document, label: &str| {
+        let shape = Shape::Stamp { rect: [100.0, 100.0, 300.0, 142.0], stamp: StampKind::PreliminaryResults, label: Some(label.into()), by: None };
+        let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Ada".into() };
+        add_annotation(doc, &new, &Meta::default()).unwrap()
+    };
+    let french = place(&mut doc, "PROVISOIRE");
+    let opacity = StyleChange { opacity: Some(0.5), ..Default::default() };
+    set_style(&mut doc, 0, french, opacity, &Meta::default()).unwrap();
+    let ap = ap_content(&doc, &list(&doc, 0)[french]);
+    assert!(ap.contains("(PROVISOIRE) Tj") && !ap.contains("PRELIMINARY"), "{ap}");
+
+    let czech = place(&mut doc, "PŘEDBĚŽNÉ VÝSLEDKY");
+    assert!(!ap_content(&doc, &list(&doc, 0)[czech]).contains('?'), "every Czech letter has a glyph");
+    assert_eq!(appearance::undrawable_text(&list(&doc, 0)[czech]), None);
+    let japanese = place(&mut doc, "承認");
+    assert_eq!(appearance::undrawable_text(&list(&doc, 0)[japanese]), Some(("the stamp's label", '承')));
+
+    let width = |label: &str| StampKind::PreliminaryResults.size_for(label).0;
+    assert!(width("PŘEDBĚŽNÉ VÝSLEDKY A ZÁVĚRY") > width("PŘEDBĚŽNÉ VÝSLEDKY"), "the stamp grows with its label");
 }
 
 #[test]
@@ -3251,8 +3286,12 @@ fn comment_text_the_standard_fonts_cannot_draw_is_kept_and_marked() {
     )
     .unwrap();
     assert_eq!(mark(&doc, f), Some('张'));
-    let stamp =
-        Shape::Stamp { rect: [100.0, 100.0, 260.0, 142.0], stamp: StampKind::DynApproved, by: Some("By 张三 at 2:14 pm, Oct 02, 2026".into()) };
+    let stamp = Shape::Stamp {
+        rect: [100.0, 100.0, 260.0, 142.0],
+        stamp: StampKind::DynApproved,
+        label: None,
+        by: Some("By 张三 at 2:14 pm, Oct 02, 2026".into()),
+    };
     let s = add_annotation(
         &mut doc,
         &NewAnnotation { page: 0, style: Style::default_for(&stamp), shape: stamp, contents: String::new(), author: "张三".into() },

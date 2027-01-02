@@ -22,6 +22,7 @@ use pdfcraft_engine::{Edit, MarkFile, NewAnnotation, Shape, StampGroup, StampKin
 use serde::{Deserialize, Serialize};
 
 use crate::comments::PageMap;
+use crate::i18n::{self, Lang};
 
 use crate::{PdfCraftApp, QuickTool};
 
@@ -56,6 +57,40 @@ pub struct CustomStamp {
 /// The line a new dynamic custom stamp offers: what the built-in dynamic stamps write.
 pub const DEFAULT_LINE: &str = "By {name} at {time}, {date}";
 
+/// The catalog context of what the built-in stamps write on the page.
+pub(crate) const CONTEXT: &str = "stamp";
+/// The dynamic stamps' line without an author's name, and the pattern of its date
+/// ([`pdfcraft_engine::Session::stamp_line_in`]), as catalog keys beside [`DEFAULT_LINE`].
+pub(crate) const NAMELESS_LINE: &str = "at {time}, {date}";
+pub(crate) const LINE_DATE: &str = "mmm dd, yyyy";
+
+/// The built-in stamp `kind` in `lang`: its label, and a dynamic stamp's line and date pattern. `None`
+/// when a part has no translation or Helvetica lacks a letter of the label: the whole stamp is then
+/// written in English, never half of it.
+fn translated(lang: Lang, kind: StampKind, named: bool) -> Option<(&'static str, Option<(&'static str, &'static str)>)> {
+    let row = |s: &'static str| i18n::translated_ctx(lang, CONTEXT, s);
+    let label = row(kind.label()).filter(|l| pdfcraft_engine::annot_text::undrawable_in_label(l).is_none())?;
+    let line = match kind.group() {
+        StampGroup::Dynamic => Some((row(if named { DEFAULT_LINE } else { NAMELESS_LINE })?, row(LINE_DATE)?)),
+        _ => None,
+    };
+    Some((label, line))
+}
+
+/// The label of the built-in stamp `kind` as it is placed in the interface language.
+pub(crate) fn builtin_label(kind: StampKind, author: &str) -> &'static str {
+    translated(i18n::current(), kind, !author.trim().is_empty()).map_or(kind.label(), |(label, _)| label)
+}
+
+/// The "By" line of the built-in stamp `kind`, filled in for now, in its label's language; `None` for one without.
+pub(crate) fn builtin_line(session: &pdfcraft_engine::Session, kind: StampKind, author: &str) -> Option<String> {
+    let lang = i18n::current();
+    (kind.group() == StampGroup::Dynamic).then(|| match translated(lang, kind, !author.trim().is_empty()) {
+        Some((_, Some((line, date)))) => session.stamp_line_in(line, author, date, lang.code()),
+        _ => session.stamp_by_line(author),
+    })
+}
+
 /// The key of the Create Custom Stamp dialog, which names it to the dialog host.
 const DIALOG_KEY: &str = "comment.stamp";
 /// The dialog's field keys.
@@ -83,8 +118,8 @@ mod b64 {
 /// Which stamp the Stamp tool places.
 #[derive(Clone, Debug)]
 pub enum StampChoice {
-    /// One of the built-in stamps.
-    Builtin(StampKind),
+    /// One of the built-in stamps, with its label and its "By" line, filled in for now.
+    Builtin { kind: StampKind, label: String, by: Option<String> },
     /// A stamp from the user's library.
     Custom(CustomStamp),
 }
@@ -101,7 +136,6 @@ pub(crate) struct StampPress {
 /// canvas takes the edit with [`StampTool::placed`] and goes back to selecting.
 pub struct StampTool<'a> {
     choice: StampChoice,
-    by_line: String,
     line: Option<String>,
     author: String,
     map: &'a PageMap<'a>,
@@ -110,19 +144,11 @@ pub struct StampTool<'a> {
 }
 
 impl<'a> StampTool<'a> {
-    /// A tool placing `choice`. `by_line` is the built-in dynamic stamps' line, `line` a custom stamp's own, both
-    /// already filled in for now; `map` holds the pages on screen and the document's page geometry, which lays out a
-    /// built-in stamp in view space, and takes a pointer to the page's user space, whatever the view's rotation.
-    /// `press` is the session's slot for the tool's press.
-    pub(crate) fn new(
-        choice: StampChoice,
-        by_line: String,
-        line: Option<String>,
-        author: String,
-        map: &'a PageMap<'a>,
-        press: &'a mut Option<StampPress>,
-    ) -> Self {
-        Self { choice, by_line, line, author, map, press, placed: None }
+    /// A tool placing `choice`. `line` is a custom stamp's own line, already filled in for now; `map` holds the pages
+    /// on screen and the document's page geometry, which lays out a built-in stamp in view space, and takes a pointer
+    /// to the page's user space, whatever the view's rotation. `press` is the session's slot for the tool's press.
+    pub(crate) fn new(choice: StampChoice, line: Option<String>, author: String, map: &'a PageMap<'a>, press: &'a mut Option<StampPress>) -> Self {
+        Self { choice, line, author, map, press, placed: None }
     }
 
     /// The edit a click placed, once; the canvas applies it.
@@ -133,16 +159,15 @@ impl<'a> StampTool<'a> {
     /// The edit that places the stamp at `user` on `page`.
     fn edit_at(&self, page: usize, user: [f64; 2]) -> Option<Edit> {
         match &self.choice {
-            StampChoice::Builtin(kind) => {
+            StampChoice::Builtin { kind, label, by } => {
                 let info = self.map.info.pages.get(page)?;
                 // Laid out in view space, so the stamp is upright as the page is shown.
                 let [vx, vy] = info.user_to_view(user[0] as f32, user[1] as f32);
-                let (w, h) = kind.size();
+                let (w, h) = kind.size_for(label);
                 let a = info.view_to_user((f64::from(vx) - w / 2.0) as f32, (f64::from(vy) - h / 2.0) as f32);
                 let b = info.view_to_user((f64::from(vx) + w / 2.0) as f32, (f64::from(vy) + h / 2.0) as f32);
                 let rect = [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))];
-                let by = (kind.group() == StampGroup::Dynamic).then(|| self.by_line.clone());
-                let shape = Shape::Stamp { rect, stamp: *kind, by };
+                let shape = Shape::Stamp { rect, stamp: *kind, label: Some(label.clone()), by: by.clone() };
                 Some(Edit::AddAnnotation(NewAnnotation {
                     page,
                     style: Style::default_for(&shape),

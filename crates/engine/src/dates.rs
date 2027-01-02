@@ -880,6 +880,9 @@ mod tests {
         assert_eq!(sao_paulo.today_text(None, None).as_deref(), Ok("10/14/2026"));
         assert_eq!(sao_paulo.signing_date(), "D:20261014213000-03'00'");
         assert_eq!(sao_paulo.stamp_by_line("Ada"), "By Ada at 9:30 pm, Oct 14, 2026");
+        let line = |template, pattern, lang| sao_paulo.stamp_line_in(template, "Ada", pattern, lang);
+        assert_eq!(line("Par {name} le {date} à {time}", "dd/mm/yyyy", "fr"), "Par Ada le 14/10/2026 à 21:30");
+        assert_eq!(line("{date}", "not a date", "fr"), "2026-10-14", "a catalog's bad pattern still writes the date");
         assert_eq!(sao_paulo.now_secs(), 1_792_024_200, "the file's instant stays in UTC");
 
         let utc = Session::new().with_wall_clock(|| 1_792_024_200, || 0);
