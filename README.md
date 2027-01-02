@@ -557,6 +557,63 @@ RISC-V (riscv64) builds come as `pdfcraft-<ver>-linux-riscv64.deb`, `.rpm` and `
 
 Every other Linux build needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, RHEL 10).
 
+#### Verify a Linux download
+
+Download the package and its matching signature from the same release. Arch packages
+(`.pkg.tar.zst`) use `.sig`. For an AppImage, Debian package, RPM or tarball with a
+detached signature, use the matching `.asc`.
+
+Save PdfCraft's [Linux public key](https://github.com/storytold/pdfcraft/blob/76488a84fc00473a0c2878013a426ddefcfbe5a8/.github/nightly-linux-signing-key.asc)
+as `nightly-linux-signing-key.asc` using **Download raw file**. The primary fingerprint is
+`2B76741B414AAD6CD33E631213A005C0B9D7C3ED`. The signing subkey for v0.23.2 is
+`568DC1F68F8FAECC797F3C7B006DAF6BB0EF334E`, which is why pacman asks for `006DAF6BB0EF334E`.
+
+Confirm the full primary fingerprint through a channel you trust before relying on
+the key. The example uses `--assert-signer`, introduced in
+[GnuPG 2.4.1](https://lists.gnupg.org/pipermail/gnupg-announce/2023q2/000478.html).
+If `gpg --dump-options | grep -Fx -- --assert-signer` prints nothing, update GnuPG
+before using this example.
+
+Run the following in the download folder, changing the filenames for your download.
+The temporary keyring and signer check require a valid signature from the specified
+primary key or one of its signing subkeys.
+
+```sh
+(
+  GNUPGHOME=$(mktemp -d) || exit 1
+  export GNUPGHOME
+  trap 'rm -rf "$GNUPGHOME"' EXIT
+  gpg --batch --no-autostart --import nightly-linux-signing-key.asc || exit 1
+  file=pdfcraft-0.23.2-linux-x86_64.pkg.tar.zst
+  gpg --assert-signer 2B76741B414AAD6CD33E631213A005C0B9D7C3ED --verify "$file.sig" "$file"
+)
+```
+
+Check that the command succeeds and reports the expected signer. A fresh keyring
+may warn that the key's owner is unknown. This check leaves pacman's keyring unchanged.
+
+#### If pacman reports a missing key
+
+Keep the matching `.sig` beside the package. If you have verified the download and
+your system policy permits adding the publisher's key, import it into pacman's
+keyring and display its fingerprint.
+
+```sh
+sudo pacman-key --add nightly-linux-signing-key.asc
+sudo pacman-key --finger 2B76741B414AAD6CD33E631213A005C0B9D7C3ED
+```
+
+Compare the **full primary fingerprint** with the one you verified independently.
+Stop if it differs or you cannot confirm it. A [local signature](https://man.archlinux.org/man/pacman-key.8.en)
+makes this a trusted package signing key for future installations across the system.
+Only if you intend to grant that trust, sign the key locally and retry the install
+with your package filename.
+
+```sh
+sudo pacman-key --lsign-key 2B76741B414AAD6CD33E631213A005C0B9D7C3ED
+sudo pacman -U ./pdfcraft-0.23.2-linux-x86_64.pkg.tar.zst
+```
+
 ### FreeBSD
 
 Current prebuilt FreeBSD release packages require FreeBSD 15.1 or later. They are built using the shared FreeBSD 15.1-STABLE release target; older FreeBSD releases are not supported by these binaries.
