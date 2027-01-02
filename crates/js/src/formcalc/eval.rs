@@ -467,6 +467,7 @@ impl Interp<'_> {
                 }
                 Ok(())
             }
+            Val::Host | Val::Layout | Val::Event => Err(format!("Setting FormCalc property {}.{prop} is not supported", self.to_str(&target))),
             Val::List(items) => {
                 for it in items {
                     self.charge(self.cost(&v))?;
