@@ -21,7 +21,7 @@ use craft::ui::display::Text;
 use craft::ui::list::OpenSet;
 use craft::ui::primitives::TextureStatistics;
 use craft::ui::primitives::textures::TextureState;
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, with_values};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::style::DataColor;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
@@ -2251,7 +2251,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let mut callbacks = PageCallbacks { session, momentary, cx: &cx, out: &mut body_out, parts: None, field_arrived: false };
     let out = ui
         .push_id(view_key, |ui| {
-            PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
+            let pages = PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
                 .navigation(navigation)
                 .border(border)
                 .pasteboard(surround)
@@ -2260,8 +2260,17 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 .turn_per_line_event(cfg!(target_os = "windows"))
                 // Production's Go To: the page gap above the page's top.
                 .go_to_place(GoToPlace::GapAbove)
-                .fill_screen(fill_screen)
-                .show_at_with(ui, rect, &mut callbacks, page_before, page_body)
+                .fill_screen(fill_screen);
+            // After a click beside the page, Ctrl+= reaches the canvas's own Zoom in; it must use the same steps as the rail (#6556).
+            // The canvas steps and clamps in device pixels, so its 100% is one point's worth of pixels.
+            let scheme = crate::commands::DOCUMENT_ZOOM.with_hundred(f64::from(ui.ctx().pixels_per_point()));
+            with_values(
+                ui,
+                |values| {
+                    values.set(scheme);
+                },
+                |ui| pages.show_at_with(ui, rect, &mut callbacks, page_before, page_body),
+            )
         })
         .inner;
     // A primary click on the unclaimed pasteboard gives the reader its keyboard back. In

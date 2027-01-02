@@ -21,7 +21,11 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+    harness_at(1.0, setup)
+}
+
+fn harness_at(ppp: f32, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_pixels_per_point(ppp).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
@@ -291,6 +295,81 @@ fn comments_edge(h: &Harness<'static, PdfCraftApp>) -> Option<craft::behavior::d
         }
     }
     None
+}
+
+/// A primary click on the pasteboard beside the page, which gives the page canvas the keyboard (#8999).
+fn click_beside_the_page(h: &mut Harness<'static, PdfCraftApp>) {
+    let (area, pages) = {
+        let app = h.state();
+        (app.views[0].viewport_rect(), app.views[0].visible_page_rects())
+    };
+    let p = [area.left_center() + egui::vec2(12.0, 0.0), area.right_center() - egui::vec2(12.0, 0.0)]
+        .into_iter()
+        .find(|p| pages.iter().all(|(_, rect)| !rect.contains(*p)))
+        .expect("a blank point beside the page");
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(3);
+}
+
+/// The rail and the keyboard must agree on the steps between actual and double size (#6556).
+/// After a click beside the page, Ctrl+= reaches the canvas's own Zoom in; it must use the same steps as the rail.
+/// Driving the clicks and keys through the app at both pixel densities takes a few seconds in debug builds.
+#[test]
+fn rail_zoom_buttons_step_between_actual_and_double_size() {
+    use egui::Key::{Equals, Minus, Plus};
+    use egui::accesskit::Role;
+
+    for ppp in [1.0, 2.0] {
+        let mut h = harness_at(ppp, |app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+        assert!(h.execute("view.zoom.actual_size"));
+        h.run_steps(3);
+        let actual = h.state().views[0].zoom();
+        let mut step = |label: &str| {
+            h.get_by_role_and_label(Role::Button, label).click();
+            h.run_steps(3);
+            h.state().views[0].zoom()
+        };
+        let first = step("Zoom in");
+        let second = step("Zoom in");
+        let double = 2.0 * actual;
+        assert!(actual < first && first < second && second < double, "zoomed from {actual} to {first} to {second}");
+        assert_eq!(step("Zoom in"), double);
+        assert_eq!(step("Zoom out"), second);
+        assert_eq!(step("Zoom out"), first);
+        assert_eq!(step("Zoom out"), actual);
+
+        click_beside_the_page(&mut h);
+        for (key, expected) in [(Plus, first), (Plus, second), (Plus, double), (Minus, second), (Minus, first), (Minus, actual), (Equals, first)] {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+            h.run_steps(3);
+            let zoom = h.state().views[0].zoom();
+            // The canvas returns a zoom ratio, so allow for rounding.
+            assert!((zoom - expected).abs() <= expected * 1e-9, "{ppp} pixels/point: {key:?} zoomed to {zoom}, the rail to {expected}");
+        }
+    }
+}
+
+/// Zoom out reaches the view's least zoom from just above it (#6556): a zoom within the step's tolerance of 8 % must
+/// not stay there.
+#[test]
+fn zoom_out_from_just_above_the_least_zoom_reaches_it() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "least.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+        app.set_option(&egui::Context::default(), "zoom", "8.007").unwrap();
+    });
+    h.run_steps(3);
+    let least = *craft::pages::ZOOM_RANGE.start();
+    let above = h.state().views[0].zoom();
+    assert!(above > least && above < least * 1.001, "the view is at {above}, not just above {least}");
+    h.get_by_role_and_label(Role::Button, "Zoom out").click();
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].zoom(), least, "Zoom out from {above} stays above {least}");
 }
 
 #[test]
@@ -3525,20 +3604,7 @@ fn clicking_blank_page_view_returns_keyboard_from_zoom() {
     h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").focus();
     h.run_steps(3);
     assert!(h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "zoom keeps intentional focus without a click");
-    let (area, pages) = {
-        let app = h.state();
-        (app.views[0].viewport_rect(), app.views[0].visible_page_rects())
-    };
-    let p = [area.left_center() + egui::vec2(12.0, 0.0), area.right_center() - egui::vec2(12.0, 0.0)]
-        .into_iter()
-        .find(|p| pages.iter().all(|(_, rect)| !rect.contains(*p)))
-        .expect("a blank point beside the page");
-    h.hover_at(p);
-    h.run_steps(1);
-    h.drag_at(p);
-    h.run_steps(1);
-    h.drop_at(p);
-    h.run_steps(3);
+    click_beside_the_page(&mut h);
     assert!(!h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "the pasteboard click leaves the zoom editor");
     let before = h.state().views[0].view.zoom;
     h.key_press(egui::Key::ArrowDown);
