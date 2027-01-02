@@ -307,10 +307,22 @@ impl Layouter<'_> {
         // the standard one drawn in its place, so it wraps to more lines) is drawn smaller,
         // down to 70%, rather than over what lies below.
         // A pass is not started once the budget is spent, and one that spends it stops the rest.
+        // Layout uses a larger box before the spans shrink back. An explicit
+        // tab still anchors at the same physical distance from the left margin.
+        let paragraph = |scale: f64| {
+            use crate::model::AlignedTab::{Center, Decimal, Right};
+            let mut scaled = para.clone();
+            scaled.aligned_tab = para.aligned_tab.map(|stop| match stop {
+                Right(x) => Right(x / scale),
+                Center(x) => Center(x / scale),
+                Decimal(x) => Decimal(x / scale),
+            });
+            scaled
+        };
         let fits = |k: f64| -> Result<bool, XfaError> {
             self.check_drawn_chars()?;
             self.drawn_chars.set(self.drawn_chars.get().saturating_add(cost));
-            let fit = text::measure_height(&rich, rect.w / k, para, &face, &embed) <= rect.h / k + 1.0;
+            let fit = text::measure_height(&rich, rect.w / k, &paragraph(k), &face, &embed) <= rect.h / k + 1.0;
             self.check_drawn_chars()?;
             Ok(fit)
         };
@@ -326,7 +338,7 @@ impl Layouter<'_> {
         }
         self.drawn_chars.set(self.drawn_chars.get().saturating_add(cost));
         self.check_drawn_chars()?;
-        let mut block = text::layout(&rich, Rect::new(rect.x, rect.y, rect.w / scale, rect.h / scale), para, &face, &embed);
+        let mut block = text::layout(&rich, Rect::new(rect.x, rect.y, rect.w / scale, rect.h / scale), &paragraph(scale), &face, &embed);
         // The layout itself expands the embedded values once more.
         self.check_drawn_chars()?;
         if scale < 1.0 {

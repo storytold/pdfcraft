@@ -122,6 +122,67 @@ fn bare_font_size_is_inches_in_template_and_points_in_rich_text_css() {
     assert!((twelve_pt.face.size - 12.0).abs() < 0.01, "laid-out CSS font-size:12 should stay 12pt: {}", twelve_pt.face.size);
 }
 
+#[test]
+fn aligned_tabs_position_values_by_their_widths_and_decimal_points() {
+    let row = |align: &str, body: &str, width: &str| {
+        draw_spans(&one_area_form(
+            "",
+            &format!(
+                r#"
+            <draw {width} h="1in"><font typeface="Arial" size="10pt"/>
+            <para tabStops="{align} 2in"/><value><text>{body}</text></value></draw>"#
+            ),
+        ))
+    };
+    for align in ["right", "center", "decimal"] {
+        let anchor = |body: &str, value: &str| {
+            let spans = row(align, body, "");
+            let amount = spans.iter().find(|s| s.text == value).unwrap_or_else(|| panic!("{spans:?}"));
+            amount.x
+                + match align {
+                    "center" => amount.face.width(value) * 0.5,
+                    "decimal" => amount.face.width(value.split_once('.').unwrap().0),
+                    _ => amount.face.width(value),
+                }
+        };
+        let a = anchor("Tax\t1.5", "1.5");
+        let b = anchor("Subtotal\t120.75", "120.75");
+        assert!((a - b).abs() < 0.01 && (a - 180.0).abs() < 0.01, "{align}: {a}, {b}");
+    }
+    let right = |height| {
+        let spans = draw_spans(&one_area_form(
+            "",
+            &format!(
+                r#"<draw w="3in" h="{height}pt"><font size="10pt"/>
+            <para tabStops="right 144pt"/><value><text>A	1</text></value></draw>"#
+            ),
+        ));
+        let amount = spans.iter().find(|s| s.text == "1").unwrap();
+        (amount.x + amount.face.width(&amount.text), amount.face.size)
+    };
+    let (full, normal_size) = right(24);
+    let (shrunk, small_size) = right(8);
+    assert!(small_size < normal_size && (shrunk - full).abs() < 0.01);
+    let touching = draw_spans(&one_area_form(
+        "",
+        r#"<draw w="18pt" h="1in"><font typeface="Courier" size="10pt"/>
+        <para tabStops="right 18pt"/><value><text>A	BC</text></value></draw>"#,
+    ));
+    assert!(matches!(touching.as_slice(), [a, b] if a.baseline == b.baseline && (a.x + a.face.width("A") - b.x).abs() < 0.001));
+    for align in ["right", "decimal"] {
+        for body in ["Tax\t1", "Subtotal\t120", "Charge\t178316", "A\t9704"] {
+            let spans = row(align, body, r#"w="2in""#);
+            assert!(
+                matches!(spans.as_slice(), [a, b] if a.baseline == b.baseline && (b.x + b.face.width(&b.text) - a.x - 144.0).abs() < 0.001),
+                "{body:?} {spans:?}"
+            );
+        }
+    }
+    let narrow = row("right", "Tax\t1000", r#"w="40pt""#);
+    assert!(narrow.iter().all(|s| s.x + s.face.width(s.text.trim_end()) <= 76.01));
+    assert_eq!(narrow.iter().map(|s| s.text.as_str()).collect::<String>().replace(' ', ""), "Tax1000");
+}
+
 /// Two draws of the same text, one at `fontHorizontalScale="80%"`, each 90% as wide as the
 /// text is at full width, and a rich-text draw condensed to half by its span style.
 fn scaled_text_template() -> (String, &'static str) {

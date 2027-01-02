@@ -222,6 +222,21 @@ fn parse_font(n: Option<XmlNode>) -> FontSpec {
 fn parse_para(n: Option<XmlNode>) -> ParaSpec {
     let Some(n) = n else { return ParaSpec::default() };
     ParaSpec {
+        aligned_tab: n.attribute("tabStops").map(|list| {
+            use crate::model::AlignedTab;
+            let mut parts = list.split_whitespace();
+            let alignment = parts.next()?;
+            let position = measure(parts.next()?)?;
+            if position <= 0.0 || parts.next().is_some() {
+                return None;
+            }
+            match alignment {
+                "right" => Some(AlignedTab::Right(position)),
+                "center" => Some(AlignedTab::Center(position)),
+                "decimal" => Some(AlignedTab::Decimal(position)),
+                _ => None,
+            }
+        }),
         h_align: HAlign::parse(n.attribute("hAlign")),
         v_align: VAlign::parse(n.attribute("vAlign")),
         line_height: attr_measure(n, "lineHeight").filter(|v| *v > 0.0),
@@ -626,6 +641,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                             italic: style.italic,
                             underline: style.underline,
                             size: style.size,
+                            plain_tab: false,
                             h_scale: style.h_scale,
                             embed: None,
                             link: style.link.clone(),
@@ -679,6 +695,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                                 italic: st.italic,
                                 underline: st.underline,
                                 size: st.size,
+                                plain_tab: false,
                                 h_scale: st.h_scale,
                                 embed: Some(e),
                                 link: st.link.clone(),
