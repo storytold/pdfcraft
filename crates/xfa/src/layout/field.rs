@@ -168,7 +168,13 @@ impl Layouter<'_> {
                 _ => None,
             };
             let value = data_value.as_ref().or(shown_default.as_ref()).unwrap_or(&f.value);
-            return self.draw_value_text(value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            let padded = match value {
+                Value::Text(raw) if f.numeric => {
+                    f.display_picture.as_deref().and_then(super::common::IntegerPicture::read).and_then(|pic| pic.show(raw)).map(Value::Text)
+                }
+                _ => None,
+            };
+            return self.draw_value_text(padded.as_ref().unwrap_or(value), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.

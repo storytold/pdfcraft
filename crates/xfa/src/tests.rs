@@ -2015,6 +2015,49 @@ fn dates_convert_between_iso_and_acrobat_patterns() {
 }
 
 #[test]
+fn padded_number_pictures_keep_the_identifier_in_text_and_script_reads() {
+    // Original ticket stub. The number also appears in the tear-off section.
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r##"
+        <field name="ticket" id="ticket" w="2in" h="0.3in" access="nonInteractive">
+          <ui><numericEdit/></ui><value><integer>17</integer></value><format><picture>num{zz99999}</picture></format>
+        </field>
+        <draw w="4in" h="0.3in"><value><exData contentType="text/html">
+          <body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+            <p>Ticket <span xfa:embed="#ticket"/></p></body></exData></value></draw>"##,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let data = parse_datasets(
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+        <form><ticket>23</ticket></form></xfa:data></xfa:datasets>"#,
+    )
+    .unwrap();
+    for (data, raw, expected) in [(None, "17", "00017"), (Some(&data), "23", "00023")] {
+        let lines = texts(&layout(&tpl, data).unwrap().pages[0]);
+        assert_eq!(lines, [expected, &format!("Ticket {expected}")]);
+        let root = form_tree(&tpl, data, &Overrides::default()).root;
+        let ticket = &root.children[0];
+        assert_eq!(ticket.value, raw);
+        assert_eq!(crate::formatted_value(ticket.display_picture.as_deref().unwrap(), raw).as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn integer_display_preserves_precision_and_declines_incompatible_input() {
+    let pic = "num{zz999}";
+    assert_eq!(crate::formatted_value(pic, "0").as_deref(), Some("000"));
+    assert_eq!(crate::formatted_value(pic, "00042").as_deref(), Some("042"));
+    assert_eq!(crate::formatted_value("num{99999999999999999}", "9007199254740993").as_deref(), Some("09007199254740993"));
+    for raw in ["", "-3", "123456", "1.5", "2x", "12345"] {
+        assert_eq!(crate::formatted_value(pic, raw), None, "{raw}");
+    }
+    for other in ["num{99z9}", "num{99.99}", "num{999}|num{99}", "text{999}"] {
+        assert_eq!(crate::formatted_value(other, "1"), None, "{other}");
+    }
+}
+
+#[test]
 fn formatted_values_follow_time_display_pictures() {
     let shown = crate::formatted_value;
     assert_eq!(shown("time{h:MM A}|time{HH:MM:SS}", "14:05:29").as_deref(), Some("2:05 PM"));

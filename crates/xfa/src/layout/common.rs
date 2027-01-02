@@ -20,6 +20,8 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(time_letters).map(EmbedPicture::Time)
         } else if f.ui == Ui::DateTimeEdit {
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
+        } else if f.numeric {
+            f.display_picture.as_deref().and_then(IntegerPicture::read).map(EmbedPicture::Integer)
         } else {
             None
         };
@@ -50,6 +52,7 @@ enum EmbedPicture {
     /// Display pattern and optional data pattern.
     Date(String, Option<String>),
     Time(String),
+    Integer(IntegerPicture),
 }
 
 /// A list's labelled value as far as one budget took it.
@@ -186,6 +189,10 @@ impl EmbedSource<'_> {
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {
+            (value, Some(EmbedPicture::Integer(picture))) => {
+                let raw = value.as_deref().unwrap_or(&self.default);
+                picture.show(raw).unwrap_or_else(|| raw.to_owned())
+            }
             (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
             (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,
@@ -454,9 +461,43 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
     picture.and_then(date_letters).unwrap_or_else(|| "yyyy-mm-dd".into())
 }
 
-/// A field's `formattedValue` for scripts: show a canonical date or time through its first
-/// display picture. Keep the raw value when the picture or value is unsupported or unchanged.
+/// An unsigned integer picture with optional leading digits and required digits.
+/// Keep the widths alone for repeated fields, and bound the padding a short
+/// value can add each time a form embeds it.
+pub(super) struct IntegerPicture {
+    width: usize,
+    required: usize,
+}
+
+impl IntegerPicture {
+    pub(super) fn read(picture: &str) -> Option<Self> {
+        let pattern = picture.strip_prefix("num{")?.strip_suffix('}')?;
+        if pattern.len() > 128 {
+            return None;
+        }
+        let digits = pattern.trim_start_matches('z');
+        (!digits.is_empty() && digits.bytes().all(|b| b == b'9')).then_some(Self { width: pattern.len(), required: digits.len() })
+    }
+
+    pub(super) fn show(&self, raw: &str) -> Option<String> {
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let digits = raw.trim_start_matches('0');
+        if digits.len() > self.width {
+            return None;
+        }
+        let shown = format!("{digits:0>width$}", width = self.required);
+        (shown != raw).then_some(shown)
+    }
+}
+
+/// A field's `formattedValue` for scripts: show a canonical date, time or unsigned integer
+/// through its display picture. Keep the raw value for unsupported or unchanged results.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
+    if let Some(integer) = IntegerPicture::read(picture.trim()) {
+        return integer.show(raw);
+    }
     if picture.trim_start().starts_with("time") {
         let pattern = crate::data::time_letters(picture)?;
         let shown = crate::data::canonical_to_pattern(raw, &pattern);
