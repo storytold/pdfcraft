@@ -151,6 +151,25 @@ fn text_keeps_leading_spaces_and_tabs() {
     assert!(content.contains("(plain) Tj"), "{content}");
 }
 
+/// A generated plain-text sample can use LF, CRLF, standalone CR or mixed line endings.
+/// The error should point to the source line the user sees, regardless of those endings.
+#[test]
+fn text_refusal_points_to_the_source_line_with_any_supported_line_ending() {
+    for (text, line) in
+        [("first\rsecond\r第", 3), ("first\r\nsecond\r\n第", 3), ("first\nsecond\n第", 3), ("first\r\nsecond\rthird\n第", 4), ("first\r\r第", 3)]
+    {
+        assert_eq!(first_undrawable_line(text), Some((line, '第')));
+        let error = from_text("notes", text, LETTER, 11.0).unwrap_err();
+        let CreateError::Invalid(msg) = error else { panic!("{error:?}") };
+        assert!(msg.contains(&format!("(line {line})")) && msg.contains("第") && msg.contains("U+7B2C"), "{text:?}: {msg}");
+    }
+    let doc = reopen(&from_text("notes", "first\rsecond\r\nthird\nfourth", LETTER, 11.0).unwrap());
+    let content = page_contents(&doc).join("\n");
+    for line in ["first", "second", "third", "fourth"] {
+        assert!(content.contains(&format!("({line}) Tj")), "{content}");
+    }
+}
+
 /// Text Helvetica can't draw is refused with its line and character, never set as `?`; text
 /// PdfCraft generates writes such characters as [U+XXXX] and says so.
 #[test]
