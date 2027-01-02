@@ -34,17 +34,16 @@ pub fn compositions(text: &str) -> impl Iterator<Item = (Range<usize>, String)> 
     std::iter::from_fn(move || {
         loop {
             let (start, base) = chars.next()?;
-            let mut end = start + base.len_utf8();
-            let mut typed = 1;
+            let letter_end = start + base.len_utf8();
+            let mut end = letter_end;
             while let Some((at, c)) = chars.next_if(|(_, c)| joins_letter(*c)) {
                 end = at + c.len_utf8();
-                typed += 1;
             }
-            if typed == 1 {
+            if end == letter_end {
                 continue;
             }
             let letter: String = text.get(start..end).unwrap_or_default().nfc().collect();
-            if letter.chars().count() < typed && letter.starts_with(char::is_alphabetic) && !letter.contains(is_hangul_letter) {
+            if !letter.starts_with(base) && letter.starts_with(char::is_alphabetic) && !letter.contains(is_hangul_letter) {
                 return Some((start..end, letter));
             }
         }
@@ -93,6 +92,8 @@ mod tests {
             // Two marks, in either order.
             ("Vie\u{323}\u{302}t e\u{302}\u{323}", "Việt ệ"),
             ("\u{ea}\u{323}", "ệ"),
+            // A mark that composes with the letter under the accent it already has.
+            ("\u{e9}\u{323} e\u{301}\u{323}", "ẹ\u{301} ẹ\u{301}"),
             ("и\u{306} \u{3b1}\u{301}", "й ά"),
             ("か\u{3099}ハ\u{309A}", "がパ"),
             ("\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}", "한글"),
@@ -106,7 +107,7 @@ mod tests {
             "",
             "Café",
             "\u{301}",
-            "i\u{307} q\u{301}",
+            "i\u{307} q\u{301} q\u{301}\u{323}",
             // Signs, not letters.
             "<\u{338} \u{2192}\u{338}",
             // Characters a full NFC, or NFKC, replaces: the angstrom sign, a compatibility

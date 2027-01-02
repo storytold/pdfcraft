@@ -127,6 +127,13 @@ pub fn text_box(doc: &Document, f: &Field, w: &Widget) -> TextBox {
     }
 }
 
+/// A value as its field draws it: with its accents composed, and a password as one asterisk per character. The value
+/// itself stays as typed.
+fn shown_text(value: &str, password: bool) -> String {
+    let composed = composed(value);
+    if password { "*".repeat(composed.chars().count()) } else { composed.into_owned() }
+}
+
 impl TextBox {
     /// Whether `text` fits: on one line within the width, or, multi-line, wrapped within the
     /// height, as the appearance draws it. An automatic size shrinks before text stops fitting,
@@ -136,7 +143,7 @@ impl TextBox {
         if self.comb || text.is_empty() {
             return true;
         }
-        let shown: String = if self.password { "*".repeat(text.chars().count()) } else { composed(text).into_owned() };
+        let shown = shown_text(text, self.password);
         // The font the appearance would choose for this text, and whether the bundled Inter face
         // draws what neither it nor Helvetica holds (as `field_appearance_fit` chooses).
         let holds = |enc: &FontText, s: &str, skip_latin: bool| {
@@ -885,8 +892,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     } else {
         values.first().cloned().unwrap_or_default()
     };
-    // Drawn with its accents composed; the value stays as typed.
-    let text = if f.has(flags::PASSWORD) { "*".repeat(text.chars().count()) } else { composed(&text).into_owned() };
+    let text = shown_text(&text, f.has(flags::PASSWORD));
     // Whether `enc` holds what is shown; with `skip_latin`, leaving out what the bundled face draws.
     let can_show = |enc: &FontText, text: &str, skip_latin: bool| {
         let holds = |s: &str| {

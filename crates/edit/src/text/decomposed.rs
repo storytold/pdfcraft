@@ -71,21 +71,20 @@ impl ComposedDraft {
     /// Where a byte of the draft as typed is in the composed text; the end of the letter for one
     /// between a letter and its marks.
     fn positions(&self) -> impl FnMut(usize) -> usize + '_ {
-        // Bytes the letters up to each one took away.
-        let mut removed = 0;
-        let shifts: Vec<usize> = self
+        // For each letter, where it ends in the draft as typed and in the composed text.
+        let mut ends = (0, 0);
+        let ends: Vec<(usize, usize)> = self
             .letters
             .iter()
             .map(|(typed, letter)| {
-                removed += typed.len().saturating_sub(letter.len());
-                removed
+                ends = (typed.end, ends.1 + typed.start.saturating_sub(ends.0) + letter.len());
+                ends
             })
             .collect();
         move |byte| {
             let started = self.letters.partition_point(|(typed, _)| typed.start < byte);
-            let Some(last) = started.checked_sub(1) else { return byte };
-            let end = self.letters.get(last).map_or(0, |(typed, _)| typed.end);
-            byte.max(end).saturating_sub(shifts.get(last).copied().unwrap_or(0))
+            let Some(&(typed, composed)) = started.checked_sub(1).and_then(|last| ends.get(last)) else { return byte };
+            composed + byte.saturating_sub(typed)
         }
     }
 }
@@ -183,5 +182,9 @@ mod tests {
             assert_eq!(covered(range.0, range.1).as_deref(), text, "{range:?}");
         }
         assert!(ComposedDraft::of("Café i\u{307}", || panic!("nothing to look up")).is_none());
+        // `ẹ` and U+0301 take a byte more than `é` and U+0323.
+        let longer = ComposedDraft::of("\u{e9}\u{323} b", String::new).unwrap();
+        let style = longer.style(&BlockStyle { ranges: vec![bold(0..4), bold(5..6)], ..Default::default() });
+        assert_eq!(style.ranges.iter().map(|r| &longer.text[r.range.clone()]).collect::<Vec<_>>(), ["ẹ\u{301}", "b"]);
     }
 }

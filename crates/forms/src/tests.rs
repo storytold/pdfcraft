@@ -1033,6 +1033,8 @@ fn a_text_field_says_what_fits_it_as_its_appearance_draws_it() {
     // A password is drawn, so measured, as asterisks.
     let thirty_i: String = std::iter::repeat_n('i', 30).collect();
     assert!(tb("one").fits(&thirty_i) && !tb("pin").fits(&thirty_i), "{} pt of asterisks", helv(&"*".repeat(30), 12.0));
+    // One asterisk for a letter and the accent typed after it, as for the letter in one character.
+    assert!(tb("pin").fits(&"\u{e9}".repeat(20)) && tb("pin").fits(&"e\u{301}".repeat(20)));
     // A comb field's cells bound it, not its width.
     assert!(tb("comb").fits(&"W".repeat(50)));
 }
