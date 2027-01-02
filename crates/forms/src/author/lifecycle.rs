@@ -5,7 +5,9 @@ use super::{
     page_refs, rgb,
 };
 
-fn widget_dict(page: ObjRef, rect: [f64; 4]) -> Dict {
+/// `turn` is the page's `/Rotate`: a widget turned back by it reads upright on the page as
+/// displayed (ISO 32000-2 §12.5.6.19, `/MK /R`), as the fields signing adds do.
+fn widget_dict(page: ObjRef, rect: [f64; 4], turn: i64) -> Dict {
     let mut d = Dict::new();
     d.set(b"Type".to_vec(), Object::name("Annot"));
     d.set(b"Subtype".to_vec(), Object::name("Widget"));
@@ -15,6 +17,9 @@ fn widget_dict(page: ObjRef, rect: [f64; 4]) -> Dict {
     let mut mk = Dict::new();
     mk.set(b"BC".to_vec(), rgb([0.55, 0.55, 0.55]));
     mk.set(b"BG".to_vec(), rgb([1.0, 1.0, 1.0]));
+    if turn != 0 {
+        mk.set(b"R".to_vec(), Object::Int(turn));
+    }
     d.set(b"MK".to_vec(), Object::Dict(mk));
     let mut bs = Dict::new();
     bs.set(b"W".to_vec(), Object::Int(1));
@@ -52,7 +57,8 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
         return invalid(why);
     }
     let af = ensure_form(doc)?;
-    let mut w = widget_dict(page_ref, rect);
+    let turn = pdfcraft_model::pages(doc).get(page).map_or(0, |p| p.rotation(doc));
+    let mut w = widget_dict(page_ref, rect, turn);
     let field_name = match kind {
         NewField::Radio { group: Some(g), .. } if radio_group.is_some() => g.clone(),
         _ => name.clone(),
@@ -170,7 +176,7 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
                 locked: false,
                 hidden: false,
                 read_only: false,
-                rotation: 0,
+                rotation: turn,
                 caption: None,
                 mouse_up_script: None,
                 mouse_down: false,
