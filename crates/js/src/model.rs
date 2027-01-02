@@ -450,6 +450,8 @@ pub struct Outcome {
     /// Layers the script turned on or off (`ocg.state`), as they are now: their places in
     /// [`DocInfo::layers`], and whether each is on.
     pub layers: Vec<(usize, bool)>,
+    /// Initial visibility changes by layer index, separate from the current view.
+    pub layer_defaults: Vec<(usize, bool)>,
 }
 
 /// Bounds that keep a script from hanging the viewer.

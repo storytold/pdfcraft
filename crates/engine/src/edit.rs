@@ -411,6 +411,10 @@ pub enum Edit {
     },
     /// Document Properties ▸ Initial View (and the language and binding).
     SetInitialView(Box<InitialView>),
+    /// Default layer visibility in the document, independent of the current view.
+    SetLayerDefaults {
+        layers: Vec<(pdfcraft_cos::ObjRef, bool)>,
+    },
     /// Print production ▸ Add printer marks: trim and bleed marks, registration targets, colour
     /// bars and page information outside the trim box, as a page mark; the page may be widened
     /// to make room (`settings.make_room`), so the page geometry is read again.

@@ -300,7 +300,7 @@ impl Edit {
             Edit::CopyField { .. } => Label::of("Duplicate field"),
             Edit::SetTabOrder { .. } | Edit::MoveInTabOrder { .. } => Label::of("Set tab order"),
             Edit::SetCalculationOrder { .. } => Label::of("Set calculation order"),
-            Edit::SetInitialView(_) => Label::of("Change initial view"),
+            Edit::SetInitialView(_) | Edit::SetLayerDefaults { .. } => Label::of("Change initial view"),
             Edit::FixHairlines { .. } => Label::of("Fix hairlines"),
             Edit::RenameInk { .. } => Label::of("Rename ink"),
             Edit::AddAttachment { name, .. } => Label::with("Attach {name}", name.as_str()),

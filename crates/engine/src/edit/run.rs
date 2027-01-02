@@ -166,6 +166,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetTabOrder { .. }
         | Edit::MoveInTabOrder { .. }
         | Edit::SetCalculationOrder { .. }
+        | Edit::SetLayerDefaults { .. }
         | Edit::SetInitialView(_)
         | Edit::FixHairlines { .. }
         | Edit::RenameInk { .. }
@@ -1098,6 +1099,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 None => pdfcraft_forms::recalculate(doc)?,
             };
         }
+        Edit::SetLayerDefaults { layers } => crate::layers::edit_layer_defaults(doc, layers)?,
         Edit::SetInitialView(v) => pdfcraft_organize::set_initial_view(doc, v)?,
         Edit::AutoTagText => {
             a11y::autotag_text(doc).map_err(|e| EditError::Accessibility(e.to_string()))?;

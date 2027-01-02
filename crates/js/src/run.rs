@@ -231,6 +231,15 @@ fn bind_event(ctx: &mut Context, event: &Event) -> JsResult<(JsObject, JsObject)
     let (object, store) = event_object(ctx, event)?;
     let mut h = host(ctx)?.borrow_mut();
     h.event_name.clone_from(&event.name);
+    h.allow_layer_defaults = match (event.kind.as_str(), event.name.as_str()) {
+        ("Doc", "Console") => true,
+        ("Field", "Mouse Up") => h
+            .fields
+            .iter()
+            .find(|f| event.target.as_ref() == Some(&f.name) && event.target_id.is_none_or(|id| f.object_id == Some(id)))
+            .is_some_and(|f| f.kind == crate::FieldType::Button),
+        _ => false,
+    };
     h.current_event = object.clone().into();
     Ok((object, store))
 }
@@ -289,6 +298,8 @@ pub(crate) fn run_in_context(
         kept: 0,
         retained: 0,
         dropped: 0,
+        allow_layer_defaults: false,
+        layer_defaults: Default::default(),
         layers_changed: BTreeSet::new(),
         ocg_filter_noticed: setup.ocg_filter_noticed,
     }));
@@ -352,6 +363,8 @@ pub(crate) fn run_in_context(
         out.alerts = std::mem::take(&mut h.alerts);
         out.console = std::mem::take(&mut h.console);
         out.requests = std::mem::take(&mut h.requests);
+        let defaults = std::mem::take(&mut h.layer_defaults);
+        out.layer_defaults = defaults.into_iter().filter_map(|i| h.doc.layers.get(i).map(|l| (i, l.initial))).collect();
         let layers = std::mem::take(&mut h.layers_changed);
         out.layers = layers.into_iter().filter_map(|i| h.doc.layers.get(i).map(|l| (i, l.on))).collect();
         if h.dropped > 0 {
