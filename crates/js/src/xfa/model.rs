@@ -62,6 +62,8 @@ pub struct XfaEvent {
     pub activity: String,
     /// The SOM of `this`.
     pub target: String,
+    /// The SOM of the event source when it differs from `this`.
+    pub source: Option<String>,
     pub new_text: String,
     pub prev_text: String,
     /// Answers to the script's message boxes, in order: each `xfa.host.messageBox`,

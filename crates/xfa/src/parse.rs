@@ -920,6 +920,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         data_ref: child(n, "bind").and_then(|b| b.attribute("ref")).map(|r| r.trim().to_string()).filter(|r| !r.is_empty()),
         data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
         scripts,
+        has_click_listener: false,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
         validate_message,
@@ -939,7 +940,12 @@ fn must_be_filled(validate: Option<XmlNode>) -> bool {
 
 fn parse_script(s: XmlNode, activity: &str) -> Script {
     let ct = s.attribute("contentType").unwrap_or("");
-    Script { activity: activity.to_string(), text: text_of(s).trim().to_string(), formcalc: !ct.to_ascii_lowercase().contains("javascript") }
+    Script {
+        click_source: None,
+        activity: activity.to_string(),
+        text: text_of(s).trim().to_string(),
+        formcalc: !ct.to_ascii_lowercase().contains("javascript"),
+    }
 }
 
 /// `<event activity="…"><script>…</script></event>` children.
@@ -951,7 +957,25 @@ fn parse_events(n: XmlNode) -> Vec<Script> {
             // `ready` is two events, told apart by `ref`: layout:ready (`$layout`, once the form
             // is laid out) and form:ready (`$form`).
             let activity = if activity == "ready" && ev.attribute("ref").is_some_and(|r| r.trim() == "$layout") { "layoutReady" } else { activity };
-            scripts.push(parse_script(s, activity));
+            let mut script = parse_script(s, activity);
+            if activity == "click"
+                && n.tag_name().name() == "field"
+                && let Some(reference) = ev.attribute("ref").map(str::trim).filter(|r| !matches!(*r, "" | "$" | "this"))
+            {
+                // A reference we cannot resolve must not fire as a local click.
+                let (name, index) = match reference.split_once('[') {
+                    Some((name, suffix)) => {
+                        let Some(i) = suffix.strip_suffix(']').and_then(|i| i.parse().ok()) else { continue };
+                        (name, i)
+                    }
+                    None => (reference, 0),
+                };
+                if name.is_empty() || name.contains(['.', '$', '#', '[', ']']) {
+                    continue;
+                }
+                script.click_source = Some((name.to_owned(), index));
+            }
+            scripts.push(script);
         }
     }
     scripts
@@ -1006,7 +1030,9 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
         if content.is_empty() {
             content.push(Rect::new(0.0, 0.0, width, height));
         }
-        let items = pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned)).collect();
+        let mut items: Vec<Node> =
+            pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned)).collect();
+        clear_self_clicks(&mut items);
         // A page area with no `<occur>` has no limit and no minimum (a subform's default of one
         // would exhaust it, and demand a page for every master).
         let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
@@ -1069,6 +1095,26 @@ fn break_applies(b: XmlNode, warnings: &mut Vec<String>) -> bool {
     true
 }
 
+/// A click script that names its own field and index is a local click, not a sibling's
+/// listener: it keeps the native action (print, reset, ...) of a local script. Returns the
+/// siblings' SOM indices.
+fn clear_self_clicks(nodes: &mut [Node]) -> crate::model::SomIndices {
+    let indices = crate::model::SomIndices::of(nodes);
+    for (i, node) in nodes.iter_mut().enumerate() {
+        if let Node::Field(f) = node
+            && let Some(name) = &f.common.name
+        {
+            let own = indices.at(i);
+            for s in &mut f.scripts {
+                if s.click_source.as_ref().is_some_and(|(n, idx)| n == name && *idx == own) {
+                    s.click_source = None;
+                }
+            }
+        }
+    }
+    indices
+}
+
 /// A `subform` element: its own attributes, its page set if it has one, and the nodes it holds,
 /// `depth` levels down (for the nesting limit). `set_layout` is the layout a `subformSet` takes
 /// on from its container, in place of its own.
@@ -1084,6 +1130,29 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
                 if let Some(node) = parse_node(c, warnings, depth + 1, layout) {
                     children_out.push(node);
                 }
+            }
+        }
+    }
+    let indices = clear_self_clicks(&mut children_out);
+    // A button with no local script still needs a click action for its listeners
+    // (XFA 3.3, example 11.5). Match siblings with the same indices as the live form.
+    let sources: std::collections::HashSet<_> = children_out
+        .iter()
+        .filter_map(|node| match node {
+            Node::Field(f) => Some(&f.scripts),
+            _ => None,
+        })
+        .flatten()
+        .filter(|s| !s.text.is_empty())
+        .filter_map(|s| s.click_source.clone())
+        .collect();
+    if !sources.is_empty() {
+        for (i, node) in children_out.iter_mut().enumerate() {
+            if let Node::Field(f) = node
+                && f.ui == Ui::Button
+                && let Some(name) = &f.common.name
+            {
+                f.has_click_listener = sources.contains(&(name.clone(), indices.at(i)));
             }
         }
     }
@@ -1169,10 +1238,13 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
             set.set = true;
             Node::Subform(Box::new(set))
         }
-        "area" => Node::Area(Box::new(Area {
-            common: parse_common(c, warnings),
-            children: c.children().filter(|k| k.is_element()).filter_map(|k| parse_node(k, warnings, depth + 1, Layout::Positioned)).collect(),
-        })),
+        "area" => {
+            let common = parse_common(c, warnings);
+            let mut children: Vec<Node> =
+                c.children().filter(|k| k.is_element()).filter_map(|k| parse_node(k, warnings, depth + 1, Layout::Positioned)).collect();
+            clear_self_clicks(&mut children);
+            Node::Area(Box::new(Area { common, children }))
+        }
         "field" => Node::Field(Box::new(parse_field(c, warnings))),
         "draw" => Node::Draw(Box::new(Draw { common: parse_common(c, warnings), value: parse_value(child(c, "value"), warnings) })),
         "exclGroup" => Node::ExclGroup(Box::new(ExclGroup {

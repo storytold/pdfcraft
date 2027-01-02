@@ -140,8 +140,7 @@ pub(crate) fn run_formcalc_at(
         Ok(b) => b,
         Err(e) => return XfaOutcome { error: Some(e), ..Default::default() },
     };
-    let mut host = XHost::new(root, reuse, &event.target, doc);
-    host.answers = event.answers.clone();
+    let mut host = XHost::for_event(root, reuse, event, doc);
     #[cfg(target_arch = "wasm32")]
     let _ = deadline;
     let mut interp = Interp {

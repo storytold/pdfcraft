@@ -297,7 +297,11 @@ impl Layouter<'_> {
         if rect.w < 1.0 || rect.h < 1.0 {
             return Ok(());
         }
-        let action = if f.ui == Ui::Button { button_action(&f.scripts) } else { None };
+        let action = if f.ui == Ui::Button {
+            button_action(&f.scripts).or_else(|| f.has_click_listener.then(|| super::items::Action::Script(String::new())))
+        } else {
+            None
+        };
         // A date field's default, like its value, in the field's own pattern.
         let default = match &kind {
             WidgetKind::Date(pattern) => template_default.map(|v| canonical_date_in(&v, pattern)),

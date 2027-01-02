@@ -487,7 +487,7 @@ pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
 /// The native PDF action a button's click script amounts to (a reset, print, save or link),
 /// else the script itself to run; `None` without a click script.
 pub(super) fn button_action(scripts: &[Script]) -> Option<Action> {
-    let s = scripts.iter().find(|s| s.activity == "click")?;
+    let s = scripts.iter().find(|s| s.activity == "click" && s.click_source.is_none())?;
     let t = &s.text;
     // Only a single-statement idiom becomes a native PDF action; anything else is run by the
     // XFA scripting engine.

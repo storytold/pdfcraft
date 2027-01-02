@@ -604,6 +604,9 @@ struct Runner<'a, 'b> {
     ov_dirty: bool,
     pending: Vec<pdfcraft_xfa::DataOp>,
     pending_removals: Vec<(pdfcraft_xfa::DataPath, String)>,
+    /// The SOM path of every instance a script removed, in order: queued events collected before
+    /// a removal follow their instance through it ([`Runner::run_queued`]).
+    removed_soms: Vec<String>,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
     by_som: Option<HashMap<String, String>>,
@@ -657,6 +660,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             ov_dirty: false,
             pending: Vec::new(),
             pending_removals: Vec::new(),
+            removed_soms: Vec::new(),
             field_changes: Default::default(),
             by_som: None,
             objects_by_som: HashMap::new(),
@@ -1095,6 +1099,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                         let mut path = parent;
                         path.push((name, index));
                         self.pending_removals.push((path.clone(), som.clone()));
+                        self.removed_soms.push(som.clone());
                         self.data_op(pdfcraft_xfa::DataOp::Remove(path));
                     }
                     self.changes.rows += 1;
@@ -1148,6 +1153,31 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(relayout)
     }
 
+    /// Run an event collected before the instances in `self.removed_soms[since..]` were removed.
+    /// It follows its owner and its source through the removals (the instances after a removed
+    /// one move down an index); when either was itself removed, it is skipped, so a path
+    /// another instance now holds is never run for it.
+    fn run_queued(&mut self, ev: &ScriptEvent, since: usize, new_text: &str) -> Result<Option<pdfcraft_js::xfa::XfaOutcome>, String> {
+        let removed = self.removed_soms.get(since..).unwrap_or_default();
+        let follow = |som: &str| {
+            let mut target = Some(som.to_owned());
+            for gone in removed {
+                if let Some((prefix, index)) = indexed_som_tail(gone) {
+                    shift_som_after_removal(&mut target, prefix, index);
+                }
+            }
+            target
+        };
+        let Some(som) = follow(&ev.som) else { return Ok(None) };
+        let source = match ev.source.as_deref().map(follow) {
+            Some(None) => return Ok(None),
+            Some(some) => some,
+            None => None,
+        };
+        let moved = ScriptEvent { som, source, ..ev.clone() };
+        self.run(&moved, new_text)
+    }
+
     /// Run one event script against the form as it is now. `None`: it was skipped because
     /// the event's budget is spent, or its target is absent or inactive.
     fn run(&mut self, ev: &ScriptEvent, new_text: &str) -> Result<Option<pdfcraft_js::xfa::XfaOutcome>, String> {
@@ -1157,7 +1187,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
         // A preceding script can remove the object or make it or an ancestor inactive.
         // Check the current tree when firing each event, including queued calculations.
-        if !has_active_node(&self.live().root, &ev.som, 0) {
+        if !has_active_node(&self.live().root, &ev.som, 0) || ev.source.as_deref().is_some_and(|som| !has_active_node(&self.live().root, som, 0)) {
             return Ok(None);
         }
         self.runs += 1;
@@ -1167,6 +1197,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         let event = XfaEvent {
             activity: ev.activity.clone(),
             target: ev.som.clone(),
+            source: ev.source.clone(),
             new_text: new_text.to_string(),
             prev_text: String::new(),
             answers: self.run.answers.given.get(used..).unwrap_or_default().to_vec(),
@@ -1255,7 +1286,7 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The `activity` scripts of the object at `som` in the live form.
     fn events_of(&mut self, som: &str, activity: &str) -> Vec<ScriptEvent> {
-        self.live().events.iter().filter(|e| e.som == som && e.activity == activity).cloned().collect()
+        self.live().events.iter().filter(|e| e.source_som() == som && e.activity == activity).cloned().collect()
     }
 
     /// Every script of `activity`, in document order (parents before their children).
@@ -1603,15 +1634,17 @@ pub(crate) fn on_changes(
         let button = clicked.as_deref().filter(|b| *b != som);
         for activity in steps.iter().copied() {
             for at in [Some(som.as_str()), button].into_iter().flatten() {
+                let since = r.removed_soms.len();
                 for ev in r.events_of(at, activity) {
-                    r.run(&ev, &value)?;
+                    r.run_queued(&ev, since, &value)?;
                 }
             }
         }
         if let Some(b) = button {
             let mut ran_exit = false;
+            let since = r.removed_soms.len();
             for ev in r.events_of(b, "exit") {
-                ran_exit |= r.run(&ev, &value)?.is_some();
+                ran_exit |= r.run_queued(&ev, since, &value)?.is_some();
             }
             if ran_exit {
                 exited.push(b.to_string());
@@ -1623,14 +1656,16 @@ pub(crate) fn on_changes(
         // reached because an earlier script stopped the run, is still to run when the field
         // loses focus.
         let mut ran_exit = false;
+        let since = r.removed_soms.len();
         for ev in r.events_of(&som, "exit") {
-            ran_exit |= r.run(&ev, &value)?.is_some();
+            ran_exit |= r.run_queued(&ev, since, &value)?.is_some();
         }
         if ran_exit {
             exited.push(som.clone());
         }
+        let since = r.removed_soms.len();
         for ev in r.events_of(&som, "validate") {
-            let Some(o) = r.run(&ev, &value)? else { continue };
+            let Some(o) = r.run_queued(&ev, since, &value)? else { continue };
             if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
                 r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
             }
@@ -1691,8 +1726,9 @@ pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     if events.is_empty() {
         return Err(format!("{som} has no {activity} script"));
     }
+    let since = r.removed_soms.len();
     for ev in events {
-        r.run(&ev, "")?;
+        r.run_queued(&ev, since, "")?;
     }
     // The calculations that follow get a budget of their own.
     r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
@@ -1711,8 +1747,9 @@ pub(crate) fn on_focus(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     }
     // The field's value, as the script's event sees it (`xfa.event.prevText`, `newText`).
     let value = r.by_som().get(som).cloned().and_then(|name| r.fields().get(&name).map(|f| f.value.join("\n"))).unwrap_or_default();
+    let since = r.removed_soms.len();
     for ev in events {
-        r.run(&ev, &value)?;
+        r.run_queued(&ev, since, &value)?;
     }
     if !r.changes.is_empty() {
         // The calculations that follow get a budget of their own.
@@ -1740,7 +1777,7 @@ pub(crate) fn has_event(doc: &pdfcraft_cos::Document, tpl: &Template, som: &str,
     // Page-master copies have a SOM path of their own on each page (`master[1]…`).
     let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
     let live = pdfcraft_xfa::form_events_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    has_active_node(&live.root, som, 0) && live.events.iter().any(|e| e.som == som && e.activity == activity)
+    has_active_node(&live.root, som, 0) && live.events.iter().any(|e| e.source_som() == som && e.activity == activity)
 }
 
 /// The SOM path of a generated field whose template has a click script.
@@ -1755,7 +1792,7 @@ pub(crate) fn scripted_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: 
     let som = object.as_dict()?.get(pdfcraft_xfa::SOM_KEY).map(|s| doc.resolve(s))?.as_string()?.to_text();
     let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
     let live = pdfcraft_xfa::form_events_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    live.events.iter().any(|e| e.som == som && e.activity == activity).then_some(som)
+    live.events.iter().any(|e| e.source_som() == som && e.activity == activity).then_some(som)
 }
 
 /// The parsed template of a laid-out XFA form, kept for the document's life, when it has

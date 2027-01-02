@@ -64,6 +64,8 @@ pub struct FormNode {
 /// A script the template runs for an event of one node instance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptEvent {
+    /// The source of a referenced click. The script still runs on `som`.
+    pub source: Option<String>,
     pub som: String,
     /// `initialize`, `calculate`, `validate`, `click`, `change`, `exit`, …
     pub activity: String,
@@ -71,6 +73,13 @@ pub struct ScriptEvent {
     pub formcalc: bool,
     /// Validate scripts: the message shown when they fail.
     pub message: Option<String>,
+}
+
+impl ScriptEvent {
+    /// The object whose activity triggers this script.
+    pub fn source_som(&self) -> &str {
+        self.source.as_deref().unwrap_or(&self.som)
+    }
 }
 
 /// The live form as [`form_tree`] builds it.
@@ -228,7 +237,15 @@ impl<'a> Walker<'a> {
     }
 
     /// Record the scripts of the object at `som` as events, within the event count and shared byte allowance.
-    fn push_events(&mut self, som: &str, scripts: &[Script], calculate: Option<&Script>, validate: Option<&Script>, message: Option<&str>) {
+    fn push_events(
+        &mut self,
+        som: &str,
+        parent_som: &str,
+        scripts: &[Script],
+        calculate: Option<&Script>,
+        validate: Option<&Script>,
+        message: Option<&str>,
+    ) {
         if self.suppress_events {
             return;
         }
@@ -245,7 +262,14 @@ impl<'a> Walker<'a> {
             if s.text.trim().is_empty() {
                 continue;
             }
-            let owned = s.text.len().saturating_add(som.len()).saturating_add(activity.len()).saturating_add(message.map_or(0, str::len));
+            let source = s.click_source.as_ref().map(|(name, index)| child_som(parent_som, Some(name), *index));
+            let owned = s
+                .text
+                .len()
+                .saturating_add(source.as_ref().map_or(0, String::len))
+                .saturating_add(som.len())
+                .saturating_add(activity.len())
+                .saturating_add(message.map_or(0, str::len));
             if self.events.len() >= MAX_EVENTS {
                 self.truncated = true;
                 return;
@@ -254,6 +278,7 @@ impl<'a> Walker<'a> {
                 return;
             }
             self.events.push(ScriptEvent {
+                source,
                 som: som.to_string(),
                 activity: activity.to_string(),
                 script: s.text.clone(),
@@ -291,7 +316,7 @@ impl<'a> Walker<'a> {
             (None, None) => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         };
         let value = self.keep_value(value);
-        self.push_events(&som, &f.scripts, f.calculate.as_ref(), f.validate.as_ref(), f.validate_message.as_deref());
+        self.push_events(&som, parent_som, &f.scripts, f.calculate.as_ref(), f.validate.as_ref(), f.validate_message.as_deref());
         FormNode {
             name: f.common.name.clone().unwrap_or_else(|| "field".into()),
             som: som.clone(),
@@ -391,7 +416,7 @@ impl<'a> Walker<'a> {
                         let som = child_som(parent_som, sf.common.name.as_deref(), index);
                         let suppress = self.suppress_events;
                         self.suppress_events |= sf.common.name.is_none() && sf.common.presence == Presence::Inactive;
-                        self.push_events(&som, &sf.scripts, None, None, None);
+                        self.push_events(&som, parent_som, &sf.scripts, None, None, None);
                         let children = self.children(&sf.children, &som, depth + 1);
                         self.suppress_events = suppress;
                         out.push(FormNode {
@@ -453,7 +478,7 @@ impl<'a> Walker<'a> {
                     let som = child_som(parent_som, g.common.name.as_deref().or(Some("group")), sib);
                     let selected =
                         self.data.and_then(|d| d.text_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-                    self.push_events(&som, &g.scripts, None, None, None);
+                    self.push_events(&som, parent_som, &g.scripts, None, None, None);
                     let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
                     let fsibs = SomIndices::of(&fields);
                     let mut children = Vec::new();
