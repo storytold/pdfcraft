@@ -590,6 +590,145 @@ fn a_custom_calculation_script_is_kept_as_written() {
     assert_eq!(calculate(&c, &|_| vec!["2".into()]), None);
 }
 
+/// `AFSimple_Calculate` reads its first two arguments and takes each item of its field list as a
+/// name, as the JavaScript engine's helper does. An extra argument or an item that is not a
+/// string still leaves a calculation the form works out (#9885), not one left unread.
+#[test]
+fn a_simple_calculation_with_an_extra_argument_or_a_non_string_name_is_calculated() {
+    let vals = |name: &str| -> Vec<String> {
+        match name {
+            "a" => vec!["2".into()],
+            "b" => vec!["3.5".into()],
+            "7" | "true" | "0" | "0.1" | "b,c" | "1e+22" | "1e+21" | "1e-7" | "100000000000000000000" | "0.000001" => vec!["10".into()],
+            _ => vec![],
+        }
+    };
+    let total = |js: &str| parse_calculate(js).and_then(|c| calculate(&c, &vals));
+    let plain = total("AFSimple_Calculate(\"SUM\", \"a, b\");");
+    assert!(plain.is_some());
+    for js in [
+        "AFSimple_Calculate(\"SUM\", \"a, b\", 0);",
+        "AFSimple_Calculate(\"SUM\", new Array(\"a\", \"b\"), true);",
+        "AFSimple_Calculate(\"SUM\", [\"a\", \"b\"], [\"c\"], \"d\");",
+    ] {
+        assert_eq!(total(js), plain, "{js}");
+    }
+    // An item that isn't a string names the field its JavaScript text names.
+    for (js, as_text) in [
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 7]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"7\"]);"),
+        ("AFSimple_Calculate(\"SUM\", new Array(\"a\", 7.0));", "AFSimple_Calculate(\"SUM\", [\"a\", \"7\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", true]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"true\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", [\"b\"]]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"b\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", [\"b\", \"c\"]]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"b,c\"]);"),
+        // A list literal of one number holds that number; only `new Array(7)` doesn't.
+        ("AFSimple_Calculate(\"SUM\", [\"a\", [7]]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"7\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", new Array(\"b\")]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"b\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", -0]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"0\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 0.1]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"0.1\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e22]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"1e+22\"]);"),
+        // JavaScript writes a number in exponent form from 1e21 up and below 1e-6.
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e21]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"1e+21\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e20]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"100000000000000000000\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e-7]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"1e-7\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e-6]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"0.000001\"]);"),
+    ] {
+        assert!(total(js).is_some(), "{js}");
+        assert_eq!(total(js), total(as_text), "{js}");
+        assert_ne!(total(js), total("AFSimple_Calculate(\"SUM\", [\"a\"]);"), "{js} reads its second field");
+    }
+    assert!(total("AFSimple_Calculate(\"SUM\", new Array(\"b\"));").is_some());
+    assert_eq!(total("AFSimple_Calculate(\"SUM\", new Array(\"b\"));"), total("AFSimple_Calculate(\"SUM\", [\"b\"]);"));
+    // What can't be read here still isn't: a missing field list, an unknown operation, an
+    // argument that is not a literal (its value is known only when the script runs), and
+    // `new Array` of one number (an empty list that long, or a RangeError, not a list holding
+    // the number), and a number whose shortest digits JavaScript may round otherwise: halfway
+    // between two (JavaScript takes the even one), or too large or small to check here.
+    for js in [
+        "AFSimple_Calculate(\"SUM\");",
+        "AFSimple_Calculate(\"TOTAL\", \"a, b\");",
+        "AFSimple_Calculate(\"SUM\", \"a, b\", extra);",
+        "AFSimple_Calculate(\"SUM\", [\"a\", b]);",
+        "AFSimple_Calculate(\"SUM\", new Array(7));",
+        "AFSimple_Calculate(\"SUM\", [\"a\", new Array(3)]);",
+        "AFSimple_Calculate(\"SUM\", \"a, b\", new Array(1.5));",
+        "AFSimple_Calculate(\"SUM\", [\"a\", 1000000000000000.25]);",
+        "AFSimple_Calculate(\"SUM\", [\"a\", 1e300]);",
+    ] {
+        assert_eq!(parse_calculate(js), None, "{js}");
+    }
+}
+
+/// A number written with a leading zero means what it means in JavaScript: `010` is the legacy
+/// octal 8, `08` and `019` are decimal, and octal digits followed by a fraction or an exponent
+/// are a syntax error, left unread.
+#[test]
+fn a_number_with_a_leading_zero_reads_as_javascript_reads_it() {
+    for (js, same) in [
+        ("AFRange_Validate(true, 01, true, 12);", "AFRange_Validate(true, 1, true, 12);"),
+        ("AFRange_Validate(true, 010, true, 012);", "AFRange_Validate(true, 8, true, 10);"),
+        ("AFRange_Validate(true, -010, true, 08);", "AFRange_Validate(true, -8, true, 8);"),
+        ("AFRange_Validate(true, 0, true, 019.5);", "AFRange_Validate(true, 0, true, 19.5);"),
+    ] {
+        assert!(parse_validate(js).is_some(), "{js}");
+        assert_eq!(parse_validate(js), parse_validate(same), "{js}");
+    }
+    for (js, same) in [
+        ("AFNumber_Format(02, 0, 0, 0, \"\", true);", "AFNumber_Format(2, 0, 0, 0, \"\", true);"),
+        ("AFNumber_Format(00, 0, 0, 0, \"\", true);", "AFNumber_Format(0, 0, 0, 0, \"\", true);"),
+        ("AFPercent_Format(010, 0);", "AFPercent_Format(8, 0);"),
+    ] {
+        assert!(parse_format(js).is_some(), "{js}");
+        assert_eq!(parse_format(js), parse_format(same), "{js}");
+    }
+    for (js, same) in [
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 010]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"8\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", -010]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"-8\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 08]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"8\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 017]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"15\"]);"),
+        // A long octal rounds once, from its whole value, as the decimal of that value does.
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 010000000000000000021]);", "AFSimple_Calculate(\"SUM\", [\"a\", 144115188075855889]);"),
+    ] {
+        assert!(parse_calculate(js).is_some(), "{js}");
+        assert_eq!(parse_calculate(js), parse_calculate(same), "{js}");
+    }
+    for js in ["AFSimple_Calculate(\"SUM\", [\"a\", 010.5]);", "AFSimple_Calculate(\"SUM\", [\"a\", 010e1]);", "AFPercent_Format(07.5, 0);"] {
+        assert_eq!(parse_calculate(js), None, "{js}");
+        assert_eq!(parse_format(js), None, "{js}");
+    }
+}
+
+/// An octal literal longer than 128 bits still has its value, rounded once as JavaScript rounds
+/// it, and an argument the helper ignores doesn't need a value at all: an unused long octal or
+/// `new Array(1)` leaves the range checked, while `new Array` of a length JavaScript rejects
+/// with a RangeError still leaves the script unread.
+#[test]
+fn an_unused_or_long_literal_leaves_a_range_checked() {
+    let range = parse_validate("AFRange_Validate(true, 0, true, 10);");
+    assert!(range.is_some());
+    let long_octal = format!("01{}", "0".repeat(45));
+    for extra in [long_octal.as_str(), "new Array(1)", "new Array(0)"] {
+        let js = format!("AFRange_Validate(true, 0, true, 10, {extra});");
+        assert_eq!(parse_validate(&js), range, "{js}");
+    }
+    for extra in ["new Array(-1)", "new Array(1.5)", "new Array(4294967296)"] {
+        let js = format!("AFRange_Validate(true, 0, true, 10, {extra});");
+        assert_eq!(parse_validate(&js), None, "{js}");
+    }
+    // 2^135 + 2^82 (+ 1): 46 octal digits. Exactly halfway between two doubles rounds to the even
+    // one, 2^135; any bit further below tips it up to 2^135 + 2^83.
+    let octal = |last: char| {
+        let mut digits = vec!['0'; 46];
+        digits[0] = '1';
+        digits[45 - 27] = '2';
+        digits[45] = last;
+        format!("0{}", digits.into_iter().collect::<String>())
+    };
+    for (last, max) in [('0', 2f64.powi(135)), ('1', 2f64.powi(135) + 2f64.powi(83))] {
+        let js = format!("AFRange_Validate(true, 0, true, {});", octal(last));
+        assert_eq!(parse_validate(&js), Some(Validate::Range { min: Some(0.0), max: Some(max) }), "{js}");
+    }
+}
+
 #[test]
 fn simple_calculations_fold_a_repeated_group_without_collecting_it() {
     let group = |_: &str| vec!["2".to_string(); 3];
