@@ -829,7 +829,11 @@ pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict)
         // nothing either (its detail is already recorded above): never upgrade that to Valid.
         // Nor does one whose certificate is not issued for time stamping.
         let may_stamp = token.signer_certificate().is_some_and(|c| c.valid_at(token.gen_time) && c.may_timestamp());
-        let trusted_tsa = token.signer_certificate().is_some_and(|c| build_chain(&c, &pool, Some(token.gen_time)).iter().any(|x| trust.trusts(x)));
+        // The authority's chain, kept so the Certificate Viewer shows the issuers that trust rests on.
+        let chain: Vec<Certificate> =
+            token.signer_certificate().map(|c| build_chain(&c, &pool, Some(token.gen_time)).into_iter().cloned().collect()).unwrap_or_default();
+        let trusted_tsa = chain.iter().any(|x| trust.trusts(x));
+        info.chain = chain;
         if trusted_tsa && may_stamp {
             info.status = Status::Valid;
             info.details.push(Detail::plain("The timestamp token is valid and its authority is trusted."));
