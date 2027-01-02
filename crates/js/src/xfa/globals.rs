@@ -336,6 +336,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .property(js_string!("language"), s("ENU"), Attribute::READONLY)
         .build();
     ctx.register_global_property(js_string!("app"), app, rw)?;
+    crate::globals::install_adbc(ctx)?;
     let console = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(console_println), js_string!("println"), 1)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("show"), 0)
