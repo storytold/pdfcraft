@@ -254,7 +254,7 @@ pub(crate) fn picture_controls(
             .map(|(_, image)| path_of(&picture_quad(&xf, info, placed.page, image).map(|p| body.view.to_doc(p))))
             .collect();
         if !paths.is_empty() {
-            let _ = SelectionOutline::faint(tl!("Pictures"), &paths).show(ui);
+            let _ = SelectionOutline::faint(tl!("Pictures"), &paths).show_at(ui, body.rect);
         }
         let Some(index) = selected else { continue };
         let Some(image) = images.get(index) else { continue };

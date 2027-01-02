@@ -82,6 +82,7 @@ mod paragraph_spacing;
 mod paste_ownership;
 mod pdf_links;
 mod pickers;
+mod picture_outlines;
 mod pinned_tools;
 mod pointer;
 mod portfolio;
