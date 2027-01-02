@@ -107,6 +107,8 @@ pub struct FieldDraft {
     /// Actions tab: each trigger's action, and the one being added.
     pub actions: Vec<(pdfcraft_engine::FieldTrigger, pdfcraft_engine::FieldAction)>,
     pub new_action: ActionDraft,
+    /// Actions tab: `new_action` as Add refused it. What it lacks is said until it is changed.
+    pub refused_action: Option<ActionDraft>,
     /// Actions tab: the trigger whose script `new_action` is editing (Edit), if any.
     pub editing: Option<pdfcraft_engine::FieldTrigger>,
     /// Actions tab: how many actions the document chains after each trigger's first one. They are
@@ -176,6 +178,7 @@ impl Default for FieldDraft {
             others: Vec::new(),
             actions: Vec::new(),
             new_action: ActionDraft::default(),
+            refused_action: None,
             editing: None,
             chained: Vec::new(),
             original: Box::new(None),
@@ -245,6 +248,7 @@ impl FieldDraft {
             others: Vec::new(),
             actions: Vec::new(),
             new_action: ActionDraft::default(),
+            refused_action: None,
             editing: None,
             chained: Vec::new(),
             original: Box::new(None),
