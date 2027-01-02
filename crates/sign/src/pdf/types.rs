@@ -199,6 +199,7 @@ pub const WORDINGS: &[&str] = &[
     "The signature's byte range does not exclude exactly its contents.",
     "The signature contents are not hexadecimal.",
     "The signature could not be read ({}).",
+    "The signature dictionary could not be read ({}), so the signature cannot be checked.",
     "PdfCraft can't check this signature yet: {}.",
     "The signature uses the legacy adbe.x509.rsa_sha1 format.",
     "The signature's /SubFilter says it is detached, but it carries signed content of its own, which a detached signature must not.",
@@ -229,6 +230,7 @@ pub const WORDINGS: &[&str] = &[
     // What came after the signature.
     "This document has not been modified since this signature was applied.",
     "The document has been modified since this signature was applied, but the changes are permitted ({}).",
+    "Data was added to the file since this signature was applied, but no change to the document was found.",
     "The document has been altered since this signature was applied in ways it does not permit ({}).",
     // Who signed, and when.
     "The signer's certificate was not valid at the time of signing.",
@@ -265,6 +267,7 @@ pub const WORDINGS: &[&str] = &[
     "The timestamp authority's certificate is not issued for time stamping.",
     "This document has not been modified since this timestamp was applied.",
     "The document has been modified since this timestamp was applied, but the changes are permitted ({}).",
+    "Data was added to the file since this timestamp was applied, but no change to the document was found.",
     "The document has been altered since this timestamp was applied in ways it does not permit ({}).",
     "The timestamp token is valid and its authority is trusted.",
     "The timestamp token is valid, but the timestamp authority is not in your list of trusted certificates.",
