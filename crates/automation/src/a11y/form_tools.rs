@@ -61,12 +61,21 @@ pub(crate) fn alert_json(m: &pdfcraft_engine::js::Message) -> Value {
     json!({ "message": m.text, "title": m.title, "icon": m.icon.name(), "buttons": m.buttons.name() })
 }
 
+/// Calculations triggered by a script may clear that script's output before writing their own.
+fn append_console(o: &mut pdfcraft_engine::js::Outcome, edit: &mut pdfcraft_engine::js::JsOutput) {
+    if edit.console_cleared {
+        o.console.clear();
+        o.console_cleared = true;
+    }
+    o.console.append(&mut edit.console);
+}
+
 /// What scripts that ran unasked (a document's Will Save or Will Print actions) showed, said
 /// or asked for, as tools report it.
 pub(crate) fn js_output_json(out: &pdfcraft_engine::js::JsOutput) -> Value {
     json!({
         "alerts": out.alerts.iter().map(alert_json).collect::<Vec<_>>(),
-        "console": out.console,
+        "console": out.console, "console_cleared": out.console_cleared,
         "requests": out.requests.iter().map(request_json).collect::<Vec<_>>(),
         "errors": out.errors,
     })
@@ -80,15 +89,15 @@ impl Automation {
         let answers = answers(a)?;
         let identity = field_id(a)?;
         let (script, field) = (a.str("script")?, a.opt_str("field")?);
-        let (mut o, edit) =
+        let (mut o, mut edit) =
             self.session.with_own_js_output(id, |s| s.run_javascript_answers_target(id, script, field, identity, &answers)).map_err(failed)?;
+        append_console(&mut o, &mut edit);
         o.alerts.extend(edit.alerts);
-        o.console.extend(edit.console);
         o.requests.extend(edit.requests);
         let reqs: Vec<Value> = o.requests.iter().map(request_json).collect();
         let alerts: Vec<Value> = o.alerts.iter().map(alert_json).collect();
         Ok(with_warnings(
-            json!({ "alerts": alerts, "console": o.console, "requests": reqs, "error": o.error, "document_errors": o.doc_errors, "result": o.result }),
+            json!({ "alerts": alerts, "console": o.console, "console_cleared": o.console_cleared, "requests": reqs, "error": o.error, "document_errors": o.doc_errors, "result": o.result }),
             edit.errors,
         ))
     }
@@ -108,11 +117,14 @@ impl Automation {
         if !doc.info.links.iter().any(|l| l.page == page && l.index == index && matches!(l.target, pdfcraft_render::LinkTarget::JavaScript(_))) {
             return Err(failed(format!("page {} has no JavaScript link {} (see link_list)", page + 1, index + 1)));
         }
-        let (o, edit) = self.session.with_own_js_output(id, |s| s.run_link_javascript(id, page, index, &answers)).map_err(failed)?;
+        let (mut o, mut edit) = self.session.with_own_js_output(id, |s| s.run_link_javascript(id, page, index, &answers)).map_err(failed)?;
         let reqs: Vec<Value> = o.requests.iter().chain(&edit.requests).map(request_json).collect();
         let alerts: Vec<Value> = o.alerts.iter().chain(&edit.alerts).map(alert_json).collect();
-        let console: Vec<&String> = o.console.iter().chain(&edit.console).collect();
-        Ok(with_warnings(json!({ "alerts": alerts, "console": console, "requests": reqs, "error": o.error, "result": o.result }), edit.errors))
+        append_console(&mut o, &mut edit);
+        Ok(with_warnings(
+            json!({ "alerts": alerts, "console": o.console, "console_cleared": o.console_cleared, "requests": reqs, "error": o.error, "result": o.result }),
+            edit.errors,
+        ))
     }
 
     /// `js_page`: read the document at a page, running page actions as the viewer does (#169).
@@ -165,7 +177,7 @@ impl Automation {
         let pages: Vec<usize> = run.pages.iter().map(|p| p + 1).collect();
         let clock = self.session.script_clock(id).unwrap_or(0.0);
         let next = self.session.next_timer(id).map(|at| (at - clock).max(0.0));
-        json!({ "alerts": alerts, "console": run.output.console, "requests": reqs, "errors": run.output.errors,
+        json!({ "alerts": alerts, "console": run.output.console, "console_cleared": run.output.console_cleared, "requests": reqs, "errors": run.output.errors,
             "pages": pages, "edited": run.edited, "layers": run.layers, "clock_ms": clock, "next_timer_in_ms": next })
     }
 
@@ -193,7 +205,9 @@ impl Automation {
         };
         let id = self.doc(a)?.id;
         let ((), out) = self.session.with_own_js_output(id, |s| s.apply(id, edit)).map_err(failed)?;
-        Ok(json!({ "field": a.str("field")?, "event": a.str("event")?, "console": out.console, "errors": out.errors }))
+        Ok(
+            json!({ "field": a.str("field")?, "event": a.str("event")?, "console": out.console, "console_cleared": out.console_cleared, "errors": out.errors }),
+        )
     }
 
     /// `form_focus`: field `field` (its 1-based `widget`) gains (`enter`) or loses (`exit`)
@@ -221,7 +235,7 @@ impl Automation {
         let out = self.session.take_js_output(id);
         let reqs: Vec<Value> = out.requests.iter().map(request_json).collect();
         Ok(
-            json!({ "changed": changed, "alerts": out.alerts.iter().map(alert_json).collect::<Vec<_>>(), "console": out.console, "requests": reqs, "errors": out.errors }),
+            json!({ "changed": changed, "alerts": out.alerts.iter().map(alert_json).collect::<Vec<_>>(), "console": out.console, "console_cleared": out.console_cleared, "requests": reqs, "errors": out.errors }),
         )
     }
 

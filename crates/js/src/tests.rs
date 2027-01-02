@@ -633,6 +633,7 @@ fn app_alert_titles_are_clipped_and_charged() {
         formatted: BTreeSet::new(),
         alerts: Vec::new(),
         console: Vec::new(),
+        console_cleared: false,
         requests: Vec::new(),
         doc: doc(),
         calculations: Vec::new(),

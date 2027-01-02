@@ -491,6 +491,7 @@ fn click_output(out: Outcome) -> JsOutput {
     JsOutput {
         alerts: Vec::new(),
         console: out.console,
+        console_cleared: out.console_cleared,
         requests: out.requests,
         errors: out.error.into_iter().chain(out.doc_errors.iter().cloned()).collect(),
         doc_errors: out.doc_errors,

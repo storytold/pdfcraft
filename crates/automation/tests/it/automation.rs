@@ -13689,6 +13689,15 @@ fn js_run_returns_the_output_of_the_calculations_its_changes_ran() {
     let console: Vec<&str> = r["console"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(console.first().is_some_and(|l| l.starts_with("set")), "{r}");
     assert!(console.iter().any(|l| l.starts_with("calculated 4")), "{r}");
+
+    // A calculation runs after the main script. Its clear reaches the earlier output too.
+    let clear = "console.clear(); console.println('only calculation'); event.value = getField('a').value;";
+    ok(&mut a, "form_set_script", json!({ "doc": doc, "field": "b", "event": "calculate", "script": clear }));
+    let r = ok(&mut a, "js_run", json!({ "doc": doc, "script": "getField('a').value = '5'; console.println('set');" }));
+    assert_eq!(r["console"], json!(["only calculation"]), "{r}");
+    assert_eq!(r["console_cleared"], true);
+    let next = ok(&mut a, "js_run", json!({ "doc": doc, "script": "console.println('next')" }));
+    assert_eq!(next["console_cleared"], false, "{next}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -18933,4 +18942,17 @@ fn extract_delete_requires_a_destination_and_preserves_its_output() {
         };
         assert_eq!(page_text(&mut a, extracted), ["Page 2"]);
     }
+}
+
+#[test]
+fn js_run_reports_a_console_clear_in_an_xfa_click() {
+    let dir = workdir("xfa-console-clear");
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, "console.println('first'); console.clear(); console.println('second');");
+    std::fs::write(dir.join("console.pdf"), pdfcraft_xfa::fixtures::shell(&tpl)).unwrap();
+    let mut a = auto(&dir).with_xfa_time_scale(100);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "console.pdf" }))["doc"].clone();
+    let r = ok(&mut a, "js_run", json!({ "doc": doc, "script": "", "field": "hello" }));
+    assert_eq!(r["console"], json!(["second"]), "{r}");
+    assert_eq!(r["console_cleared"], true);
 }

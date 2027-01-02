@@ -15,6 +15,7 @@ pub(crate) struct Host {
     pub(crate) formatted: BTreeSet<usize>,
     pub(crate) alerts: Vec<Message>,
     pub(crate) console: Vec<String>,
+    pub(crate) console_cleared: bool,
     pub(crate) requests: Vec<Request>,
     pub(crate) doc: DocInfo,
     pub(crate) calculations: Vec<(usize, String)>,

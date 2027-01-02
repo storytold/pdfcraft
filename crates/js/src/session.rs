@@ -254,8 +254,11 @@ impl Realm {
             }
             initial.alerts.append(&mut out.alerts);
             out.alerts = initial.alerts;
-            initial.console.append(&mut out.console);
-            out.console = initial.console;
+            if !out.console_cleared {
+                initial.console.append(&mut out.console);
+                out.console = initial.console;
+                out.console_cleared = initial.console_cleared;
+            }
             initial.requests.append(&mut out.requests);
             out.requests = initial.requests;
             // Layers the document scripts turned, unless the script turned them again (#8277).
@@ -685,6 +688,15 @@ mod tests {
     fn fire(id: u32) -> Job {
         Job { script: String::new(), event: Event { kind: "App".into(), ..Event::doc("Timer") }, timer: Some(id), ..job("") }
     }
+    #[test]
+    fn console_clear_reaches_lines_from_document_initialisation() {
+        let mut s = ScriptSession::default();
+        let init = vec!["console.println('opening')".into()];
+        let o = s.run(Job { doc_scripts: init, ..job("console.clear(); console.println('ready')") }, &[]);
+        assert_eq!(o.error, None);
+        assert_eq!(o.console, ["ready"]);
+    }
+
     #[test]
     /// A layer the document scripts turn as the realm starts is reported, and the job's own
     /// script sees it as they left it (#8277).

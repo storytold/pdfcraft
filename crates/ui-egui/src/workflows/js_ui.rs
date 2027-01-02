@@ -167,6 +167,9 @@ impl PdfCraftApp {
         if empty && alerts.is_empty() {
             return;
         }
+        if out.console_cleared {
+            self.js_console.log.clear();
+        }
         self.js_console.log.extend(out.console.iter().cloned());
         for e in &out.errors {
             self.js_console.log.push(format!("Error: {e}"));
@@ -491,6 +494,9 @@ impl PdfCraftApp {
     pub(crate) fn append_set_off_output(&mut self, id: DocId, out: &mut JsOutput) {
         let then = self.session.take_js_output(id);
         out.alerts.extend(then.alerts);
+        if then.console_cleared {
+            out.clear_console();
+        }
         out.console.extend(then.console);
         out.requests.extend(then.requests);
         out.errors.extend(then.errors);
@@ -522,6 +528,7 @@ impl PdfCraftApp {
                 let mut out = JsOutput {
                     alerts: o.alerts,
                     console: o.console,
+                    console_cleared: o.console_cleared,
                     requests: o.requests,
                     errors: o.error.into_iter().chain(o.doc_errors.iter().cloned()).collect(),
                     doc_errors: o.doc_errors,
@@ -584,6 +591,7 @@ impl PdfCraftApp {
                 let out = JsOutput {
                     alerts: o.alerts,
                     console: o.console,
+                    console_cleared: o.console_cleared,
                     requests: o.requests,
                     errors: o.error.into_iter().chain(o.doc_errors.iter().cloned()).collect(),
                     doc_errors: o.doc_errors,
@@ -627,7 +635,14 @@ impl PdfCraftApp {
                     self.views[i].document_changed(ctx, &info);
                 }
                 let (error, result) = (o.error.clone(), o.result.clone());
-                let out = JsOutput { alerts: o.alerts, console: o.console, requests: o.requests, errors: Vec::new(), doc_errors: Vec::new() };
+                let out = JsOutput {
+                    alerts: o.alerts,
+                    console: o.console,
+                    console_cleared: o.console_cleared,
+                    requests: o.requests,
+                    errors: Vec::new(),
+                    doc_errors: Vec::new(),
+                };
                 self.handle_js(ctx, id, out);
                 match error {
                     Some(e) => self.js_console.log.push(format!("Error: {e}")),
