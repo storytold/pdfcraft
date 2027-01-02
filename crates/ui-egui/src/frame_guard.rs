@@ -327,6 +327,10 @@ mod tests {
             (hides, canceled)
         };
 
+        // On macOS the shared close path quits through AppKit instead (`craft_quit::quit`): it
+        // cancels the window close itself, so no close reaches eframe and nothing is hidden.
+        let quits_itself = cfg!(target_os = "macos");
+
         let ctx = egui::Context::default();
         crate::PdfCraftApp::install_runtime(&ctx);
         let mut app = app(None);
@@ -335,13 +339,13 @@ mod tests {
         assert_eq!(run_close(&mut app, &ctx, egui::RawInput::default(), true, false), (false, false));
 
         // Direct uncancelled close (X button / Alt+F4 / Quit) on Windows hides the visible window before teardown.
-        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
+        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (!quits_itself, quits_itself));
 
         // A minimized window is already off-screen and does not send a redundant hide command.
-        assert_eq!(run_close(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
+        assert_eq!(run_close(&mut app, &ctx, close_input(Some(true)), true, false), (false, quits_itself));
 
         // Non-Windows platforms do not send the extra hide command.
-        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
+        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), false, false), (false, quits_itself));
 
         // A close already cancelled (e.g. by a modal or panic guard) leaves the window visible.
         assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, true), (false, true));
