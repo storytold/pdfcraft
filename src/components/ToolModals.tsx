@@ -821,6 +821,8 @@ export function FileOptionsSheet({
   onDuplicate,
   onRename,
   onExport,
+  onConvertToPdf,
+  onCompare,
   onDownload,
   onPrint,
   onDelete,
@@ -832,12 +834,38 @@ export function FileOptionsSheet({
   onDuplicate: () => void;
   onRename: (newName: string) => void;
   onExport: () => void;
+  onConvertToPdf?: () => void;
+  onCompare?: () => void;
   onDownload: () => void;
   onPrint: () => void;
   onDelete: () => void;
 }) {
+  const lower = doc.name.toLowerCase();
+  const ext =
+    doc.format === 'docx' || lower.endsWith('.docx')
+      ? 'docx'
+      : doc.format === 'xlsx' || lower.endsWith('.xlsx')
+        ? 'xlsx'
+        : doc.format === 'pptx' || lower.endsWith('.pptx')
+          ? 'pptx'
+          : 'pdf';
+  const isOffice = ext === 'docx' || ext === 'xlsx' || ext === 'pptx';
+  const unitLabel =
+    ext === 'xlsx'
+      ? doc.pageCount === 1
+        ? 'sheet'
+        : 'sheets'
+      : ext === 'pptx'
+        ? doc.pageCount === 1
+          ? 'slide'
+          : 'slides'
+        : doc.pageCount === 1
+          ? 'page'
+          : 'pages';
+
+  const extRegex = new RegExp(`\\.${ext}$`, 'i');
   const [renaming, setRenaming] = useState(false);
-  const [nameInput, setNameInput] = useState(doc.name.replace(/\.pdf$/i, ''));
+  const [nameInput, setNameInput] = useState(doc.name.replace(extRegex, ''));
 
   if (renaming) {
     return (
@@ -861,7 +889,9 @@ export function FileOptionsSheet({
             type="button"
             onClick={() => {
               const trimmed = nameInput.trim();
-              if (trimmed) onRename(trimmed.endsWith('.pdf') ? trimmed : `${trimmed}.pdf`);
+              if (trimmed) {
+                onRename(extRegex.test(trimmed) ? trimmed : `${trimmed}.${ext}`);
+              }
               onClose();
             }}
             className="rounded-full bg-[var(--pc-button)] px-5 py-2 text-[14px] font-semibold text-white"
@@ -872,6 +902,21 @@ export function FileOptionsSheet({
       </ModalShell>
     );
   }
+
+  const actions = [
+    { label: 'Open', Icon: FileText, onClick: () => { onClose(); onOpen(); } },
+    { label: doc.starred ? 'Unstar' : 'Star', Icon: Star, onClick: () => { onToggleStar(); onClose(); } },
+    ...(isOffice && onConvertToPdf
+      ? [{ label: 'Convert to PDF (background)', Icon: FileOutput, onClick: () => { onClose(); onConvertToPdf(); } }]
+      : [{ label: 'Export as...', Icon: FileOutput, onClick: () => { onClose(); onExport(); } }]),
+    ...(onCompare
+      ? [{ label: 'Compare with…', Icon: Copy, onClick: () => { onClose(); onCompare(); } }]
+      : []),
+    { label: isOffice ? `Download ${ext.toUpperCase()}` : 'Download PDF', Icon: Download, onClick: () => { onDownload(); onClose(); } },
+    { label: 'Print', Icon: Printer, onClick: () => { onClose(); onPrint(); } },
+    { label: 'Rename', Icon: Pencil, onClick: () => setRenaming(true) },
+    { label: 'Duplicate', Icon: Copy, onClick: () => { onDuplicate(); onClose(); } },
+  ];
 
   return (
     <div
@@ -886,18 +931,10 @@ export function FileOptionsSheet({
         <div className="border-b border-[var(--pc-divider)] px-5 pb-3">
           <div className="truncate text-[16px] font-semibold text-[var(--pc-text)]">{doc.name}</div>
           <div className="text-[12px] text-[var(--pc-text-tertiary)]">
-            {doc.pageCount} {doc.pageCount === 1 ? 'page' : 'pages'} • {formatBytes(doc.size)}
+            {ext.toUpperCase()} • {doc.pageCount} {unitLabel} • {formatBytes(doc.size)}
           </div>
         </div>
-        {[
-          { label: 'Open', Icon: FileText, onClick: () => { onClose(); onOpen(); } },
-          { label: doc.starred ? 'Unstar' : 'Star', Icon: Star, onClick: () => { onToggleStar(); onClose(); } },
-          { label: 'Export as...', Icon: FileOutput, onClick: () => { onClose(); onExport(); } },
-          { label: 'Download PDF', Icon: Download, onClick: () => { onDownload(); onClose(); } },
-          { label: 'Print', Icon: Printer, onClick: () => { onClose(); onPrint(); } },
-          { label: 'Rename', Icon: Pencil, onClick: () => setRenaming(true) },
-          { label: 'Duplicate', Icon: Copy, onClick: () => { onDuplicate(); onClose(); } },
-        ].map(({ label, Icon, onClick }) => (
+        {actions.map(({ label, Icon, onClick }) => (
           <button
             key={label}
             type="button"

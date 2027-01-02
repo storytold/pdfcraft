@@ -4,8 +4,10 @@ import {
   Combine,
   FileOutput,
   FilePlus2,
+  FileSpreadsheet,
   FolderOpen,
   ImagePlus,
+  Presentation,
 } from 'lucide-react';
 import { getAllFormatCapabilities } from '../document/capabilities';
 import type { StoredDocMeta } from '../types';
@@ -15,6 +17,9 @@ interface CreateConvertViewProps {
   dark: boolean;
   docs: StoredDocMeta[];
   onOpenCreate: () => void;
+  onOpenCreateDocx: () => void;
+  onOpenCreateXlsx: () => void;
+  onOpenCreatePptx: () => void;
   onPhotosToPdf: () => void;
   onOpenScan: () => void;
   onOpenCombine: () => void;
@@ -33,6 +38,9 @@ export function CreateConvertView({
   dark,
   docs,
   onOpenCreate,
+  onOpenCreateDocx,
+  onOpenCreateXlsx,
+  onOpenCreatePptx,
   onPhotosToPdf,
   onOpenScan,
   onOpenCombine,
@@ -42,6 +50,30 @@ export function CreateConvertView({
   const capabilities = useMemo(() => getAllFormatCapabilities(), []);
 
   const creationCards = [
+    {
+      title: 'Word document (.docx)',
+      description: 'Create and edit styled DOCX documents with tables, images, headers, and PDF export offline.',
+      Icon: FilePlus2,
+      hue: ToolHues.edit,
+      action: onOpenCreateDocx,
+      cta: 'New DOCX',
+    },
+    {
+      title: 'Spreadsheet (.xlsx)',
+      description: 'Create multi-sheet XLSX workbooks with formulas, formatting, charts, CSV, and PDF export offline.',
+      Icon: FileSpreadsheet,
+      hue: ToolHues.create,
+      action: onOpenCreateXlsx,
+      cta: 'New XLSX',
+    },
+    {
+      title: 'Presentation (.pptx)',
+      description: 'Create PPTX slide decks with layouts, shapes, images, tables, speaker notes, and PDF export offline.',
+      Icon: Presentation,
+      hue: ToolHues.text,
+      action: onOpenCreatePptx,
+      cta: 'New PPTX',
+    },
     {
       title: 'Blank or text PDF',
       description: 'Write notes, choose page size, and generate a clean PDF locally.',
@@ -144,8 +176,8 @@ export function CreateConvertView({
                 Format capabilities
               </h2>
               <p className="mt-1 text-[13.5px] text-[var(--pc-text-secondary)]">
-                Actual engine support reported by the unified document adapter layer. Office
-                editing and Office-to-PDF conversion await the native Office engine.
+                Actual engine support reported by the unified document adapter layer. Native DOCX,
+                XLSX, and PPTX editing with PDF export run offline on your device.
               </p>
             </div>
 
@@ -207,6 +239,30 @@ export function CreateConvertView({
                               className="text-[13px] font-semibold text-[var(--pc-accent)] hover:underline"
                             >
                               Open PDF
+                            </button>
+                          ) : cap.format === 'docx' ? (
+                            <button
+                              type="button"
+                              onClick={onOpenCreateDocx}
+                              className="text-[13px] font-semibold text-[var(--pc-accent)] hover:underline"
+                            >
+                              New DOCX
+                            </button>
+                          ) : cap.format === 'xlsx' ? (
+                            <button
+                              type="button"
+                              onClick={onOpenCreateXlsx}
+                              className="text-[13px] font-semibold text-[var(--pc-accent)] hover:underline"
+                            >
+                              New XLSX
+                            </button>
+                          ) : cap.format === 'pptx' ? (
+                            <button
+                              type="button"
+                              onClick={onOpenCreatePptx}
+                              className="text-[13px] font-semibold text-[var(--pc-accent)] hover:underline"
+                            >
+                              New PPTX
                             </button>
                           ) : (
                             <span className="text-[12.5px] text-[var(--pc-text-tertiary)]">

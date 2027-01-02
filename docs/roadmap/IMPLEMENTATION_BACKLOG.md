@@ -148,3 +148,62 @@
   2. Add `build.gradle.kts` for `feature/security`, compile and run `./gradlew :feature:security:testDebugUnitTest` covering `PdfSecurityKeystorePolicy.kt` and `PdfSecurityKeystorePolicyTest.kt`, and verify StrongBox→TEE fallback on physical Android 12+ hardware.
   3. Wire native ISO 32000-2 `/V 5 /R 6` per-object PDF encryption writing and PAdES-B-T / LTA (TSA/OCSP/CRL) through the Rust engine (`crates/sign`) on a Rust CI host.
   4. Resolve existing `uniffi` MPL-2.0 `deny.toml` exception and `rsa` RC advisory review (`SEC-07`) in `docs/audit/DEPENDENCY_AUDIT.md`.
+
+---
+
+## PC-012 Offline Office Engine Selection Status (2026-12-31)
+
+- **Evaluation & Prototypes Complete (No Production Integration):** Delivered `docs/audit/OFFICE_ENGINE_EVALUATION.md` (22-criteria matrix across LibreOfficeKit/Collabora, ONLYOFFICE, Apache POI `6.0.x`, docx4j `17.x`, pure-Rust modular stack, Typst `0.15.1`, and external companion `Intent`), `docs/architecture/OFFICE_ENGINE_DECISION.md` (per-format recommendations + pre-integration license/CI gate), and isolated zero-dependency PoC prototypes under `prototypes/office-engines/` + `tests/officeEnginePrototypes.test.ts`.
+- **Verified in this environment (TS/Bun PoC):** `bun test tests/officeEnginePrototypes.test.ts` (**6 pass, 0 fail, 36 expect()**) and `bun run prototypes/office-engines/benchmark.ts` (Small/Medium/Large measured medians & p95). Zero production files (`officeAdapter.ts`, `package.json`, `App.tsx`) modified.
+- **Required before PC-014 production integration (`NOT RUNNABLE` here):**
+  1. Run `cargo deny check licenses advisories bans` on the full transitive graphs of `calamine`, `ironcalc`, `umya-spreadsheet`, `rust_xlsxwriter`, `docx-rs`, `ppt-rs`, `quick-xml`, `zip`, and optional `typst`.
+  2. Measure native Android `.so` size delta (`arm64-v8a`, `armeabi-v7a`, `x86_64`), 16 KB ELF alignment, and physical device PSS RAM / `cargo bench` latencies.
+  3. Run real-world interoperability tests (Microsoft Word/Excel/PowerPoint & LibreOffice) and `cargo-fuzz` on OPC/ZIP + XML parsing boundaries.
+  4. Resolve `PC-003` existing `uniffi` `MPL-2.0` `deny.toml` exception before introducing new crates.
+
+---
+
+## PC-013 Native DOCX Editing Status (2026-12-31)
+
+- **Implemented & Verified on Web:** Zero-dependency OPC/ZIP + safe XML engine (`src/docx/opcZip.ts`), typed AST/undo/recovery/versioning (`src/docx/docxModel.ts`), round-trip codec + `pdf-lib` export + fidelity scorer (`src/docx/docxCodec.ts`), `DocxEditorWorkspace.tsx` (`CreateDocxModal` + live paginated editor), adapter/capability upgrade (`src/document/capabilities.ts`, `officeAdapter.ts`; XLSX/PPTX stay honestly Tier-0), `CreateConvertView.tsx`, `App.tsx`, and comprehensive corpus tests (`tests/docxEditor.test.ts`). See `docs/architecture/PC-013_DOCX_EDITOR.md`.
+- **Measured Fidelity:** `100%` overall (`text=100%`, `struct=100%`, `fmt=100%`, `media=100%`, `deltas=[]`) across all 4 starter templates (`blank`, `letter`, `report`, `notes`) and the Rich Corpus (typography, XML escapes, nested lists, quote, shaded table, PNG image, headers/footers/page numbers, A4 margins, page break).
+- **Remaining PC-013 items on Android/Rust/Interop CI host (`NOT RUNNABLE` here):**
+  1. Compile and execute `DocxEditorPolicy.kt` / `DocxEditorPolicyTest.kt` via Gradle on an Android CI host and bind Compose DOCX UI to Rust `crates/office`.
+  2. Run interoperability round-trip tests against real Microsoft Word and LibreOffice Writer documents (track changes, comments, footnotes, SmartArt, charts, OMML math, floating text boxes).
+  3. Expand `cargo-fuzz` coverage to native OPC/ZIP + XML parsing boundaries before shipping native Rust DOCX editing.
+
+---
+
+## PC-014 Native XLSX Spreadsheet Editing Status (2027-01-01)
+
+- **Implemented & Verified on Web:** Zero-dependency sparse workbook model (`src/xlsx/xlsxModel.ts`), zero-`eval` formula engine with 41 functions & verbatim formula preservation (`src/xlsx/formulaEngine.ts`), hardened OOXML codec reusing `src/docx/opcZip.ts` (`src/xlsx/xlsxCodec.ts`), vector landscape `pdf-lib` exporter (`src/xlsx/xlsxPdfExport.ts`), sparse `localStorage` recovery/versioning (`src/xlsx/xlsxRecovery.ts`), pure-SVG charts (`src/components/XlsxChartPanel.tsx`), virtualized editor workspace (`src/components/XlsxEditorWorkspace.tsx`), adapter/capability upgrade (`capabilities.ts`, `officeAdapter.ts`; `PPTX` stays honestly Tier-0), `CreateConvertView.tsx`, `App.tsx`, Android policy mirror (`apps/pdfcraft-android/android/feature/xlsx/`), and comprehensive tests (`tests/xlsxEditor.test.ts`). See `docs/architecture/PC-014_XLSX_EDITOR.md`.
+- **Measured Fidelity & Performance:** **100.0%** overall across all 4 starter templates (`blank`, `budget`, `sales`, `inventory`); 10,000-row × 6-col (60,001 cells) sparse benchmark completed in **555.5 ms** (`build=34.1ms`, `recalc=36.0ms`, `serialize=136.9ms`, `parse=347.9ms`, `278,860` bytes ZIP).
+- **Remaining PC-014 items on Android/Rust/Interop CI host (`NOT RUNNABLE` here):**
+  1. Compile and execute `XlsxEditorPolicy.kt` / `XlsxEditorPolicyTest.kt` via Gradle on an Android CI host and bind Compose spreadsheet UI to Rust `crates/office` (`calamine` + `ironcalc` + `umya-spreadsheet` / `rust_xlsxwriter`).
+  2. Run interoperability round-trip tests against real Microsoft Excel and LibreOffice Calc workbooks (PivotTables, slicers, conditional formatting, data validation, dynamic array formulas, external links).
+  3. Expand `cargo-fuzz` coverage to native XLSX XML/formula parsing boundaries before shipping native Rust XLSX editing.
+
+---
+
+## PC-015 Native PPTX Presentation Editing Status (2027-01-01)
+
+- **Implemented & Verified on Web:** Zero-dependency PresentationML model in EMUs (`src/pptx/pptxModel.ts`), hardened OOXML round-trip codec & fidelity scorer reusing `src/docx/opcZip.ts` (`src/pptx/pptxCodec.ts`), `pdf-lib` vector exporter with optional speaker notes pages (`src/pptx/pptxPdfExport.ts`), isolated `localStorage` recovery & version checkpoints (`src/pptx/pptxRecovery.ts`), interactive drag/resize/inline-edit canvas & slideshow overlay (`src/components/PptxSlideCanvas.tsx`), responsive editor & `CreatePptxModal` (`src/components/PptxEditorWorkspace.tsx`), adapter/capability upgrade (`capabilities.ts`, `officeAdapter.ts`), `CreateConvertView.tsx`, `App.tsx`, Android Kotlin policy mirror (`apps/pdfcraft-android/android/feature/pptx/`), and golden-file tests (`tests/pptxEditor.test.ts`). See `docs/architecture/PC-015_PPTX_EDITOR.md`.
+- **Measured Fidelity & Performance:** **100.0%** across all 4 starter templates (`pitch`, `proposal`, `minimal`, `blank`); 40-slide / 126-object deck benchmark: `build=46.3ms`, `serialize=11.1ms`, `parse=22.0ms`, `101,111` bytes ZIP. Test suite: **89/89 passing** across 11 files (`315` assertions).
+- **Defects Fixed During Verification:** `.rels` external link attribute-order detection (`opcZip.ts`), `<p:xfrm>` table/graphicFrame bounds parsing (`pptxCodec.ts`), table `<a:tcPr>` border-color shadowing cell fill (`pptxCodec.ts`), slideshow `Escape` bubbling to close the editor (`PptxSlideCanvas.tsx`, `App.tsx`), and mobile `< 768px` default collapsed filmstrip/inspector (`PptxEditorWorkspace.tsx`).
+- **Remaining PC-015 items on Android/Rust/Interop CI host (`NOT RUNNABLE` here):**
+  1. Compile and execute `PptxEditorPolicy.kt` / `PptxEditorPolicyTest.kt` via Gradle on an Android CI host and bind Compose presentation UI to Rust `crates/office`.
+  2. Run interoperability round-trip tests against real Microsoft PowerPoint and LibreOffice Impress decks (complex animations, SmartArt, charts, embedded video/audio, custom geometries, gradient/image backgrounds).
+  3. Expand `cargo-fuzz` coverage to native PPTX XML parsing boundaries before shipping native Rust PPTX editing.
+
+---
+
+## PC-016 Unified Office Workspace Integration Status (2027-01-01)
+
+- **Milestone Verification Complete (Web):** Unified format router (`src/document/workspaceRouter.ts`), background conversion queue with progress/cancellation/retry (`src/document/conversionQueue.ts`), real `OfficeDocumentAdapter.convert()` (`DOCX→PDF`, `XLSX→PDF/CSV`, `PPTX→PDF`, original identity copy), runtime-agnostic comparison engine (`src/document/documentCompare.ts`), shared 36 px workspace bar + jobs drawer + compare modal + capabilities info modal (`src/components/SharedWorkspaceBar.tsx`), multi-format import/duplicate/download/rename fixes (`App.tsx`, `FileRowItem.tsx`, `ToolModals.tsx`), and integration tests (`tests/officeWorkspaceIntegration.test.ts`). See `docs/audit/PC-016_VERIFICATION_REPORT.md` & `docs/architecture/PC-016_UNIFIED_OFFICE_WORKSPACE.md`.
+- **Verification:** `bun test` (**96 pass, 0 fail, 315 assertions** across 12 files), `compile_applet` (pass), `lint_applet` (pass), `bun audit` (**0 vulnerabilities** across 179 packages), offline/security grep clean, and headless Chromium desktop (`1440×900`), tablet (`768×1024`), & phone (`390×844`) (**0 errors, 0 warnings**).
+- **Defects Fixed During Verification:** Bounded `FlateDecode` streaming decompression (`2 MiB` / `8 MiB`) against bombs (`documentCompare.ts`), added `docsRef` for fresh collision checks on sequential/retried background conversions (`App.tsx`), added `aria-modal="true"` and clean diff-marker gutter separation (`SharedWorkspaceBar.tsx`), decoupled Vite `?url` worker import from `documentCompare.ts`, fixed `loadDocBytes` import path, fixed `390px` mobile filename overlap, `"1 job"` grammar, and collision-only `(copy)` naming.
+- **Remaining PC-016 items on Android/Rust/Interop CI host (`NOT RUNNABLE` here):**
+  1. Port `workspaceRouter`, `ConversionQueue`, and `documentCompare` contracts into Kotlin/WorkManager + Rust `crates/office` and verify on Android 12+ phone/tablet hardware.
+  2. Run external cross-vendor interoperability tests (Microsoft Word/Excel/PowerPoint and LibreOffice) on exported/round-tripped files and converted PDFs.
+
+

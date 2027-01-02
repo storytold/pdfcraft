@@ -1,4 +1,5 @@
 import { Check, EllipsisVertical, FileText, Smartphone, Star } from 'lucide-react';
+import { inferFormatFromFileName } from '../document/workspaceRouter';
 import type { StoredDocMeta } from '../types';
 import { formatBytes, formatWhen } from '../theme';
 
@@ -6,9 +7,28 @@ interface FileThumbProps {
   thumbnail?: string;
   width: number;
   height: number;
+  format?: string;
 }
 
-export function FileThumb({ thumbnail, width, height }: FileThumbProps) {
+function getFormatBadgeStyle(format?: string): { label: string; colorClass: string } {
+  const normalized = (format || 'pdf').toLowerCase();
+  if (normalized === 'docx' || normalized === 'doc') {
+    return { label: 'DOCX', colorClass: 'text-[var(--pc-accent)]' };
+  }
+  if (normalized === 'xlsx' || normalized === 'xls' || normalized === 'csv') {
+    return { label: normalized.toUpperCase(), colorClass: 'text-emerald-600 dark:text-emerald-400' };
+  }
+  if (normalized === 'pptx' || normalized === 'ppt') {
+    return { label: 'PPTX', colorClass: 'text-amber-600 dark:text-amber-400' };
+  }
+  if (normalized === 'txt' || normalized === 'md' || normalized === 'markdown' || normalized === 'html') {
+    return { label: normalized === 'markdown' ? 'MD' : normalized.toUpperCase(), colorClass: 'text-[var(--pc-text-secondary)]' };
+  }
+  return { label: normalized.toUpperCase(), colorClass: 'text-[var(--pc-red)]' };
+}
+
+export function FileThumb({ thumbnail, width, height, format }: FileThumbProps) {
+  const badge = getFormatBadgeStyle(format);
   return (
     <div
       className="flex shrink-0 items-center justify-center overflow-hidden rounded-[4px] border border-[var(--pc-divider)]"
@@ -22,8 +42,8 @@ export function FileThumb({ thumbnail, width, height }: FileThumbProps) {
         <img src={thumbnail} alt="" className="h-full w-full object-cover" />
       ) : (
         <div className="flex flex-col items-center justify-center gap-0.5">
-          <FileText size={Math.round(width * 0.48)} className="text-[var(--pc-red)]" />
-          <span className="text-[8px] font-bold tracking-tight text-[var(--pc-red)]">PDF</span>
+          <FileText size={Math.round(width * 0.48)} className={badge.colorClass} />
+          <span className={`text-[8px] font-bold tracking-tight ${badge.colorClass}`}>{badge.label}</span>
         </div>
       )}
     </div>
@@ -48,7 +68,8 @@ export function FileListRow({
   onMenu,
 }: FileRowItemProps) {
   const displayName = doc.name.replace(/\.pdf$/i, '');
-  const meta = ['PDF', formatWhen(doc.openedAt || doc.updatedAt), formatBytes(doc.size)]
+  const badge = getFormatBadgeStyle(doc.format ?? inferFormatFromFileName(doc.name));
+  const meta = [badge.label, formatWhen(doc.openedAt || doc.updatedAt), formatBytes(doc.size)]
     .filter(Boolean)
     .join('  •  ');
 
@@ -63,7 +84,12 @@ export function FileListRow({
       }}
     >
       <div className="flex w-12 shrink-0 items-center justify-center">
-        <FileThumb thumbnail={doc.thumbnailDataUrl} width={36} height={44} />
+        <FileThumb
+          thumbnail={doc.thumbnailDataUrl}
+          width={36}
+          height={44}
+          format={doc.format ?? inferFormatFromFileName(doc.name)}
+        />
       </div>
       <div className="ml-3 min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
@@ -125,6 +151,7 @@ export function FileGridCell({
   onMenu,
 }: FileRowItemProps) {
   const displayName = doc.name.replace(/\.pdf$/i, '');
+  const badge = getFormatBadgeStyle(doc.format ?? inferFormatFromFileName(doc.name));
   return (
     <div
       onClick={() => (selecting ? onToggleSelect() : onOpen())}
@@ -140,8 +167,8 @@ export function FileGridCell({
           <img src={doc.thumbnailDataUrl} alt="" className="h-full w-full object-cover" />
         ) : (
           <div className="flex flex-col items-center gap-1">
-            <FileText size={32} className="text-[var(--pc-red)]" />
-            <span className="text-[11px] font-bold text-[var(--pc-red)]">PDF</span>
+            <FileText size={32} className={badge.colorClass} />
+            <span className={`text-[11px] font-bold ${badge.colorClass}`}>{badge.label}</span>
           </div>
         )}
         {doc.starred && (

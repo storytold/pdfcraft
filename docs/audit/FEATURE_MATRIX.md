@@ -97,7 +97,7 @@
 | PDF adapter (`PdfEngineBridge` seam) | `adapters/pdfAdapter.ts` | Mirror of `MobileSession` | **Implemented & Unit-Tested (TS, Mock Bridge)** | Panic guard (`ENGINE_PANIC`), password flow, undo/redo, `readOnly` save guard, temp scrubbing. |
 | Web PDF bridge | `bridges/webPdfBridge.ts` | N/A (Web only) | **Compiled Only (Not Wired to UI)** | `applyEdit()` returns `CAPABILITY_UNSUPPORTED`; WebP→PDF rejected cleanly. |
 | Text family (`TXT`, `CSV`, `Markdown`, `HTML`) | `adapters/textAdapter.ts` | Planned | **Implemented & Unit-Tested (TS)** | Editing with `replace_range` bounds checks, search, HTML script stripping, conflict-safe save, PDF export. |
-| Office Tier-0 (`DOCX`, `XLSX`, `PPTX`) | `adapters/officeAdapter.ts` | Planned (`crates/office` / PC-014) | **Implemented & Unit-Tested (TS, Tier-0)** | Container inspection, macro flagging (never executed), rejects encrypted unlock attempts, no edit/PDF conversion. |
+| Office (`DOCX` native / `XLSX`, `PPTX` Tier-0) | `adapters/officeAdapter.ts` | Planned (`crates/office` / PC-014) | **DOCX Implemented (§13); XLSX/PPTX Tier-0** | DOCX supports native editing, search & PDF export (see §13). XLSX/PPTX stay container-inspection only with macro flagging and encrypted rejection. |
 | Images (`JPG`, `PNG`, `WebP`) | `adapters/imageAdapter.ts` | Planned | **Implemented & Unit-Tested (TS)** | Static header dimensions (incl. 25-byte `VP8L`); `webp.pdfConversion` reported honestly as `partial`. |
 | Cancellation, progress, conflict policies, temp file manager | `runtime.ts`, `types.ts` | Planned (`JobToken`, `TempFileVault`) | **Implemented & Unit-Tested (TS)** | Single-use preloaded bytes in `registry.ts`; sensitive temp buffer zeroing on release. |
 
@@ -203,3 +203,88 @@
 | Signed-PDF modification warning | Memoized `role="alert"` banners in `PdfViewer`, panel & `PdfEditWorkspace` | `modificationWarningIfSigned` | **Verified (Web) / Uncompiled (Android)** | Warns before edits can invalidate existing signatures; save to copy. |
 | Permissions (`/P`) & password encryption | `pdfCryptoCore.ts` (`.pcvault` PBKDF2-200k + AES-256-GCM) | `encodePermissions` / `decodePermissions` | **Verified (Web) / Uncompiled (Android)** | Synced print flag, strict KDF/IV validation, filename sanitization; native ISO `/V 5 /R 6` PDF writing requires Rust engine. |
 | Dependency & license audit | `DEPENDENCY_AUDIT.md §7` (0 new npm deps, `bun audit` 0 vulns) | `DEPENDENCY_AUDIT.md §2–4` | **Verified** | Zero third-party crypto packages added for Web; all assets `AGENTS.md §1` compliant. |
+
+---
+
+## 12. Offline Office Engine Evaluation (PC-012)
+
+**Location:** `docs/audit/OFFICE_ENGINE_EVALUATION.md`, `docs/architecture/OFFICE_ENGINE_DECISION.md`, `prototypes/office-engines/` (`ooxmlZip.ts`, `docxPrototype.ts`, `xlsxPrototype.ts`, `pptxPrototype.ts`, `benchmark.ts`, `README.md`), `tests/officeEnginePrototypes.test.ts`  
+**Production Integration:** **NONE** (evaluation & isolated PoC prototypes only; `src/document/adapters/officeAdapter.ts` and `package.json` unchanged).
+
+| Deliverable | Status | Evidence / Notes |
+| :--- | :--- | :--- |
+| 22-criteria engine evaluation (`LibreOfficeKit`, `ONLYOFFICE`, `Apache POI 6.x`, `docx4j 17.x`, pure-Rust stack, `Typst 0.15.1`, Companion `Intent`) | **Complete** | `docs/audit/OFFICE_ENGINE_EVALUATION.md` — covers license/GPL/LGPL/MPL/AGPL, F-Droid, Play Store, size, RAM, formulas, charts, fonts, layout, cross-arch. |
+| Per-format architecture decision | **Proposed (Awaiting Gate)** | `docs/architecture/OFFICE_ENGINE_DECISION.md` — DOCX (`zip`+`quick-xml`+`docx-rs` ± optional `typst`), XLSX (`calamine`+`ironcalc`+`umya-spreadsheet`/`rust_xlsxwriter`), PPTX (`zip`+`quick-xml`+`ppt-rs`), optional external Collabora/LO `Intent` handoff. |
+| Runnable PoC prototypes & security tests | **Verified (TS/Bun PoC)** | `bun test tests/officeEnginePrototypes.test.ts` (**6 pass, 0 fail, 36 expect()**); covers round-trip, formula eval, `#CYCLE!`/`#DIV/0!`, PDF preview, ZIP-bomb, path traversal, CRC-32, XXE/DTD, macro stripping. |
+| Reproducible benchmarks | **Verified (TS/Bun PoC)** | `bun run prototypes/office-engines/benchmark.ts` (Small/Medium/Large medians & p95). Native Rust/Android `cargo bench`, `.so` size, and 16 KB alignment marked `NOT RUNNABLE` here. |
+
+---
+
+## 13. Native DOCX Editor (PC-013)
+
+**Location:** `src/docx/opcZip.ts`, `src/docx/docxModel.ts`, `src/docx/docxCodec.ts`, `src/components/DocxEditorWorkspace.tsx`, `src/document/capabilities.ts`, `src/document/adapters/officeAdapter.ts`, `src/components/CreateConvertView.tsx`, `src/App.tsx`, `tests/docxEditor.test.ts`, `apps/pdfcraft-android/android/feature/docx/`  
+**Verification:** See `docs/architecture/PC-013_DOCX_EDITOR.md`. Zero new npm dependencies added; `PPTX` remains honestly Tier-0 (`none`). Android Kotlin/Gradle & Rust `crates/office` `NOT RUNNABLE` here.
+
+| Capability | Web Implementation (`src/`) | Android Policy (`feature/docx/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Create & open `.docx` natively (4 templates) | `CreateDocxModal`, `parseDocxBytes`, `App.tsx` | Planned Compose binding | **Verified (Web)** | Never fakes editing by silently converting to PDF; routes directly to `DocxEditorWorkspace`. |
+| Paragraphs, character/paragraph formatting, styles, fonts & alignment | `DocxEditorWorkspace`, `docxModel.ts` | Planned Rust engine parity | **Verified (Web)** | Bold/italic/underline/strike, text color, highlight, 7 fonts, 8 styles, line spacing, indent/outdent. |
+| Lists, tables, images, page breaks & headers/footers | `DocxEditorWorkspace`, `docxCodec.ts` | Planned Rust engine parity | **Verified (Web)** | Nested bullet/numbered lists, table row/col CRUD with auto-wrap cells, PNG/JPEG resize & alt text, page numbers. |
+| Find & replace, undo/redo, print preview & PDF export | `findAndReplaceDocx`, `createDocxHistory`, `exportDocxToPdf` | Planned parity | **Verified (Web)** | Paginated `pdf-lib` export (download or save to library); `window.print()` preview. |
+| Safe autosave recovery, versioning & overwrite guard | `saveDocxRecoverySnapshot`, `appendDocxVersionCheckpoint`, Save dialog | `DocxEditorPolicy.kt` | **Verified (Web) / Uncompiled (Android)** | Recovery isolated from source bytes; defaults to `Save a copy`, explicit checkbox required to overwrite. |
+| Security (ZIP-bomb, CRC-32, XXE/DTD, OLE, macro strip) | `opcZip.ts` | `DocxEditorPolicy.kt` | **Verified (Web) / Uncompiled (Android)** | Zero-dependency `CompressionStream`/`DecompressionStream`; preserves untouched aux OOXML parts. |
+| Compatibility warnings & measured fidelity | `DocxCompatibilityWarning`, `measureDocxFidelity` | `DocxEditorPolicy.kt` | **Verified (Web)** | **100%** overall (`deltas=[]`) on all 4 starter templates & Rich Corpus. Track changes/comments/OMML/charts/SmartArt warned & preserved. |
+
+---
+
+## 14. Native XLSX Editor (PC-014)
+
+**Location:** `src/xlsx/xlsxModel.ts`, `src/xlsx/formulaEngine.ts`, `src/xlsx/xlsxCodec.ts`, `src/xlsx/xlsxPdfExport.ts`, `src/xlsx/xlsxRecovery.ts`, `src/components/XlsxChartPanel.tsx`, `src/components/XlsxEditorWorkspace.tsx`, `src/document/capabilities.ts`, `src/document/adapters/officeAdapter.ts`, `src/components/CreateConvertView.tsx`, `src/App.tsx`, `tests/xlsxEditor.test.ts`, `apps/pdfcraft-android/android/feature/xlsx/`  
+**Verification:** See `docs/architecture/PC-014_XLSX_EDITOR.md`. Zero new npm dependencies added; `PPTX` remains honestly Tier-0 (`none`). Android Kotlin/Gradle, Rust `crates/office`, and MS Excel/LibreOffice interop are `NOT RUNNABLE` here.
+
+| Capability | Web Implementation (`src/`) | Android Policy (`feature/xlsx/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Create & open `.xlsx` natively (4 templates) | `CreateXlsxModal`, `parseXlsxBytes`, `App.tsx` | Planned Compose binding | **Verified (Web)** | Routes directly to `XlsxEditorWorkspace`; never pretends XLSX is editable by converting to PDF. |
+| Multi-sheet sparse grid & row virtualization | `xlsxModel.ts` (`Map<"R,C", XlsxCell>`), `XlsxEditorWorkspace` | Planned Compose binding | **Verified (Web)** | 10k-row × 6-col (60,001 cells) round-trips in **555.5 ms** (`bun test`). |
+| Formulas & dependency recalculation (41 functions) | `formulaEngine.ts` (zero-`eval` DFS) | `XlsxEditorPolicy.kt` | **Verified (Web) / Uncompiled (Android)** | Cross-sheet refs, lazy `IF`/`IFERROR`, `#CYCLE!`, `#DIV/0!`, `#UNSUPPORTED!`. Never flattens `<f>` to `<v>`. |
+| Formatting, number formats, borders, alignment & merges | `xlsxModel.ts`, `xlsxCodec.ts` | Planned Rust engine parity | **Verified (Web)** | General/Number/Integer/Currency/Percent/Date/Text, B/I/U, colors, borders, wrap, merged spans. |
+| Rows/cols, tables, sorting, auto-filters & freeze panes | `xlsxModel.ts`, `XlsxEditorWorkspace` | Planned Rust engine parity | **Verified (Web)** | Insert/delete row/col, A–Z/Z–A sort, header auto-filter popover, sticky frozen rows/cols. |
+| Charts (`column`, `bar`, `line`, `pie`) | `XlsxChartPanel.tsx` (SVG), `xlsxPdfExport.ts` (vector PDF) | Planned Compose binding | **Verified (Web)** | Live-updates on cell edit; OOXML chart XML round-trips. |
+| CSV import/export (RFC 4180) & PDF export | `parseCsvRows`, `exportSheetToCsv`, `exportXlsxToPdf` | Planned parity | **Verified (Web)** | Quoted commas/quotes/newlines preserved; landscape US Letter vector PDF output. |
+| Find & replace, undo/redo, recovery & overwrite guard | `findCellsInWorkbook`, `xlsxRecovery.ts`, Save modal | `XlsxEditorPolicy.kt` | **Verified (Web) / Uncompiled (Android)** | Defaults to `Save a copy`; explicit checkbox required to overwrite original. |
+| Security (OLE, XXE, traversal, macro strip) & warnings | `opcZip.ts`, `xlsxCodec.ts` | `XlsxEditorPolicy.kt` | **Verified (Web) / Uncompiled (Android)** | Strips `vbaProject.bin`, preserves untouched aux XML (`xl/pivotTables/*`), warns on unsupported features. |
+| Measured round-trip fidelity | `measureXlsxFidelity` | `XlsxEditorPolicy.kt` | **Verified (Web)** | **100.0%** overall across all 4 starter templates (`blank`, `budget`, `sales`, `inventory`). |
+
+---
+
+## 15. Native PPTX Editor (PC-015)
+
+| Feature | Web Implementation | Android Mirror | Status | Notes |
+| --- | --- | --- | --- | --- |
+| Create, open & save PPTX | `pptxModel.ts`, `pptxCodec.ts`, `PptxEditorWorkspace.tsx` | `PptxEditorPolicy.kt` | **Verified (Web) / Uncompiled (Android)** | 4 starter templates (`pitch`, `proposal`, `minimal`, `blank`); reuses hardened `opcZip.ts`. |
+| Slide CRUD, layouts & dimensions | `pptxModel.ts`, filmstrip & toolbar | Planned Compose binding | **Verified (Web)** | Add/duplicate/delete/reorder slides; 5 layouts; `16:9`, `4:3`, `A4 Landscape` with proportional scaling. |
+| Rich text, 8 shapes, images & tables | `PptxSlideCanvas.tsx`, `pptxCodec.ts` | Planned Compose binding | **Verified (Web)** | Drag/resize, inline text & cell editing, layer ordering, PNG/JPEG embedding, solid backgrounds. |
+| Speaker notes & slideshow viewer | `PptxPresentOverlay`, notes drawer | Planned Compose binding | **Verified (Web)** | Reads/writes `ppt/notesSlides/notesSlideN.xml`; keyboard nav (`ArrowRight`/`Space`/`Escape`/`N`). |
+| PDF export (optional notes pages) | `pptxPdfExport.ts` (`pdf-lib`) | Planned parity | **Verified (Web)** | Exact EMU-to-point slide pages, embedded PNG/JPEG, wrapped text, tables, notes pages. |
+| Master/layout/rel/animation preservation | `pptxCodec.ts` | `PptxEditorPolicy.kt` | **Verified (Web) / Uncompiled (Android)** | Preserves masters, themes, `extraRels`, charts, SmartArt, comments, raw `<p:timing>` XML byte-for-byte. |
+| Security (OLE, XXE, traversal, macro strip) & warnings | `opcZip.ts`, `pptxCodec.ts` | `PptxEditorPolicy.kt` | **Verified (Web) / Uncompiled (Android)** | Strips `vbaProject.bin`, blocks external fetch, flags unsupported frames in warnings drawer. |
+| Save safety, undo/redo & recovery | `pptxRecovery.ts`, Save modal | `PptxEditorPolicy.kt` | **Verified (Web) / Uncompiled (Android)** | Defaults to `Save a copy (recommended)`; explicit overwrite selection; 7d TTL recovery + 8 checkpoints. |
+| Measured round-trip fidelity & 40-slide bench | `measurePptxFidelity`, `tests/pptxEditor.test.ts` | `PptxEditorPolicyTest.kt` | **Verified (Web)** | **100.0%** across all 4 templates; 40-slide/126-object bench: `serialize=11.1ms`, `parse=22.0ms`, `101 KB` ZIP. |
+
+---
+
+## 16. Unified Office Workspace Integration (PC-016)
+
+**Location:** `src/document/workspaceRouter.ts`, `src/document/conversionQueue.ts`, `src/document/documentCompare.ts`, `src/document/adapters/officeAdapter.ts`, `src/components/SharedWorkspaceBar.tsx`, `src/components/FileRowItem.tsx`, `src/components/ToolModals.tsx`, `src/App.tsx`, `tests/officeWorkspaceIntegration.test.ts`  
+**Verification:** See `docs/audit/PC-016_VERIFICATION_REPORT.md` & `docs/architecture/PC-016_UNIFIED_OFFICE_WORKSPACE.md`. `bun test` **96/96 pass** (12 files, 315 assertions), `compile_applet` + `lint_applet` pass, `bun audit` **0 vulnerabilities**, headless Chromium desktop (`1440×900`), tablet (`768×1024`), & mobile (`390×844`) 0 errors/0 warnings. Android/Rust/external Office interop `NOT RUNNABLE` here.
+
+| Capability | Web Implementation | Status | Notes |
+| --- | --- | --- | --- |
+| Unified open-document flow & format detection | `resolveWorkspaceRoute`, `App.tsx` `handleFiles` | **Verified (Web)** | Content/OOXML sniffing wins over misleading extensions; mixed-format batches import all formats into native workspaces. |
+| Capability routing & native editor preservation | `SharedWorkspaceBar`, `getWorkspaceForFormat` | **Verified (Web)** | Routes PDF, DOCX, XLSX, PPTX to dedicated native editors under a shared 36 px strip; never flattens Office files. |
+| Shared file management & copy-by-default save | `FileRowItem.tsx`, `ToolModals.tsx`, `buildUnifiedSavePlan` | **Verified (Web)** | Fixed duplicate format preservation, download MIME types, rename extensions, and XLSX/PPTX row badges. |
+| Background conversion queue, progress, cancel & retry | `ConversionQueue`, `OfficeDocumentAdapter.convert()`, `ConversionJobsDrawer` | **Verified (Web)** | Real `DOCX→PDF`, `XLSX→PDF/CSV`, `PPTX→PDF`, identity copy; monotonic progress, cooperative/mid-flight cancel, retry recovery, `docsRef`-safe collision naming. |
+| Document comparison (structured & cross-format) | `documentCompare.ts`, `DocumentCompareModal` | **Verified (Web)** | `xlsx-structured`, `pptx-structured`, bounded LCS `text-diff` (`DOCX↔DOCX`, `PDF↔PDF`, `Office↔PDF`), streaming FlateDecode cap (`2 MiB`/`8 MiB`), `aria-modal="true"`. |
+| Consistent phone & tablet UI | `SharedWorkspaceBar` responsive layout | **Verified (Web)** | Verified at `390×844`, `768×1024`, and `1440×900` (`scrollW === vw`, `overlaps === false`, `1 job`/`2 jobs` grammar, `Escape` closes drawers cleanly). |
+
+

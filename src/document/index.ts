@@ -6,6 +6,9 @@ export * from './adapters/pdfAdapter.ts';
 export * from './adapters/textAdapter.ts';
 export * from './adapters/officeAdapter.ts';
 export * from './adapters/imageAdapter.ts';
+export * from './workspaceRouter.ts';
+export * from './conversionQueue.ts';
+export * from './documentCompare.ts';
 
 import { ImageDocumentAdapter, type ImageToPdfConverter } from './adapters/imageAdapter.ts';
 import { OfficeDocumentAdapter } from './adapters/officeAdapter.ts';

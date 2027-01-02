@@ -226,13 +226,18 @@ describe('PC-003 Unified Document Adapter Architecture', () => {
     assert.equal(pdfCaps.annotations, 'full');
     assert.equal(pdfCaps.search, 'full');
 
-    // Office formats must NOT pretend to have native editing or PDF conversion yet.
-    assert.equal(docxCaps.nativeEditing, 'none');
-    assert.equal(docxCaps.pdfConversion, 'none');
-    assert.equal(xlsxCaps.nativeEditing, 'none');
-    assert.equal(registry.canConvert('docx', 'pdf'), false);
-    assert.equal(registry.canConvert('xlsx', 'pdf'), false);
-    assert.equal(registry.canConvert('pptx', 'pdf'), false);
+    // PC-013 upgraded DOCX, PC-014 upgraded XLSX, and PC-015 upgraded PPTX to native partial editing & PDF conversion.
+    assert.equal(docxCaps.nativeEditing, 'partial');
+    assert.equal(docxCaps.pdfConversion, 'partial');
+    assert.equal(xlsxCaps.nativeEditing, 'partial');
+    assert.equal(xlsxCaps.pdfConversion, 'partial');
+    assert.equal(xlsxCaps.search, 'full');
+    assert.equal(registry.canConvert('docx', 'pdf'), true);
+    assert.equal(registry.canConvert('xlsx', 'pdf'), true);
+    assert.equal(registry.canConvert('xlsx', 'csv'), true);
+    assert.equal(registry.canConvert('pptx', 'pdf'), true);
+    assert.equal(registry.capabilitiesFor('pptx').nativeEditing, 'partial');
+    assert.equal(registry.capabilitiesFor('pptx').search, 'full');
 
     assert.equal(txtCaps.nativeEditing, 'full');
     assert.equal(registry.canConvert('txt', 'pdf'), true);
@@ -393,33 +398,30 @@ describe('PC-003 Unified Document Adapter Architecture', () => {
     );
   });
 
-  it('inspects OOXML Office containers honestly, blocks macros, and rejects unsupported conversion', async () => {
+  it('inspects OOXML Office containers honestly and blocks macros on PPTX', async () => {
     const { registry } = makeTestRegistry();
-    const docxSource = new InMemoryDocumentSource({
-      id: 'doc-1',
-      displayName: 'proposal.docx',
-      bytes: makeFakeZip(['[Content_Types].xml', 'word/document.xml', 'word/vbaProject.bin']),
+    const pptxSource = new InMemoryDocumentSource({
+      id: 'deck-1',
+      displayName: 'pitch.pptx',
+      bytes: makeFakeZip(['[Content_Types].xml', 'ppt/presentation.xml', 'ppt/vbaProject.bin']),
     });
 
-    const session = await registry.open(docxSource);
-    assert.equal(session.format, 'docx');
-    assert.equal(session.editor, null);
+    const session = await registry.open(pptxSource);
+    assert.equal(session.format, 'pptx');
+    assert.equal(session.editor, null); // Interactive editing lives in PptxEditorWorkspace
     const preview = await session.preview();
     assert.equal(preview.metadata.hasMacros, true);
     assert.equal(preview.metadata.macrosExecuted, false);
 
+    // Unsupported target format (e.g. PPTX -> CSV) remains cleanly rejected
     await assert.rejects(
-      () => session.search('hello'),
-      (err: unknown) => err instanceof DocumentError && err.code === 'CAPABILITY_UNSUPPORTED'
-    );
-    await assert.rejects(
-      () => registry.convert({ source: docxSource, targetFormat: 'pdf' }),
+      () => registry.convert({ source: pptxSource, targetFormat: 'csv' }),
       (err: unknown) => err instanceof DocumentError && err.code === 'CAPABILITY_UNSUPPORTED'
     );
 
-    const exported = await session.exporter.export('docx');
-    assert.equal(exported.targetFormat, 'docx');
-    assert.equal(exported.bytes.byteLength, docxSource.sizeBytes);
+    const exported = await session.exporter.export('pptx');
+    assert.equal(exported.targetFormat, 'pptx');
+    assert.equal(exported.bytes.byteLength, pptxSource.sizeBytes);
   });
 
   it('parses JPG/PNG/WebP headers safely and converts images to PDF', async () => {

@@ -74,6 +74,31 @@ import {
 } from './components/ToolModals';
 import { CropPagesModal, OrganizePagesModal } from './components/OrganizeCropModals';
 import { PdfEditWorkspace } from './components/PdfEditWorkspace';
+import { CreateDocxModal, DocxEditorWorkspace } from './components/DocxEditorWorkspace';
+import { CreateXlsxModal, XlsxEditorWorkspace } from './components/XlsxEditorWorkspace';
+import { CreatePptxModal, PptxEditorWorkspace } from './components/PptxEditorWorkspace';
+import { parseDocxBytes } from './docx/docxCodec';
+import { computeDocxStats, extractDocxPlainText } from './docx/docxModel';
+import { parseXlsxBytes } from './xlsx/xlsxCodec';
+import { computeWorkbookStats, extractWorkbookPlainText } from './xlsx/xlsxModel';
+import { parsePptxBytes } from './pptx/pptxCodec';
+import { computePresentationStats, extractPresentationPlainText } from './pptx/pptxModel';
+import {
+  ConversionJobsDrawer,
+  DocumentCompareModal,
+  DocumentInfoModal,
+  SharedWorkspaceBar,
+} from './components/SharedWorkspaceBar';
+import {
+  InMemoryDocumentSource,
+  OfficeDocumentAdapter,
+  classifyOpenError,
+  getMimeTypeForFormat,
+  sharedConversionQueue,
+  resolveWorkspaceRoute,
+  type ConversionJobSnapshot,
+  type DocumentFormat,
+} from './document';
 
 function useResolvedDark(theme: AppPreferences['theme']): boolean {
   const [sysDark, setSysDark] = useState(
@@ -150,6 +175,9 @@ export default function App() {
   // Modals & sheets
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [createDocxOpen, setCreateDocxOpen] = useState(false);
+  const [createXlsxOpen, setCreateXlsxOpen] = useState(false);
+  const [createPptxOpen, setCreatePptxOpen] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
   const [combineOpen, setCombineOpen] = useState(false);
   const [combineInitialIds, setCombineInitialIds] = useState<string[] | undefined>();
@@ -160,6 +188,19 @@ export default function App() {
   const [compressDoc, setCompressDoc] = useState<StoredDocMeta | null>(null);
   const [exportDoc, setExportDoc] = useState<StoredDocMeta | null>(null);
   const [protectDoc, setProtectDoc] = useState<StoredDocMeta | null>(null);
+
+  // PC-016 shared workspace overlays & background conversion jobs
+  const [conversionJobs, setConversionJobs] = useState<readonly ConversionJobSnapshot[]>([]);
+  const [jobsDrawerOpen, setJobsDrawerOpen] = useState(false);
+  const [compareDoc, setCompareDoc] = useState<StoredDocMeta | null>(null);
+  const [infoDoc, setInfoDoc] = useState<StoredDocMeta | null>(null);
+
+  const docsRef = useRef<StoredDocMeta[]>(docs);
+  docsRef.current = docs;
+
+  useEffect(() => {
+    return sharedConversionQueue.subscribe((jobs) => setConversionJobs(jobs));
+  }, []);
 
   // PC-006 library modals
   const [fileOpModal, setFileOpModal] = useState<{
@@ -237,12 +278,36 @@ export default function App() {
   const indexDocumentContentIfAllowed = useCallback(
     async (doc: StoredDocMeta, bytes: Uint8Array, privacy: SearchPrivacySettings) => {
       let extracted = '';
-      if (!isExcludedFromContentIndex(doc, privacy) && (doc.format || inferFormatFromName(doc.name)) === 'pdf') {
-        try {
-          const pages = await extractPdfTexts(bytes);
-          extracted = pages.join(' ');
-        } catch {
-          extracted = '';
+      const fmt = doc.format || inferFormatFromName(doc.name);
+      if (!isExcludedFromContentIndex(doc, privacy)) {
+        if (fmt === 'pdf') {
+          try {
+            const pages = await extractPdfTexts(bytes);
+            extracted = pages.join(' ');
+          } catch {
+            extracted = '';
+          }
+        } else if (fmt === 'docx') {
+          try {
+            const parsed = await parseDocxBytes(bytes);
+            extracted = extractDocxPlainText(parsed);
+          } catch {
+            extracted = '';
+          }
+        } else if (fmt === 'xlsx') {
+          try {
+            const parsed = await parseXlsxBytes(bytes);
+            extracted = extractWorkbookPlainText(parsed);
+          } catch {
+            extracted = '';
+          }
+        } else if (fmt === 'pptx') {
+          try {
+            const parsed = await parsePptxBytes(bytes);
+            extracted = extractPresentationPlainText(parsed);
+          } catch {
+            extracted = '';
+          }
         }
       }
       const entry = buildSearchIndexEntry(doc, privacy, extracted);
@@ -313,6 +378,159 @@ export default function App() {
     [indexDocumentContentIfAllowed, prefs.searchPrivacy, recordEvent]
   );
 
+  const storeNewDocx = useCallback(
+    async (
+      name: string,
+      bytes: Uint8Array,
+      openNow = true,
+      metaOverrides?: Partial<StoredDocMeta>
+    ): Promise<StoredDocMeta> => {
+      const id = createId();
+      await saveDocBytes(id, bytes);
+      let pageCount = 1;
+      let author = '';
+      let subject = '';
+      try {
+        const parsed = await parseDocxBytes(bytes);
+        author = parsed.metadata.author;
+        subject = parsed.metadata.subject;
+        const stats = computeDocxStats(parsed);
+        pageCount = Math.max(1, Math.ceil(stats.words / 350), parsed.blocks.filter((b) => b.kind === 'pageBreak').length + 1);
+      } catch {
+        // Keep defaults if inspection fails
+      }
+      const now = Date.now();
+      const meta = normalizeDocMeta({
+        id,
+        name: name.toLowerCase().endsWith('.docx') ? name : `${name}.docx`,
+        size: bytes.byteLength,
+        pageCount,
+        createdAt: now,
+        updatedAt: now,
+        openedAt: now,
+        starred: false,
+        favorite: false,
+        folder: 'Browser Storage',
+        localFolder: 'General',
+        format: 'docx',
+        author: author || undefined,
+        subject: subject || undefined,
+        sourceKind: 'indexeddb',
+        permissionState: 'granted',
+        version: 1,
+        ...metaOverrides,
+      });
+      setDocs((prev) => [meta, ...prev]);
+      recordEvent(meta.id, meta.name, 'imported', 'Native DOCX');
+      void indexDocumentContentIfAllowed(meta, bytes, prefs.searchPrivacy);
+      if (openNow) setActiveDocId(meta.id);
+      return meta;
+    },
+    [indexDocumentContentIfAllowed, prefs.searchPrivacy, recordEvent]
+  );
+
+  const storeNewXlsx = useCallback(
+    async (
+      name: string,
+      bytes: Uint8Array,
+      openNow = true,
+      metaOverrides?: Partial<StoredDocMeta>
+    ): Promise<StoredDocMeta> => {
+      const id = createId();
+      await saveDocBytes(id, bytes);
+      let pageCount = 1;
+      let author = '';
+      let subject = '';
+      try {
+        const parsed = await parseXlsxBytes(bytes);
+        author = parsed.metadata.author;
+        subject = parsed.metadata.subject;
+        const stats = computeWorkbookStats(parsed);
+        pageCount = Math.max(1, stats.sheetCount);
+      } catch {
+        // Keep defaults if inspection fails
+      }
+      const now = Date.now();
+      const meta = normalizeDocMeta({
+        id,
+        name: name.toLowerCase().endsWith('.xlsx') ? name : `${name}.xlsx`,
+        size: bytes.byteLength,
+        pageCount,
+        createdAt: now,
+        updatedAt: now,
+        openedAt: now,
+        starred: false,
+        favorite: false,
+        folder: 'Browser Storage',
+        localFolder: 'General',
+        format: 'xlsx',
+        author: author || undefined,
+        subject: subject || undefined,
+        sourceKind: 'indexeddb',
+        permissionState: 'granted',
+        version: 1,
+        ...metaOverrides,
+      });
+      setDocs((prev) => [meta, ...prev]);
+      recordEvent(meta.id, meta.name, 'imported', 'Native XLSX');
+      void indexDocumentContentIfAllowed(meta, bytes, prefs.searchPrivacy);
+      if (openNow) setActiveDocId(meta.id);
+      return meta;
+    },
+    [indexDocumentContentIfAllowed, prefs.searchPrivacy, recordEvent]
+  );
+
+  const storeNewPptx = useCallback(
+    async (
+      name: string,
+      bytes: Uint8Array,
+      openNow = true,
+      metaOverrides?: Partial<StoredDocMeta>
+    ): Promise<StoredDocMeta> => {
+      const id = createId();
+      await saveDocBytes(id, bytes);
+      let pageCount = 1;
+      let author = '';
+      let subject = '';
+      try {
+        const parsed = await parsePptxBytes(bytes);
+        author = parsed.metadata.author;
+        subject = parsed.metadata.subject;
+        const stats = computePresentationStats(parsed);
+        pageCount = Math.max(1, stats.slideCount);
+      } catch {
+        // Keep defaults if inspection fails
+      }
+      const now = Date.now();
+      const meta = normalizeDocMeta({
+        id,
+        name: name.toLowerCase().endsWith('.pptx') ? name : `${name}.pptx`,
+        size: bytes.byteLength,
+        pageCount,
+        createdAt: now,
+        updatedAt: now,
+        openedAt: now,
+        starred: false,
+        favorite: false,
+        folder: 'Browser Storage',
+        localFolder: 'General',
+        format: 'pptx',
+        author: author || undefined,
+        subject: subject || undefined,
+        sourceKind: 'indexeddb',
+        permissionState: 'granted',
+        version: 1,
+        ...metaOverrides,
+      });
+      setDocs((prev) => [meta, ...prev]);
+      recordEvent(meta.id, meta.name, 'imported', 'Native PPTX');
+      void indexDocumentContentIfAllowed(meta, bytes, prefs.searchPrivacy);
+      if (openNow) setActiveDocId(meta.id);
+      return meta;
+    },
+    [indexDocumentContentIfAllowed, prefs.searchPrivacy, recordEvent]
+  );
+
   const openDoc = useCallback(
     (doc: StoredDocMeta, tool?: FileToolAction) => {
       if (!canAccessDocumentBytes(doc)) {
@@ -352,32 +570,65 @@ export default function App() {
       setImportError(null);
       setIsImporting(true);
       try {
-        const pdfFiles = files.filter(
-          (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
-        );
-        const imageFiles = files.filter((f) =>
-          ['image/png', 'image/jpeg', 'image/webp'].includes(f.type)
-        );
+        const workingDocs = [...docs];
+        const imageFiles: File[] = [];
+        const unsupportedMessages: string[] = [];
+        let openedCount = 0;
 
-        if (pdfFiles.length > 0) {
-          const workingDocs = [...docs];
-          for (let i = 0; i < pdfFiles.length; i++) {
-            const file = pdfFiles[i];
-            const buf = await file.arrayBuffer();
-            const safeName = buildUniqueCopyName(workingDocs, file.name, 'Browser Storage', 'General');
-            const collision = workingDocs.some(
-              (d) =>
-                !d.deletedAt &&
-                d.folder === 'Browser Storage' &&
-                (d.localFolder || 'General') === 'General' &&
-                d.name.toLowerCase() === file.name.toLowerCase()
-            );
-            const finalName = collision ? safeName : file.name;
-            const created = await storeNewPdf(finalName, new Uint8Array(buf), i === 0 ? tool : undefined);
-            workingDocs.push(created);
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i]!;
+          const buf = await file.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          const route = resolveWorkspaceRoute(bytes, file.name, file.type);
+
+          if (route.workspace === 'convert-image-to-pdf') {
+            imageFiles.push(file);
+            continue;
           }
-          showToast(pdfFiles.length === 1 ? `Imported ${pdfFiles[0].name}` : `Imported ${pdfFiles.length} PDFs`);
-        } else if (imageFiles.length > 0) {
+
+          if (route.workspace === 'unsupported') {
+            unsupportedMessages.push(
+              route.recoveryHint ?? `"${file.name}" is not supported yet.`
+            );
+            continue;
+          }
+
+          const collision = workingDocs.some(
+            (d) =>
+              !d.deletedAt &&
+              d.folder === 'Browser Storage' &&
+              (d.localFolder || 'General') === 'General' &&
+              d.name.toLowerCase() === file.name.toLowerCase()
+          );
+          const finalName = collision
+            ? buildUniqueCopyName(workingDocs, file.name, 'Browser Storage', 'General')
+            : file.name;
+          const makeActive = openedCount === 0;
+
+          if (route.workspace === 'pptx-editor') {
+            const created = await storeNewPptx(finalName, bytes, makeActive);
+            workingDocs.push(created);
+            openedCount++;
+          } else if (route.workspace === 'xlsx-editor') {
+            const created = await storeNewXlsx(finalName, bytes, makeActive);
+            workingDocs.push(created);
+            openedCount++;
+          } else if (route.workspace === 'docx-editor') {
+            const created = await storeNewDocx(finalName, bytes, makeActive);
+            workingDocs.push(created);
+            openedCount++;
+          } else if (route.workspace === 'pdf-viewer') {
+            const created = await storeNewPdf(finalName, bytes, makeActive ? tool : undefined);
+            workingDocs.push(created);
+            openedCount++;
+          }
+
+          if (route.recoveryHint && makeActive) {
+            showToast(route.recoveryHint);
+          }
+        }
+
+        if (imageFiles.length > 0) {
           const urls = await Promise.all(
             imageFiles.map(
               (f) =>
@@ -392,19 +643,25 @@ export default function App() {
           const bytes = await createPdfFromImages(urls);
           const outName = `Photos ${new Date().toISOString().slice(0, 10)}.pdf`;
           await storeNewPdf(outName, bytes, 'open');
+          openedCount++;
           showToast(`Created ${outName}`);
-        } else {
-          setImportError(
-            'Unsupported file format for web preview. Please choose a PDF, PNG, JPEG, or WebP file.'
-          );
+        } else if (openedCount === 1 && files.length === 1) {
+          showToast(`Opened ${files[0]!.name}`);
+        } else if (openedCount > 1) {
+          showToast(`Imported ${openedCount} files into their native workspaces`);
         }
-      } catch {
-        setImportError('The selected file could not be read. Verify it is not corrupted or locked.');
+
+        if (unsupportedMessages.length > 0) {
+          setImportError(unsupportedMessages[0]!);
+        }
+      } catch (err) {
+        const info = classifyOpenError(err, files[0]?.name ?? 'document');
+        setImportError(`${info.message} ${info.recoveryHint}`);
       } finally {
         setIsImporting(false);
       }
     },
-    [docs, showToast, storeNewPdf]
+    [docs, showToast, storeNewDocx, storeNewPdf, storeNewPptx, storeNewXlsx]
   );
 
   const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -467,12 +724,16 @@ export default function App() {
       }
 
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         if (fileOpModal) setFileOpModal(null);
         else if (historyTarget.open) setHistoryTarget({ open: false, doc: null });
         else if (privacyModalOpen) setPrivacyModalOpen(false);
         else if (batchMoveIds) setBatchMoveIds(null);
         else if (settingsOpen) setSettingsOpen(false);
         else if (createOpen) setCreateOpen(false);
+        else if (createDocxOpen) setCreateDocxOpen(false);
+        else if (createXlsxOpen) setCreateXlsxOpen(false);
+        else if (createPptxOpen) setCreatePptxOpen(false);
         else if (scanOpen) setScanOpen(false);
         else if (combineOpen) setCombineOpen(false);
         else if (menuDoc) setMenuDoc(null);
@@ -481,6 +742,9 @@ export default function App() {
         else if (editWorkspaceState) setEditWorkspaceState(null);
         else if (compressDoc) setCompressDoc(null);
         else if (exportDoc) setExportDoc(null);
+        else if (compareDoc) setCompareDoc(null);
+        else if (infoDoc) setInfoDoc(null);
+        else if (jobsDrawerOpen) setJobsDrawerOpen(false);
         else if (protectDoc) setProtectDoc(null);
         else if (activeDocId) setActiveDocId(null);
         return;
@@ -513,13 +777,19 @@ export default function App() {
     activeDocId,
     batchMoveIds,
     combineOpen,
+    compareDoc,
     compressDoc,
     createOpen,
+    createDocxOpen,
+    createXlsxOpen,
+    createPptxOpen,
     cropState,
     editWorkspaceState,
     exportDoc,
     fileOpModal,
     historyTarget.open,
+    infoDoc,
+    jobsDrawerOpen,
     menuDoc,
     organizeDoc,
     privacyModalOpen,
@@ -671,16 +941,91 @@ export default function App() {
         showToast('Could not read original document bytes.');
         return;
       }
+      const route = resolveWorkspaceRoute(bytes, doc.name);
       const copyName = buildUniqueCopyName(docs, doc.name, doc.folder, doc.localFolder || 'General');
-      const created = await storeNewPdf(copyName, bytes, undefined, {
+      const opts = {
         folder: doc.folder,
         localFolder: doc.localFolder || 'General',
         tags: doc.tags ? [...doc.tags] : [],
-      });
-      recordEvent(created.id, created.name, 'duplicated', `From ${doc.name}`);
+      };
+      const created =
+        route.format === 'docx'
+          ? await storeNewDocx(copyName, bytes, false, opts)
+          : route.format === 'xlsx'
+            ? await storeNewXlsx(copyName, bytes, false, opts)
+            : route.format === 'pptx'
+              ? await storeNewPptx(copyName, bytes, false, opts)
+              : await storeNewPdf(copyName, bytes, undefined, opts);
+      recordEvent(created.id, created.name, 'duplicated', `Preserved ${route.format.toUpperCase()} from ${doc.name}`);
       showToast(`Duplicated as ${copyName}`);
     },
-    [docs, recordEvent, showToast, storeNewPdf]
+    [docs, recordEvent, showToast, storeNewDocx, storeNewPdf, storeNewPptx, storeNewXlsx]
+  );
+
+  const handleStartBackgroundConvert = useCallback(
+    (doc: StoredDocMeta, targetFormat: DocumentFormat) => {
+      const sourceFmt = (doc.format || inferFormatFromName(doc.name)) as DocumentFormat;
+      if (sourceFmt !== 'docx' && sourceFmt !== 'xlsx' && sourceFmt !== 'pptx') {
+        setExportDoc(doc);
+        return;
+      }
+      const officeAdapter = new OfficeDocumentAdapter();
+      sharedConversionQueue.enqueue({
+        sourceDocId: doc.id,
+        sourceName: doc.name,
+        sourceFormat: sourceFmt,
+        targetFormat,
+        executor: async ({ token, onProgress }) => {
+          const bytes = await loadDocBytes(doc.id);
+          if (!bytes) {
+            throw new Error(`Could not load bytes for "${doc.name}".`);
+          }
+          const source = new InMemoryDocumentSource({
+            id: doc.id,
+            displayName: doc.name,
+            bytes,
+            mimeTypeHint: getMimeTypeForFormat(sourceFmt),
+          });
+          const result = await officeAdapter.convert({
+            source,
+            targetFormat,
+            cancellationToken: token,
+            onProgress,
+          });
+          token.throwIfCancelled();
+
+          if (targetFormat === 'pdf') {
+            const currentDocs = docsRef.current;
+            const targetFolder = doc.localFolder || 'General';
+            const hasConflict = currentDocs.some(
+              (d) =>
+                !d.deletedAt &&
+                d.folder === doc.folder &&
+                (d.localFolder || 'General') === targetFolder &&
+                d.name.toLowerCase() === result.suggestedFileName.toLowerCase()
+            );
+            const pdfName = hasConflict
+              ? buildUniqueCopyName(currentDocs, result.suggestedFileName, doc.folder, targetFolder)
+              : result.suggestedFileName;
+            const saved = await storeNewPdf(pdfName, result.bytes, undefined, {
+              folder: doc.folder,
+              localFolder: doc.localFolder || 'General',
+            });
+            docsRef.current = [saved, ...docsRef.current];
+            recordEvent(saved.id, saved.name, 'exported', `Converted from ${doc.name}`);
+            showToast(`Converted to ${saved.name}`);
+            return { result, outputDocId: saved.id, outputName: saved.name };
+          }
+
+          downloadBytes(result.bytes, result.suggestedFileName, result.mimeType);
+          recordEvent(doc.id, doc.name, 'exported', `Exported ${targetFormat.toUpperCase()}`);
+          showToast(`Exported ${result.suggestedFileName}`);
+          return { result, outputName: result.suggestedFileName };
+        },
+      });
+      setJobsDrawerOpen(true);
+    },
+    [recordEvent, showToast, storeNewPdf]
   );
 
   const handleShareDoc = useCallback(
@@ -695,7 +1040,16 @@ export default function App() {
           showToast('Document bytes unavailable to share.');
           return;
         }
-        const mime = doc.format === 'txt' ? 'text/plain' : 'application/pdf';
+        const mime =
+          doc.format === 'docx'
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : doc.format === 'xlsx'
+              ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+              : doc.format === 'pptx'
+                ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+                : doc.format === 'txt'
+                  ? 'text/plain'
+                  : 'application/pdf';
         const file = new File([bytes.slice()], doc.name, { type: mime });
         if (typeof navigator !== 'undefined' && navigator.share && navigator.canShare?.({ files: [file] })) {
           await navigator.share({ title: doc.name, files: [file] });
@@ -813,12 +1167,24 @@ export default function App() {
       for (const doc of docs) {
         if (doc.deletedAt) continue;
         let text = '';
-        if (!isExcludedFromContentIndex(doc, prefs.searchPrivacy) && (doc.format || 'pdf') === 'pdf') {
+        const fmt = doc.format || inferFormatFromName(doc.name);
+        if (!isExcludedFromContentIndex(doc, prefs.searchPrivacy) && (fmt === 'pdf' || fmt === 'docx' || fmt === 'xlsx' || fmt === 'pptx')) {
           const bytes = await loadDocBytes(doc.id);
           if (bytes) {
             try {
-              const pages = await extractPdfTexts(bytes);
-              text = pages.join(' ');
+              if (fmt === 'pdf') {
+                const pages = await extractPdfTexts(bytes);
+                text = pages.join(' ');
+              } else if (fmt === 'docx') {
+                const parsed = await parseDocxBytes(bytes);
+                text = extractDocxPlainText(parsed);
+              } else if (fmt === 'xlsx') {
+                const parsed = await parseXlsxBytes(bytes);
+                text = extractWorkbookPlainText(parsed);
+              } else {
+                const parsed = await parsePptxBytes(bytes);
+                text = extractPresentationPlainText(parsed);
+              }
               if (text) indexedCount += 1;
             } catch {
               text = '';
@@ -870,8 +1236,9 @@ export default function App() {
   const handleDownloadDoc = async (doc: StoredDocMeta) => {
     const bytes = await loadDocBytes(doc.id);
     if (bytes) {
-      downloadBytes(bytes, doc.name);
-      recordEvent(doc.id, doc.name, 'exported', 'Downloaded');
+      const route = resolveWorkspaceRoute(bytes, doc.name);
+      downloadBytes(bytes, doc.name, route.mimeType);
+      recordEvent(doc.id, doc.name, 'exported', `Downloaded ${route.format.toUpperCase()}`);
     }
   };
 
@@ -891,7 +1258,7 @@ export default function App() {
       <input
         ref={pdfInputRef}
         type="file"
-        accept="application/pdf,.pdf"
+        accept="application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation"
         multiple
         className="hidden"
         onChange={handleFilePicked}
@@ -906,9 +1273,136 @@ export default function App() {
       />
 
       {activeDoc ? (
-        <div className="flex min-w-0 flex-1 overflow-hidden">
-          <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-            <PdfViewer
+        (() => {
+          const activeFormat = (activeDoc.format || inferFormatFromName(activeDoc.name)) as DocumentFormat;
+          const sharedBar = (
+            <SharedWorkspaceBar
+              activeDoc={activeDoc}
+              libraryDocs={activeDocs}
+              jobs={conversionJobs}
+              onSwitchDoc={(doc) => openDoc(doc)}
+              onStartConvert={(doc, target) => handleStartBackgroundConvert(doc, target)}
+              onOpenCompare={(doc) => setCompareDoc(doc)}
+              onOpenInfo={(doc) => setInfoDoc(doc)}
+              onOpenJobs={() => setJobsDrawerOpen(true)}
+            />
+          );
+          const saveExportedPdf = async (name: string, bytes: Uint8Array) => {
+            await storeNewPdf(name, bytes, undefined, {
+              folder: activeDoc.folder,
+              localFolder: activeDoc.localFolder || 'General',
+            });
+          };
+          const handleOverwriteOffice = async (
+            targetDoc: StoredDocMeta,
+            bytes: Uint8Array,
+            detail: string
+          ) => {
+            await saveDocBytes(targetDoc.id, bytes);
+            let pageCount = targetDoc.pageCount;
+            try {
+              if (activeFormat === 'xlsx') {
+                pageCount = Math.max(1, (await parseXlsxBytes(bytes)).sheets.length);
+              } else if (activeFormat === 'pptx') {
+                pageCount = Math.max(1, (await parsePptxBytes(bytes)).slides.length);
+              }
+            } catch {
+              // Keep previous count
+            }
+            const updatedDoc: StoredDocMeta = {
+              ...targetDoc,
+              size: bytes.byteLength,
+              pageCount,
+              updatedAt: Date.now(),
+              version: (targetDoc.version ?? 1) + 1,
+            };
+            setDocs((prev) => prev.map((d) => (d.id === targetDoc.id ? updatedDoc : d)));
+            void indexDocumentContentIfAllowed(updatedDoc, bytes, prefs.searchPrivacy);
+            recordEvent(targetDoc.id, targetDoc.name, 'exported', detail);
+            showToast(`Updated ${targetDoc.name}`);
+          };
+
+          if (activeFormat === 'docx') {
+            return (
+              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                {sharedBar}
+                <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <DocxEditorWorkspace
+                    docMeta={activeDoc}
+                    onClose={() => setActiveDocId(null)}
+                    onSaveCopy={async (name, bytes, detail) => {
+                      const copy = await storeNewDocx(name, bytes, false, {
+                        folder: activeDoc.folder,
+                        localFolder: activeDoc.localFolder || 'General',
+                      });
+                      recordEvent(copy.id, copy.name, 'copied', detail);
+                      showToast(`Saved ${copy.name}`);
+                    }}
+                    onOverwriteSource={handleOverwriteOffice}
+                    onSaveExportedPdf={saveExportedPdf}
+                    onShowToast={showToast}
+                  />
+                </div>
+              </div>
+            );
+          }
+
+          if (activeFormat === 'xlsx') {
+            return (
+              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                {sharedBar}
+                <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <XlsxEditorWorkspace
+                    docMeta={activeDoc}
+                    onClose={() => setActiveDocId(null)}
+                    onSaveCopy={async (name, bytes, detail) => {
+                      const copy = await storeNewXlsx(name, bytes, false, {
+                        folder: activeDoc.folder,
+                        localFolder: activeDoc.localFolder || 'General',
+                      });
+                      recordEvent(copy.id, copy.name, 'copied', detail);
+                      showToast(`Saved ${copy.name}`);
+                    }}
+                    onOverwriteSource={handleOverwriteOffice}
+                    onSaveExportedPdf={saveExportedPdf}
+                    onShowToast={showToast}
+                  />
+                </div>
+              </div>
+            );
+          }
+
+          if (activeFormat === 'pptx') {
+            return (
+              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                {sharedBar}
+                <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <PptxEditorWorkspace
+                    docMeta={activeDoc}
+                    onClose={() => setActiveDocId(null)}
+                    onSaveCopy={async (name, bytes, detail) => {
+                      const copy = await storeNewPptx(name, bytes, false, {
+                        folder: activeDoc.folder,
+                        localFolder: activeDoc.localFolder || 'General',
+                      });
+                      recordEvent(copy.id, copy.name, 'copied', detail);
+                      showToast(`Saved ${copy.name}`);
+                    }}
+                    onOverwriteSource={handleOverwriteOffice}
+                    onSaveExportedPdf={saveExportedPdf}
+                    onShowToast={showToast}
+                  />
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+              {sharedBar}
+              <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+                  <PdfViewer
               doc={activeDoc}
               initialTool={viewerInitialTool}
               initialReadAloud={viewerReadAloud}
@@ -952,7 +1446,10 @@ export default function App() {
               onOpenFile={() => triggerBrowse('open')}
             />
           )}
-        </div>
+              </div>
+            </div>
+          );
+        })()
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
           <NavigationRail
@@ -1065,6 +1562,9 @@ export default function App() {
                 dark={dark}
                 docs={activeDocs}
                 onOpenCreate={() => setCreateOpen(true)}
+                onOpenCreateDocx={() => setCreateDocxOpen(true)}
+                onOpenCreateXlsx={() => setCreateXlsxOpen(true)}
+                onOpenCreatePptx={() => setCreatePptxOpen(true)}
                 onPhotosToPdf={() => photoInputRef.current?.click()}
                 onOpenScan={() => setScanOpen(true)}
                 onOpenCombine={() => {
@@ -1121,7 +1621,7 @@ export default function App() {
           <div className="flex flex-col items-center rounded-3xl border-2 border-dashed border-[var(--pc-accent)] bg-[var(--pc-surface)] px-10 py-10 text-center shadow-2xl">
             <Upload size={36} className="text-[var(--pc-accent)]" />
             <p className="mt-3 text-[18px] font-semibold text-[var(--pc-label)]">
-              Drop PDF or images to import
+              Drop PDF, DOCX, XLSX, PPTX, or images to import
             </p>
             <p className="mt-1 text-[13.5px] text-[var(--pc-text-secondary)]">
               Files stay entirely on your device.
@@ -1267,6 +1767,33 @@ export default function App() {
           }}
         />
       )}
+      {createDocxOpen && (
+        <CreateDocxModal
+          onClose={() => setCreateDocxOpen(false)}
+          onCreate={async (name, bytes) => {
+            await storeNewDocx(name, bytes, true);
+            showToast(`Created ${name}`);
+          }}
+        />
+      )}
+      {createXlsxOpen && (
+        <CreateXlsxModal
+          onClose={() => setCreateXlsxOpen(false)}
+          onCreate={async (name, bytes) => {
+            await storeNewXlsx(name, bytes, true);
+            showToast(`Created ${name}`);
+          }}
+        />
+      )}
+      {createPptxOpen && (
+        <CreatePptxModal
+          onClose={() => setCreatePptxOpen(false)}
+          onCreate={async (name, bytes) => {
+            await storeNewPptx(name, bytes, true);
+            showToast(`Created ${name}`);
+          }}
+        />
+      )}
       {scanOpen && (
         <ScanModal
           onClose={() => setScanOpen(false)}
@@ -1353,12 +1880,47 @@ export default function App() {
             recordEvent(menuDoc.id, newName, 'renamed', `From ${menuDoc.name}`);
           }}
           onExport={() => setExportDoc(menuDoc)}
+          onConvertToPdf={() => handleStartBackgroundConvert(menuDoc, 'pdf')}
+          onCompare={() => setCompareDoc(menuDoc)}
           onDownload={() => void handleDownloadDoc(menuDoc)}
           onPrint={() => {
             openDoc(menuDoc);
             setTimeout(() => window.print(), 600);
           }}
           onDelete={() => handleTrashDocs([menuDoc.id])}
+        />
+      )}
+
+      {/* PC-016 Shared Workspace Overlays */}
+      <ConversionJobsDrawer
+        open={jobsDrawerOpen}
+        jobs={conversionJobs}
+        onClose={() => setJobsDrawerOpen(false)}
+        onCancel={(jobId) => {
+          sharedConversionQueue.cancel(jobId);
+          showToast('Conversion cancelled');
+        }}
+        onRetry={(jobId) => {
+          sharedConversionQueue.retry(jobId);
+        }}
+        onDismiss={(jobId) => sharedConversionQueue.dismiss(jobId)}
+        onClearFinished={() => sharedConversionQueue.clearFinished()}
+        onOpenOutputDoc={(docId) => {
+          const target = docs.find((d) => d.id === docId);
+          if (target) openDoc(target);
+        }}
+      />
+      {compareDoc && (
+        <DocumentCompareModal
+          leftDoc={compareDoc}
+          libraryDocs={activeDocs}
+          onClose={() => setCompareDoc(null)}
+        />
+      )}
+      {infoDoc && (
+        <DocumentInfoModal
+          doc={infoDoc}
+          onClose={() => setInfoDoc(null)}
         />
       )}
 
