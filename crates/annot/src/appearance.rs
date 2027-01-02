@@ -10,24 +10,31 @@
 //!
 //! The note icons are PdfCraft's own drawings (clean-room.md and licences.md). Text boxes use a standard text
 //! font with WinAnsi encoding: Helvetica, or the face their `/DA` or `/DS` asks for
-//! ([`crate::text_style`]), and draw Thai from the craft-fonts Thai face as Type 3 glyphs
-//! (`pdfcraft_fonts::shaped_text`, the writer Add text uses); lines break at that face's
-//! standard-14 widths and the Thai face's shaped advances (no other font program is bundled).
+//! ([`crate::text_style`]), and draw Thai and Japanese from the craft-fonts faces as Type 3
+//! glyphs (`pdfcraft_fonts::shaped_text`, the writer Add text uses for Thai); lines break at
+//! that face's standard-14 widths and the shaped advances (no other font program is bundled).
 //! A stamp's text line draws Latin, Greek and Cyrillic that Helvetica lacks from the Inter face too.
 
 use pdfcraft_cos::{Dict, Object, PdfString, Stream};
 use pdfcraft_fonts::shaped_text::{self, Piece, ShapedFonts};
 use pdfcraft_fonts::{first_undrawable, literal, win_ansi, wrap_with};
 
-/// The width of `text` at `size` as appearances draw it: Helvetica, with Thai shaped in the Thai
-/// face that text boxes draw it with.
+/// The width of `text` at `size` as a text box draws it: Helvetica, with Thai and Japanese
+/// shaped from the craft-fonts faces.
 pub fn text_width(text: &str, size: f64) -> f64 {
     text_width_in(pdfcraft_fonts::Std14::Helvetica, text, size)
 }
 
 /// [`text_width`] in the standard `face` a text box draws its other text in.
 pub fn text_width_in(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 {
-    shaped_text::thai_width(text, size, |s, size| face.text_width(s, size))
+    shaped_text::markup_width(text, size, |s, size| face.text_width(s, size))
+}
+
+/// The width of a line's caption or a measurement's label: `draw_line` and `finish_appearance`
+/// write WinAnsi bytes in Helvetica, with Japanese as `?`. Only text boxes draw Japanese from
+/// the Japanese face. Thai keeps the width captions had before.
+fn caption_width(text: &str, size: f64) -> f64 {
+    shaped_text::thai_width(text, size, pdfcraft_fonts::helvetica_width)
 }
 
 /// A stamp's text line shrinks to this share of its usual size, or to this size in points if that
@@ -980,7 +987,7 @@ fn drawn_points(doc: &Document, d: &Dict) -> Option<(Vec<f64>, f64)> {
             // The caption's box: its width along the text matrix, from the descender to the
             // cap height and a little over (Helvetica, as `draw_line` sets it).
             if let Some((text, m)) = &layout.caption {
-                let width = text_width(text, CAPTION_SIZE);
+                let width = caption_width(text, CAPTION_SIZE);
                 for (x, y) in [(0.0, -0.25), (width, -0.25), (0.0, 1.0), (width, 1.0)].map(|(x, y)| (x, y * CAPTION_SIZE)) {
                     points.extend([m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
                 }
@@ -1092,7 +1099,7 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
         let value = value.to_text();
         if value.chars().count() <= 256 && matches!(context.subtype, b"Line" | b"PolyLine" | b"Polygon") {
             let size = 10.0;
-            let x = (context.rect[0] + context.rect[2] - text_width(&value, size)) * 0.5;
+            let x = (context.rect[0] + context.rect[2] - caption_width(&value, size)) * 0.5;
             let y = context.rect[3] - 12.0;
             let col = context.stroke.unwrap_or([0.0, 0.47, 0.84]);
             out.extend(format!("{}BT /Helv {} Tf {} {} Td ", rg(col), n(size), n(x), n(y)).bytes());
@@ -1759,9 +1766,9 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     if round {
         y -= ((rect[3] - rect[1] - 2.0 * pad - text_lines_height(&lines, size)) / 2.0).max(0.0);
     }
-    // Thai is shaped and drawn from the Thai face (Type 3 fonts in the form's resources, whose
-    // streams `apply_appearance` stores in the document); the rest, and Thai it can't draw (as
-    // `?`, which `undrawable_text` reports), in the box's standard face.
+    // Thai and Japanese are shaped and drawn from the craft-fonts faces (Type 3 fonts in the
+    // form's resources, whose streams `apply_appearance` stores in the document). The rest, and a
+    // run the face can't draw (as `?`, which `undrawable_text` reports), stays in the standard face.
     let mut fonts = font_resources(face);
     let (pieces, shaped) = shaped_text::appearance_lines(&lines, &mut fonts);
     let mut current = None;
