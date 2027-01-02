@@ -692,6 +692,7 @@ fn stage_label(stage: OptimizeStage) -> String {
         OptimizeStage::CleaningUp => tl!("Optimizing… cleaning up").to_string(),
         OptimizeStage::Merging => tl!("Optimizing… merging identical objects").to_string(),
         OptimizeStage::Writing => tl!("Optimizing… writing the copy").to_string(),
+        OptimizeStage::Checking => tl!("Optimizing… checking for newer features").to_string(),
     }
 }
 
@@ -703,9 +704,10 @@ fn stage_counts(stage: OptimizeStage) -> (usize, usize) {
     }
 }
 
-/// What the saved notice adds after the size: images optimized and items discarded. `lost` is
-/// what the copy may no longer meet, the standards the document declares that need its fonts
-/// (only when fonts were unembedded).
+/// What the saved notice adds after the size: images optimized, items discarded, features newer
+/// than the chosen version, and how far that check could be trusted (streams it could not read in
+/// full, or a copy it could not reopen to check). `lost` is what the copy may no longer meet, the
+/// standards the document declares that need its fonts (only when fonts were unembedded).
 fn summary(r: &OptimizeReport, lost: &[String]) -> String {
     let o = &r.optimize;
     let lang = crate::i18n::current();
@@ -717,6 +719,26 @@ fn summary(r: &OptimizeReport, lost: &[String]) -> String {
     let discarded: usize = r.discarded.iter().map(|(_, n)| n).sum();
     if discarded > 0 {
         parts.push(crate::i18n::trn(lang, discarded as u64, "{n} item discarded", "{n} items discarded"));
+    }
+    if !o.newer_content.is_empty() {
+        let n = o.newer_content.len() as u64;
+        parts.push(crate::i18n::trn(
+            lang,
+            n,
+            "{n} feature newer than the chosen PDF version left as it is",
+            "{n} features newer than the chosen PDF version left as they are",
+        ));
+    }
+    if o.newer_content_unchecked {
+        parts.push(tl!("the copy could not be checked for features newer than the chosen PDF version").to_string());
+    } else if o.newer_content_unread > 0 {
+        let n = o.newer_content_unread as u64;
+        parts.push(crate::i18n::trn(
+            lang,
+            n,
+            "{n} stream could not be read in full, so more features newer than the chosen PDF version may be left",
+            "{n} streams could not be read in full, so more features newer than the chosen PDF version may be left",
+        ));
     }
     if r.unembedded_fonts > 0 {
         parts.push(crate::i18n::trn(lang, r.unembedded_fonts as u64, "{n} font unembedded", "{n} fonts unembedded"));
@@ -1075,6 +1097,32 @@ mod tests {
         h.run_steps(4);
         h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Total");
         assert!(h.query_by_label("Space usage is unavailable for this file.").is_none());
+    }
+
+    /// The result line counts the features left newer than the chosen version, and says nothing
+    /// of them when there are none.
+    #[test]
+    fn the_result_counts_features_newer_than_the_chosen_version() {
+        let newer =
+            |construct: &str| pdfcraft_engine::optimize::NewerContent { version: "2.0", construct: construct.into(), objects: 1, example: None };
+        let mut r = OptimizeReport::default();
+        assert!(!summary(&r, &[]).contains("newer than"), "{}", summary(&r, &[]));
+        r.optimize.newer_content = vec![newer("/Path"), newer("UTF-8 text string")];
+        assert!(summary(&r, &[]).contains("2 features newer than the chosen PDF version"), "{}", summary(&r, &[]));
+    }
+
+    /// Streams the check could not read, and a copy it could not reopen, are said, not left to
+    /// read as "nothing newer".
+    #[test]
+    fn the_result_says_when_the_newer_feature_check_is_incomplete() {
+        let mut r = OptimizeReport::default();
+        r.optimize.newer_content_unread = 3;
+        assert!(summary(&r, &[]).contains("3 streams could not be read in full"), "{}", summary(&r, &[]));
+        r.optimize.newer_content_unread = 1;
+        assert!(summary(&r, &[]).contains("1 stream could not be read in full"), "{}", summary(&r, &[]));
+        r.optimize.newer_content_unchecked = true;
+        assert!(summary(&r, &[]).contains("could not be checked for features newer"), "{}", summary(&r, &[]));
+        assert!(!summary(&r, &[]).contains("stream could not be read"), "{}", summary(&r, &[]));
     }
 
     /// Cancelling while a queued optimization is waiting must reach its worker before it saves a copy.

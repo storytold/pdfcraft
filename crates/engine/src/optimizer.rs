@@ -30,6 +30,9 @@ pub enum OptimizeStage {
     Merging,
     /// Writing the compressed copy.
     Writing,
+    /// Reading the written copy back for content newer than the chosen version, stream by stream;
+    /// only when a version below 2.0 is chosen.
+    Checking,
 }
 
 impl Default for OptimizeStage {
@@ -50,6 +53,7 @@ impl OptimizeStage {
             OptimizeStage::CleaningUp => 0.8,
             OptimizeStage::Merging => 0.85,
             OptimizeStage::Writing => 0.9,
+            OptimizeStage::Checking => 0.95,
         }
     }
 }
@@ -64,7 +68,7 @@ pub struct OptimizeJob {
     discard: Vec<Hidden>,
     opts: SaveOptions,
     unembed_fonts: bool,
-    /// The pages shown: the copy must show them all, or a page was lost on the way.
+    /// The pages shown, and the password the document was opened with (in `check`): the copy must show them all, or a page was lost on the way. The password also reads the copy back for newer content.
     shown: usize,
     check: CopyCheck,
 }
@@ -157,7 +161,10 @@ impl OptimizeJob {
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, settings, discard, opts, shown, check, unembed_fonts } = self;
+        let OptimizeJob { mut cos, mut settings, discard, opts, shown, check, unembed_fonts } = self;
+        // Newer content is listed from the written copy, which holds only what the file keeps.
+        let listed = settings.listed_compatibility();
+        settings.list_newer_content = false;
         // Like every file written, without the values of Password-flag fields (#3926, #3944).
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
@@ -187,7 +194,7 @@ impl OptimizeJob {
                 r => r?,
             }
         };
-        let report = optimize::optimize_with_progress(&mut cos, &settings, &mut |s| {
+        let mut report = optimize::optimize_with_progress(&mut cos, &settings, &mut |s| {
             step(match s {
                 optimize::Stage::Reading { done, total } => OptimizeStage::Reading { done, total },
                 optimize::Stage::Fragments => OptimizeStage::Fragments,
@@ -215,6 +222,18 @@ impl OptimizeJob {
                 )));
             }
             Ok(_) | Err(_) => {}
+        }
+        if listed.lists_newer_content() {
+            step(OptimizeStage::Checking)?;
+            match pdfcraft_cos::Document::open_with_password(bytes.clone(), check.render_password.as_deref()) {
+                Ok(kept) => {
+                    // Cancelling here stops the save, as it does at every other stage.
+                    let found = optimize::newer_content_while(&kept, listed, &mut || step(OptimizeStage::Checking).is_ok());
+                    (report.newer_content, report.newer_content_unread) = found.map_err(|_| EditError::Cancelled)?;
+                }
+                // The copy was written, so it can't be said to hold nothing newer.
+                Err(_) => report.newer_content_unchecked = true,
+            }
         }
         Ok((bytes, OptimizeReport { optimize: report, merged, discarded, unembedded_fonts }))
     }

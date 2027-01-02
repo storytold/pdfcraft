@@ -44,6 +44,7 @@ mod form_actions;
 pub mod fragments;
 mod images;
 mod links;
+mod newer_content;
 mod pool;
 mod predict;
 mod samples;
@@ -57,6 +58,7 @@ use pdfcraft_cos::{Dict, Document, ImageBudget, MAX_PAGE_DECODED, ObjRef, Object
 use pdfcraft_filters::{Filter, Params};
 
 pub use images::{ImageMeasurement, ImageTarget, effective_resolutions, image_measurements, recolour_image};
+pub use newer_content::NewerContent;
 pub use pool::give_way_to_other_programs;
 pub use predict::FlatePredictor;
 pub use samples::{NotDecoded, Samples, decode_samples, encode_samples};
@@ -80,9 +82,9 @@ pub enum OptimizeError {
 
 /// The target header version and object-stream policy for an optimized copy.
 ///
-/// Partial compatibility only: encryption requirements are checked, but content newer than
-/// the target is neither detected nor converted. A lower header does not guarantee that
-/// older readers can read the document.
+/// Partial compatibility only: encryption requirements are checked, and content newer than the
+/// target is detected and listed in [`Report::newer_content`] but not converted. A lower header
+/// does not guarantee that older readers can read the document.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Compatibility {
     /// Keep the document's version (upgraded to 1.5 when object streams are written).
@@ -124,6 +126,12 @@ impl Compatibility {
             _ => Some(self.name()),
         }
     }
+
+    /// Whether anything can be newer than this level: a chosen version below 2.0. Retain names
+    /// no level, and nothing is newer than 2.0, so neither is checked.
+    pub fn lists_newer_content(self) -> bool {
+        matches!(self, Compatibility::Pdf1_4 | Compatibility::Pdf1_5 | Compatibility::Pdf1_6 | Compatibility::Pdf1_7)
+    }
 }
 
 /// Where an optimization is, reported to [`optimize_with_progress`]'s callback.
@@ -135,7 +143,8 @@ pub enum Stage {
     Images { done: usize, total: usize },
     /// Merging the fragments of a page picture into one image (only when a page has some).
     Fragments,
-    /// Discarding objects, cleaning up links and compressing unencoded streams.
+    /// Discarding objects, cleaning up links, compressing unencoded streams and, when a version
+    /// is chosen, checking for newer content (before each stream it reads).
     CleanUp,
 }
 
@@ -252,6 +261,10 @@ pub struct Settings {
     /// actions with an `/F`, out of links and bookmarks; a link left with nothing to do is
     /// removed. Links within the document and web links stay.
     pub discard_external_refs: bool,
+    /// List content newer than the chosen version in [`Report::newer_content`] (default true).
+    /// A caller optimizing several times to pick one copy turns it off and runs
+    /// [`newer_content`] once on the copy it keeps.
+    pub list_newer_content: bool,
 }
 
 impl Settings {
@@ -259,6 +272,12 @@ impl Settings {
     /// enabled when `object_streams` is set and the target version is not PDF 1.4 (§7.5.7).
     pub fn effective_object_streams(&self) -> bool {
         self.object_streams && self.compatibility != Compatibility::Pdf1_4
+    }
+
+    /// The version content is checked against: `Retain`, checking nothing, unless
+    /// `list_newer_content` is set.
+    pub fn listed_compatibility(&self) -> Compatibility {
+        if self.list_newer_content { self.compatibility } else { Compatibility::Retain }
     }
 }
 
@@ -285,6 +304,7 @@ impl Default for Settings {
             remove_invalid_links: true,
             remove_unreferenced_dests: true,
             discard_external_refs: false,
+            list_newer_content: true,
         }
     }
 }
@@ -407,6 +427,21 @@ pub struct Report {
     pub external_bookmarks: usize,
     /// Images and forms the pages listed but never drew, dropped (Clean Up).
     pub unused_xobjects: usize,
+    /// Constructs newer than the chosen compatibility level, left as they are, highest version
+    /// first; empty when the version is retained or is 2.0. [`optimize_with_progress`] lists
+    /// them from the document in memory, before it is written, so it can include content a
+    /// save drops (a leftover linearization dictionary, unreachable objects); a caller that
+    /// writes the copy runs [`newer_content`] on what it wrote.
+    pub newer_content: Vec<NewerContent>,
+    /// Content streams (and inline images) and font programs the check for newer content could
+    /// not read in full: unreadable, damaged partway, past its decoding allowance, or an inline
+    /// image it cannot parse. Each is counted once; constructs in them may be missing from
+    /// `newer_content`, which is then a lower bound.
+    pub newer_content_unread: usize,
+    /// The copy could not be reopened to check it for newer content, so `newer_content` says
+    /// nothing. Set by callers that read their written copy back; the optimizer leaves it
+    /// `false`.
+    pub newer_content_unchecked: bool,
 }
 
 /// The minimum PDF version required by `doc`'s active security handler, when it uses features
@@ -549,6 +584,7 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
     if settings.flate_unencoded {
         flate_unencoded(doc, settings.flate_predictor, &mut report);
     }
+    fill_newer_content(doc, settings.listed_compatibility(), &mut report, progress)?;
     Ok(report)
 }
 
@@ -580,6 +616,41 @@ fn flate_unfiltered(doc: &Document, s: &Stream, predictor: FlatePredictor) -> Op
     let before = stored_len(s)?;
     let packed = predict::flate_unfiltered(doc, d, &s.raw, predictor, Some(before));
     (stored_len(&packed)? < before).then_some(packed)
+}
+
+/// Constructs in `doc` newer than `compatibility`, highest version first, and the number of
+/// content streams and font programs that could not be read in full for them; nothing when the
+/// version is retained or is 2.0. The same check [`optimize`] runs on its copy.
+pub fn newer_content(doc: &Document, compatibility: Compatibility) -> (Vec<NewerContent>, usize) {
+    // Never cancelled: the callback always says go on.
+    newer_content_while(doc, compatibility, &mut || true).unwrap_or_default()
+}
+
+/// [`newer_content`], calling `keep_going` before each stream it decodes. Returning `false` stops
+/// with [`OptimizeError::Cancelled`].
+pub fn newer_content_while(
+    doc: &Document,
+    compatibility: Compatibility,
+    keep_going: &mut dyn FnMut() -> bool,
+) -> Result<(Vec<NewerContent>, usize), OptimizeError> {
+    let mut report = Report::default();
+    fill_newer_content(doc, compatibility, &mut report, &mut |_| keep_going())?;
+    Ok((report.newer_content, report.newer_content_unread))
+}
+
+/// Fill `report`'s newer-content fields when `compatibility` chooses a version.
+fn fill_newer_content(
+    doc: &Document,
+    compatibility: Compatibility,
+    report: &mut Report,
+    progress: &mut dyn FnMut(Stage) -> bool,
+) -> Result<(), OptimizeError> {
+    if let Some(chosen) = compatibility.version().filter(|_| compatibility.lists_newer_content()) {
+        let found = newer_content::content_versions(doc, &mut || progress(Stage::CleanUp)).ok_or(OptimizeError::Cancelled)?;
+        report.newer_content = found.newer_than(chosen);
+        report.newer_content_unread = found.unread;
+    }
+    Ok(())
 }
 
 /// Largest decoded LZW stream converted, as for a page's content: the data and its check are
