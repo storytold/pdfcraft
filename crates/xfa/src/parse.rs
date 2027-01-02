@@ -920,7 +920,11 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         data_ref: child(n, "bind").and_then(|b| b.attribute("ref")).map(|r| r.trim().to_string()).filter(|r| !r.is_empty()),
         data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
         scripts,
-        calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
+        // XFA 3.3 pp. 641–642. Keep the property for scripts, but only schedule active calculations.
+        calculate: child(n, "calculate")
+            .filter(|c| c.attribute("override").map(str::trim) != Some("disabled"))
+            .and_then(|c| child(c, "script"))
+            .map(|s| parse_script(s, "calculate")),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
         validate_message,
         required: must_be_filled(validate_el),
