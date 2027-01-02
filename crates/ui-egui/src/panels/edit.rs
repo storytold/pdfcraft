@@ -379,9 +379,19 @@ impl PdfCraftApp {
         let committed = d.style.clone();
         // `text` and `rect` stay what the page has; the rest is the new style.
         d.style = pdfcraft_engine::AddedText { text: committed.text.clone(), rect: committed.rect, ..style };
+        // A new box has no page edit to restart history below. Undoing the next
+        // keystroke must return to this style, including the chosen alignment.
+        if d.index.is_none() && (d.style.align != committed.align || d.style.aligns != committed.aligns) {
+            let now = d.typed();
+            d.history.restart(now);
+        }
         d.focus = true;
+        self.text_alignment_explicit = d.alignment_explicit || d.index.is_some();
         self.text_font_page = d.style.font_resource.as_ref().map(|_| (view.id, d.page));
-        self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..d.style.clone() };
+        // Automatic direction belongs to this box. A weight or colour change should
+        // carry over to the next box without making its Latin text right-aligned.
+        let align = if self.text_alignment_explicit { d.style.align } else { self.text_style.align };
+        self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], align, aligns: Vec::new(), ..d.style.clone() };
         let (page, item, raw_text, rect, next_style) = (d.page, d.index, d.text.clone(), d.rect, d.style.clone());
         // Text the selected font can't draw stays in the box, unwritten, until it is corrected (#125).
         let blocked = view.session.content.blocked().is_some();
@@ -423,7 +433,7 @@ impl PdfCraftApp {
             d.style = pdfcraft_engine::AddedText { aligns: std::mem::take(&mut d.style.aligns), ..now };
             // The page has the box's text: its typing history restarts from it, even when the
             // restyle left the text as it was, so a Redo can't put undone typing back.
-            let now = crate::edit_text_ui::Typed::of(d.text.clone(), d.selection, d.style.aligns.clone());
+            let now = d.typed();
             d.history.restart(now);
         }
     }

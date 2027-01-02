@@ -1978,3 +1978,178 @@ fn escape_closing_a_dialog_over_added_text_being_typed_keeps_the_typing() {
     let added = added(&h).iter().any(|a| matches!(&a.content, pdfcraft_engine::AddedContent::Text(t) if t.text.contains("Reviewed")));
     assert!(open || added, "the typing stays");
 }
+
+#[test]
+fn dhivehi_undo_restores_the_new_box_alignment() {
+    use pdfcraft_engine::TextAlign::{Left, Right};
+    let mut h = harness();
+    let missing = !pdfcraft_fonts::thaana_available();
+    if missing {
+        // Match the desktop preview while testing the missing-font warning and refusal.
+        h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    }
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 245.0, 250.0);
+    click(&mut h, p);
+    let state = |h: &Harness<'static, PdfCraftApp>| {
+        let d = h.state().views[0].session.content.draft.as_ref().unwrap();
+        (d.text.clone(), d.style.align)
+    };
+    h.event(egui::Event::Text("ABC".into()));
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Paste("ދި 123".into()));
+    h.run_steps(2);
+    assert_eq!(state(&h), ("ދި 123".into(), Right));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(2);
+    assert_eq!(state(&h), ("ABC".into(), Left));
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+    h.run_steps(2);
+    assert_eq!(state(&h), ("ދި 123".into(), Right));
+    if missing {
+        h.get_by_label_contains("Install Faruma or another Unicode Dhivehi font");
+        h.get_by_label("Done adding text").click();
+        h.run_steps(3);
+        assert!(texts(&h).is_empty());
+        assert_eq!(state(&h), ("ދި 123".into(), Right));
+    }
+}
+
+#[test]
+fn dhivehi_alignment_selected_before_a_box_and_bold_undo() {
+    let mut h = harness();
+    if !pdfcraft_fonts::thaana_available() {
+        h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    }
+    assert!(h.execute("edit.text"));
+    h.run_steps(3);
+    for label in ["Alignment", "Center text", "Alignment", "Left align text"] {
+        let point = h.get_by_label(label).rect().center();
+        click(&mut h, point);
+        h.run_steps(2);
+    }
+    let p = at(&h, 245.0, 250.0);
+    click(&mut h, p);
+    for s in ["A", "B"] {
+        h.event(egui::Event::Paste(s.into()));
+        h.run_steps(2);
+    }
+    h.get_by_label("Bold").click();
+    h.run_steps(2);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().unwrap().text, "A");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Paste("ދި 123".into()));
+    h.run_steps(2);
+    let draft = h.state().views[0].session.content.draft.as_ref().unwrap();
+    assert_eq!(draft.text, "ދި 123");
+    assert_eq!(draft.style.align, pdfcraft_engine::TextAlign::Left);
+}
+
+#[test]
+fn dhivehi_bold_keeps_automatic_alignment_local_to_the_box() {
+    use pdfcraft_engine::TextAlign::{Left, Right};
+    if !pdfcraft_fonts::thaana_available() {
+        return;
+    }
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 245.0, 250.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("ދި 123".into()));
+    h.run_steps(3);
+    h.get_by_label("Bold").click();
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().unwrap().style.align, Right);
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 100.0, 350.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("ABC".into()));
+    h.run_steps(3);
+    let second = h.state().views[0].session.content.draft.as_ref().unwrap();
+    assert_eq!(second.text, "ABC");
+    assert_eq!(second.style.align, Left);
+}
+
+#[test]
+fn dhivehi_manual_alignment_survives_undo_and_replacing_latin_text() {
+    use pdfcraft_engine::TextAlign::{Center, Left};
+    let mut h = harness();
+    if !pdfcraft_fonts::thaana_available() {
+        h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    }
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 245.0, 250.0);
+    click(&mut h, p);
+    let align = |h: &mut Harness<'static, PdfCraftApp>, choice: &str| {
+        let point = h.get_by_label("Alignment").rect().center();
+        click(h, point);
+        let point = h.get_by_label(choice).rect().center();
+        click(h, point);
+        h.run_steps(2);
+    };
+    let state = |h: &Harness<'static, PdfCraftApp>| {
+        let d = h.state().views[0].session.content.draft.as_ref().unwrap();
+        (d.text.clone(), d.style.align)
+    };
+    h.event(egui::Event::Paste("A".into()));
+    h.run_steps(2);
+    align(&mut h, "Center text");
+    h.event(egui::Event::Text("B".into()));
+    h.run_steps(2);
+    assert_eq!(state(&h), ("AB".into(), Center));
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(state(&h), ("A".into(), Center));
+    align(&mut h, "Left align text");
+    for text in ["ދި 123", "ABC", "ދި 123"] {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(2);
+        h.event(egui::Event::Paste(text.into()));
+        h.run_steps(2);
+        assert_eq!(state(&h), (text.into(), Left));
+    }
+}
+
+#[test]
+fn dhivehi_add_text_grows_left_and_keeps_the_number_on_reopen() {
+    if !pdfcraft_fonts::thaana_available() {
+        return;
+    }
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 245.0, 250.0);
+    click(&mut h, p);
+    let text = "ނަން 1234567 އެވެ.";
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(3);
+    let draft = h.state().views[0].session.content.draft.as_ref().unwrap();
+    assert!(draft.rect[0] < 245.0 && (draft.rect[2] - 245.0).abs() < 1.0);
+    assert_eq!(h.get_by_label("Added text").value().as_deref(), Some(text), "a short line fits before saving");
+    let ink_right = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.x + t.galley.mesh_bounds.right()),
+            _ => None,
+        })
+        .expect("the typed line is visible");
+    assert!((ink_right - p.x).abs() < 12.0, "the text, as well as its box, starts at the click");
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    let saved = h.state().session.save_bytes(h.state().views[0].id).unwrap();
+    let reopened = harness_bytes(saved.as_ref().clone());
+    assert_eq!(texts(&reopened), [text]);
+}

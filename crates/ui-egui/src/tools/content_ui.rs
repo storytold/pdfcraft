@@ -14,9 +14,7 @@ use craft::behavior::{CancelReason, Cursor, CursorIcon, IconId};
 use craft::draw::ui::{BoxLook, TransformBox};
 use craft::pages::ui::{PageBody, PlacedPage};
 use craft::platform::clipboard::{BITMAP, ClipboardImage, TEXT};
-use craft::text::ui::editor::{
-    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
-};
+use craft::text::ui::editor::{CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, TextEditor, TextEditorHost, TextReplacement, TextSelection};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::IconButton;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
@@ -62,6 +60,9 @@ pub(crate) type UndrawableMemo = std::cell::RefCell<Option<(AddedText, Option<ch
 
 /// The warning shown for text with `c` in it.
 pub(crate) fn undrawable_message(c: char) -> String {
+    if pdfcraft_fonts::is_thaana(c) && !pdfcraft_fonts::thaana_available() {
+        return tl!("Install Faruma or another Unicode Dhivehi font and restart PdfCraft.").to_string();
+    }
     crate::i18n::fmt(
         tl!("The PDF text fonts can't draw “{c}” ({code}). Choose supported text."),
         &[("c", &c.to_string()), ("code", &format!("U+{:04X}", u32::from(c)))],
@@ -99,6 +100,8 @@ pub struct TextDraft {
     pub selection: Option<TextSelection>,
     /// The box's own Undo history, from the text the box opened with.
     pub(crate) history: TypingHistory,
+    /// A manual choice, even Left, takes priority over automatic direction.
+    pub(crate) alignment_explicit: bool,
 }
 
 /// Two drafts are equal when everything the user sees and commits is: the history is how the box got
@@ -110,6 +113,7 @@ impl PartialEq for TextDraft {
             && self.rect == other.rect
             && self.text == other.text
             && self.style == other.style
+            && self.alignment_explicit == other.alignment_explicit
             && self.focus == other.focus
             && self.selection == other.selection
     }
@@ -119,8 +123,8 @@ impl TextDraft {
     /// A box on `page` for the item `index` (`None`: new text) over `rect` in display space, with
     /// `text` in `style`: nothing selected, no focus requested, and an Undo history that starts at `text`.
     pub fn new(page: usize, index: Option<usize>, rect: [f64; 4], text: String, style: AddedText) -> TextDraft {
-        let history = TypingHistory::new(Typed::of(text.clone(), None, style.aligns.clone()));
-        TextDraft { page, index, rect, text, style, focus: false, selection: None, history }
+        let history = TypingHistory::new(Typed { base_align: Some(style.align), ..Typed::of(text.clone(), None, style.aligns.clone()) });
+        TextDraft { page, index, rect, text, style, focus: false, selection: None, history, alignment_explicit: false }
     }
 
     /// Typing the page doesn't have yet: Undo takes it back in the box before touching the document.
@@ -129,8 +133,8 @@ impl TextDraft {
     }
 
     /// The box as the history records it.
-    fn typed(&self) -> Typed {
-        Typed::of(self.text.clone(), self.selection, self.style.aligns.clone())
+    pub(crate) fn typed(&self) -> Typed {
+        Typed { base_align: Some(self.style.align), ..Typed::of(self.text.clone(), self.selection, self.style.aligns.clone()) }
     }
 }
 
@@ -563,6 +567,13 @@ pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[Pl
     }
 }
 
+/// Keep the alignment choice with the style between arming Add Text and clicking the page.
+#[derive(Clone, Copy)]
+pub(crate) struct ArmedTextStyle<'a> {
+    pub(crate) look: &'a AddedText,
+    pub(crate) alignment_explicit: bool,
+}
+
 /// Add text: a press on a page that nothing else holds starts a new box there, keeping the box being
 /// typed. It is the tool's, not a part's: the press is the canvas's background (M-8). The tool value
 /// is built again each pass, so the box starts on the press itself and no gesture state is kept.
@@ -570,7 +581,7 @@ pub(crate) struct AddTextTool<'a> {
     session: &'a mut PageSession,
     doc: &'a Document,
     pages: &'a [PlacedPage],
-    style: &'a AddedText,
+    style: ArmedTextStyle<'a>,
     font_page: Option<(pdfcraft_engine::DocId, usize)>,
 }
 
@@ -581,7 +592,7 @@ impl<'a> AddTextTool<'a> {
         session: &'a mut PageSession,
         doc: &'a Document,
         pages: &'a [PlacedPage],
-        style: &'a AddedText,
+        style: ArmedTextStyle<'a>,
         font_page: Option<(pdfcraft_engine::DocId, usize)>,
     ) -> Self {
         AddTextTool { session, doc, pages, style, font_page }
@@ -602,15 +613,16 @@ impl<'a> AddTextTool<'a> {
         // The Format panel styles the new text, not the box just kept.
         (cv.selected, cv.select_added) = (None, None);
         let at = frame.display(at);
-        let mut style = self.style.clone();
+        let mut style = self.style.look.clone();
         if self.font_page != Some((self.doc.id, page)) {
             style.font_resource = None;
         }
         style.text.clear();
         let page_width = self.doc.info.pages.get(page).map_or(f64::INFINITY, |p| p.width as f64);
-        let rect = [at[0], at[1] - style.size * 1.2, (at[0] + 200.0).min(page_width), at[1]];
+        let rect = [at[0], at[1] - style.size * 1.2, (at[0] + NEW_BOX_WIDTH).min(page_width), at[1]];
         style.rect = rect;
         let mut draft = TextDraft::new(page, None, rect, String::new(), style);
+        draft.alignment_explicit = self.style.alignment_explicit;
         draft.focus = true;
         cv.draft = Some(draft);
         if typed.is_some() {
@@ -822,6 +834,7 @@ fn item_controls(
 
 /// The least width of the open box on screen, in points, so a short box can still be clicked into.
 const LEAST_WIDTH: f32 = 60.0;
+const NEW_BOX_WIDTH: f64 = 200.0;
 
 /// The editor's inset around its text in screen points: across and down.
 const INSET: egui::Vec2 = egui::vec2(4.0, 2.0);
@@ -924,6 +937,16 @@ impl TextEditorHost for AddedTextHost<'_> {
         let start = byte_at(&before, range.start);
         let end = byte_at(&before, range.end).max(start);
         self.draft.text.replace_range(start..end, text);
+        // On a new box, start Dhivehi at the click. Keep existing boxes and paragraph overrides.
+        if self.draft.index.is_none()
+            && !self.draft.alignment_explicit
+            && self.draft.style.align == pdfcraft_engine::TextAlign::Left
+            && self.draft.style.aligns.is_empty()
+            && !pdfcraft_fonts::has_thaana(&before)
+            && pdfcraft_fonts::thaana_rtl(&self.draft.text)
+        {
+            self.draft.style.align = pdfcraft_engine::TextAlign::Right;
+        }
         // Each paragraph keeps its own alignment through the typing, the edit's place telling which of
         // two equal paragraphs changed.
         let caret = start + text.len();
@@ -950,54 +973,43 @@ impl TextEditorHost for AddedTextHost<'_> {
 
     fn selection_quads(&mut self, range: Range<usize>) -> Vec<[Point; 4]> {
         let galley = self.galley();
-        let x = |at: usize| galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
-        rows_of(&galley)
-            .into_iter()
-            .filter_map(|(chars, rect)| {
-                let (from, to) = (range.start.max(chars.start), range.end.min(chars.end));
-                (from < to).then(|| {
-                    let (x0, x1) = (x(from), x(to));
-                    [
+        let mut quads = Vec::new();
+        for ((chars, rect), row) in rows_of(&galley).into_iter().zip(&galley.rows) {
+            let (from, to) = (range.start.max(chars.start), range.end.min(chars.end));
+            if from < to {
+                let local = |at| egui::text::CharIndex(at - chars.start);
+                for span in row.x_ranges(local(from)..local(to)) {
+                    let (x0, x1) = (rect.min.x + span.min, rect.min.x + span.max);
+                    quads.push([
                         self.doc(egui::vec2(x0, rect.min.y)),
                         self.doc(egui::vec2(x1, rect.min.y)),
                         self.doc(egui::vec2(x1, rect.max.y)),
                         self.doc(egui::vec2(x0, rect.max.y)),
-                    ]
-                })
-            })
-            .collect()
+                    ]);
+                }
+            }
+        }
+        quads
     }
 
     fn underline_segments(&mut self, range: Range<usize>) -> Vec<[Point; 2]> {
-        let galley = self.galley();
-        let x = |at: usize| galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
-        rows_of(&galley)
-            .into_iter()
-            .filter_map(|(chars, rect)| {
-                let (from, to) = (range.start.max(chars.start), range.end.min(chars.end));
-                (from < to).then(|| [self.doc(egui::vec2(x(from), rect.max.y)), self.doc(egui::vec2(x(to), rect.max.y))])
-            })
-            .collect()
+        self.selection_quads(range).into_iter().map(|[_, _, right, left]| [left, right]).collect()
     }
 
     fn lines(&mut self) -> Vec<HostLine> {
         let galley = self.galley();
         let chars: Vec<char> = self.draft.text.chars().collect();
-        let x = |at: usize| galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
-        let zoom = self.zoom();
+        let scale = 1.0 / self.zoom();
         rows_of(&galley)
             .into_iter()
-            .map(|(range, rect)| {
+            .zip(&galley.rows)
+            .map(|((range, rect), row)| {
                 let text: String = chars.get(range.clone()).map(|c| c.iter().collect()).unwrap_or_default();
-                let xs: Vec<f32> = range.clone().map(x).chain(std::iter::once(x(range.end))).collect();
-                let origin = xs.first().copied().unwrap_or(rect.min.x);
-                let positions = xs.iter().take(range.len()).map(|v| (v - origin) / zoom).collect();
-                let widths = xs.windows(2).map(|w| (w[1] - w[0]) / zoom).collect();
+                let runs = caret_rows::host_runs(&text, row, scale);
                 let (top, bottom) = (self.doc(rect.min.to_vec2()), self.doc(rect.max.to_vec2()));
                 let rect = Rect::from_two_pos(Pos2::new(top.x as f32, top.y as f32), Pos2::new(bottom.x as f32, bottom.y as f32));
                 // epaint keeps no baseline: the row's bottom stands for it.
                 let baseline = rect.max.y;
-                let runs = vec![HostRun::new(0..text.len(), false, positions, widths)];
                 HostLine::new(text, range, rect, baseline, runs)
             })
             .collect()
@@ -1161,9 +1173,18 @@ fn grow(
     } else {
         let natural = ctx.fonts_mut(|f| f.layout_no_wrap(draft.text.clone(), font.clone(), Color32::BLACK).size().x) as f64 / zoom as f64;
         let width = natural.max(pdfcraft_engine::added_text_width(&text)) + 2.0;
-        let available = page_width - source[0];
-        let width = width.max(source[2] - source[0]).min(available.max(1.0));
-        draft.rect = [source[0], source[1], source[0] + width, source[3]];
+        if draft.index.is_none() && text.paragraph_align(0) == pdfcraft_engine::TextAlign::Right && pdfcraft_fonts::thaana_rtl(&text.text) {
+            // Expand to the left first. If there is no room, keep the text on the page.
+            // The editor reserves a screen-space inset on each side. Leave room for it so
+            // a line that fits in the PDF also fits in the editor at the current zoom.
+            let width = width.max(natural + f64::from((2.0 * INSET.x + 1.0) / zoom));
+            let right = source[0].max(width).min(page_width);
+            let width = width.max(NEW_BOX_WIDTH).min(right);
+            draft.rect = [right - width, source[1], right, source[3]];
+        } else {
+            let width = width.max(source[2] - source[0]).min((page_width - source[0]).max(1.0));
+            draft.rect = [source[0], source[1], source[0] + width, source[3]];
+        }
         draft.rect = pdfcraft_engine::added_text_rect(&AddedText { rect: draft.rect, ..text.clone() });
     }
     *cache = Some((text, zoom, page_width, draft.rect));
@@ -1219,6 +1240,10 @@ fn aligned_galley(
     let job = |text: &str, align: TextAlign| {
         let mut job = spaced_job(text, font, color, letter_spacing, wrap, egui::Align::Min);
         job.justify = align == TextAlign::Justify;
+        // Left is a physical edge, even for short RTL rows. Justify still follows the reading direction.
+        if align == TextAlign::Left && pdfcraft_fonts::has_thaana(text) {
+            job.halign_min_is_start = false;
+        }
         job
     };
     let uniform = text.split('\n').enumerate().all(|(i, _)| style.paragraph_align(i) == style.align);
@@ -1236,8 +1261,10 @@ fn aligned_galley(
         let piece = if last { text.get(start..).unwrap_or_default() } else { paragraph };
         let mut galley = ctx.fonts_mut(|f| f.layout_job(job(piece, style.paragraph_align(i))));
         let g = std::sync::Arc::make_mut(&mut galley);
+        let dhivehi = pdfcraft_fonts::thaana_rtl(piece);
         for placed in &mut g.rows {
-            let free = (wrap - placed.row.size.x).max(0.0);
+            let width = if dhivehi { placed.size.x.max(placed.visuals.mesh_bounds.right()) } else { placed.size.x };
+            let free = (wrap - width).max(0.0);
             placed.pos.x = match style.paragraph_align(i) {
                 TextAlign::Center => free / 2.0,
                 TextAlign::Right => free,
@@ -1251,8 +1278,13 @@ fn aligned_galley(
         }
         start = end + 1;
     }
-    let whole = std::sync::Arc::new(spaced_job(text, font, color, letter_spacing, wrap, egui::Align::Min));
-    std::sync::Arc::new(egui::Galley::concat(whole, &galleys, ctx.pixels_per_point()))
+    let mut whole = spaced_job(text, font, color, letter_spacing, wrap, egui::Align::Min);
+    // We already placed each row inside the box. Re-aligning RTL paragraphs to the
+    // widest line in concat would pull a short Dhivehi line away from the click.
+    if pdfcraft_fonts::has_thaana(text) {
+        whole.halign_min_is_start = false;
+    }
+    std::sync::Arc::new(egui::Galley::concat(std::sync::Arc::new(whole), &galleys, ctx.pixels_per_point()))
 }
 
 /// How to use the tools, under the Add content list.

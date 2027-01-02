@@ -8,6 +8,9 @@
 //! itself; for the other values, callers that hold the document follow references first
 //! (`draw::with_direct_values`).
 //!
+//! Dhivehi text boxes draw shaped outlines from a local Thaana face, measuring each
+//! row in its paragraph direction and reserving space for the vowel marks.
+//!
 //! The note icons are PdfCraft's own drawings (clean-room.md and licences.md). Text boxes use a standard text
 //! font with WinAnsi encoding: Helvetica, or the face their `/DA` or `/DS` asks for
 //! ([`crate::text_style`]), and draw Thai from the craft-fonts Thai face as Type 3 glyphs
@@ -27,7 +30,7 @@ pub fn text_width(text: &str, size: f64) -> f64 {
 
 /// [`text_width`] in the standard `face` a text box draws its other text in.
 pub fn text_width_in(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 {
-    shaped_text::thai_width(text, size, |s, size| face.text_width(s, size))
+    shaped_text::fallback_width(text, size, true, false, |s, size| face.text_width(s, size))
 }
 
 /// A stamp's text line shrinks to this share of its usual size, or to this size in points if that
@@ -129,19 +132,26 @@ fn show_stamp_line(out: &mut Vec<u8>, fonts: &mut Dict, line: &str, (ends, usual
 
 /// `text` wrapped `width` wide as [`text_width`] measures it; a Thai mark stays on its letter.
 pub fn wrap(text: &str, size: f64, width: f64) -> Vec<String> {
-    wrap_with(text, size, width, text_width)
+    if !pdfcraft_fonts::has_thaana(text) {
+        return wrap_with(text, size, width, text_width);
+    }
+    wrap_in(pdfcraft_fonts::Std14::Helvetica, text, size, width).0
+}
+
+pub(crate) fn wrap_in(face: pdfcraft_fonts::Std14, text: &str, size: f64, width: f64) -> (Vec<String>, shaped_text::ThaanaRows) {
+    shaped_text::wrap_appearance(text, size, width, |s, z, dhivehi| shaped_text::row_width(s, z, true, false, dhivehi, |s, z| face.text_width(s, z)))
 }
 
 /// How far a text box's `lines` reach, in em: above the first baseline (0.9 of the 1.2 em line)
-/// and below the last (0.3), or further where Thai stacked marks or descenders reach, so the box
+/// and below the last (0.3), or further where marks or descenders reach, so the box
 /// is sized to their ink and doesn't clip them.
 fn reach(lines: &[String]) -> [f64; 2] {
-    let ink = |line: Option<&String>| line.and_then(|l| shaped_text::thai_reach(l));
+    let ink = |line: Option<&String>| line.and_then(|l| shaped_text::thaana_reach(l).or_else(|| shaped_text::thai_reach(l)));
     [ink(lines.first()).map_or(0.9, |r| r[1].max(0.9)), ink(lines.last()).map_or(0.3, |r| (-r[0]).max(0.3))]
 }
 
 /// The height a text box's `lines` take at `size`, inside its padding: 1.2 em a line, and more
-/// for Thai that reaches further ([`reach`]).
+/// for shaped ink that reaches further ([`reach`]).
 pub fn text_lines_height(lines: &[String], size: f64) -> f64 {
     let [up, down] = reach(lines);
     lines.len().max(1) as f64 * size * 1.2 + (up - 0.9 + down - 0.3) * size
@@ -703,7 +713,7 @@ pub(crate) fn inset(d: &Dict) -> Option<[f64; 4]> {
 pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
     let text = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
     let (what, text) = match d.name(b"Subtype")? {
-        // A text box draws Thai too.
+        // A text box draws Thai and Thaana too.
         b"FreeText" => return Some(("the comment's text", shaped_text::first_undrawable(&text(b"Contents")?)?)),
         b"Line" if !d.contains(b"PCMeasureValue") => ("the line's caption", line_caption(d)?),
         b"Line" | b"PolyLine" | b"Polygon" => ("the measurement label", text(b"PCMeasureValue")?),
@@ -1754,28 +1764,26 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         rg(text_color)
     ));
     let mut out = c.into_bytes();
-    let lines = pdfcraft_fonts::wrap_with(&text, size, width, |s, size| text_width_in(face, s, size));
+    let (lines, rows) = wrap_in(face, &text, size, width);
     let mut y = rect[3] - pad - size * reach(&lines)[0];
     if round {
         y -= ((rect[3] - rect[1] - 2.0 * pad - text_lines_height(&lines, size)) / 2.0).max(0.0);
     }
-    // Thai is shaped and drawn from the Thai face (Type 3 fonts in the form's resources, whose
-    // streams `apply_appearance` stores in the document); the rest, and Thai it can't draw (as
-    // `?`, which `undrawable_text` reports), in the box's standard face.
+    // Thai and Thaana use the same shaped outlines as Add text. The box's standard face draws the rest.
     let mut fonts = font_resources(face);
-    let (pieces, shaped) = shaped_text::appearance_lines(&lines, &mut fonts);
+    let (pieces, shaped) = shaped_text::wrapped_appearance_lines(&lines, &rows, true, false, &mut fonts);
     let mut current = None;
-    for pieces in &pieces {
+    for line in &pieces {
         if y < rect[1] - size {
             break;
         }
-        let lw = shaped_text::pieces_width(pieces, size, 0.0, |s, size| face.text_width(s, size));
+        let lw = shaped_text::pieces_width(&line.pieces, size, 0.0, |s, size| face.text_width(s, size));
         let x = match q {
             1 => rect[0] + pad + (width - lw) / 2.0,
             2 => rect[2] - pad - lw,
             _ => rect[0] + pad,
         };
-        shaped.show_line(&mut out, pieces, x, y, size, crate::text_style::resource_name(face), win_ansi, |s| face.text_width(s, size), &mut current);
+        shaped.show_line(&mut out, line, x, y, size, crate::text_style::resource_name(face), win_ansi, |s| face.text_width(s, size), &mut current);
         y -= size * 1.2;
     }
     out.extend_from_slice(b"ET\n");

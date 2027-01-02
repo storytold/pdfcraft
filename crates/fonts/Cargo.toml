@@ -19,6 +19,10 @@ skrifa = "0.44"
 harfrust = "0.12"
 unicode-bidi = "0.3"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Use the workspace's installed font catalogue, never font paths supplied by a PDF.
+craft-font-catalog = { workspace = true }
+
 [build-dependencies]
 # `build.rs` reads each craft-fonts manifest with its parser, so the table carries the face index and role.
 craft-fonts-build = { workspace = true }

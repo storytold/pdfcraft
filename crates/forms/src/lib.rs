@@ -148,6 +148,8 @@ pub struct Widget {
     pub caption: Option<String>,
     /// Text widget JavaScript to run on a mouse-up click.
     pub mouse_up_script: Option<String>,
+    /// Explicit widget or inherited /Q. Absence allows automatic alignment.
+    pub quadding: Option<i64>,
     /// The widget has a mouse-down action (`/AA /D`): a press runs it (the LaTeX `animate`
     /// package's controls act on mouse down), so a push button with only that still takes a press.
     pub mouse_down: bool,
@@ -156,6 +158,13 @@ pub struct Widget {
     /// Drawn round: a radio button, or a check box laid out for a round XFA check button
     /// (`/PCXfaRound true`).
     pub round: bool,
+}
+
+impl Widget {
+    /// Share the PDF alignment rule with the editor, including explicit Left.
+    pub fn text_alignment(&self, field: &Field, shown: &str) -> i64 {
+        self.quadding.unwrap_or_else(|| if field.quadding == 0 && pdfcraft_fonts::thaana_rtl(shown) { 2 } else { field.quadding })
+    }
 }
 
 /// A terminal form field.

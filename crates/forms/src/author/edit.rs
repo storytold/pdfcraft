@@ -133,6 +133,51 @@ fn align_own_widgets(doc: &mut Document, f: &Field, q: Option<i64>) -> Result<()
     Ok(())
 }
 
+/// Compute the flags and validate the resulting appearance before changing the document.
+fn checked_flags(doc: &Document, f: &Field, props: &FieldProps) -> Result<u32, FormError> {
+    let mut ff = f.flags;
+    let mut set_flag = |flag: u32, on: Option<bool>| {
+        if let Some(on) = on {
+            if on {
+                ff |= flag;
+            } else {
+                ff &= !flag;
+            }
+        }
+    };
+    set_flag(flags::READ_ONLY, props.read_only);
+    set_flag(flags::REQUIRED, props.required);
+    if f.kind == FieldKind::Text {
+        set_flag(flags::MULTILINE, props.multiline);
+    }
+    for (flag, on) in &props.flags {
+        set_flag(*flag, Some(*on));
+    }
+    // A comb spreads a fixed number of characters across the field: it needs a limit and
+    // excludes multi-line, password, file selection and scrolling (ISO 32000-2 Table 229).
+    if f.kind == FieldKind::Text && ff & flags::COMB != 0 {
+        let limit = match props.max_len {
+            Some(m) => m,
+            None => f.max_len,
+        };
+        if limit.is_none_or(|m| m == 0) {
+            return invalid("a comb of characters needs a character limit");
+        }
+        ff &= !(flags::MULTILINE | flags::PASSWORD | flags::FILE_SELECT);
+    }
+    // Validate the proposed appearance before writing any field or widget keys.
+    if matches!(f.kind, FieldKind::Text | FieldKind::Combo) {
+        let mut proposed = f.clone();
+        proposed.flags = ff;
+        proposed.max_len = props.max_len.unwrap_or(f.max_len);
+        if f.kind == FieldKind::Combo && props.options.is_some() {
+            proposed.options = items_to_sort(doc, f, props).0;
+        }
+        super::look::check_redraw(&proposed)?;
+    }
+    Ok(ff)
+}
+
 fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, props: &FieldProps) -> Result<String, FormError> {
     if props.font_size.is_some_and(|size| !size.is_finite() || size < 0.0) {
         return invalid("font size must be a finite, non-negative number");
@@ -181,6 +226,9 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     if f.locked() && props.locked != Some(false) && *props != (FieldProps { locked: props.locked, ..FieldProps::default() }) {
         return invalid(format!("{name} is locked: unlock it first"));
     }
+    // Lock-only edits touch no field flags or appearances. Even a malformed comb can be unlocked.
+    let lock_only = props.locked.is_some() && *props == (FieldProps { locked: props.locked, ..FieldProps::default() });
+    let ff = if lock_only { f.flags } else { checked_flags(doc, &f, props)? };
     if let Some(options) = export_options.as_ref()
         && *props == (FieldProps { export_value: props.export_value.clone(), ..FieldProps::default() })
     {
@@ -193,7 +241,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
             let v = if lock { flags | 128 } else { flags & !128 };
             doc.update_dict(w.obj, |d| d.set(b"F".to_vec(), Object::Int(v)))?;
         }
-        if *props == (FieldProps { locked: props.locked, ..FieldProps::default() }) {
+        if lock_only {
             return Ok(name.to_string());
         }
     }
@@ -211,36 +259,6 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     };
     if props.look.is_some() || props.appearance.is_some_and(|p| p.font.is_some()) {
         ensure_form(doc)?;
-    }
-    let mut ff = f.flags;
-    let mut set_flag = |flag: u32, on: Option<bool>| {
-        if let Some(on) = on {
-            if on {
-                ff |= flag;
-            } else {
-                ff &= !flag;
-            }
-        }
-    };
-    set_flag(flags::READ_ONLY, props.read_only);
-    set_flag(flags::REQUIRED, props.required);
-    if f.kind == FieldKind::Text {
-        set_flag(flags::MULTILINE, props.multiline);
-    }
-    for (flag, on) in &props.flags {
-        set_flag(*flag, Some(*on));
-    }
-    // A comb spreads a fixed number of characters across the field: it needs a limit and
-    // excludes multi-line, password, file selection and scrolling (ISO 32000-2 Table 229).
-    if f.kind == FieldKind::Text && ff & flags::COMB != 0 {
-        let limit = match props.max_len {
-            Some(m) => m,
-            None => f.max_len,
-        };
-        if limit.is_none_or(|m| m == 0) {
-            return invalid("a comb of characters needs a character limit");
-        }
-        ff &= !(flags::MULTILINE | flags::PASSWORD | flags::FILE_SELECT);
     }
     if let Some(q) = props.quadding
         && !(0..=2).contains(&q)

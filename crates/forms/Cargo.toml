@@ -13,6 +13,7 @@ pdfcraft-cos = { workspace = true }
 pdfcraft-fonts = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-model = { workspace = true }
+sha2 = "0.11"
 thiserror = { workspace = true }
 
 [dev-dependencies]

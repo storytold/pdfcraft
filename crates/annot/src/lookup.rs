@@ -163,12 +163,28 @@ pub(crate) fn is_comment_dict(d: &Dict) -> bool {
 
 /// The comment annotation at `(page, index)` as an indirect object (inline dictionaries are promoted).
 pub(crate) fn annot_ref(doc: &mut Document, page: usize, index: usize) -> Result<(ObjRef, ObjRef), AnnotError> {
+    annot_ref_checked(doc, page, index, |_| Ok(()))
+}
+
+/// Validate the original dictionary before promoting an inline annotation.
+pub(crate) fn annot_ref_checked(
+    doc: &mut Document,
+    page: usize,
+    index: usize,
+    check: impl FnOnce(&Dict) -> Result<(), AnnotError>,
+) -> Result<(ObjRef, ObjRef), AnnotError> {
     let p = page_ref(doc, page)?;
     let mut list = annots(doc, p);
     let entry = list.get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
     let r = match entry {
-        Object::Ref(r) if doc.get(r).as_dict().is_some_and(is_comment_dict) => r,
+        Object::Ref(r) => {
+            let obj = doc.get(r);
+            let d = obj.as_dict().filter(|d| is_comment_dict(d)).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+            check(d)?;
+            r
+        }
         Object::Dict(d) if is_comment_dict(&d) => {
+            check(&d)?;
             let r = doc.add(Object::Dict(d));
             if let Some(slot) = list.get_mut(index) {
                 *slot = Object::Ref(r);

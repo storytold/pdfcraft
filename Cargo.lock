@@ -6909,6 +6909,7 @@ dependencies = [
 name = "pdfcraft-fonts"
 version = "0.24.0"
 dependencies = [
+ "craft-font-catalog",
  "craft-fonts-build",
  "craft-pdf",
  "harfrust 0.12.0",
@@ -6927,6 +6928,7 @@ dependencies = [
  "pdfcraft-fonts",
  "pdfcraft-model",
  "proptest",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
 ]
 

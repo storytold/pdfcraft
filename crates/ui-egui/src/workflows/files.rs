@@ -395,6 +395,7 @@ impl PdfCraftApp {
                             },
                         ) {
                             self.text_font_page = Some((id, page));
+                            self.text_alignment_explicit = true;
                             self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..style };
                         }
                     } else {

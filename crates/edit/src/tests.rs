@@ -2517,6 +2517,49 @@ fn added_arabic_text_is_shaped_in_display_order_and_stays_searchable() {
 }
 
 #[test]
+fn added_dhivehi_preserves_marks_and_number_order_on_reopen() {
+    let mut doc = fixture();
+    let value = "ދިވެހި 123";
+    let item = AddedText { rect: [72.0, 600.0, 400.0, 700.0], text: value.into(), align: Align::Right, ..AddedText::default() };
+    if !pdfcraft_fonts::thaana_available() {
+        assert_eq!(first_undrawable(&item), Some('ދ'));
+        let err = add_content(&mut doc, 0, &Content::Text(item)).unwrap_err();
+        assert!(matches!(&err, EditError::Invalid(m) if m.contains("Faruma")), "{err:?}");
+        assert!(!doc.is_modified(), "a missing face must not leave question marks on the page");
+        return;
+    }
+    assert_eq!(first_undrawable(&item), None);
+    add_content(&mut doc, 0, &Content::Text(item)).unwrap();
+    let doc = reopen(&doc);
+    let Content::Text(saved) = &list_added(&doc)[0].content else { panic!() };
+    assert_eq!(saved.text, value);
+    let logical: String = value.encode_utf16().map(|unit| format!("{unit:04X}")).collect();
+    let drawing = streams(&doc, 0).into_iter().find(|s| s.contains(&format!("/ActualText <FEFF{logical}>"))).unwrap();
+    let drawing = pdfcraft_content::parse(drawing.as_bytes());
+    let mut in_text = false;
+    let mut seen_digits = false;
+    let mut seen_paths = false;
+    for op in drawing.ops {
+        if op.is("BT") {
+            in_text = true;
+        } else if op.is("ET") {
+            in_text = false;
+        } else if op.is("Tj")
+            && let Some(Object::String(s)) = op.operands.first()
+        {
+            seen_digits |= s.bytes.as_slice() == b"123";
+        } else if op.is("m") {
+            assert!(!in_text, "a glyph path cannot begin inside a PDF text object");
+            assert!(seen_digits, "the number stays left of the right-to-left word");
+            seen_paths = true;
+        } else if op.is("EMC") {
+            assert!(!in_text, "the line's ActualText must surround whole text objects");
+        }
+    }
+    assert!(seen_paths, "Thaana outlines must be painted even when a viewer lacks the font");
+}
+
+#[test]
 fn added_hebrew_text_is_drawn_right_to_left_and_stays_searchable() {
     let mut doc = fixture();
     let text = AddedText {

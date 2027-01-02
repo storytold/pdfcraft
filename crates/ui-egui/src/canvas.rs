@@ -2181,7 +2181,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         button_held: false,
         pages_panel,
         over_pages_panel: false,
-        text_style: &app.text_style,
+        text_style: crate::content_ui::ArmedTextStyle { look: &app.text_style, alignment_explicit: app.text_alignment_explicit },
         text_font_page: app.text_font_page,
         allowed,
         can_modify,

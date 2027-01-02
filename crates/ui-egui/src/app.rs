@@ -570,6 +570,7 @@ impl PdfCraftApp {
             print_draft: PrintDraft::default(),
             print_preview_pictures: Vec::new(),
             text_style: content_ui::default_style(),
+            text_alignment_explicit: false,
             text_font_page: None,
             edit_more: false,
             replace_source: None,

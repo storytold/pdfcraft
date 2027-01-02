@@ -333,7 +333,7 @@ pub(super) fn redraw_widgets_target(doc: &mut Document, name: &str, object: Opti
         .into_iter()
         .find(|f| f.name == name && object.is_none_or(|obj| f.obj == obj))
         .ok_or_else(|| FormError::NoSuchField(name.into()))?;
-    redraw_widgets_of(doc, &f, only)
+    redraw_widgets_of(doc, &f, only, false)
 }
 
 /// [`redraw_field`] for each field [`fields`] lists that `keep` accepts. The form's fields are
@@ -344,17 +344,56 @@ pub(super) fn redraw_widgets_target(doc: &mut Document, name: &str, object: Opti
 pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field) -> bool) -> Result<(), FormError> {
     for f in fields(doc) {
         if keep(doc, &f) {
-            redraw_widgets_of(doc, &f, None).map_err(|e| FormError::Invalid(format!("{}: {e}", f.name)))?;
+            redraw_widgets_of(doc, &f, None, true).map_err(|e| FormError::Invalid(format!("{}: {e}", f.name)))?;
         }
     }
     Ok(())
 }
 
-/// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
-fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Result<(), FormError> {
+pub(super) fn check_redraw(f: &Field) -> Result<(), FormError> {
+    // Keep the existing artwork intact when this host cannot reproduce its Dhivehi.
+    let label;
+    let text = match f.kind {
+        FieldKind::Combo => {
+            label = appearance::combo_text(f, &f.value);
+            &label
+        }
+        FieldKind::Text => f.value.first().map_or("", String::as_str),
+        _ => return Ok(()),
+    };
+    if let Some(why) = appearance::thaana_refusal(f, text) {
+        return Err(FormError::Invalid(why));
+    }
+    Ok(())
+}
+
+/// Only protect artwork that actually draws. A previous missing-glyph fallback can be regenerated.
+fn has_artwork(doc: &Document, w: &Widget) -> bool {
+    let widget = doc.get(w.obj);
+    let Some(d) = widget.as_dict() else { return false };
+    let normal = d.get(b"AP").and_then(|ap| doc.resolve(ap).as_dict().and_then(|ap| ap.get(b"N").map(|n| doc.resolve(n))));
+    // The mark records only the first missing character. A missing glyph from another
+    // script can coexist with valid Thaana outlines in the same stream.
+    let thaana_fallback = pdfcraft_fonts::undrawn_mark(d).is_some_and(pdfcraft_fonts::is_thaana);
+    !thaana_fallback && crate::appearances::shows_stream(doc, normal.as_deref(), w.state.as_deref())
+}
+
+/// Bulk layout can retain existing artwork and generate missing appearances independently.
+/// A direct request to replace protected artwork must still report the refusal before writing.
+fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>, bulk: bool) -> Result<(), FormError> {
+    let selected = |index: usize| only.is_none_or(|i| i == index);
+    let preserve = match check_redraw(f) {
+        Ok(()) => false,
+        Err(error) => {
+            if f.is_comb() || (!bulk && f.widgets.iter().enumerate().any(|(i, w)| selected(i) && has_artwork(doc, w))) {
+                return Err(error);
+            }
+            true
+        }
+    };
     let mut undrawn = false;
     for (index, w) in f.widgets.iter().enumerate() {
-        if only.is_some_and(|only| only != index) {
+        if !selected(index) || (preserve && has_artwork(doc, w)) {
             continue;
         }
         let mut missing = None;

@@ -1565,6 +1565,57 @@ fn text_a_field_font_cannot_hold_is_kept_marked_and_redrawn_elsewhere() {
     assert!(need_appearances(&doc));
 }
 
+#[test]
+fn dhivehi_fields_keep_logical_values_and_draw_right_to_left_with_vowel_marks() {
+    let mut doc = fixture();
+    let text = "ދިވެހި 123";
+    let value = FieldValue::Text(text.into());
+    if !pdfcraft_fonts::thaana_available() {
+        let err = set_value(&mut doc, "name", &value).unwrap_err();
+        assert!(matches!(err, FormError::Invalid(m) if m.contains("Faruma")));
+        assert_eq!(field(&fields(&doc), "name").value, ["Ada"]);
+        return;
+    }
+    set_value(&mut doc, "name", &value).unwrap();
+    set_value(&mut doc, "address.city", &value).unwrap();
+    let notes = "ދިވެހި\nފޯމު";
+    set_value(&mut doc, "notes", &FieldValue::Text(notes.into())).unwrap();
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    assert_eq!(field(&all, "name").value, [text]);
+    assert_eq!(field(&all, "notes").value, [notes]);
+    assert!(undrawn_fields(&doc).is_empty() && !need_appearances(&doc));
+    let drawn = |name: &str| ap(&doc, &field(&all, name).widgets[0]);
+    let name = drawn("name");
+    let first_x = |content: &str| {
+        let ops = pdfcraft_content::parse(content.as_bytes()).ops;
+        ops.iter().find(|op| op.is("Tm")).unwrap().operands[4].as_f64().unwrap()
+    };
+    // The digits draw at the left of the RTL line. In equal-width boxes, the line with
+    // explicit centering starts further left than the right-aligned one.
+    assert!(name.contains("(123) Tj"), "{name}");
+    assert!(first_x(&name) > first_x(&drawn("address.city")));
+    let actual = |s: &str| {
+        let hex: String = s.encode_utf16().map(|u| format!("{u:04X}")).collect();
+        format!("<FEFF{hex}>")
+    };
+    assert!(name.contains("/ActualText") && name.contains(&actual(text)), "the vowel marks copy in logical order");
+    let lines = drawn("notes");
+    assert!(notes.lines().all(|line| lines.contains(&actual(line))), "both lines draw");
+    let ops = pdfcraft_content::parse(lines.as_bytes()).ops;
+    assert!(ops.iter().any(|op| op.is("m")) && ops.iter().any(|op| op.is("f")), "the appearance paints outlines");
+}
+
+#[test]
+fn dhivehi_input_does_not_split_comb_cells_or_expose_passwords() {
+    let mut doc = fixture();
+    let value = FieldValue::Text("ދި".into());
+    assert!(matches!(set_value(&mut doc, "zip", &value), Err(FormError::Invalid(_))));
+    assert!(field(&fields(&doc), "zip").value.is_empty());
+    set_value(&mut doc, "pin", &value).unwrap();
+    assert!(ap(&doc, &field(&fields(&doc), "pin").widgets[0]).contains("(**) Tj"));
+}
+
 /// Thai typed into a field whose `/DA` font (Helvetica, WinAnsi) can't hold it is drawn from the
 /// Thai face as Add text draws it: Type 3 glyphs (stream objects of their own, with a ToUnicode
 /// map) beside the field's font, which draws the rest, so every viewer shows the same glyphs. The
@@ -1918,6 +1969,192 @@ fn errors_are_specific_and_change_nothing() {
     assert!(matches!(set_value(&mut doc, "go", &FieldValue::Text("x".into())), Err(FormError::Invalid(_))));
     assert!(matches!(set_value(&mut doc, "agree", &FieldValue::Text("maybe".into())), Err(FormError::Invalid(_))));
     assert!(!doc.is_modified());
+}
+
+#[test]
+fn dhivehi_lock_only_edits_leave_a_malformed_comb_alone() {
+    let mut doc = fixture();
+    let zip = field(&fields(&doc), "zip").obj;
+    doc.update_dict(zip, |d| {
+        d.remove(b"MaxLen");
+    })
+    .unwrap();
+    for locked in [true, false] {
+        let props = author::FieldProps { locked: Some(locked), ..Default::default() };
+        author::set_props(&mut doc, "zip", &props).unwrap();
+        assert_eq!(field(&fields(&doc), "zip").locked(), locked);
+    }
+    let props = author::FieldProps { locked: Some(true), quadding: Some(1), ..Default::default() };
+    assert!(author::set_props(&mut doc, "zip", &props).is_err());
+    assert!(!field(&fields(&doc), "zip").locked());
+}
+
+#[test]
+fn dhivehi_alignment_respects_explicit_and_inherited_left() {
+    let mut doc = fixture();
+    let text = "ދި 123";
+    let props = author::FieldProps { quadding: Some(0), ..Default::default() };
+    let all = fields(&doc);
+    let name = field(&all, "name");
+    assert_eq!(name.widgets[0].text_alignment(name, text), 2);
+    author::set_props(&mut doc, "name", &props).unwrap();
+    doc.update_dict(ObjRef::new(15, 0), |d| d.set(b"Q".to_vec(), Object::Int(0))).unwrap();
+    doc.update_dict(ObjRef::new(16, 0), |d| {
+        d.remove(b"Q");
+    })
+    .unwrap();
+    for name in ["name", "address.city"] {
+        let all = fields(&doc);
+        let f = field(&all, name);
+        assert_eq!(f.widgets[0].text_alignment(f, text), 0);
+        if pdfcraft_fonts::thaana_available() {
+            set_value(&mut doc, name, &FieldValue::Text(text.into())).unwrap();
+            let ops = pdfcraft_content::parse(ap(&doc, &f.widgets[0]).as_bytes()).ops;
+            let x = ops.iter().find(|op| op.is("Tm")).unwrap().operands[4].as_f64().unwrap();
+            assert!(x < 10.0, "the digits should start at the left margin: {x}");
+        }
+    }
+}
+
+#[test]
+fn dhivehi_layout_draws_unpainted_widgets_without_destroying_existing_artwork() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+        "<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) >>".into(),
+        "<< /FT /Tx /T (f) /V <FEFF078B07A8> /Kids [6 0 R 7 0 R] >>".into(),
+        "<< /Subtype /Widget /Parent 5 0 R /Rect [50 760 150 780] /P 3 0 R /AP << /N 8 0 R >> >>".into(),
+        "<< /Subtype /Widget /Parent 5 0 R /Rect [50 700 150 720] /P 3 0 R >>".into(),
+        "<< /Length 3 >>\nstream\nq Q\nendstream".into(),
+    ]);
+    let before = doc.get(ObjRef::new(6, 0));
+    for _ in 0..2 {
+        author::redraw_fields(&mut doc, |_, _| true).unwrap();
+        let all = fields(&doc);
+        let f = field(&all, "f");
+        assert_eq!(f.value, ["ދި"]);
+        let new = ap(&doc, &f.widgets[1]);
+        if pdfcraft_fonts::thaana_available() {
+            assert!(new.contains("/ActualText"));
+            assert!(undrawn_fields(&doc).is_empty());
+        } else {
+            assert_eq!(doc.get(f.widgets[0].obj), before);
+            assert!(new.contains('?'), "{new}");
+            assert!(need_appearances(&doc));
+            assert_eq!(undrawn_fields(&doc), [("f".into(), 'ދ')]);
+        }
+    }
+}
+
+#[test]
+fn dhivehi_mixed_artwork_survives_an_unrelated_missing_glyph() {
+    if pdfcraft_fonts::thaana_available() {
+        return;
+    }
+    let mut doc = fixture();
+    let w = field(&fields(&doc), "name").widgets[0].clone();
+    set_value(&mut doc, "name", &FieldValue::Text("existing".into())).unwrap();
+    doc.update_dict(w.obj, |d| {
+        d.set(b"V".to_vec(), PdfString::text("ދި 中"));
+        pdfcraft_fonts::set_undrawn_mark(d, Some('中'));
+    })
+    .unwrap();
+    let before = doc.get(w.obj);
+    assert!(matches!(author::redraw_field(&mut doc, "name"), Err(FormError::Invalid(_))));
+    author::redraw_fields(&mut doc, |_, f| f.name == "name").unwrap();
+    assert_eq!(doc.get(w.obj), before);
+    doc.update_dict(w.obj, |d| pdfcraft_fonts::set_undrawn_mark(d, Some('ދ'))).unwrap();
+    author::redraw_field(&mut doc, "name").unwrap();
+    assert!(ap(&doc, &w).contains('?'));
+}
+
+#[test]
+fn dhivehi_display_keeps_only_matching_outlines_when_a_sibling_needs_redrawing() {
+    let mut doc = fixture();
+    let all = fields(&doc);
+    let w = &field(&all, "name").widgets[0];
+    let other = &field(&all, "notes").widgets[0];
+    let text = "ދި 123";
+    if pdfcraft_fonts::thaana_available() {
+        set_value(&mut doc, "name", &FieldValue::Text(text.into())).unwrap();
+        let doc = reopen(&doc);
+        let widget = doc.get(w.obj);
+        let ap = widget.as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap();
+        let Object::Stream(stream) = &*doc.resolve(ap.get(b"N").unwrap()) else { panic!() };
+        let stamp = stream.dict.get(b"PCThaana").unwrap().as_string().unwrap();
+        assert_eq!(stamp.bytes, appearance::thaana_stamp(text, stream));
+        return;
+    }
+
+    // Stand in for artwork saved by a host with fonts. The other field has no artwork.
+    let mut stream = pdfcraft_cos::Stream::flate(Dict::new(), b"1 1 5 5 re f");
+    let stamp = appearance::thaana_stamp(text, &stream);
+    stream.dict.set(b"PCThaana".to_vec(), PdfString::literal(stamp));
+    let r = doc.add(Object::Stream(stream));
+    let mut normal = Dict::new();
+    normal.set(b"N".to_vec(), Object::Ref(r));
+    doc.update_dict(w.obj, |d| {
+        d.set(b"V".to_vec(), PdfString::text(text));
+        d.set(b"AP".to_vec(), Object::Dict(normal));
+    })
+    .unwrap();
+    doc.update_dict(other.obj, |d| d.set(b"V".to_vec(), PdfString::text("ދި"))).unwrap();
+    author::redraw_fields(&mut doc, |_, f| matches!(f.name.as_str(), "name" | "notes")).unwrap();
+    let mut doc = reopen(&doc);
+    assert!(need_appearances(&doc));
+    let mut cache = FieldAppearanceCache::default();
+    let shown = with_field_appearances_cached(&doc, &mut cache).unwrap();
+    assert_eq!(ap(&shown, w), "1 1 5 5 re f");
+    assert!(ap(&shown, other).contains('?'));
+
+    // A later edit from another viewer may leave the old appearance in place.
+    doc.update_dict(w.obj, |d| d.set(b"V".to_vec(), PdfString::text("ދި 456"))).unwrap();
+    let changed = with_field_appearances_cached(&doc, &mut cache).unwrap();
+    assert!(ap(&changed, w).contains("456"));
+    assert_eq!(ap(&doc, w), "1 1 5 5 re f");
+}
+
+#[test]
+fn dhivehi_soft_wrap_fit_agrees_with_the_saved_appearance() {
+    if !pdfcraft_fonts::thaana_has('؟') {
+        return;
+    }
+    let doc = fixture();
+    let mut f = field(&fields(&doc), "notes").clone();
+    f.flags |= flags::DO_NOT_SCROLL;
+    for value in ["ދި ؟؟؟؟؟؟؟؟", "ދި\n؟؟؟؟؟؟؟؟", "ABC ????????"] {
+        f.value = vec![value.into()];
+        for width in 22..64 {
+            let w = &mut f.widgets[0];
+            w.rect = [0.0, 0.0, f64::from(width), 31.0];
+            let w = &f.widgets[0];
+            let fits = appearance::text_box(&doc, &f, w).fits(value);
+            assert_eq!(fits, appearance::value_overflow(&doc, &f, w).is_none(), "{value} at {width} pt");
+        }
+    }
+}
+
+#[test]
+fn dhivehi_refusal_leaves_other_defaults_and_existing_artwork_untouched() {
+    let mut doc = fixture();
+    set_value(&mut doc, "name", &FieldValue::Text("Grace".into())).unwrap();
+    let zip = field(&fields(&doc), "zip").obj;
+    // A comb cannot split a letter from its vowel mark, even with Faruma.
+    doc.update_dict(zip, |d| d.set(b"DV".to_vec(), PdfString::text("ދި"))).unwrap();
+    assert!(matches!(reset(&mut doc, None), Err(FormError::Invalid(_))));
+    assert_eq!(field(&fields(&doc), "name").value, ["Grace"]);
+    assert_eq!(reset(&mut doc, Some(&["name".into()])).unwrap(), 1);
+    let name = field(&fields(&doc), "name").obj;
+    doc.update_dict(name, |d| d.set(b"V".to_vec(), PdfString::text("ދި"))).unwrap();
+    let before = doc.get(name);
+    let props = author::FieldProps { quadding: Some(2), flags: vec![(flags::COMB, true)], max_len: Some(Some(8)), ..Default::default() };
+    assert!(matches!(author::set_props(&mut doc, "name", &props), Err(FormError::Invalid(_))));
+    assert_eq!(doc.get(name), before);
+    if !pdfcraft_fonts::thaana_available() {
+        assert!(matches!(author::redraw_field(&mut doc, "name"), Err(FormError::Invalid(_))));
+        assert_eq!(doc.get(name), before);
+    }
 }
 
 #[test]

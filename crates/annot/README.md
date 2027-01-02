@@ -9,6 +9,9 @@ Comments (annotations), ISO 32000-2 §12.5. Layer L3, depends on `pdfcraft-cos`,
   line and arrow (`Line` with `/LE`), freehand drawing (`Ink`), text box and callout
   (`FreeText`), polygon (including cloudy borders), polyline, caret, rubber and custom stamp,
   and file attachment.
+- **Dhivehi** in text boxes, callouts and Fill & Sign uses Faruma or another installed Thaana
+  font. The writer draws outlines and preserves the logical text. Dhivehi starts on the right,
+  with space for marks above and below the letters. Missing faces give `AnnotError::Undrawable`.
 - **Appearance streams** (`appearance::build`) generated from the annotation dictionary, so new
   and restyled comments look the same in every viewer. Highlights multiply (`/BM /Multiply`).
   A line's leader lines (`/LL`, `/LLE`, `/LLO`) and caption (`/Cap`, `/CP`, `/CO`) are drawn as
