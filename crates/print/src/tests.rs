@@ -1629,6 +1629,111 @@ fn driver_options_take_the_ppds_own_names_in_the_ui_language() {
     }
 }
 
+/// #12092: localized option and choice labels may contain colons (French typography, ratios,
+/// times), and choice keywords themselves may contain colons; splitting at the trailing `: value`
+/// delimiter instead of the first colon preserves them (including when the quoted value holds a
+/// colon or when tabs separate the keyword from the translation).
+#[test]
+fn localized_ppd_labels_and_choices_keep_colons() {
+    use crate::spool::{PrinterOption, localize};
+
+    let mut fr = [PrinterOption {
+        key: "Duplex".into(),
+        label: "Duplex".into(),
+        group: String::new(),
+        choices: vec![("LongEdge".into(), "Long Edge".into())],
+        default: "LongEdge".into(),
+    }];
+    let fr_ppd = b"*cupsLanguages: \"fr\"\n\
+*fr.Translation Duplex/Recto : verso: \"\"\n\
+*fr.Duplex LongEdge/Bord long : reliure: \"\"\n";
+    localize(&mut fr, fr_ppd, "fr");
+    assert_eq!(fr[0].label, "Recto : verso");
+    assert_eq!(fr[0].choices, [("LongEdge".to_string(), "Bord long : reliure".to_string())]);
+
+    let mut de = [
+        PrinterOption {
+            key: "AspectRatio".into(),
+            label: "Aspect Ratio".into(),
+            group: String::new(),
+            choices: vec![("16:9".into(), "16:9".into()), ("Photo".into(), "Photo".into())],
+            default: "16:9".into(),
+        },
+        PrinterOption {
+            key: "TimeStamp".into(),
+            label: "Time Stamp".into(),
+            group: String::new(),
+            choices: vec![("12:00".into(), "12:00".into())],
+            default: "12:00".into(),
+        },
+        PrinterOption {
+            key: "Untranslated".into(),
+            label: "Untranslated".into(),
+            group: String::new(),
+            choices: vec![("A".into(), "A".into())],
+            default: "A".into(),
+        },
+    ];
+    let de_ppd = "*cupsLanguages: \"de\"\n\
+*de.Translation AspectRatio/Seitenverhältnis : Format: \"\"\n\
+*de.AspectRatio 16:9/16:9 Breitbild: \"\"\n\
+*de.AspectRatio Photo/4\" x 6\" : Randlos: \"\"\n\
+*de.Translation\tTimeStamp/Zeit : 12:00: \"meta:value\"\n\
+*de.TimeStamp\t12:00/12:00 Uhr: \"\"\n\
+*de.Translation Untranslated/MissingColon\n\
+*de.Translation /Bogus: \"\"\n"
+        .as_bytes();
+    localize(&mut de, de_ppd, "de");
+
+    assert_eq!(de[0].label, "Seitenverhältnis : Format");
+    assert_eq!(de[0].choices, [("16:9".to_string(), "16:9 Breitbild".to_string()), ("Photo".to_string(), "4\" x 6\" : Randlos".to_string())]);
+    assert_eq!(de[1].label, "Zeit : 12:00");
+    assert_eq!(de[1].choices, [("12:00".to_string(), "12:00 Uhr".to_string())]);
+    assert_eq!(de[2].label, "Untranslated", "a malformed line without a colon delimiter is ignored");
+    assert_eq!(de[2].group, "", "an empty translation key never rewrites ungrouped options");
+}
+
+/// #12092: `*OpenGroup: General` without `/Label` uses the keyword itself as its default heading,
+/// and a Latin-1 `*OpenGroup:` label still maps back to its keyword when localization lines are
+/// UTF-8.
+#[test]
+fn plain_and_latin1_open_groups_are_localized() {
+    use crate::spool::{localize, parse_ppd, ppd_text};
+
+    let mut ppd = b"*PPD-Adobe: \"4.3\"\n\
+*LanguageEncoding: ISOLatin1\n\
+*cupsLanguages: \"de\"\n\
+*OpenGroup: General\n\
+*OpenUI *PrintMode/Print Mode: PickOne\n\
+*DefaultPrintMode: Standard\n\
+*PrintMode Standard/Standard: \"\"\n\
+*CloseUI: *PrintMode\n\
+*CloseGroup: General\n\
+*OpenGroup: Quality/Qualit"
+        .to_vec();
+    ppd.push(0xE9);
+    ppd.extend_from_slice(
+        "\n\
+*OpenUI *PrintQuality/Print Quality: PickOne\n\
+*DefaultPrintQuality: Normal\n\
+*PrintQuality Normal/Normal: \"\"\n\
+*CloseUI: *PrintQuality\n\
+*CloseGroup: Quality\n\
+*de.Translation General/Allgemein: \"\"\n\
+*de.Translation Quality/Qualität: \"\"\n"
+            .as_bytes(),
+    );
+
+    let mut options = parse_ppd(&ppd_text(&ppd));
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[0].group, "General");
+    assert_eq!(options[1].group, "Qualité");
+
+    localize(&mut options, &ppd, "de");
+    assert_eq!(options[0].group, "Allgemein", "plain *OpenGroup without /Label is translated");
+    assert_eq!(options[1].group, "Qualität", "Latin-1 *OpenGroup label maps back to its keyword");
+}
+
 mod appearances;
 mod font_names;
 mod optional_content;
