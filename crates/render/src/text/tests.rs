@@ -3962,6 +3962,54 @@ fn combining_marks_of_other_scripts_keep_their_place() {
     }
 }
 
+/// #12122: a mark drawn 240 units back from the pen would end exactly at the next word if given
+/// a half-em advance. The same mark inside a word must not introduce a break.
+#[test]
+fn zero_advance_marks_keep_word_gaps() {
+    for (text, offset) in [
+        ("cafe\u{301} au lait", -4.8),
+        ("e\u{301}te\u{301}\u{302} ici", -4.8),
+        ("गुरु जी", -4.8),
+        // Even a mark positioned at the start of the next word has not moved the pen.
+        ("cafe\u{301} au lait", 5.2),
+    ] {
+        let page = extract_page(&one_glyph_per_show(text, offset, false), 0, &InterpreterSettings::default()).unwrap();
+        assert_eq!(page.plain_text(), text, "offset {offset}");
+    }
+}
+
+/// A Hebrew point is placed by its own position. Check the word boundary independently of
+/// which side of the letter the bidi pass puts the point on.
+#[test]
+fn zero_advance_hebrew_point_keeps_the_word_gap() {
+    let page = extract_page(&one_glyph_per_show("בא\u{5b8} דג", 0.0, false), 0, &InterpreterSettings::default()).unwrap();
+    let text = page.plain_text();
+    assert_eq!(text.replace('\u{5b8}', ""), "גד אב");
+    assert!(text.contains('\u{5b8}'));
+}
+
+/// A Type 3 accent with zero advance has a zero-height box after a quarter turn. It is still
+/// inside the page, and the 600-unit gap before the next word is not part of its width.
+#[test]
+fn rotated_zero_advance_type3_mark_keeps_the_word_gap() {
+    let bytes = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Rotate 90 /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>")
+        .stream("", "BT /F 20 Tf 20 100 Td [(AAB) -600 (AA)] TJ ET")
+        .obj(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [-300 0 600 900] /FontMatrix [0.001 0 0 0.001 0 0] \
+              /CharProcs << /A 6 0 R /uni0301 7 0 R >> /Encoding << /Type /Encoding /Differences [65 /A /uni0301] >> \
+              /FirstChar 65 /LastChar 66 /Widths [600 0] >>",
+        )
+        .stream("", "600 0 d0 0 0 500 700 re f")
+        .stream("", "0 0 d0 -300 750 100 100 re f")
+        .build();
+    let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
+    let page = extract_page(&pdf, 0, &InterpreterSettings::default()).unwrap();
+    assert_eq!(page.plain_text(), "AA\u{301} AA");
+}
+
 /// A line drawn right to left glyph by glyph still reads by x, and a mark drawn right after its letter moves with
 /// it. A mark that starts far from the glyph before it is not taken for a mark on that glyph: it goes by its own x.
 #[test]

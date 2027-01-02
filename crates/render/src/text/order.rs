@@ -285,11 +285,9 @@ pub(super) struct Scratch {
 const MARK_ADVANCE_TOLERANCE: f32 = 0.05;
 
 /// Fills `sc.cluster_gap` with the gap left of each glyph of `sc.placed`, between clusters: a combining mark riding on a
-/// glyph has none (no word ever starts at it), and its cluster ends at the base's right edge. A zero-advance mark's box
-/// is no measure of where the pen went (`draw_glyph` widens it to its outline or half an em), and its start is only
-/// the base's advance moved by a mark-positioning offset. A mark whose font gives it an advance of its own does move
-/// the pen, and the glyph drawn after it starts right at its box's right edge: the cluster then ends there, or every
-/// letter after such a mark would start a word.
+/// glyph has none (no word ever starts at it), and its cluster ends at the base's right edge. A zero-width mark can
+/// be offset from the pen, even to the start of the next word. Only a mark with an advance of its own can extend
+/// the cluster, when the next glyph starts at its right edge.
 pub(super) fn measure_cluster_gaps(glyphs: &[&TextGlyph], sc: &mut Scratch) {
     sc.cluster_gap.clear();
     let mut right = f32::NEG_INFINITY;
@@ -302,7 +300,7 @@ pub(super) fn measure_cluster_gaps(glyphs: &[&TextGlyph], sc: &mut Scratch) {
             sc.cluster_gap.push(None);
             let tolerance = MARK_ADVANCE_TOLERANCE * (g.rect[3] - g.rect[1]).max(0.1);
             let pen_moved = c.checked_add(1).and_then(|n| glyphs.get(n)).is_some_and(|n| (n.rect[0] - g.rect[2]).abs() <= tolerance);
-            if pen_moved && g.rect[2] > right {
+            if pen_moved && g.rect[2] > g.rect[0] && g.rect[2] > right {
                 right = g.rect[2];
             }
         } else {
@@ -848,7 +846,7 @@ fn is_rtl_line(glyphs: &[&TextGlyph], line: impl Iterator<Item = usize>) -> bool
 
 /// Whether `text` is only nonspacing marks (bidi class NSM). Such a glyph counts toward neither direction of a line:
 /// it has the direction of the letter it sits on.
-fn is_nonspacing_mark(text: &str) -> bool {
+pub(super) fn is_nonspacing_mark(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM)
 }
 
