@@ -356,6 +356,12 @@ impl Document {
         }
     }
 
+    /// What `page`'s invisible text allows as it stands now ([`pdfcraft_edit::invisible_text`]);
+    /// a document that can't be read for editing is not known to have none, so it stays.
+    pub(crate) fn invisible_text(&self, page: usize) -> pdfcraft_edit::InvisibleText {
+        self.editor.as_ref().map_or(pdfcraft_edit::InvisibleText::Stays, |e| pdfcraft_edit::invisible_text(&e.cos, page))
+    }
+
     /// Edit a PDF: the images `page` draws (0-based).
     pub fn page_images(&self, page: usize) -> Vec<pdfcraft_edit::PageImage> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
@@ -638,8 +644,8 @@ impl Document {
 
     /// Refuses when the pages shown are not the pages the editor's page-tree walk finds
     /// (`pdfcraft_model::pages`): a damaged page tree that the viewer reads one way and the
-    /// object model another. A page edit, Extract or Split names pages as they are shown and acts
-    /// on the tree the editor walks, so it would rotate, delete or copy another page than the one
+    /// object model another. A page edit, Remove recognized text, Extract or Split names pages as they are shown and acts
+    /// on the tree the editor walks, so it would rotate, delete, clear or copy another page than the one
     /// picked, or save a document with pages missing. Nothing is changed.
     pub(crate) fn check_page_tree(&self) -> Result<(), EditError> {
         let Some(editor) = self.editor.as_ref() else { return Ok(()) };

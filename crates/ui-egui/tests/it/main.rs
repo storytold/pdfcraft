@@ -68,6 +68,7 @@ mod model_marks;
 mod object_properties;
 mod object_selection;
 mod ocr;
+mod ocr_remove;
 mod open_action;
 mod optimize;
 mod optimize_unembed;

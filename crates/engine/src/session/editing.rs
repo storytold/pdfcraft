@@ -93,6 +93,18 @@ fn edits_pages(edit: &Edit) -> bool {
     }
 }
 
+/// Whether `edit` must act on the very pages the document shows, so that it is refused on a
+/// damaged page tree that leads to others ([`crate::document::Document::check_page_tree`]): one
+/// that changes the pages themselves ([`edits_pages`]), or one that takes text off the pages
+/// somebody picked.
+fn needs_the_pages_shown(edit: &Edit) -> bool {
+    match edit {
+        Edit::RemoveInvisibleText { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(needs_the_pages_shown),
+        other => edits_pages(other),
+    }
+}
+
 /// How many pages `edit` leaves of the `shown` ones, for the page edits whose result needs no
 /// other document to tell: a rotation, scaling, page box, move or reversal keeps them all, and a deletion
 /// takes the distinct pages it names. A batch that edits pages is followed member by member in
@@ -322,7 +334,7 @@ impl Session {
         cx.today = today;
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let signed = doc.is_signed();
-        if edits_pages(&edit) {
+        if needs_the_pages_shown(&edit) {
             doc.check_page_tree()?;
         }
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;

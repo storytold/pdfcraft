@@ -543,6 +543,13 @@ pub enum Edit {
         page: usize,
         words: Vec<pdfcraft_ocr::PlacedWord>,
     },
+    /// Recognize text again: take the invisible text off `pages` (0-based; an earlier recognition's layer,
+    /// from this app or another program) before a new layer is added in the same step. Only what
+    /// shows nothing goes ([`pdfcraft_edit::remove_invisible_text_from`]). Refused when the pages
+    /// shown are not the ones the page tree leads to.
+    RemoveInvisibleText {
+        pages: Vec<usize>,
+    },
     /// Scan & OCR ▸ Enhance ▸ Scanned document: put the scan images
     /// [`ScanCleanJob::run`](crate::scan_clean::ScanCleanJob::run) cleaned in place of the old
     /// ones (each object must still be an image). Built by

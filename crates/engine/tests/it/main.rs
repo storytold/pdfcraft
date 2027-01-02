@@ -11,6 +11,7 @@ mod form_rotation;
 mod insert_attachments;
 mod marked_content_isolation;
 mod ocr_edit;
+mod ocr_remove;
 mod office_export_images;
 mod optimize_unembed_fonts;
 mod page_templates;
