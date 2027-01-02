@@ -71,7 +71,10 @@ impl Session {
 
     /// A custom stamp's text line (#1741): `template` with `{name}` (the author), `{date}`
     /// ("Oct 02, 2026") and `{time}` ("2:14 pm") filled in now, in local time, as the dynamic
-    /// stamps' "By" line has them. Cut to [`MAX_STAMP_LINE`](crate::MAX_STAMP_LINE) characters.
+    /// stamps' "By" line has them. `{date:pattern}` writes today in a date pattern of Fill &
+    /// Sign's letters (`{date:yyyy/mm/dd}`, #8765), with the session's date language; a pattern
+    /// [`check_date_format`](crate::dates::check_date_format) refuses stays as written. Cut to
+    /// [`MAX_STAMP_LINE`](crate::MAX_STAMP_LINE) characters.
     pub fn stamp_line(&self, template: &str, author: &str) -> String {
         let (date, time) = self.stamp_date_time();
         // One pass over the template, so a placeholder the author's name happens to contain
@@ -85,6 +88,9 @@ impl Session {
             } else if let Some(after) = rest.strip_prefix("{date}") {
                 filled.push_str(&date);
                 rest = after;
+            } else if let Some((day, after)) = self.stamp_date_pattern(rest) {
+                filled.push_str(&day);
+                rest = after;
             } else if let Some(after) = rest.strip_prefix("{time}") {
                 filled.push_str(&time);
                 rest = after;
@@ -94,6 +100,16 @@ impl Session {
             }
         }
         filled.chars().take(crate::MAX_STAMP_LINE).collect()
+    }
+
+    /// `{date:pattern}` at the start of `rest`: today written in the pattern, and the text after
+    /// the placeholder. `None` when `rest` does not start with one or the pattern is not a usable
+    /// date pattern, so the text stays as written.
+    fn stamp_date_pattern<'a>(&self, rest: &'a str) -> Option<(String, &'a str)> {
+        let (pattern, after) = rest.strip_prefix("{date:")?.split_once('}')?;
+        let pattern = crate::dates::check_date_format(pattern).ok()?;
+        let lang = self.date_language().and_then(crate::dates::date_language).unwrap_or(&crate::dates::DATE_LANGUAGES[0]);
+        Some((crate::dates::format_day(pattern, self.today(), lang), after))
     }
 
     /// Now, as the stamps write it: ("Oct 02, 2026", "2:14 pm"), local time.
