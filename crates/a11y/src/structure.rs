@@ -363,7 +363,11 @@ impl Walker<'_> {
         let alt = self.has_text(d, b"Alt") || self.has_text(d, b"ActualText");
         let ty = self.standard(s);
         let kind = kind_of(&ty);
-        let placeholder = if kind == Kind::Figure { self.text(d, b"Alt").and_then(|a| Some((placeholder(&a)?, quoted(&a)))) } else { None };
+        let placeholder = if kind == Kind::Figure && !self.has_text(d, b"ActualText") {
+            self.text(d, b"Alt").and_then(|a| Some((placeholder(&a)?, quoted(&a))))
+        } else {
+            None
+        };
         let attrs = if matches!(kind, Kind::Table | Kind::Td | Kind::Th) { self.attr_dicts(d) } else { Vec::new() };
         let frame = Frame {
             object,

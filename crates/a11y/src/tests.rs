@@ -683,7 +683,7 @@ fn figures_with_placeholder_alternate_text_need_a_description() {
         &[
             "<< /Type /Catalog /StructTreeRoot 2 0 R >>".into(),
             "<< /Type /StructTreeRoot /K 3 0 R /RoleMap << /Picture /Figure >> >>".into(),
-            "<< /S /Document /K [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R] >>".into(),
+            "<< /S /Document /K [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R] >>".into(),
             "<< /S /Figure /Alt (IMG_2041.png) >>".into(),
             "<< /S /Picture /Alt (Picture 1) >>".into(),
             "<< /S /Figure /Alt ( x ) >>".into(),
@@ -691,6 +691,7 @@ fn figures_with_placeholder_alternate_text_need_a_description() {
             format!("<< /S /Figure /Alt ({long}) >>"),
             "<< /S /Formula /Alt (x) >>".into(),
             "<< /S /Figure /Alt (Picture of the team at the offsite) >>".into(),
+            "<< /S /Figure /Alt (image1.png) /ActualText (A red square on a white page) >>".into(),
         ],
         "",
     );
