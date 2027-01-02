@@ -63,12 +63,12 @@ pub(super) fn handling_from_id(id: &str) -> Option<Handling> {
     value_of(&HANDLING, id)
 }
 
-fn lbl(text: impl AsRef<str>) -> Label {
+pub(super) fn lbl(text: impl AsRef<str>) -> Label {
     Label::from(text.as_ref().to_owned())
 }
 
 /// A row label: the dialog's captions end in a colon, a row's label does not.
-fn row_label(text: impl AsRef<str>) -> Label {
+pub(super) fn row_label(text: impl AsRef<str>) -> Label {
     lbl(text.as_ref().trim_end_matches(':'))
 }
 
@@ -77,7 +77,7 @@ fn options<T: Copy + PartialEq>(table: &[(T, &'static str)], labelled: Vec<(T, L
     labelled.into_iter().map(|(v, l)| (id_of(table, v).to_owned(), l)).collect()
 }
 
-fn choice(key: &str, label: Label, options: Vec<(String, Label)>, current: &str) -> Param {
+pub(super) fn choice(key: &str, label: Label, options: Vec<(String, Label)>, current: &str) -> Param {
     Param::new(key, label, ParamKind::choice(options, Some(current.to_owned())))
 }
 
@@ -85,7 +85,7 @@ fn radio(key: &str, label: Label, options: Vec<(String, Label)>, current: &str) 
     Param::new(key, label, ParamKind::radio(options, Some(current.to_owned())))
 }
 
-fn check(key: &str, label: Label, on: bool) -> Param {
+pub(super) fn check(key: &str, label: Label, on: bool) -> Param {
     Param::new(key, label, ParamKind::bool(on))
 }
 
@@ -93,7 +93,7 @@ fn number(key: &str, label: Label, (lo, hi): (f64, f64), value: f64, step: f64, 
     Param::new(key, label, ParamKind::number(Some(lo), Some(hi), value, step, decimals)).unit(unit)
 }
 
-fn note(key: &str, text: impl AsRef<str>) -> Param {
+pub(super) fn note(key: &str, text: impl AsRef<str>) -> Param {
     Param::read_only_text(key, Label::default(), lbl(text))
 }
 
@@ -169,6 +169,7 @@ pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area:
     sections.push(sizing_section(d));
     sections.push(PrintSection::new(lbl(tl!("Comments & Forms")), vec![content_row(d)]));
     sections.push(advanced_section(d));
+    sections.push(super::marks::section(d));
     sections
 }
 
@@ -476,6 +477,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("as_image", d.as_image);
     f.set("black_only", d.black_only);
     f.set("dpi", (d.dpi.round() as u32).to_string());
+    super::marks::set_fields(&d.marks, &mut f);
     f.set("paper", d.paper_name());
     f.set("custom_open", d.custom_new.is_some());
     if let Some((name, width, height)) = &d.custom_new {
@@ -653,6 +655,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
     {
         d.dpi = v;
     }
+    super::marks::read_fields(&mut d.marks, f, edited);
     if let Some((name, width, height)) = d.custom_new.as_mut() {
         let typed = |n: f64| if n > 0.0 { n.to_string() } else { String::new() };
         if on("custom_name")

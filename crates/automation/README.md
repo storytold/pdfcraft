@@ -31,7 +31,7 @@ DeviceRGB), `gray` (0 black to 1 white, DeviceGray `g`) and `cmyk` (`[c, m, y, k
 DeviceCMYK `k`), so text added to a print file can be 100 K black. `content_list` reports `gray` or
 `cmyk` for such text.
 
-`Content` is `Json(Value)` or `Png { data, width, height }`. Errors are `UnknownTool`, `InvalidArgs` (the call didn't match the schema) or `Failed` (a readable message for the agent).
+`Content` is `Json(Value)` or `Png { data, width, height }`. Errors are `UnknownTool`, `InvalidArgs` (the call didn't match the schema), `Failed` (a readable message for the agent) or `FailedAfterAction` (the tool failed after the document's own action had run, and what that action changed stays).
 
 ## Conventions
 

@@ -319,10 +319,10 @@ impl Session {
     /// Whether printer's marks fit around `pages` (0-based): [`pdfcraft_edit::add_printer_marks`]
     /// run on a scratch copy, so a page the marks would widen past the largest page a PDF can
     /// have is refused before anything (the Will Print actions) changes the document. Returns
-    /// every page's displayed size on that copy, the pages [`Session::print_pdf_marked`] lays
-    /// out, so a print job can be told which way its marked sheets run. The copy is dropped;
+    /// every page as it is on that copy, the pages [`Session::print_pdf_marked`] lays out, so a
+    /// print job can be told which way its marked sheets run. The copy is dropped;
     /// [`Session::print_pdf_marked`] adds the marks again on the print copy.
-    pub fn check_printer_marks(&self, id: DocId, pages: &[usize], marks: &crate::PrinterMarks) -> Result<Vec<(f64, f64)>, EditError> {
+    pub fn check_printer_marks(&self, id: DocId, pages: &[usize], marks: &crate::PrinterMarks) -> Result<Vec<MarkedPage>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let mut cos = match doc.editor.as_ref() {
             Some(e) => e.cos.clone(),
@@ -333,8 +333,9 @@ impl Session {
         let mut pages = pages.to_vec();
         pages.sort_unstable();
         pages.dedup();
+        let before: Vec<[f64; 4]> = pdfcraft_model::pages(&cos).iter().map(|p| p.crop(&cos)).collect();
         pdfcraft_edit::add_printer_marks(&mut cos, &pages, marks, true)?;
-        Ok(pdfcraft_model::pages(&cos).iter().map(|p| p.display_size(&cos)).collect())
+        Ok(pdfcraft_model::pages(&cos).iter().zip(before).map(|(p, crop)| MarkedPage::new(&cos, p, crop)).collect())
     }
 
     /// [`Session::print_pdf`] with printer's marks (Acrobat's Marks and Bleeds) drawn around each
@@ -716,5 +717,32 @@ impl Session {
         let opts = SaveOptions { mod_date: self.now().map(pdfcraft_cos::pdf_date), ..SaveOptions::default() };
         let doc = writable(doc)?;
         write_full(&doc, &opts).map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
+    }
+}
+
+/// A page on the copy printer's marks are drawn on ([`Session::check_printer_marks`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkedPage {
+    /// The displayed size with the room the marks need, in points.
+    pub size: (f64, f64),
+    /// Where the page as it was starts in that room: points right and up from the bottom-left
+    /// corner, as displayed. The marks need not add the same room on every side.
+    pub offset: (f64, f64),
+}
+
+impl MarkedPage {
+    /// `page` of `doc` after the marks widened it, where `before` was its crop box.
+    fn new(doc: &pdfcraft_cos::Document, page: &pdfcraft_model::Page, before: [f64; 4]) -> MarkedPage {
+        let now = page.crop(doc);
+        let [left, bottom, right, top] = [before[0] - now[0], before[1] - now[1], now[2] - before[2], now[3] - before[3]];
+        // The page's sides that show at the left and at the bottom, once it is turned clockwise.
+        let (x, y) = match page.rotation(doc) {
+            90 => (bottom, right),
+            180 => (right, top),
+            270 => (top, left),
+            _ => (left, bottom),
+        };
+        let unit = page.user_unit(doc);
+        MarkedPage { size: page.display_size(doc), offset: (x * unit, y * unit) }
     }
 }

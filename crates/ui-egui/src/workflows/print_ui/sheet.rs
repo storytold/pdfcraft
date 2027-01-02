@@ -8,8 +8,8 @@ use craft_ui::patterns::form_dialogs::{PagerUnit, PanePager};
 use craft_ui::primitives::{Priority, TextureState, ThumbRequest, ThumbSource, Thumbnails};
 use craft_ui::runtime::env::Label;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
-use pdfcraft_engine::DocId;
 use pdfcraft_engine::print::{self, Sheet};
+use pdfcraft_engine::{DocId, MarkedPage};
 
 use super::draft::{Handling, PrintDraft};
 use super::preview_rasters;
@@ -28,6 +28,8 @@ pub(super) struct SheetInput<'a> {
     pub d: &'a PrintDraft,
     /// The document's page sizes.
     pub sizes: &'a [(f64, f64)],
+    /// The pages with the room printer's marks add, when marks print; the sheets are laid out on these.
+    pub marked: Option<&'a [MarkedPage]>,
     /// The document's page labels.
     pub labels: &'a [String],
     /// What the draft says to print, or why it can't.
@@ -50,7 +52,7 @@ pub(super) fn build(
     source: &dyn ThumbSource<PrintPage>,
     ctx: &egui::Context,
 ) -> (PrintSheet, Option<PanePager>) {
-    let SheetInput { doc: _, d, sizes: _, labels: _, settings, sheets, too_much_creep, paper_px: _ } = input;
+    let SheetInput { doc: _, d, sizes: _, marked: _, labels: _, settings, sheets, too_much_creep, paper_px: _ } = input;
     let count = sheets.len();
     let pager =
         PanePager { shown: d.sheet + 1, count, shown_label: None, back: d.sheet > 0, next: d.sheet + 1 < count, unit: PagerUnit::Sheet, keys: None };
@@ -75,7 +77,7 @@ fn shown_sheet(
     source: &dyn ThumbSource<PrintPage>,
     ctx: &egui::Context,
 ) -> PrintSheet {
-    let SheetInput { doc, d, sizes, labels, paper_px, .. } = input;
+    let SheetInput { doc, d, sizes, marked, labels, paper_px, .. } = input;
     let ppp = ctx.pixels_per_point();
     let on_sheet: Vec<usize> = shown.placed.iter().map(|p| p.page).collect();
     // The preview drew its page box in physical pixels; the rasters are sized from it in points.
@@ -101,7 +103,8 @@ fn shown_sheet(
             if !(dw > 0.0 && dh > 0.0) {
                 return None;
             }
-            let [x0, y0, x1, y1] = pl.clip;
+            let offset = marked.and_then(|m| m.get(pl.page)).map_or((0.0, 0.0), |m| m.offset);
+            let ([x0, y0, x1, y1], uv) = picture_part(pl.clip, (dw, dh), offset)?;
             // The picture's top-left, top-right, bottom-right and bottom-left, turned with the placement.
             let corners = [(x0, y1), (x1, y1), (x1, y0), (x0, y0)].map(|(x, y)| {
                 let (sx, sy) = pl.matrix.apply(x, y);
@@ -109,8 +112,6 @@ fn shown_sheet(
             });
             let mut page = SheetPage::new(corners, (pl.page + 1).to_string());
             if let Some(texture) = states.get(&pl.page).and_then(TextureState::shown) {
-                // Texture y runs down from the page top.
-                let uv = Rect::from_min_max(pos2((x0 / dw) as f32, (1.0 - y1 / dh) as f32), pos2((x1 / dw) as f32, (1.0 - y0 / dh) as f32));
                 page = page.picture(texture.id, uv);
             }
             Some(page)
@@ -123,6 +124,14 @@ fn shown_sheet(
     let borders = shown.borders.iter().map(|b| Rect::from_two_pos(to_paper(b[0], b[1]), to_paper(b[2], b[3]))).collect();
     let cuts = shown.lines.iter().map(|l| [to_paper(l[0], l[1]), to_paper(l[2], l[3])]).collect();
     let mut notes = Vec::new();
+    if marked.is_some() {
+        notes.push(lbl(tl!("Printer's marks add room around each page. The marks themselves are not drawn in this preview.")));
+        if shown.placed.iter().any(|p| runs_off_paper(p.matrix.bbox(p.clip), shown.size)) {
+            notes.push(lbl(tl!(
+                "The page with its marks is larger than this paper, so marks near its edges may be cut off. Choose Fit, Shrink or a larger paper."
+            )));
+        }
+    }
     if d.handling == Handling::Size
         && let Some(p) = shown.placed.first()
     {
@@ -134,4 +143,53 @@ fn shown_sheet(
         }
     }
     PrintSheet::pages(paper, pages, readout).borders(borders).cuts(cuts).notes(notes)
+}
+
+/// Whether a placed page, `[x0, y0, x1, y1]` on the sheet, reaches past paper of `size`. The slack
+/// covers paper sizes that differ from the page by rounding (A4 is 595.28 or 595.32 points wide).
+fn runs_off_paper([x0, y0, x1, y1]: [f64; 4], (w, h): (f64, f64)) -> bool {
+    const SLACK: f64 = 0.25;
+    x0 < -SLACK || y0 < -SLACK || x1 > w + SLACK || y1 > h + SLACK
+}
+
+/// The part of a laid-out page its picture covers, and that part's place in the picture. `clip` is what of the page
+/// prints, on the page as laid out; the picture is of a page of `size` whose bottom-left corner is at `offset` there
+/// (the room printer's marks add is around it). `None` when none of the picture prints.
+fn picture_part(clip: [f64; 4], size: (f64, f64), offset: (f64, f64)) -> Option<([f64; 4], Rect)> {
+    let ((w, h), (ox, oy)) = (size, offset);
+    let [x0, y0, x1, y1] = [clip[0].max(ox), clip[1].max(oy), clip[2].min(ox + w), clip[3].min(oy + h)];
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    // Texture y runs down from the page top.
+    let at = |x: f64, y: f64| pos2(((x - ox) / w) as f32, (1.0 - (y - oy) / h) as f32);
+    Some(([x0, y0, x1, y1], Rect::from_min_max(at(x0, y1), at(x1, y0))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Marks that add room on the right and top only leave the page where it was.
+    #[test]
+    fn the_picture_sits_where_the_page_is_in_the_room_the_marks_add() {
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let marked = [0.0, 0.0, 648.0, 828.0];
+        assert_eq!(picture_part(marked, (612.0, 792.0), (0.0, 0.0)), Some(([0.0, 0.0, 612.0, 792.0], whole)));
+        assert_eq!(picture_part(marked, (612.0, 792.0), (36.0, 0.0)), Some(([36.0, 0.0, 648.0, 792.0], whole)));
+        // Half of the page's width prints.
+        let half = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.5, 1.0));
+        assert_eq!(picture_part([0.0, 0.0, 342.0, 828.0], (612.0, 792.0), (36.0, 0.0)), Some(([36.0, 0.0, 342.0, 792.0], half)));
+        assert_eq!(picture_part([0.0, 0.0, 30.0, 828.0], (612.0, 792.0), (36.0, 0.0)), None, "only the room prints");
+    }
+
+    #[test]
+    fn a_page_past_any_edge_runs_off_the_paper() {
+        let letter = (612.0, 792.0);
+        assert!(!runs_off_paper([0.0, 0.0, 612.0, 792.0], letter));
+        assert!(!runs_off_paper([-0.2, 0.0, 612.2, 792.0], letter), "rounding");
+        for off in [[-1.0, 0.0, 600.0, 700.0], [0.0, -1.0, 600.0, 700.0], [0.0, 0.0, 613.0, 700.0], [0.0, 0.0, 600.0, 793.0]] {
+            assert!(runs_off_paper(off, letter), "{off:?}");
+        }
+    }
 }

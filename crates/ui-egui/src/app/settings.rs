@@ -68,6 +68,8 @@ pub struct Print {
     pub custom_scale: Option<f64>,
     pub size: Option<String>,
     pub comments_forms: Option<String>,
+    /// JSON text: the printer's marks choices.
+    pub marks: Option<String>,
     pub binding: Option<String>,
     pub as_image: Option<bool>,
     pub black_only: Option<bool>,
@@ -677,6 +679,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             custom_scale: r.f64("custom_scale"),
             size: r.string("size"),
             comments_forms: r.string("comments_forms"),
+            marks: r.text("marks"),
             binding: r.string("binding"),
             as_image: r.bool("as_image"),
             black_only: r.bool("black_only"),

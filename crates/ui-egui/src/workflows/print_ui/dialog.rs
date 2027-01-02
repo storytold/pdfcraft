@@ -149,6 +149,8 @@ impl PdfCraftApp {
         state.settings = settings_of(&self.print_draft, looking);
 
         let Some((sizes, _)) = self.page_geometry(id) else { return };
+        // The kept draft's reasons are another document's.
+        self.forget_marked_pages(id);
         let fields = body::fields_from_draft(&self.print_draft);
         let no_printers = state.printers.is_empty() && !state.discovering();
         let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
@@ -280,7 +282,17 @@ impl PdfCraftApp {
         // The layout, once per pass; the sheet index is clamped here.
         let d = &mut self.print_draft;
         let settings_result = d.settings(sizes.len(), &labels);
-        let laid = settings_result.as_ref().ok().map(|s| print::layout(&sizes, s));
+        // With printer's marks the sheets are laid out on the pages the marks widen.
+        let marked = match &settings_result {
+            Ok(s) => self.marked_pages(id, &s.pages),
+            Err(_) => {
+                self.forget_marked_pages(id);
+                None
+            }
+        };
+        let marked_sizes: Option<Vec<(f64, f64)>> = marked.as_ref().map(|m| m.iter().map(|p| p.size).collect());
+        let d = &mut self.print_draft;
+        let laid = settings_result.as_ref().ok().map(|s| print::layout(marked_sizes.as_deref().unwrap_or(&sizes), s));
         // Creep within its field's range can still be too much for a thick booklet.
         let too_much_creep = d.handling == Handling::Booklet && d.creep > 0.0 && matches!(laid, Some(Err(_)));
         let sheets = laid.and_then(Result::ok).unwrap_or_default();
@@ -293,6 +305,7 @@ impl PdfCraftApp {
             doc: id,
             d: &self.print_draft,
             sizes: &sizes,
+            marked: marked.as_deref(),
             labels: &labels,
             settings: &settings_result,
             sheets: &sheets,
@@ -331,7 +344,7 @@ impl PdfCraftApp {
                 Ok(PrintStart::Sent) => self.answer_print(Ok(())),
                 // The Save as PDF continuation answers the held OK.
                 Ok(PrintStart::Picking) => {}
-                Err(reason) => self.answer_print(Err(Label::from(reason))),
+                Err(refusal) => self.answer_print(Err(Label::from(refusal.into_message()))),
             }
         }
     }

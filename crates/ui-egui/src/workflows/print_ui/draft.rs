@@ -85,6 +85,8 @@ pub struct PrintDraft {
     pub dpi: f64,
     /// Print colours as black: the pages go as pure black and white pictures at `dpi`.
     pub black_only: bool,
+    /// Printer's marks (see `marks`).
+    pub marks: super::MarkChoices,
     /// Index into the paper list: the standard sizes, then `custom_papers`.
     pub paper: usize,
     /// Paper sizes added with Custom…, kept with the settings.
@@ -170,6 +172,7 @@ impl Default for PrintDraft {
             as_image: false,
             black_only: false,
             dpi: 300.0,
+            marks: Default::default(),
             paper: 0,
             custom_papers: Vec::new(),
             custom_new: None,
@@ -575,7 +578,7 @@ impl PrintDraft {
 
     /// Print as image: pictures at the chosen resolution, grey when grayscale is asked for, black
     /// and white when colours print as black (which prints as image by itself).
-    fn raster(&self) -> Option<print::Raster> {
+    pub(super) fn raster(&self) -> Option<print::Raster> {
         (self.as_image || self.black_only).then_some(print::Raster {
             dpi: self.dpi,
             grayscale: self.grayscale,

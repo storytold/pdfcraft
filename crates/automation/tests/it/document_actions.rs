@@ -2,7 +2,7 @@
 //! from #344): the open action runs on doc_open, Will Save on doc_save, Will Print on
 //! doc_print, and js_event runs a widget's pointer and focus scripts, all in one realm.
 
-use pdfcraft_automation::{Automation, Content};
+use pdfcraft_automation::{Automation, Content, ToolError};
 use serde_json::{Value, json};
 
 fn tool(a: &mut Automation, name: &str, args: Value) -> Value {
@@ -148,5 +148,97 @@ fn marks_that_cannot_fit_fail_before_will_print() {
     // Without marks the page prints, and Will Print runs.
     tool(&mut a, "doc_print", json!({ "doc": doc, "path": "plain.pdf" }));
     assert_eq!(log(&mut a, doc), "print;");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The Will Print action adds a page the marks can't fit: the refusal says the action ran, and no file is written.
+#[test]
+fn marks_that_do_not_fit_a_page_will_print_adds_say_it_ran() {
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(Extra) 7 0 R] >> >> /AA << /WP 6 0 R >> /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /S /JavaScript /JS (getField\\('log'\\).value = 'ran'; getTemplate\\('Extra'\\).spawn\\(0, true, false\\);) >>".into(),
+        "<< /Type /Template /MediaBox [0 0 14400 14400] >>".into(),
+    ]);
+    let dir = std::env::temp_dir().join(format!("pdfcraft-marks-added-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("form.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = tool(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let refused = a.call("doc_print", &json!({ "doc": doc, "marks": ["trim"], "path": "marked.pdf" }));
+    let said = refused.expect_err("the added page has no room for marks");
+    assert!(matches!(said, ToolError::FailedAfterAction(_)), "{said:?}");
+    assert_eq!(log(&mut a, doc), "ran", "what the action changed stays");
+    assert!(!dir.join("marked.pdf").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// One page and a Will Print action that spawns a second, landscape one from a template; the
+/// `log` field says the action ran.
+fn page_adding_form() -> Vec<u8> {
+    pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(Extra) 7 0 R] >> >> /AA << /WP 6 0 R >> /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /S /JavaScript /JS (getField\\('log'\\).value = 'ran'; getTemplate\\('Extra'\\).spawn\\(0, true, false\\);) >>".into(),
+        "<< /Type /Template /MediaBox [0 0 400 200] >>".into(),
+    ])
+}
+
+fn open_in(name: &str, pdf: Vec<u8>) -> (Automation, u64, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("form.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = tool(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    (a, doc, dir)
+}
+
+/// The default is every page of the document as the Will Print action leaves it, so a page the
+/// action adds prints, on a sheet that runs the way that page does.
+#[test]
+fn default_all_pages_includes_a_page_will_print_adds() {
+    let (mut a, doc, dir) = open_in("print-adds-page", page_adding_form());
+    let printed = tool(&mut a, "doc_print", json!({ "doc": doc, "path": "printed.pdf" }));
+    assert_eq!(log(&mut a, doc), "ran", "the action ran");
+    assert_eq!(printed["pages"], 2, "{printed}");
+    assert_eq!(printed["sheets"], 2, "{printed}");
+    let out = tool(&mut a, "doc_open", json!({ "path": "printed.pdf" }))["doc"].as_u64().unwrap();
+    let info = tool(&mut a, "doc_info", json!({ "doc": out }));
+    let pages = info["pages"].as_array().expect("a page list");
+    assert_eq!(pages.len(), 2, "{info}");
+    let wide = pages.iter().filter(|p| p["width"].as_f64() > p["height"].as_f64()).count();
+    assert_eq!(wide, 1, "the added landscape page is on its own landscape sheet: {info}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A destination that fails after the action ran (an existing folder passes the checks made before it) is
+/// the typed after-action failure; the same failure with no action to run is a plain one.
+#[test]
+fn a_destination_that_fails_after_will_print_is_a_failure_after_the_action() {
+    let (mut a, doc, dir) = open_in("print-destination-fails", page_adding_form());
+    std::fs::create_dir_all(dir.join("taken")).unwrap();
+    let refused = a.call("doc_print", &json!({ "doc": doc, "path": "taken" })).expect_err("a folder is not a file");
+    assert!(matches!(refused, ToolError::FailedAfterAction(_)), "{refused:?}");
+    assert_eq!(log(&mut a, doc), "ran", "what the action changed stays");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let (mut b, plain, dir) = open_in(
+        "print-destination-fails-plain",
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+        ]),
+    );
+    std::fs::create_dir_all(dir.join("taken")).unwrap();
+    let refused = b.call("doc_print", &json!({ "doc": plain, "path": "taken" })).expect_err("a folder is not a file");
+    assert!(matches!(refused, ToolError::Failed(_)), "no action ran: {refused:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
