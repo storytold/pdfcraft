@@ -5,6 +5,8 @@
 
 use serde_json::{Value, json};
 
+use pdfcraft_engine::PageLayersError;
+
 use crate::{Args, Automation, Result, ToolError};
 
 impl Automation {
@@ -43,5 +45,29 @@ impl Automation {
         }
         let layers = &self.doc(a)?.info.layers;
         Ok(json!({ "layers": layers.iter().map(|l| json!({ "name": l.name, "visible": l.visible })).collect::<Vec<_>>() }))
+    }
+
+    /// `doc_info`'s `layers_on_page` for `page` (1-based): the layers that page draws on, each as
+    /// `layers` has it with its 1-based position there. When the page can't be read at all (a
+    /// document that can't be edited), the list is empty and `complete` false, with the `reason`,
+    /// so the rest of `doc_info` is still given.
+    pub(crate) fn layers_on_page(&self, a: &Args, page: i64) -> Result<Value> {
+        let doc = self.doc(a)?;
+        let used = usize::try_from(page.saturating_sub(1)).map_err(|_| PageLayersError::PageOutOfRange { page: 0, pages: doc.info.pages.len() });
+        let used = match used.and_then(|at| doc.layers_on_page(at)) {
+            Ok(used) => used,
+            Err(PageLayersError::PageOutOfRange { pages, .. }) => {
+                return Err(ToolError::InvalidArgs(format!("page {page} is out of range: the document has {pages} pages")));
+            }
+            Err(e @ PageLayersError::Unreadable(_)) => {
+                return Ok(json!({ "page": page, "layers": [], "complete": false, "reason": e.to_string() }));
+            }
+        };
+        let layers: Vec<Value> = used
+            .layers
+            .iter()
+            .filter_map(|&i| doc.info.layers.get(i).map(|l| json!({ "layer": i + 1, "name": l.name, "visible": l.visible, "initial": l.initial })))
+            .collect();
+        Ok(json!({ "page": page, "layers": layers, "complete": used.complete }))
     }
 }
