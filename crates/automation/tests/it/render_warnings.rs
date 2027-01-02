@@ -125,7 +125,8 @@ fn page_render_reports_a_recovered_malformed_indexed_image() {
 }
 
 /// The warning a page left incomplete gives, worded as `pdfcraft-cli render` prints it.
-const INCOMPLETE: &str = "content past the page's safety budget, or a picture whose JBIG2 mask is past a decoder limit, was skipped";
+const INCOMPLETE: &str =
+    "content past the page's safety budget, an image too large to decode, or a picture whose JBIG2 mask is past a decoder limit, was skipped";
 
 /// A PDF with the pages `kids`: object 3 draws a picture whose JBIG2 soft mask is past one of the
 /// decoder's limits, so it is left out (#6722), and object 7 is blank.
